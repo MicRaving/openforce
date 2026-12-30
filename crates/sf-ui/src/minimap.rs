@@ -899,6 +899,27 @@ mod tests {
     }
 
     #[test]
+    fn the_map_fills_its_rectangle() {
+        // A mod UI's minimap element is any size: the map is mapped across the whole rectangle
+        // (what makes the original's minimap look black is the fog, not a corner-sized map).
+        let m = flat(64);
+        let mut surface = Surface::new(300, 300).unwrap();
+        surface.fill([0, 0, 0, 255]);
+        let rect = Rect::new(50, 60, 120, 120);
+        m.draw(&mut surface, rect, None, 1.0);
+        for (x, y) in [
+            (rect.x as u32 + rect.w - 1, rect.y as u32 + rect.h - 1),
+            (rect.x as u32, rect.y as u32),
+            (rect.x as u32 + rect.w / 2, rect.y as u32 + rect.h / 2),
+        ] {
+            let px = surface.pixel(x, y).unwrap();
+            assert!(px[0] > 0 || px[1] > 0 || px[2] > 0, "({x}, {y}) is {px:?}");
+        }
+        let outside = surface.pixel(rect.x as u32 - 1, rect.y as u32 - 1).unwrap();
+        assert_eq!(outside, [0, 0, 0, 255], "nothing outside the rectangle");
+    }
+
+    #[test]
     fn the_mark_is_at_least_five_percent_and_grows_on_small_maps() {
         // A 512-cell map shows about 500 cells: 18 / 1.4 / 500 is under the minimum.
         assert_eq!(flat(512).mark_size(), MARK_MIN_SIZE);

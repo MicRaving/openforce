@@ -46,9 +46,14 @@ pan_to cell 190 297
 wait 1s
 move px 640 700
 wait 300ms
+# The three dummies take the no-clan byte 100 (AI-01-03: no strategy), so their race clan's
+# idle activity does not walk them out of the block before the blow.
 setup spawn 161 190 298 0 1
+setup no_ai figure 7
 setup spawn 161 191 297 0 1
+setup no_ai figure 14
 setup spawn 161 191 298 0 1
+setup no_ai figure 15
 wait 200ms
 capture goblins_before
 print near

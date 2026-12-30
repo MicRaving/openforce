@@ -250,6 +250,18 @@ pub enum Action {
         place: u8,
         row: u8,
     },
+    /// B (ours, UICOMB-4): open or close the global build menu, as its HUD button does (the
+    /// original HUD has no global build menu and so no key; the button's rule applies: only while
+    /// the player has a worker and the `GlobalBuildMenu` row is on).
+    ToggleBuildMenu,
+    /// Ours (FORMATION-01-10): dissolve the selection's formation, as a right click on the
+    /// formation button does. No default key.
+    DissolveFormation,
+    /// Numpad minus, plus and star (ours, CORE-01-15): one step slower, one step faster,
+    /// back to 1x. Single player only.
+    GameSpeedSlower,
+    GameSpeedFaster,
+    GameSpeedNormal,
     /// Ctrl + Shift + L: write every shortcut to `%sShortcutList.txt`.
     DebugSaveShortcutList,
     /// Shift + F12: a screenshot without the UI.
@@ -808,6 +820,41 @@ pub const ACTIONS: &[Info] = &[
         scope: Scope::Game,
     },
     Info {
+        action: Action::ToggleBuildMenu,
+        name: "ToggleBuildMenu",
+        label: "Build menu",
+        defaults: &[b(B)],
+        scope: Scope::Game,
+    },
+    Info {
+        action: Action::DissolveFormation,
+        name: "DissolveFormation",
+        label: "Dissolve formation",
+        defaults: &[],
+        scope: Scope::Game,
+    },
+    Info {
+        action: Action::GameSpeedSlower,
+        name: "GameSpeedSlower",
+        label: "Game slower",
+        defaults: &[b(NumpadMinus)],
+        scope: Scope::Game,
+    },
+    Info {
+        action: Action::GameSpeedFaster,
+        name: "GameSpeedFaster",
+        label: "Game faster",
+        defaults: &[b(NumpadPlus)],
+        scope: Scope::Game,
+    },
+    Info {
+        action: Action::GameSpeedNormal,
+        name: "GameSpeedNormal",
+        label: "Normal game speed",
+        defaults: &[b(NumpadStar)],
+        scope: Scope::Game,
+    },
+    Info {
         action: Action::DebugSaveShortcutList,
         name: "DebugSaveShortcutList",
         label: "Save shortcut list (debug)",
@@ -878,7 +925,7 @@ pub fn action_label(action: Action) -> &'static str {
 
 /// The key and modifier words the options page translates (the other names are letters, digits and
 /// `F1`..`F12`, the same in every language; `Numpad n` is a template).
-pub const DISPLAY_WORDS: [&str; 19] = [
+pub const DISPLAY_WORDS: [&str; 22] = [
     "Ctrl",
     "Shift",
     "Alt",
@@ -898,6 +945,9 @@ pub const DISPLAY_WORDS: [&str; 19] = [
     "End",
     "Delete",
     "Pause",
+    "Numpad Plus",
+    "Numpad Minus",
+    "Numpad Star",
 ];
 
 /// The binding text of a key (without modifiers): the engine's own short names where it has them
@@ -981,6 +1031,9 @@ pub fn key_name(key: LiveKey) -> &'static str {
         Numpad(8) => "Numpad 8",
         Numpad(9) => "Numpad 9",
         Numpad(_) => "Numpad 0",
+        NumpadPlus => "Numpad Plus",
+        NumpadMinus => "Numpad Minus",
+        NumpadStar => "Numpad Star",
     }
 }
 
@@ -1066,6 +1119,9 @@ pub fn parse_key(name: &str) -> Option<LiveKey> {
         "numpad7" => Numpad(7),
         "numpad8" => Numpad(8),
         "numpad9" => Numpad(9),
+        "numpadplus" => NumpadPlus,
+        "numpadminus" => NumpadMinus,
+        "numpadstar" => NumpadStar,
         _ => return None,
     })
 }
@@ -1382,6 +1438,20 @@ mod tests {
             back.action_of(Binding::alt(Digit(1))).is_none(),
             "the slot's old Alt+1 is unbound now"
         );
+    }
+
+    /// UICOMB-4 (ours): the global build menu has a key of its own, B, listed on the Controls
+    /// page (a plain-game action) and translated there like every other label.
+    #[test]
+    fn the_build_menu_has_a_listed_key() {
+        let map = KeyMap::defaults();
+        assert_eq!(map.action_of(b(B)), Some(Action::ToggleBuildMenu));
+        let row = ACTIONS
+            .iter()
+            .position(|i| i.action == Action::ToggleBuildMenu)
+            .unwrap();
+        assert!(row < listed_actions(), "the Controls page lists it");
+        assert_eq!(action_label(Action::ToggleBuildMenu), "Build menu");
     }
 
     /// Every cell of the quick bar's grid the bars can list is reachable: the ten rows of the

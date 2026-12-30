@@ -11,7 +11,6 @@ impl GameUi {
         self.dialog_hero_pic = None;
         self.dialog_hero_step = u32::MAX;
         self.hero_step = u32::MAX;
-        self.avatar_step = u32::MAX;
         // The hero's pictures show in the avatar button, the detail view (or the multi-selection's
         // cells) and the dialog's square: those zones, not the picture (O5-43).
         let dialog = self.hud.dialog_mode();
@@ -175,6 +174,15 @@ impl GameUi {
     /// A cutscene event from the scripts: the letterbox in and out, a subtitle line and its
     /// speech (CUTSCENE-01-03, -05).
     pub fn cutscene_event(&mut self, event: &sf_scriptapi::cutscene::CutsceneEvent, speaker: &str) {
+        // A begin or an end starts/clears the portrait cache: old render jobs are dropped by the
+        // epoch, the prepared busts go with the letterbox (CUTSCENE-01-05b).
+        if matches!(
+            event,
+            sf_scriptapi::cutscene::CutsceneEvent::Begin { .. }
+                | sf_scriptapi::cutscene::CutsceneEvent::End { .. }
+        ) {
+            self.reset_cutscene_portrait(true);
+        }
         let speech = crate::cutscene::apply_event(&mut self.cutscene, event, &self.texts, speaker);
         // A dialog that runs keeps the voice (its turns follow their clips); the cutscene line
         // is then shown without speech. The original never has both: a cutscene waits for
@@ -183,9 +191,121 @@ impl GameUi {
             self.audio.extend(speech);
         }
         // The picture is not dropped: everything an event changes is the screen's own key - the
-        // bars' height (its start, its end's slide) and the line with its speaker - so the frame
-        // repaints the boxes those cover (`GameUi::cutscene_layer`) instead of the whole picture
-        // once per subtitle line.
+        // bars' height (its start, its end's slide), the line with its speaker and the portrait's
+        // picture revision - so the frame repaints the boxes those cover
+        // (`GameUi::cutscene_layer`) instead of the whole picture once per subtitle line.
+    }
+
+    /// Clear the cutscene portrait's pictures and render jobs (a new cutscene or its end); with
+    /// `clear_busts` the prepared speaker busts go too.
+    pub(crate) fn reset_cutscene_portrait(&mut self, clear_busts: bool) {
+        self.cutscene_pic = None;
+        self.cutscene_step = u32::MAX;
+        self.cutscene_asked = None;
+        self.cutscene_pose_key = None;
+        self.cutscene_epoch = self.cutscene_epoch.wrapping_add(1);
+        self.cutscene_pic_rev = self.cutscene_pic_rev.wrapping_add(1);
+        if clear_busts {
+            self.cutscene_busts.clear();
+            self.cutscene_speakers.clear();
+        }
+    }
+
+    /// The figure slots of the cutscene's script speakers (and its current line's speaker) that
+    /// may need a bust prepared (CUTSCENE-01-05b).
+    pub fn set_cutscene_speakers(&mut self, slots: Vec<u16>) {
+        if self.cutscene_speakers == slots {
+            return;
+        }
+        self.cutscene_busts.retain(|slot, _| slots.contains(slot));
+        self.cutscene_speakers = slots;
+    }
+
+    /// The speaker slots still without a prepared bust.
+    pub fn cutscene_missing_busts(&self) -> Vec<u16> {
+        self.cutscene_speakers
+            .iter()
+            .filter(|slot| !self.cutscene_busts.contains_key(slot))
+            .copied()
+            .collect()
+    }
+
+    /// Add a speaker's bust prepared from the live scene (its class and camera set by the caller).
+    pub fn add_cutscene_bust(&mut self, slot: u16, bust: Bust) {
+        self.cutscene_busts.insert(slot, bust);
+    }
+
+    /// The line's speaker slot of the cutscene screen (the portrait's slot; none before the
+    /// first line, on a line without a figure and from the end's slide-out on).
+    pub fn cutscene_line_slot(&self) -> Option<u16> {
+        self.cutscene.as_ref().and_then(|s| s.portrait_slot())
+    }
+
+    /// The scenario probe: whether a cutscene line shows now, its speaker and npc id.
+    pub fn cutscene_has_line(&self) -> bool {
+        self.cutscene.as_ref().is_some_and(|s| s.has_line())
+    }
+
+    pub fn cutscene_speaker(&self) -> &str {
+        self.cutscene.as_ref().map_or("", |s| s.speaker())
+    }
+
+    pub fn cutscene_line_npc(&self) -> Option<u32> {
+        self.cutscene.as_ref().and_then(|s| s.line()).map(|l| l.npc)
+    }
+
+    /// The scenario probe: whether a rendered portrait is shown for the current line's speaker.
+    pub fn cutscene_portrait_shown(&self) -> bool {
+        self.cutscene_portrait_surface().is_some()
+    }
+
+    /// The portrait picture of the line's current speaker, when one is rendered for it.
+    pub(super) fn cutscene_portrait_surface(&self) -> Option<&Surface> {
+        let screen = self.cutscene.as_ref()?;
+        let slot = screen.portrait_slot()?;
+        self.cutscene_pic
+            .as_ref()
+            .filter(|(s, _, _)| *s == slot)
+            .map(|(_, _, pic)| pic)
+    }
+
+    /// Ensure the current cutscene speaker's portrait picture is in at the window's size (the
+    /// same renderer and framing as the dialog squares, CUTSCENE-01-05b). A speaker change or a
+    /// resize renders the first picture synchronously, before the line is painted, so no frame
+    /// shows the new line without its face; the busts themselves are prepared ahead
+    /// ([`GameUi::add_cutscene_bust`]).
+    pub(super) fn ensure_cutscene_pic(&mut self, scale: UiScale) {
+        let current = self.cutscene.as_ref().and_then(|s| s.portrait_slot());
+        let size = sf_ui::hud::portrait_pixels(crate::cutscene::PORTRAIT, scale);
+        match current {
+            Some(slot) => {
+                let have = self
+                    .cutscene_pic
+                    .as_ref()
+                    .is_some_and(|(s, z, _)| *s == slot && *z == size);
+                if !have {
+                    let pic = self.cutscene_busts.get(&slot).and_then(|bust| {
+                        let view = bust.framing(size.0 as f32 / size.1.max(1) as f32, DETAIL_VIEW);
+                        let square = bust
+                            .clone()
+                            .with_view(crate::cutscene::PORTRAIT.2, crate::cutscene::PORTRAIT.3);
+                        square.render(size.0, size.1, view, false).ok()
+                    });
+                    if pic.is_some() || self.cutscene_pic.is_some() {
+                        self.cutscene_pic = pic.map(|pic| (slot, size, pic));
+                        self.cutscene_step = u32::MAX;
+                        self.cutscene_pic_rev = self.cutscene_pic_rev.wrapping_add(1);
+                    }
+                }
+            }
+            None => {
+                if self.cutscene_pic.is_some() {
+                    self.cutscene_pic = None;
+                    self.cutscene_step = u32::MAX;
+                    self.cutscene_pic_rev = self.cutscene_pic_rev.wrapping_add(1);
+                }
+            }
+        }
     }
 
     /// The dialog window's own words (UI strings).
@@ -239,6 +359,22 @@ impl GameUi {
             self.apply(cmds, world, script, hero);
         }
         self.clear_cache();
+    }
+
+    /// A hit or a miss on the player's own avatar closes an open conversation and the merchant's
+    /// page (`0x009E3B20`, UI-01-347), whatever the script still owes the window. The script hears
+    /// of the end as of any other. A cutscene's lines are not touched: their window is another.
+    pub fn close_for_attack(
+        &mut self,
+        world: &mut World,
+        script: &mut Option<ScriptApi>,
+        hero: u16,
+        events: &[GameEvent],
+    ) {
+        if was_attacked(events, hero) {
+            self.dialog_end(world, script, hero);
+            self.close_trade();
+        }
     }
 
     /// Whether the cutscene screen is up (the world ignores clicks then).
@@ -445,10 +581,20 @@ impl GameUi {
             avatar.0 as f32 / avatar.1.max(1) as f32,
             sf_ui::bust::ENGINE_PORTRAIT,
         );
-        let a = bust.render(avatar.0, avatar.1, a_view, false);
+        // The button's head is still: a detail view of another size (a dialog opens or closes)
+        // keeps it. Rendered again it took the pose of the moment, and nothing repainted its zone.
+        let kept = match self.busts.take() {
+            Some((size, pic, _, _)) if size == avatar => Some(pic),
+            _ => None,
+        };
+        let fresh = kept.is_none();
+        let a = kept.map_or_else(|| bust.render(avatar.0, avatar.1, a_view, false), Ok);
         let d = bust.render(detail.0, detail.1, DETAIL_VIEW, false);
         if let (Ok(a), Ok(d)) = (a, d) {
             self.busts = Some((avatar, a, detail, d));
+            if fresh {
+                self.avatar_step = self.avatar_look;
+            }
         }
     }
 
@@ -495,6 +641,20 @@ pub fn hero_bust(
     })
 }
 
+/// The camera class of the figure in `slot` ([`sf_ui::bust::FigureClass`]), `hero` the player's
+/// avatar.
+pub fn figure_class(world: &World, slot: u16, hero: u16) -> sf_ui::bust::FigureClass {
+    let figure = world.figure(slot);
+    let female = figure.is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::FEMALE));
+    // The player's own avatar is hero-class whatever its job record holds at the moment.
+    let kind = if slot == hero {
+        sf_game::figure::KIND_AVATAR
+    } else {
+        figure.map_or(0, |f| f.job.task)
+    };
+    sf_ui::bust::FigureClass::of_kind(kind, figure.map_or(0, |f| f.race), female)
+}
+
 /// The bust of any figure with a skinned model (the selected figure's portrait).
 pub fn figure_bust(
     live: &sf_render::live::LiveScene,
@@ -507,3 +667,29 @@ pub fn figure_bust(
 /// The yaw that turns the model's front to the bust camera (draft; the face texture shows
 /// whether it is right).
 pub const BUST_YAW: f32 = std::f32::consts::FRAC_PI_2;
+
+/// Whether this tick's events hold a hit or a miss on `figure` (events 5, 0x19 and 0x1F). A tick of
+/// a lasting spell is none (the record's word `+0x13`).
+fn was_attacked(events: &[GameEvent], figure: u16) -> bool {
+    events.iter().any(|event| {
+        matches!(event, GameEvent::FigureHurt { figure: hurt, lasting: false, .. } if *hurt == figure)
+    })
+}
+
+#[cfg(test)]
+mod attack_tests {
+    use super::*;
+
+    #[test]
+    fn a_hit_or_a_miss_on_the_avatar_is_an_attack_and_a_lasting_tick_is_not() {
+        let hurt = |figure, damage, lasting| GameEvent::FigureHurt {
+            attacker: 9,
+            figure,
+            damage,
+            lasting,
+        };
+        assert!(was_attacked(&[hurt(1, 3, false)], 1));
+        assert!(was_attacked(&[hurt(2, 3, false), hurt(1, 0, false)], 1));
+        assert!(!was_attacked(&[hurt(1, 3, true), hurt(2, 3, false)], 1));
+    }
+}

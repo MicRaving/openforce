@@ -1,0 +1,95 @@
+# sound202 (ours, SOUND-01-47..-52): the varied sounds in the real game, to be listened to. A house
+# burns and falls with its layers, the hero walks, a flock calls; then the
+# General page's switch takes the ground steps away again.
+# Needs the sound pack (assets/audio_extra) in <gamedata>/audio_extra for the of_* steps and the rubble.
+# requires gamedata:audio_extra :: the recordings of the varied sounds (assets/audio_extra)
+set covers audio,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+hour 11
+speed 1
+# (1) A burning house: the loop with crackles over it.
+setup building 4 194 300 complete
+wait 2s
+setup building_damage 4 40
+wait 16s
+print sound.effect_onsets
+expect sound.effect_cues contains object_house_burn
+expect sound.effect_cues contains of_fire_layer
+# (2) It falls: crush, timber, rubble over the script's own fall.
+pan_to building 4
+setup fell 4
+wait 8s
+print sound.effect_onsets
+expect sound.effect_cues contains object_house_destroy
+expect sound.effect_cues contains of_collapse_crush
+expect sound.effect_cues contains of_collapse_wood
+# (3) The hero's steps by ground.
+key space
+wait 1s
+rclick cell 190 304
+wait 8s
+print sound.step_cues
+print sound.sources
+# (4) The switch, on the General page's last slot.
+key escape
+wait 5f
+click options menu 0
+wait 5f
+click options mode 0
+wait 5f
+expect options.value.Sound.Variety == 1
+capture options_general_varied_sounds
+click options row 15
+wait 5f
+expect options.value.Sound.Variety == 0
+click options accept
+wait 5f
+expect options.open == false
+rclick cell 190 297
+wait 8s
+print sound.step_cues
+expect sound.missing.len == 0
+
+# (5) A flock calls by day with the birds on (SOUND-01-51). Greyfell's ambience category is
+# `unknown` (SOUND-01-9), which has no bird files, so the call is tried on Liannon (`desert`).
+set map map map/campaign/001_liannon.map
+wait_until map.stem == 001_liannon within 180s
+wait_until phase == InGame within 600s
+wait 2s
+speed 1
+setup peace
+setup reveal all
+hour 11
+# The switch turned the varied sounds off above; turn them back on for the flock call.
+key escape
+wait 5f
+click options menu 0
+wait 5f
+click options mode 0
+wait 5f
+click options row 15
+wait 5f
+expect options.value.Sound.Variety == 1
+click options accept
+wait 5f
+expect options.open == false
+birds on
+wait 45s
+print render.birds
+print sound.effect_onsets
+expect sound.effect_cues contains of_flock_desert
+birds off

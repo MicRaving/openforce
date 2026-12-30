@@ -5,6 +5,8 @@
 #   2. facial animation ON: jaw, lips and lids follow the voice (first the avatar's own face while
 #      the avatar answers, then the captain's).
 # Fixtures: the hero is placed beside the captain and the map is revealed.
+# owner-review: lips, jaw and lids following the voice, against the shipped face
+# no check: the fit and movement of a face are only visible in the picture; the facial probes are not asserted by this run's header.
 set covers render,ui
 set windowmode borderless
 set autostart on

@@ -299,7 +299,10 @@ impl TileNames {
             .get(&row)
             .cloned()
             .unwrap_or_else(|| format!("landscape_island_{row:03}_<unknown>"));
-        format!("Landscape material row {row} · slot {slot} · texture {file} · tile id(s) {ids}")
+        format!(
+            "Landscape material row {row} · slot {slot} · texture {file} · tile id{} {ids}",
+            crate::ui::widgets::plural_suffix(ok.len().max(1))
+        )
     }
 
     /// The paint tick: `painted` is the tile the map currently shows at a cell. `None` for a tile

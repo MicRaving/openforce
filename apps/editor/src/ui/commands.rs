@@ -61,6 +61,8 @@ pub enum Do {
     NewProject,
     OpenProject,
     OpenMap,
+    /// The New map dialog (a blank map of a chosen size, ground, height and climate).
+    NewMap,
     Save,
     SaveAs,
     Play,
@@ -68,10 +70,17 @@ pub enum Do {
     /// "Export for the original SpellForce" (`crate::original`).
     ExportOriginal,
     /// The sound and video window (`crate::media`, editav12).
-    MediaLibrary,
     Quit,
     Undo,
     Redo,
+    /// Find in the current section: focus its search field (EDAUD-29).
+    Find,
+    /// Delete the current section's selection (EDAUD-29).
+    Delete,
+    /// Rename the current section's selection: focus its name field (EDAUD-29).
+    Rename,
+    /// Duplicate the current section's selection (EDAUD-29).
+    Duplicate,
     /// Show one dock tab.
     Dock(DockTab),
     /// Open a rail section (its tab, or its view once the tab's data is there).
@@ -86,6 +95,15 @@ pub enum Do {
     GoTo,
     /// The keyboard-shortcut overlay (F1).
     Shortcuts,
+}
+
+/// Where a command's chord may fire. Global commands fire wherever the editor has the keyboard
+/// (except Undo and Redo, which stay with a focused text field); section commands are answered by
+/// the section on show and never fire while a text field has the keyboard (EDAUD-08, EDAUD-29).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Global,
+    Section,
 }
 
 /// One command of the registry.
@@ -110,6 +128,14 @@ pub struct Command {
 }
 
 impl Command {
+    /// Whether the command's chord is global or answered by the section on show.
+    pub fn scope(&self) -> Scope {
+        match self.run {
+            Do::Find | Do::Delete | Do::Rename | Do::Duplicate => Scope::Section,
+            _ => Scope::Global,
+        }
+    }
+
     /// The sentence the status line shows when the command runs or cannot act: its word and the
     /// key it answers to *now* (`chord`, which the bindings own; `None` when it has none).
     pub fn sentence(&self, chord: Option<&str>) -> String {
@@ -121,7 +147,7 @@ impl Command {
 }
 
 /// The registry. The order is the palette's order within a group: the everyday commands first.
-pub const COMMANDS: [Command; 32] = [
+pub const COMMANDS: [Command; 36] = [
     Command {
         id: "project.new",
         label: "New project…",
@@ -151,6 +177,16 @@ pub const COMMANDS: [Command; 32] = [
         also: &[],
         keywords: "load terrain map file campaign",
         run: Do::OpenMap,
+    },
+    Command {
+        id: "map.new",
+        label: "New map…",
+        group: Group::Project,
+        icon: Icon::Map,
+        chord: None,
+        also: &[],
+        keywords: "create blank terrain ground climate size height empty",
+        run: Do::NewMap,
     },
     Command {
         id: "project.save",
@@ -187,7 +223,7 @@ pub const COMMANDS: [Command; 32] = [
         label: "Check mod",
         group: Group::Project,
         icon: Icon::Check,
-        chord: None,
+        chord: Some("F7"),
         also: &[],
         keywords: "validate problems errors export package",
         run: Do::CheckMod,
@@ -201,16 +237,6 @@ pub const COMMANDS: [Command; 32] = [
         also: &[],
         keywords: "retail 1.66 sfsf gamedata cff dds wav compatibility works original stub",
         run: Do::ExportOriginal,
-    },
-    Command {
-        id: "project.media",
-        label: "Sound and video…",
-        group: Group::Project,
-        icon: Icon::Music,
-        chord: None,
-        also: &[],
-        keywords: "listen audio library movie cutscene",
-        run: Do::MediaLibrary,
     },
     Command {
         id: "project.quit",
@@ -241,6 +267,46 @@ pub const COMMANDS: [Command; 32] = [
         also: &["Ctrl+Shift+Z"],
         keywords: "again repeat",
         run: Do::Redo,
+    },
+    Command {
+        id: "edit.find",
+        label: "Find in this section",
+        group: Group::Edit,
+        icon: Icon::Search,
+        chord: Some("Ctrl+F"),
+        also: &[],
+        keywords: "search filter focus find",
+        run: Do::Find,
+    },
+    Command {
+        id: "edit.delete",
+        label: "Delete",
+        group: Group::Edit,
+        icon: Icon::Trash,
+        chord: Some("Delete"),
+        also: &[],
+        keywords: "remove delete selected",
+        run: Do::Delete,
+    },
+    Command {
+        id: "edit.rename",
+        label: "Rename",
+        group: Group::Edit,
+        icon: Icon::Scripts,
+        chord: Some("F2"),
+        also: &[],
+        keywords: "name rename edit selected",
+        run: Do::Rename,
+    },
+    Command {
+        id: "edit.duplicate",
+        label: "Duplicate",
+        group: Group::Edit,
+        icon: Icon::Copy,
+        chord: Some("Ctrl+D"),
+        also: &[],
+        keywords: "copy clone duplicate selected",
+        run: Do::Duplicate,
     },
     Command {
         id: "faction.new",
@@ -407,9 +473,9 @@ pub const COMMANDS: [Command; 32] = [
         label: "Go to Settings",
         group: Group::Navigate,
         icon: Icon::Settings,
-        chord: None,
+        chord: Some("Ctrl+,"),
         also: &[],
-        keywords: "preferences interface scale language autosave keys",
+        keywords: "preferences interface scale language autosave keys settings tab",
         run: Do::Section(Section::Settings),
     },
     Command {
@@ -504,13 +570,40 @@ mod tests {
             .filter_map(|c| c.chord.map(|chord| (c, chord)))
         {
             let chord = Chord::parse(command.1).unwrap_or_else(|e| panic!("{}: {e}", command.0.id));
-            assert!(
-                chord.is_global(),
-                "{} uses {}, which a text field needs",
-                command.0.id,
-                command.1
-            );
+            match command.0.scope() {
+                Scope::Global => assert!(
+                    chord.is_global(),
+                    "{} uses {}, which a text field needs",
+                    command.0.id,
+                    command.1
+                ),
+                Scope::Section => assert!(
+                    chord.keeps_typing(),
+                    "{} uses {}, which a text field needs while typing",
+                    command.0.id,
+                    command.1
+                ),
+            }
         }
+    }
+
+    #[test]
+    fn the_section_commands_are_registered_with_their_defaults() {
+        for (id, chord, run) in [
+            ("edit.find", "Ctrl+F", Do::Find),
+            ("edit.delete", "Delete", Do::Delete),
+            ("edit.rename", "F2", Do::Rename),
+            ("edit.duplicate", "Ctrl+D", Do::Duplicate),
+        ] {
+            let command = by_id(id).unwrap_or_else(|| panic!("{id} is registered"));
+            assert_eq!(command.chord, Some(chord), "{id}");
+            assert_eq!(command.run, run, "{id}");
+            assert_eq!(command.group, Group::Edit, "{id}");
+            assert_eq!(command.scope(), Scope::Section, "{id}");
+        }
+        let check = by_id("project.check").expect("Check mod is registered");
+        assert_eq!(check.chord, Some("F7"));
+        assert_eq!(check.scope(), Scope::Global);
     }
 
     #[test]
@@ -547,6 +640,7 @@ mod tests {
     fn the_owners_shortcut_set_is_the_default() {
         for (id, chord) in [
             ("project.save", "Ctrl+S"),
+            ("project.check", "F7"),
             ("edit.undo", "Ctrl+Z"),
             ("edit.redo", "Ctrl+Y"),
             ("project.play", "F5"),
@@ -556,11 +650,18 @@ mod tests {
         ] {
             assert_eq!(by_id(id).and_then(|c| c.chord), Some(chord), "{id}");
         }
-        // Ctrl+1..9 are the rail's first nine items, in the rail's order.
+        // Ctrl+1..9 are the rail's first nine items, in the rail's order; Ctrl+, is Settings.
         let numbered: Vec<&str> = COMMANDS
             .iter()
             .filter(|c| c.chord.is_some_and(|chord| chord.starts_with("Ctrl+")))
             .filter(|c| c.id.starts_with("go."))
+            .filter(|c| {
+                c.chord.is_some_and(|chord| {
+                    chord.strip_prefix("Ctrl+").is_some_and(|key| {
+                        !key.is_empty() && key.chars().all(|c| c.is_ascii_digit())
+                    })
+                })
+            })
             .map(|c| c.id)
             .collect();
         assert_eq!(
@@ -576,6 +677,11 @@ mod tests {
                 "go.scripts",
                 "go.assets"
             ]
+        );
+        assert_eq!(
+            by_id("go.settings").and_then(|c| c.chord),
+            Some("Ctrl+,"),
+            "Ctrl+, opens the Settings tab"
         );
     }
 

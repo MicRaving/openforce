@@ -81,10 +81,11 @@ fn object_rows(
         format!("Sub-object {id}")
     };
     let subtitle = format!(
-        "{}, radius {:.2}, {} element(s)",
+        "{}, radius {:.2}, {} element{}",
         restriction_words(object.restriction),
         object.radius,
-        object.elements.len()
+        object.elements.len(),
+        crate::ui::widgets::plural_suffix(object.elements.len())
     );
     if row(
         ui,
@@ -104,7 +105,10 @@ fn object_rows(
     if let Some(movie) = doc.movie_of(id) {
         let tracks = doc.tracks_of(id).len();
         let label = format!("Particles: {}", movie.particles);
-        let count = format!("{tracks} track(s)");
+        let count = format!(
+            "{tracks} track{}",
+            crate::ui::widgets::plural_suffix(tracks)
+        );
         if row(
             ui,
             INDENT,

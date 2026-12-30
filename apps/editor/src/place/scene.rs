@@ -772,8 +772,51 @@ pub struct RefreshInputs<'a> {
     pub art: Option<&'a Art>,
     /// The install the starting buildings' models come from.
     pub install: Option<&'a std::path::Path>,
+    /// The project's mod folder: its own `sql_object.lua` rows go over the library's
+    /// ([`map_library`]).
+    pub mod_dir: Option<&'a std::path::Path>,
     /// The starting-building row selected in the panel.
     pub selected_building: Option<usize>,
+}
+
+/// The object library the map tab draws its objects from: the install's two scripts with the
+/// project mod's own `script/sql_object.lua` rows over them — the project folder is the mod,
+/// and the game mounts it over the base, so its row wins (`docs/MODS.md` 3a). The editor's map
+/// draws what the game draws: an overwritten library row shows here as it shows in the game
+/// (the monument repair's bug, FACTION-01-6), and after the repair wrote the mod's file the
+/// library is read again and the map draws the repaired rows.
+pub fn map_library(
+    art: &Art,
+    mod_dir: Option<&std::path::Path>,
+) -> sf_render::objects::ObjectLibrary {
+    let mut library = sf_render::objects::ObjectLibrary::load(art);
+    if let Some(rows) = mod_dir.and_then(mod_object_rows) {
+        library.mount_object_rows(rows);
+    }
+    library
+}
+
+/// The mod's own `script/sql_object.lua` rows as `(kind, meshes)`, read with the editor's own
+/// Lua reader (the file is source text; a file that is absent or does not read contributes
+/// nothing — the shipped rows show, and the project check names the file's fault).
+fn mod_object_rows(mod_dir: &std::path::Path) -> Option<Vec<(u16, Vec<String>)>> {
+    let path = mod_dir.join(crate::luadata::sources::SQL_OBJECT);
+    let bytes = crate::staged::read(&path)?;
+    if bytes.first() == Some(&0x1b) {
+        return None;
+    }
+    let table = crate::luadata::value::read(&path.to_string_lossy(), &bytes).ok()?;
+    Some(
+        table
+            .indexed()
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let kind = u16::try_from(key).ok()?;
+                let row = value.as_table()?;
+                Some((kind, crate::luadata::value::row_meshes(row)))
+            })
+            .collect(),
+    )
 }
 
 /// Bring the built scene up to date with the placement records **without building it again**.
@@ -1011,7 +1054,7 @@ fn refresh_objects(
     if let Some(art) = inputs.art {
         for (cell, kind, angle) in draw {
             if library.is_none() {
-                *library = Some(sf_render::objects::ObjectLibrary::load(art));
+                *library = Some(map_library(art, inputs.mod_dir));
             }
             let Some(library) = library.as_ref() else {
                 continue;

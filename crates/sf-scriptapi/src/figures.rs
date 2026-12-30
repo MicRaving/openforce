@@ -71,6 +71,13 @@ pub fn change_unit(world: &mut World, slot: u16, unit: u16, change_level: bool) 
     // 0x006F7CEE, the experience table 0x0066F170): `build_figure` armed them at the new row's
     // level, so without this a kept level fights with the row's damage (SCRIPT-02-03).
     units.rearm(&mut built);
+    // 0x00700C45's tail scales the armour with the figure's own race byte (0x006795B0),
+    // which the rebuild leaves as it was (old.race), at the level the figure ends with
+    // (FIG-JOB-47): the new row's or the kept one.
+    let race = world.engine_race(old.race);
+    if let Some(base) = units.placed_armor_base(unit, built.level, race) {
+        built.stats.armor.base = base;
+    }
     let life = old.stats.life.current().max(0) as u16;
     let mana = old.stats.mana.current().max(0) as u16;
     if let Some(f) = world.figure_mut(slot) {
@@ -96,6 +103,9 @@ pub fn change_unit(world: &mut World, slot: u16, unit: u16, change_level: bool) 
         let max_mana = f.stats.mana.max();
         f.stats.mana.used = max_mana - mana.min(max_mana);
     }
+    // The rebuild empties the action slots and fills them with the new unit's spells at the level
+    // the figure has now, by the race it keeps (0x006FCCB1 -> 0x00700C45 -> 0x006F7C2B).
+    world.give_unit_spells(slot);
     world.start_idle(slot);
 }
 
@@ -133,7 +143,7 @@ pub fn change_equipment(world: &mut World, slot: u16, at: u8, item: u16) {
 /// engine's own readers of the pair were not found (bit 0x80 alone is read by the VIP-target
 /// refusal, 0x0075AECF / 0x007609BC, bit 0x08 by the group code, 0x006CB5DD).
 pub fn hold_position(world: &mut World, slot: u16, free_will: bool) {
-    if !alive(world, slot) {
+    if !hold_position_valid(world, slot) {
         return;
     }
     if let Some(f) = world.figure_mut(slot) {
@@ -146,6 +156,19 @@ pub fn hold_position(world: &mut World, slot: u16, free_will: bool) {
         }
     }
     world.start_idle(slot);
+}
+
+/// `0x006F98A2`, the validity test in front of `CGdsFigureHoldPosition`: the figure is in a
+/// used slot (`0x00679C30`, owner != 0xFFFF), is not dead or reserved-only (`0x005BE4D0`: flags
+/// `0x0A` clear) and is not a summoned pet (kind 12, `0x00679F10`). Rest239: a free, dead,
+/// reserved or pet figure is left untouched by the order.
+fn hold_position_valid(world: &World, slot: u16) -> bool {
+    slot != 0
+        && world.figure(slot).is_some_and(|f| {
+            !f.is_free()
+                && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+                && f.job.task != sf_game::figure::KIND_PET
+        })
 }
 
 /// `CGdsAvatarTeleport` (command 0xFEC -> 0x007580B0): the avatar is put on the first free

@@ -30,8 +30,9 @@ capture rts_monument
 
 # The RPG close-up: the hero, close (the map revealed, as in models_r46_on).
 setup reveal all
-setup hero_at 470 340
+# `hero_at` takes a cell, `view` renderer units (1.4 a cell): the hero stands at (266, 23, 415.8).
+setup hero_at 190 297
 wait 4s
-view 466.0,30.0,336.0,470.0,28.4,340.0
+view 267.5,24.9,411.8,266.0,24.0,415.8
 wait 4s
 capture rpg_hero

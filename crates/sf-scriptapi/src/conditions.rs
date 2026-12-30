@@ -94,7 +94,7 @@ pub fn enemy_in_circle(world: &World, source: u16, centre: Cell, range: u16, uni
             && f.flags & skip == 0
             && sf_game::path::heuristic(f.cell, centre) <= u32::from(range)
             && (unit == 0 || f.unit_id == unit)
-            && rules.hostile(src, f, |m| world.master_race(m))
+            && rules.hostile(src, f, |m| world.master_race(m), |o| world.clan_of(o))
     })
 }
 

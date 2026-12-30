@@ -135,8 +135,16 @@ pub struct Setup {
     choices_for: String,
     /// A scripted click (physical pixels) for the next frame (a capture run opens a dropdown).
     click: Option<(f32, f32)>,
+    /// A capture the script asked for, written after the next frame.
+    pub capture: Option<String>,
+    /// The folder a scripted run writes its captures into (`--capture-dir`).
+    pub capture_dir: Option<PathBuf>,
+    /// How many captures this run wrote (the `NN_` order prefix).
+    captures_written: u64,
     /// What looking at each row's file found, by the file's path (the OpenForce packs in it).
     scans: BTreeMap<String, Result<crate::packs::Found, String>>,
+    /// What [`Setup::kept_from_steam`] found, by item, install and file.
+    steam_kept: BTreeMap<String, Option<String>>,
     /// The recognised packs and refusals of the rows now (what the plan and the blockers read).
     pack_facts: Found,
     /// Every stage's line, in plan order.
@@ -179,6 +187,9 @@ pub struct Setup {
     /// Show the Game content rows although the install is current ("Change content...", owner
     /// 2026-12-05).
     show_content: bool,
+    /// A capture run asked for the Mods pages alone (`set:content=hide`): the Game content
+    /// rows are not drawn, so the Mods section fills the window.
+    hide_content: bool,
     /// The Voice languages disclosure is open.
     voice_open: bool,
     /// The Mods disclosure is open (`--mods`).
@@ -319,7 +330,11 @@ impl Setup {
             notes: Default::default(),
             saved_choices: String::new(),
             click: None,
+            capture: None,
+            capture_dir: options.capture_dir.clone(),
+            captures_written: 0,
             scans: BTreeMap::new(),
+            steam_kept: BTreeMap::new(),
             pack_facts: Found::default(),
             stages: Vec::new(),
             run_plan: plan.clone(),
@@ -350,6 +365,7 @@ impl Setup {
             resources_only: options.plan.resources_only,
             grounds_only: options.plan.grounds_only,
             show_content: false,
+            hide_content: false,
             voice_open: false,
             mods_open: options.mods,
             scroll_voice: false,
@@ -366,9 +382,13 @@ impl Setup {
                 },
                 // The newest release is asked for once, in a real window (not in a capture,
                 // a headless run or a test).
-                options.capture.is_none() && !options.run && !cfg!(test),
+                options.capture.is_none()
+                    && options.capture_dir.is_none()
+                    && !options.run
+                    && !cfg!(test),
                 Some(crate::update::feed(options.feed.as_deref())),
                 Some(updates),
+                options.repo_options(),
             ),
         };
         for pack in &options.asset_packs {
@@ -380,7 +400,8 @@ impl Setup {
         // dry run or a test; a capture only with a feed pointed elsewhere (a fake release).
         let pointed = options.feed.is_some()
             || std::env::var(crate::update::FEED_ENV).is_ok_and(|v| !v.trim().is_empty());
-        if !cfg!(test) && !options.dry_run && (options.capture.is_none() || pointed) {
+        let capturing = options.capture.is_some() || options.capture_dir.is_some();
+        if !cfg!(test) && !options.dry_run && (!capturing || pointed) {
             let feed = crate::update::feed(options.feed.as_deref());
             // The install run (also `--run`) completes the folder before its stages need it.
             crate::missing::set_job_feed(feed.clone());
@@ -392,6 +413,14 @@ impl Setup {
         setup.speech.refresh(&setup.original);
         // A program a previous update moved aside goes now.
         crate::update::clean_old(&setup.gamedata());
+        // The launcher after a program update: the extra recordings it carries, without a run.
+        if !options.dry_run {
+            match crate::audio_extra::refresh(&setup.gamedata()) {
+                Ok(Some(line)) => setup.note(line),
+                Ok(None) => {}
+                Err(e) => setup.note(format!("the extra recordings were not written: {e}")),
+            }
+        }
         match &setup.registry {
             Some(path) => setup.note(format!("the registry names {}", path.display())),
             None => setup.note("the registry names no SpellForce Platinum install".to_string()),
@@ -545,7 +574,102 @@ impl Setup {
             }
         }
         self.refresh_extreme(&mut facts);
+        self.refresh_steam(&mut facts);
         self.pack_facts = facts;
+    }
+
+    /// The rows on the OpenForce packs' Workshop items (MOD-WS-6): when Steam has loaded every item
+    /// of a pack, the packs in their folders, read once per version; when the items are gone, the
+    /// pack the install holds from them.
+    fn refresh_steam(&mut self, facts: &mut Found) {
+        let steam = self.extras.found().steam;
+        let mut waits = false;
+        for (asset, items) in &steam {
+            let kind = crate::packs::Kind::of_asset(*asset);
+            let (Source::Workshop, Some(kind)) = (self.sel.source(*asset), kind) else {
+                continue;
+            };
+            let Some(ready) = crate::steampacks::ready(items) else {
+                waits = true;
+                // Gone for good (unsubscribed), not on its way: Steam's half-loaded update is
+                // waited for.
+                let gone = items.iter().all(|i| {
+                    use crate::steampacks::State;
+                    matches!(i.state, State::NotSubscribed | State::NoSteam)
+                });
+                let Some(first) = items.first().filter(|_| gone) else {
+                    continue;
+                };
+                if let Some(words) = self.kept_from_steam(kind, &first.id) {
+                    facts.kept.insert(*asset, words);
+                    waits = false;
+                }
+                continue;
+            };
+            let key: Vec<String> = ready
+                .iter()
+                .map(|(dir, version)| format!("{}@{version}", dir.display()))
+                .collect();
+            let scan = self
+                .scans
+                .entry(format!("steam:{}", key.join(";")))
+                .or_insert_with(|| {
+                    let dirs: Vec<PathBuf> = ready.into_iter().map(|(dir, _)| dir).collect();
+                    Ok(crate::packs::scan_dirs(&dirs))
+                });
+            let Ok(found) = scan else {
+                continue;
+            };
+            match crate::packs::pick(found, kind) {
+                Some((pack, verdict)) => match verdict.refusal() {
+                    Some(why) => {
+                        facts.refused.insert(*asset, why.to_string());
+                    }
+                    None => {
+                        facts.packs.insert(*asset, pack.clone());
+                    }
+                },
+                None => {
+                    let why = if found.problems.is_empty() {
+                        format!("the Workshop item holds no {} pack", kind.label())
+                    } else {
+                        found.problems.join("; ")
+                    };
+                    facts.refused.insert(*asset, why);
+                    // Steam may still replace the other parts: the next version is a new look.
+                    waits = true;
+                }
+            }
+            if *asset == Asset::Models && facts.extreme.is_none() {
+                let extreme = crate::packs::pick(found, crate::packs::Kind::ModelsHdExtreme);
+                facts.extreme = extreme
+                    .filter(|(_, verdict)| verdict.refusal().is_none())
+                    .map(|(pack, _)| pack.clone());
+            }
+        }
+        self.extras.wait_for_steam(waits);
+    }
+
+    /// A run failed: the parts in Steam's folders may have changed under it, so they are looked at
+    /// again and the rows wait until they fit together.
+    fn steam_again(&mut self) {
+        self.scans.retain(|key, _| !key.starts_with("steam:"));
+        self.extras.steam_again();
+    }
+
+    /// The pack the install holds from a Workshop item that is gone, in words. The file is checked
+    /// once, not on every frame.
+    fn kept_from_steam(&mut self, kind: crate::packs::Kind, id: &str) -> Option<String> {
+        let location = PathBuf::from(self.location.trim());
+        let placed = std::fs::metadata(location.join(kind.file())).ok()?;
+        let key = format!("{id}|{}|{:?}", location.display(), placed.modified().ok());
+        self.steam_kept
+            .entry(key)
+            .or_insert_with(|| {
+                let manifest = crate::manifest::Manifest::load(&location);
+                crate::packs::kept_named(&location, kind, id, &manifest).ok()
+            })
+            .clone()
     }
 
     /// The Extreme figure pack of the Models row: its own file, else the row's (one archive may
@@ -693,6 +817,7 @@ impl Setup {
             self.voice_open = matches!(value, "open" | "on" | "true" | "1");
             self.scroll_voice = self.voice_open;
         } else if key == "content" {
+            self.hide_content = matches!(value, "hide" | "hidden");
             self.show_content = matches!(value, "shown" | "open" | "on" | "true" | "1");
         } else if key == "mods" {
             self.mods_open = matches!(value, "open" | "on" | "true" | "1");
@@ -893,6 +1018,18 @@ impl Setup {
         self.click.take()
     }
 
+    /// A script step holds the script (the browser waits for its plan or its apply).
+    pub fn holds_script(&self) -> bool {
+        self.extras.repo.blocked()
+    }
+
+    /// A capture the script asked for: its name and its `NN_` order number (once).
+    pub fn take_capture(&mut self) -> Option<(String, u64)> {
+        let name = self.capture.take()?;
+        self.captures_written = self.captures_written.saturating_add(1);
+        Some((name, self.captures_written))
+    }
+
     /// Import mods: run the queue (nothing while an install runs).
     pub fn start_queue(&mut self) {
         if self.running() {
@@ -1027,6 +1164,9 @@ impl Setup {
                 self.note(format!("failure: {failure}"));
             }
             let clean = outcome.failures.is_empty() && !outcome.cancelled;
+            if !outcome.failures.is_empty() {
+                self.steam_again();
+            }
             self.status = outcome.summary.clone();
             self.outcome = Some(outcome);
             self.job = None;
@@ -1328,6 +1468,13 @@ impl Setup {
             }
             Step::Wait(_) => {}
             Step::Mods(text) => self.extras.script(text),
+            Step::Repo(text) => {
+                // A scripted step may come before the first frame drew the pages: read the
+                // install's files first, as the draw would.
+                self.extras.repo.ensure_loaded(&self.location);
+                self.extras.repo.script(text);
+            }
+            Step::Capture(name) => self.capture = Some(name.clone()),
             Step::Set(text) => self.script_set(text),
             Step::ImportMods => self.start_queue(),
             Step::ImportSpeech => self.start_speech(),
@@ -1681,7 +1828,7 @@ impl Setup {
             }
             if self.content_visible() {
                 self.assets(ui);
-            } else {
+            } else if !self.hide_content {
                 self.content_current(ui);
             }
             ui.add_space(4.0);
@@ -1698,6 +1845,25 @@ impl Setup {
             let mods = egui::CollapsingHeader::new("Mods")
                 .default_open(to_mods || self.mods_open)
                 .show(ui, |ui| self.extras.mods_ui(ui, &self.location));
+            // A browser page's Start game / Join now: the launcher starts the game (the same
+            // button the header has), now with the join argument when the handover asks for it.
+            if let Some(action) = self.extras.repo.take_launch() {
+                let root = PathBuf::from(self.location.trim());
+                match action {
+                    crate::repo::Action::StartGame => self.launcher.play(&root),
+                    crate::repo::Action::JoinNow => {
+                        let address = self
+                            .extras
+                            .repo
+                            .handover
+                            .list()
+                            .map(|h| h.ret.address.clone())
+                            .unwrap_or_default();
+                        self.launcher.join(&root, &address);
+                    }
+                    _ => {}
+                }
+            }
             if to_mods || std::mem::take(&mut self.scroll_mods) {
                 mods.header_response.scroll_to_me(Some(egui::Align::TOP));
             }
@@ -1995,7 +2161,8 @@ impl Setup {
 
     /// Whether the Game content rows are drawn: a fresh install, or the player asked to change it.
     fn content_visible(&self) -> bool {
-        self.show_content || !launcher::healthy(&PathBuf::from(self.location.trim()))
+        !self.hide_content
+            && (self.show_content || !launcher::healthy(&PathBuf::from(self.location.trim())))
     }
 
     /// The short line shown in place of the rows when the install is current (owner 2026-12-05).
@@ -2211,6 +2378,9 @@ impl Setup {
             for reveal in self.sel.reveals(asset) {
                 self.reveal_row(ui, asset, found, reveal, action, open_steam);
             }
+            if found.steam.contains_key(&asset) {
+                Self::note_line(ui, indent, &self.steam_note(asset));
+            }
             return;
         }
         if on_pack {
@@ -2271,6 +2441,23 @@ impl Setup {
         for reveal in self.sel.reveals(asset) {
             self.reveal_row(ui, asset, found, reveal, action, open_steam);
         }
+    }
+
+    /// The line under a row on the OpenForce items: what the pack is, why it is refused, or that the
+    /// Workshop needs the game on Steam.
+    fn steam_note(&self, asset: Asset) -> (String, bool) {
+        if let Some(text) = self.pack_facts.kept.get(&asset) {
+            return (text.clone(), true);
+        }
+        if let Some(why) = self.pack_facts.refused.get(&asset) {
+            return (why.clone(), false);
+        }
+        if self.pack_facts.packs.contains_key(&asset) {
+            let text = "complete: Install copies it into the OpenForce folder. You can \
+                        unsubscribe afterwards";
+            return (text.to_string(), true);
+        }
+        (crate::steampacks::NEEDS_STEAM_GAME.to_string(), true)
     }
 
     /// The one "Get the pack" menu: ModDB, Nexus, and Steam where the part has a Workshop item.
@@ -2391,9 +2578,14 @@ impl Setup {
                         } else {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
-                                format!("{name}: MISSING - subscribe in Steam, then press reload"),
+                                match part.note {
+                                    Some(note) => format!("{name}: {note}"),
+                                    None => format!(
+                                        "{name}: MISSING - subscribe in Steam, then press reload"
+                                    ),
+                                },
                             );
-                            if !part.id.is_empty()
+                            if part.page
                                 && ui
                                     .small_button("Open in Steam")
                                     .on_hover_text("Opens the item's page in the Steam client")
@@ -2480,7 +2672,9 @@ impl Setup {
         let mut bytes = 0u64;
         let mut packs = 0usize;
         for asset in [Asset::Textures, Asset::Models, Asset::Faces] {
-            if matches!(self.sel.source(asset), Source::Download | Source::SevenZ) {
+            let from_steam = self.sel.source(asset) == Source::Workshop
+                && !crate::steampacks::items(asset).is_empty();
+            if from_steam || matches!(self.sel.source(asset), Source::Download | Source::SevenZ) {
                 packs += 1;
                 bytes = bytes.saturating_add(crate::hdassets::pack_bytes(asset).unwrap_or(0));
             }
@@ -2780,6 +2974,15 @@ pub fn write_pack_stamp(pack: &Path, options: &Options) -> Result<PathBuf, Strin
         .clone()
         .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()));
     crate::packs::write_stamp_beside(pack, install.as_deref().filter(|dir| dir.is_dir()))
+}
+
+/// `--pack-split PACK`: the pack as parts for the Workshop, in `workshop/` beside it.
+pub fn split_pack(pack: &Path) -> Result<Vec<PathBuf>, String> {
+    let out = pack
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("workshop");
+    crate::packs::split(pack, &out, crate::packs::PART_BYTES)
 }
 
 /// `--repair-hd RULE` / `--repair-hd-list A,B`: the HD pack's repair mode, and nothing else. The
@@ -3615,6 +3818,102 @@ mod tests {
         );
         setup.script_set("cpu=off");
         assert!(!setup.sel.allow_cpu_upscale);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MOD-WS-6: the pack in a Workshop item is read from Steam's folder, planned to be placed, and
+    /// kept when the item is gone after the install.
+    #[test]
+    fn the_pack_in_a_workshop_item_is_placed_and_kept_after_unsubscribing() {
+        use crate::packs::{self, tests as pack_tests, Outcome};
+        use crate::steampacks::{Item, State};
+        let dir = pack_tests::scratch("app-steam");
+        let folder = dir.join("3862723144");
+        std::fs::create_dir_all(&folder).unwrap();
+        pack_tests::build_ofpak(&folder, packs::Kind::Faces, &[]);
+        let item = |state| Item {
+            id: "3862723144".to_string(),
+            state,
+        };
+        let install = dir.join("install");
+        let mut setup = fixture();
+        setup.location = install.display().to_string();
+        setup.sel.faces = Source::Workshop;
+        let waiting = vec![item(State::Loading { seen: 0 })];
+        setup.extras.pretend_steam(Asset::Faces, waiting);
+        setup.refresh_packs();
+        assert!(setup.blockers()[0].contains("Steam is loading it"));
+        assert!(setup.extras.busy(), "the window goes on looking");
+
+        let ready = State::Ready {
+            dir: folder.clone(),
+            version: "7".to_string(),
+        };
+        setup.extras.pretend_steam(Asset::Faces, vec![item(ready)]);
+        setup.refresh_packs();
+        assert!(setup.blockers().iter().all(|b| !b.starts_with("Faces")));
+        let plan = setup.plan();
+        // A run that failed: the row waits until Steam's folder was looked at again.
+        assert!(!setup.extras.busy());
+        setup.steam_again();
+        setup.refresh_packs();
+        assert!(setup.blockers()[0].contains("Steam is loading it"));
+        assert!(setup.extras.busy());
+        // One part of two is refused in words, and the row still waits for Steam.
+        let half = dir.join("half");
+        std::fs::create_dir_all(&half).unwrap();
+        // Bytes that do not compress.
+        let bytes = |mut word: u32| {
+            std::iter::repeat_with(move || {
+                word = word.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (word >> 24) as u8
+            })
+        };
+        let extra: Vec<(String, Vec<u8>)> = [40_503u32, 48_271, 69_621, 16_807]
+            .iter()
+            .map(|seed| {
+                (
+                    format!("faces/x{seed}.bin"),
+                    bytes(*seed).take(9000).collect(),
+                )
+            })
+            .collect();
+        let large = pack_tests::build_ofpak(&half, packs::Kind::Faces, &extra);
+        let parts = packs::split(&large, &half.join("up"), 45_000).unwrap();
+        assert!(parts.len() >= 2, "{parts:?}");
+        let part = State::Ready {
+            dir: parts[0].parent().unwrap().to_path_buf(),
+            version: "8".to_string(),
+        };
+        setup.extras.pretend_steam(Asset::Faces, vec![item(part)]);
+        setup.refresh_packs();
+        assert!(setup.blockers()[0].contains("is missing"));
+        assert!(setup.extras.busy());
+
+        let pack = plan.placed.iter().find(|p| p.kind == packs::Kind::Faces);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let placed = packs::place(pack.unwrap(), &install, &cancel, &|_, _| {});
+        let Ok(Outcome::Placed(placed)) = placed else {
+            panic!("the pack was not placed")
+        };
+        let mut manifest = crate::manifest::Manifest::default();
+        manifest.record(
+            &install,
+            packs::Kind::Faces.stage_key(),
+            &placed.tool,
+            &placed.settings,
+            &placed.sources,
+            Vec::new(),
+        );
+        manifest.save(&install).unwrap();
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        let gone = vec![item(State::NotSubscribed)];
+        setup.extras.pretend_steam(Asset::Faces, gone);
+        setup.refresh_packs();
+        let (words, _) = setup.steam_note(Asset::Faces);
+        assert!(words.contains("kept as placed"), "{words}");
+        assert!(setup.blockers().iter().all(|b| !b.starts_with("Faces")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

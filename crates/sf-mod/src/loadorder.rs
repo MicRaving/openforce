@@ -137,14 +137,15 @@ impl LoadList {
         text
     }
 
-    /// Write the list to `<root>/mods.json` (through a temporary file, so a crash never leaves
-    /// half a list).
+    /// Write the list to `<root>/mods.json` atomically (MODREPO-01-119): a temporary file,
+    /// fsync, rename — a crash never leaves half a list, and no temp file is left behind.
+    pub fn write_atomic(&self, root: &Path) -> Result<(), String> {
+        crate::txn::write_bytes_atomic(&Self::path_for(root), self.to_json().as_bytes())
+    }
+
+    /// Write the list to `<root>/mods.json` (the atomic write above).
     pub fn save(&self, root: &Path) -> Result<(), String> {
-        let path = Self::path_for(root);
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, self.to_json())
-            .and_then(|()| std::fs::rename(&tmp, &path))
-            .map_err(|e| format!("cannot write {}: {e}", path.display()))
+        self.write_atomic(root)
     }
 
     /// Parse a list image.
@@ -376,7 +377,7 @@ impl LoadPlan {
         // source per id (`crate::inventory`), so a freshly published `.ofpak` loads and a folder
         // beside its own package is mounted once.
         let inventory = crate::inventory::Inventory::read(root)?;
-        Self::from_list(inventory.to_list(), root).map(|r| {
+        Self::from_list(inventory.to_list(root), root).map(|r| {
             r.map(|mut plan| {
                 plan.list_path = present.then(|| list_path.clone());
                 let mut notes: Vec<String> = inventory.notes;
@@ -484,20 +485,34 @@ impl LoadPlan {
                     )
                 }
                 None => {
-                    notes.push(format!(
-                        "mod \"{}\" has no sfmod.json ({}); it loads as version 0 with no \
-                         dependencies",
-                        entry.id,
-                        ModManifest::path_in(&directory).display()
-                    ));
-                    (
-                        entry.id.clone(),
-                        ModVersion::default(),
-                        Vec::new(),
-                        Vec::new(),
-                        ModClaims::default(),
-                        false,
-                    )
+                    // A folder of the original's layout (MOD-02-50): its manifest is
+                    // synthesised in memory, so its id and version are the folder's own.
+                    match crate::legacy::detect(&directory).mods.into_iter().next() {
+                        Some(legacy) => (
+                            legacy.title,
+                            legacy.version,
+                            Vec::new(),
+                            Vec::new(),
+                            ModClaims::default(),
+                            true,
+                        ),
+                        None => {
+                            notes.push(format!(
+                                "mod \"{}\" has no sfmod.json ({}); it loads as version 0 with \
+                                 no dependencies",
+                                entry.id,
+                                ModManifest::path_in(&directory).display()
+                            ));
+                            (
+                                entry.id.clone(),
+                                ModVersion::default(),
+                                Vec::new(),
+                                Vec::new(),
+                                ModClaims::default(),
+                                false,
+                            )
+                        }
+                    }
                 }
             };
             mods.push(PlannedMod {

@@ -13,6 +13,8 @@
 
 use std::fmt;
 
+use crate::value::Value;
+
 /// Which channel produced a failure.
 ///
 /// The variant names line up with Lua 4.0's own status vocabulary (`"syntax error"`,
@@ -105,6 +107,10 @@ pub struct LuaError {
     /// Whether a host boundary has already reported this error to the console: a nested
     /// `run_file` reports once, not again as it passes through its caller.
     pub reported: bool,
+    /// The Lua 5.5 error object, when the error was raised by 5.5 code (`error(v)`): a
+    /// string, number, table, or any other value. `None` means the error is the message
+    /// string itself (the 4.0 model and errors raised by the runtime).
+    pub object: Option<Value>,
 }
 
 impl PartialEq for LuaError {
@@ -123,6 +129,22 @@ impl LuaError {
             frames: Vec::new(),
             called: None,
             reported: false,
+            object: None,
+        }
+    }
+
+    /// Attach a Lua 5.5 error object to this error.
+    pub fn with_object(mut self, value: Value) -> Self {
+        self.object = Some(value);
+        self
+    }
+
+    /// The error object a protected call hands back: the 5.5 object when one was raised,
+    /// otherwise the message string (Lua's rule: a nil error object becomes a string).
+    pub fn error_value(&self) -> Value {
+        match &self.object {
+            Some(v) if !v.is_nil() => v.clone(),
+            _ => Value::str(&self.message),
         }
     }
 
@@ -233,6 +255,7 @@ impl From<sf_core::error::Error> for LuaError {
             frames: Vec::new(),
             called: None,
             reported: false,
+            object: None,
         }
     }
 }

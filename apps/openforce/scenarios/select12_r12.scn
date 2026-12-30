@@ -95,6 +95,8 @@ up left
 wait 5f
 expect selection.len >= 2
 key k
+wait 2f
+click rts Confirm(OK)
 wait 4s
 pan_to hero
 wait 1s

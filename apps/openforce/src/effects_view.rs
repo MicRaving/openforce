@@ -66,6 +66,16 @@ const SCENE_EFFECT_KEY: u32 = 8_000_000;
 const BUILDING_SUB_KEY: u32 = 12_000_000;
 /// The first random-seed key of a blow's blood spray (EFFECT-02-09).
 const BLOOD_KEY: u32 = 9_000_000;
+/// The lake waves' keys (RENDER-01-67): one per vertex record.
+const LAKE_WAVE_KEY: u32 = 13_000_000;
+
+/// Whether the lakes play their own surface effect (RENDER-01-67, render158): a restored
+/// effect, so it shows at Lighting Extreme only and the lower tiers keep their picture
+/// (round 26's rule for new effects).
+fn lake_waves_on() -> bool {
+    sf_render::quality::extreme_lights()
+}
+
 /// How long a blow's blood instance plays: 0x007D9660 spawns the effect object with a 1 s window
 /// (0x00883BD0).
 const BLOOD_SECONDS: f32 = 1.0;
@@ -228,8 +238,46 @@ fn census_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("OPENFORCE_FX_CENSUS").is_some())
 }
 
+/// Whether the probe-only statics below are rebuilt each frame (auditshell76,
+/// REPORT.md:555): in ordinary play nobody reads them, so the rebuilds (nine Mutex
+/// statics, a second walk over the instances, a fresh figures map, a String per
+/// subpart row) are pure cost in exactly the large battles that can least spare it.
+/// Armed at scenario/probe initialization, before the first captured frame: a scenario
+/// run's pins (`scenario::apply_run_pins`, which sets `OPENFORCE_NOVSYNC`) and the
+/// harness's `OPENFORCE_SCENARIOS` both precede the first frame, and the census env
+/// implies it. The probe readers also arm it (the in-process tests that read a probe
+/// without scenario pins get the rebuilt statics from the next frame on).
+static FX_PROBE_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn fx_probe_active() -> bool {
+    FX_PROBE_ARMED.load(std::sync::atomic::Ordering::Relaxed) || fx_probe_env()
+}
+
+fn fx_probe_env() -> bool {
+    // Re-checked until one is seen: a process that runs ordinary frames first and a
+    // scenario later (the in-process tests) must still arm when the scenario's pins
+    // land, not cache the earlier absence for good.
+    static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SEEN.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let on = census_on()
+        || std::env::var_os("OPENFORCE_SCENARIOS").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("OPENFORCE_NOVSYNC").is_some();
+    if on {
+        SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    on
+}
+
+/// Arm the probe statics for the rest of the process (a probe reader was called).
+fn arm_fx_probe() {
+    FX_PROBE_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The last frame's effect classes (see [`ClassRow`]), in instance order.
 pub fn classes_json() -> serde_json::Value {
+    arm_fx_probe();
     let rows = LAST_FX_CLASSES
         .lock()
         .map(|r| r.clone())
@@ -361,6 +409,7 @@ static LAST_FX_PLACES: std::sync::Mutex<BTreeMap<usize, PlaceRow>> =
 /// (`dx`, `dy`, `dz`, world units, z up), its mean length (`d`) and the instance count (`n`),
 /// rounded to hundredths. Objects without a saved name are left out.
 pub fn places_json() -> serde_json::Value {
+    arm_fx_probe();
     let places = LAST_FX_PLACES.lock().map(|p| p.clone()).unwrap_or_default();
     let names = FX_SAVED_NAMES.lock().map(|n| n.clone()).unwrap_or_default();
     let mut by_name: BTreeMap<String, PlaceRow> = BTreeMap::new();
@@ -405,6 +454,7 @@ static LAST_FX_IDENTITY: std::sync::Mutex<Vec<IdentityRow>> = std::sync::Mutex::
 /// See [`LAST_FX_IDENTITY`]; `world_only` leaves out the instances anchored on a figure (a figure
 /// is drawn only while the player sees it, which a map being left - its avatar gone - does not).
 pub fn identity_json(world_only: bool) -> serde_json::Value {
+    arm_fx_probe();
     let rows = LAST_FX_IDENTITY
         .lock()
         .map(|r| r.clone())
@@ -477,16 +527,19 @@ pub fn last_frame_world_halos() -> usize {
 
 /// See [`LAST_TOWER_SHOT_LIFT`].
 pub fn last_frame_tower_shot_lift() -> f32 {
+    arm_fx_probe();
     LAST_TOWER_SHOT_LIFT.lock().map(|l| *l).unwrap_or(0.0)
 }
 
 /// See [`LAST_ORB_LIFT`].
 pub fn last_frame_orb_lift() -> f32 {
+    arm_fx_probe();
     LAST_ORB_LIFT.lock().map(|l| *l).unwrap_or(0.0)
 }
 
 /// See [`LAST_TALK_MARKS`], in slot order.
 pub fn last_frame_talk_marks() -> Vec<TalkMarkPlacement> {
+    arm_fx_probe();
     LAST_TALK_MARKS
         .lock()
         .map(|m| m.clone())
@@ -496,6 +549,7 @@ pub fn last_frame_talk_marks() -> Vec<TalkMarkPlacement> {
 /// The saved names of the effects the last frame drew, sorted, each once (an unnamed object -
 /// a registry-only one - is left out).
 pub fn last_frame_effect_names() -> Vec<String> {
+    arm_fx_probe();
     let objects = LAST_FX_OBJECTS
         .lock()
         .map(|o| o.clone())
@@ -516,6 +570,7 @@ pub fn last_frame_effect_names() -> Vec<String> {
 /// `render.effects.kinds`; a register row without a saved name shows up here and not in
 /// [`last_frame_effect_names`]).
 pub fn last_frame_effect_kinds() -> Vec<u16> {
+    arm_fx_probe();
     let mut out = LAST_FX_KINDS.lock().map(|k| k.clone()).unwrap_or_default();
     out.sort_unstable();
     out.dedup();
@@ -525,6 +580,7 @@ pub fn last_frame_effect_kinds() -> Vec<u16> {
 /// The building sub-object effects the last frame drew (the probe's `render.effects.subparts`,
 /// RENDER-01-47), in cell and effect order.
 pub fn last_frame_subparts() -> Vec<SubpartPlacement> {
+    arm_fx_probe();
     LAST_FX_SUBPARTS
         .lock()
         .map(|s| s.clone())
@@ -533,11 +589,13 @@ pub fn last_frame_subparts() -> Vec<SubpartPlacement> {
 
 /// The last effect frame's lights (see [`LAST_FX_LIGHTS`]).
 pub fn last_frame_lights() -> Vec<LightRow> {
+    arm_fx_probe();
     LAST_FX_LIGHTS.lock().map(|l| l.clone()).unwrap_or_default()
 }
 
 /// The last frame's loot shimmers (see [`LootAnchor`]): the probe's `render.effects.loot`.
 pub fn last_frame_loot() -> Vec<LootAnchor> {
+    arm_fx_probe();
     LAST_FX_LOOT.lock().map(|l| l.clone()).unwrap_or_default()
 }
 
@@ -599,6 +657,7 @@ static LAST_FX_FIGURES: std::sync::Mutex<Vec<FigureFx>> = std::sync::Mutex::new(
 /// See [`LAST_FX_FIGURES`]: the fade and own effects of one figure in the last effect frame,
 /// `None` when that frame neither faded it nor drew an effect of its own on it.
 pub fn figure_fx(slot: u16) -> Option<FigureFx> {
+    arm_fx_probe();
     LAST_FX_FIGURES
         .lock()
         .ok()?
@@ -610,6 +669,7 @@ pub fn figure_fx(slot: u16) -> Option<FigureFx> {
 /// The last effect frame's faded figures and their own effects, by slot (the probe's
 /// `render.effects.figures`).
 pub fn figures_json() -> serde_json::Value {
+    arm_fx_probe();
     let rows = LAST_FX_FIGURES
         .lock()
         .map(|r| r.clone())
@@ -653,6 +713,14 @@ pub fn last_frame_counts() -> (usize, usize, usize) {
 /// scripts set no distance; the same "near enough to talk" order of magnitude as a dialog's
 /// walk-up, about a screen's height).
 const TALK_MARK_RANGE: u16 = 26;
+
+/// Whether an effect record at `cell` draws through the fog: a script's `SetEffect` on a map
+/// object or a position is a world effect record (0x007579A0, 0x006DDB80), and the scene's draw
+/// list and the sun's shadow map take a record only on a cell lit from `0x40` up, unlike the map
+/// object it stands on (0x00891E10, 0x0088AFC0; RENDER-01-79). `None` shows everything.
+fn record_shows(fog_level: Option<&dyn Fn(Cell) -> u8>, cell: Cell) -> bool {
+    fog_level.is_none_or(|level| level(cell) >= sf_game::fog::LIGHT_SHOWS_UNITS)
+}
 
 /// The map objects that carry an effect of their own, by the object's first mesh.
 fn object_effects(art: &Art, lib: &EffectLibrary, doc: &sf_map::MapDocument) -> Vec<ObjectEffect> {
@@ -851,8 +919,10 @@ pub struct FigureView<'a> {
     pub model: Option<&'a FigureModel>,
     /// The clip and time it is posed in.
     pub clip: Option<(ClipKind, f32)>,
-    /// A corpse's rest transform, laid on the drawn clip (`corpse_rest`): the effect anchors
-    /// apply it so a bone sits on the body as drawn (FIG-JOB-14). Default for a living figure.
+    /// Which variant of that clip.
+    pub variant: u8,
+    /// What is laid on the drawn clip (a corpse's rest, a figure's own size): the effect anchors
+    /// apply it so a bone sits on the body as drawn (FIG-JOB-14).
     pub rest: sf_render::RestPose,
 }
 
@@ -881,6 +951,10 @@ pub struct FrameInput<'a> {
     /// from `0x40` up (`0x007A7020`), a map object's own effect wherever the cell is explored.
     /// `None` shows everything (no fog, or a camera that does not draw it).
     pub fog_level: Option<&'a dyn Fn(Cell) -> u8>,
+    /// Whether the loot shimmer draws at all: the `Graphic.ShowLoot` option (`+0x375` of the
+    /// settings object `0x007B1770` builds, default 1). Both the figure draw `0x008AAF50` and
+    /// the object draw `0x008B7A80` test it before adding their loot effect (LOOT-01-10).
+    pub show_loot: bool,
     /// The bindstone binds still playing their burst: the monument's object id and the age of
     /// the bind in seconds (the sim ticks since it, / 10). The engine plays
     /// `kGdEffectPlayerBind` on the stone (`object_effect_register.lua` 131: the
@@ -900,6 +974,8 @@ pub struct FrameInput<'a> {
     /// blood for a blow (events 5/0x19/0x1F, the sim's `FigureHurt` from 0x006F4A57); this is
     /// client-side, so none of it enters the sim or its hash.
     pub hits: &'a [(u16, u64)],
+    /// What the game's `ShowBlood` setting allows of it (EFFECT-02-09).
+    pub blood: crate::play::Blood,
 }
 
 /// What a frame's effects draw.
@@ -1001,6 +1077,8 @@ pub struct EffectsView {
     /// The water level (world units) under each lake cell, built from the world on the first
     /// frame (the fish deposits' anchor, [`fish_anchor_height`]).
     water_levels: std::sync::OnceLock<BTreeMap<Cell, f32>>,
+    /// The lakes' vertex records of `LakeWave` and its kin (RENDER-01-67), seeded on first use.
+    lake_waves: std::cell::RefCell<Option<sf_render::lake_wave::LakeWaves>>,
     /// The position histories of the movies' global trails (EFFECT-01-14): the objects whose
     /// particles trail behind a blade or a figure. They outlive a frame, so the weapon effects'
     /// particles see where the blade *was*.
@@ -1022,6 +1100,13 @@ struct ObjectEffect {
     /// A resource deposit's effect (the Aria fountain, the fish, the Lenya glow): its power is the
     /// deposit's amount fraction (`GetPower`, 0x007D1C60), read from the world every frame.
     deposit: bool,
+}
+
+/// Whether the placed object a `RegisterObjectEffect` effect hangs on still stands on `cell`
+/// (render158, 0x00870440: the effect is a sub-object element of the object's drawable). A world
+/// without its object table (a bare view) keeps the map's list.
+fn carrier_stands(world: &World, cell: Cell) -> bool {
+    world.map_objects.is_empty() || world.map_objects.at(cell).is_some()
 }
 
 /// The power of the effect a deposit on `cell` carries (`GetPower` 0x007D1C60: its amount
@@ -1374,6 +1459,7 @@ impl EffectsView {
                 .map(|d| d.views.region_seeds.clone())
                 .unwrap_or_default(),
             water_levels: std::sync::OnceLock::new(),
+            lake_waves: std::cell::RefCell::new(None),
             trails: std::cell::RefCell::new(sf_render::effects::Trails::default()),
             gusted: std::cell::RefCell::new(std::collections::BTreeSet::new()),
         })
@@ -1421,9 +1507,7 @@ impl EffectsView {
                 .clone()
         };
         let point = |c: sf_game::Cell| {
-            input
-                .fog_level
-                .is_none_or(|level| level(c) >= sf_game::fog::LIGHT_SHOWS_UNITS)
+            record_shows(input.fog_level, c)
                 .then(|| Placement::Point(cell_frame(input.heights, c, 0)))
         };
         let place = |at: EffectAt| -> Option<Placement> {
@@ -1440,6 +1524,11 @@ impl EffectsView {
         // record.
         self.gust_shock_waves(input);
         for (key, rec) in input.world.visual_effects.iter() {
+            // The held bindstone record (kGdEffectPlayerBind, 26) is drawn once per owned stone
+            // from the monument list below, so the record itself is skipped here.
+            if rec.kind == sf_game::effects::kind::PLAYER_BIND {
+                continue;
+            }
             // A tower's shooter shows no cast cue: the engine's PreCast handler (0x006EC750)
             // adds the type-1 effect record only for a figure without flag 0x20000 (TOWER).
             // Without the test the spell lines with no cast row of their own (the arrow tower,
@@ -1457,7 +1546,10 @@ impl EffectsView {
                 }
                 _ => rec.kind,
             };
-            let Some(object) = self.lib.lookup(u32::from(kind), u32::from(rec.line)) else {
+            // A weapon's shot is drawn by its shooter (0x007E0AA0): stones, hammers, burning
+            // arrows; all else by its spell's line.
+            let line = input.world.drawn_line(rec);
+            let Some(object) = self.lib.lookup(u32::from(kind), u32::from(line)) else {
                 continue;
             };
             let Some(target) = place(rec.target).map(|p| {
@@ -1511,7 +1603,7 @@ impl EffectsView {
                     power,
                     alpha: rec.alpha(input.clock),
                     kind,
-                    line: rec.line,
+                    line,
                     target,
                     source: place(rec.source),
                 },
@@ -1522,9 +1614,9 @@ impl EffectsView {
         // 0x006F4A57 for a blade, a shot or a spell alike) calls 0x007D9660, which picks the
         // effect object by the victim's race `Flags` bit 6 (0x0066DA70): set -> 2002 `BloodRed`,
         // clear -> 2006 `BloodBlack`, and spawns it at the figure for a 1 s window (0x00883BD0).
-        // The setting byte the same path reads (+0x376, option 0x5C) picks the content mode: 2 =
-        // the race's own colour (the full-content mode the shipped game plays), 1 = black only,
-        // else none; ours plays the race rule. Nothing of it is in the sim.
+        // The setting byte the same path reads (+0x376, `Graphic.ShowBlood`, fallback 2 in
+        // 0x007B0D10) picks the content mode: 2 = the race's own colour, 1 = black for every
+        // victim, else none. Nothing of it is in the sim.
         for &(slot, landed) in input.hits {
             let begin = landed as f32 / 10.0;
             let age = now - begin;
@@ -1538,9 +1630,10 @@ impl EffectsView {
             let Some(target) = anchor(slot) else {
                 continue;
             };
-            let red = input.world.handlers.spells.race_flags(figure.race)
-                & sf_game::race::flags::RED_BLOOD
-                != 0;
+            let flags = input.world.handlers.spells.race_flags(figure.race);
+            let Some(red) = input.blood.red(flags) else {
+                continue;
+            };
             let Some(object) = self.lib.named(if red { "BloodRed" } else { "BloodBlack" }) else {
                 continue;
             };
@@ -1606,7 +1699,8 @@ impl EffectsView {
                 if managed.contains(npc) {
                     continue;
                 }
-                if let Some((cell, angle)) = self.objects.get(npc) {
+                let at = self.objects.get(npc);
+                if let Some((cell, angle)) = at.filter(|(c, _)| record_shows(input.fog_level, *c)) {
                     push(
                         list,
                         Placement::Point(cell_frame(input.heights, *cell, *angle)),
@@ -1615,6 +1709,9 @@ impl EffectsView {
                 }
             }
             for ((x, y), list) in &cut.world_effects {
+                if !record_shows(input.fog_level, Cell::new(*x, *y)) {
+                    continue;
+                }
                 push(
                     list,
                     Placement::Point(cell_frame(input.heights, Cell::new(*x, *y), 0)),
@@ -1648,8 +1745,9 @@ impl EffectsView {
         }
         let mut loot_rows: Vec<crate::effects_view::LootAnchor> = Vec::new();
         // The shimmer of loot (LOOT-01-10): every drawn corpse that still has its HAS_LOOT flag
-        // carries the "Loot" effect, a chest with items "LootTreasure", until the flag is gone.
-        if let Some(object) = self.lib.named("Loot") {
+        // carries the "Loot" effect, a chest with items "LootTreasure", until the flag is gone -
+        // and neither draws while the ShowLoot option is off (0x008AAF50, 0x008B7A80).
+        if let Some(object) = self.lib.named("Loot").filter(|_| input.show_loot) {
             for view in &input.figures {
                 let loot = input
                     .world
@@ -1690,7 +1788,7 @@ impl EffectsView {
                 ));
             }
         }
-        if let Some(object) = self.lib.named("LootTreasure") {
+        if let Some(object) = self.lib.named("LootTreasure").filter(|_| input.show_loot) {
             for cell in &input.chests {
                 world_lights.insert(instances.len());
                 instances.push((
@@ -1795,11 +1893,13 @@ impl EffectsView {
             {
                 continue;
             }
-            let (kind, time) = view.clip.map_or((None, 0.0), |(k, t)| (Some(k), t));
+            let (movie, time) = view
+                .clip
+                .map_or((None, 0.0), |(k, t)| (Some((k, view.variant)), t));
             let root = Frame::turned(view.at, view.turn);
             let yaw = view.turn + sf_render::figure_model::MESH_FORWARD_YAW;
             let mut k = 0;
-            for (item, origin, rows) in model.held_frames(kind, time) {
+            for (item, origin, rows) in model.held_frames_variant(movie, time) {
                 let slot_frame = Frame {
                     pos: sf_render::rest_point(origin, yaw, view.rest),
                     rows,
@@ -1835,6 +1935,13 @@ impl EffectsView {
                 if input.fog_level.is_some_and(|level| level(e.cell) == 0) {
                     continue;
                 }
+                // `RegisterObjectEffect` hangs the effect on the object's own drawable
+                // (`ElementSubObject`, drawn in the parent's frame by 0x00870440): a removed
+                // object takes its torch or portal light with it (render158). A world without
+                // its object table (a bare view) keeps the map's list.
+                if !e.deposit && !carrier_stands(input.world, e.cell) {
+                    continue;
+                }
                 let power = if e.deposit {
                     // The deposit's amount fraction (0x007D1C60 -> 0x007E1020); a deposit the
                     // world no longer holds carries no effect.
@@ -1868,6 +1975,57 @@ impl EffectsView {
                         kind: 0,
                         line: 0,
                         target: Placement::Point(frame),
+                        source: None,
+                    },
+                ));
+            }
+        }
+        // The lakes' own surface effect (RENDER-01-67, render158): `LakeWave` on a water lake,
+        // `SwampBlubb` on a swamp and `LavaFire` on lava, at the lake's vertices inside their
+        // windows (`sf_render::lake_wave`, 0x0088E250), where the vertex's cell is visible
+        // (0x0089913F: the fog's lit level 0x40 or more).
+        if lake_waves_on() {
+            let mut held = self.lake_waves.borrow_mut();
+            let waves = held.get_or_insert_with(|| {
+                let lakes = sf_render::water::lakes(input.world, &self.water_sources);
+                sf_render::lake_wave::LakeWaves::new(
+                    &lakes,
+                    |x, y| {
+                        let cell = Cell::new(x, y);
+                        input
+                            .world
+                            .grid
+                            .cell(cell)
+                            .map(|_| input.world.grid.height(cell))
+                    },
+                    now,
+                )
+            });
+            waves.advance(now);
+            let mut objects: BTreeMap<&'static str, Option<usize>> = BTreeMap::new();
+            for (slot, record, name) in waves.drawn(now) {
+                if input
+                    .fog_level
+                    .is_some_and(|level| level(record.cell) < 0x40)
+                {
+                    continue;
+                }
+                let Some(object) = *objects.entry(name).or_insert_with(|| self.lib.named(name))
+                else {
+                    continue;
+                };
+                instances.push((
+                    None,
+                    EffectInstance {
+                        object,
+                        key: LAKE_WAVE_KEY + (slot as u32 % 1_000_000),
+                        begin: record.start,
+                        end: record.end,
+                        power: 1.0,
+                        alpha: 1.0,
+                        kind: 0,
+                        line: 0,
+                        target: Placement::Point(Frame::at(record.at)),
                         source: None,
                     },
                 ));
@@ -2391,83 +2549,97 @@ impl EffectsView {
                 .sum(),
             std::sync::atomic::Ordering::Relaxed,
         );
-        if let Ok(mut drawn) = LAST_FX_OBJECTS.lock() {
-            drawn.clear();
-            drawn.extend(
-                instances
-                    .iter()
-                    .zip(&results)
-                    .filter(|(_, out)| !out.draws.is_empty() || !out.lights.is_empty())
-                    .map(|((_, inst), _)| inst.object),
-            );
-            LAST_FX_DRAWING.store(drawn.len(), std::sync::atomic::Ordering::Relaxed);
-        }
-        if let Ok(mut ids) = LAST_FX_IDENTITY.lock() {
-            ids.clear();
-            for ((_, inst), out) in instances.iter().zip(&results) {
-                if out.draws.is_empty() && out.lights.is_empty() {
-                    continue;
-                }
-                let anchor = match &inst.target {
-                    Placement::Point(f) => f.pos,
-                    Placement::Figure(a) => a.root.pos,
-                };
-                let cell = [
-                    (anchor[0] / CELL_SIZE).floor() as i32,
-                    (anchor[1] / CELL_SIZE).floor() as i32,
-                ];
-                let on_figure = matches!(inst.target, Placement::Figure(_));
-                ids.push((inst.object, cell, inst.kind, inst.line, on_figure));
+        // The probe-only statics below are rebuilt only while a probe can read them
+        // (auditshell76, REPORT.md:555; see `fx_probe_active`). The drawn batch is
+        // built either way.
+        let fx_probe = fx_probe_active();
+        if fx_probe {
+            if let Ok(mut drawn) = LAST_FX_OBJECTS.lock() {
+                drawn.clear();
+                drawn.extend(
+                    instances
+                        .iter()
+                        .zip(&results)
+                        .filter(|(_, out)| !out.draws.is_empty() || !out.lights.is_empty())
+                        .map(|((_, inst), _)| inst.object),
+                );
+                LAST_FX_DRAWING.store(drawn.len(), std::sync::atomic::Ordering::Relaxed);
             }
         }
-        if let Ok(mut places) = LAST_FX_PLACES.lock() {
-            places.clear();
-            for ((_, inst), out) in instances.iter().zip(&results) {
-                let Some(c) = emitted_centroid(out) else {
-                    continue;
-                };
-                let anchor = match &inst.target {
-                    Placement::Point(f) => f.pos,
-                    Placement::Figure(a) => a.root.pos,
-                };
-                let d = [c[0] - anchor[0], c[1] - anchor[1], c[2] - anchor[2]];
-                let row = places.entry(inst.object).or_insert(([0.0; 3], 0.0, 0));
-                for (s, v) in row.0.iter_mut().zip(d) {
-                    *s += v;
+        if fx_probe {
+            if let Ok(mut ids) = LAST_FX_IDENTITY.lock() {
+                ids.clear();
+                for ((_, inst), out) in instances.iter().zip(&results) {
+                    if out.draws.is_empty() && out.lights.is_empty() {
+                        continue;
+                    }
+                    let anchor = match &inst.target {
+                        Placement::Point(f) => f.pos,
+                        Placement::Figure(a) => a.root.pos,
+                    };
+                    let cell = [
+                        (anchor[0] / CELL_SIZE).floor() as i32,
+                        (anchor[1] / CELL_SIZE).floor() as i32,
+                    ];
+                    let on_figure = matches!(inst.target, Placement::Figure(_));
+                    ids.push((inst.object, cell, inst.kind, inst.line, on_figure));
                 }
-                row.1 += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                row.2 += 1;
+            }
+        }
+        if fx_probe {
+            if let Ok(mut places) = LAST_FX_PLACES.lock() {
+                places.clear();
+                for ((_, inst), out) in instances.iter().zip(&results) {
+                    let Some(c) = emitted_centroid(out) else {
+                        continue;
+                    };
+                    let anchor = match &inst.target {
+                        Placement::Point(f) => f.pos,
+                        Placement::Figure(a) => a.root.pos,
+                    };
+                    let d = [c[0] - anchor[0], c[1] - anchor[1], c[2] - anchor[2]];
+                    let row = places.entry(inst.object).or_insert(([0.0; 3], 0.0, 0));
+                    for (s, v) in row.0.iter_mut().zip(d) {
+                        *s += v;
+                    }
+                    row.1 += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    row.2 += 1;
+                }
             }
         }
         LAST_FX_CLOCK.store(input.clock.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut subparts) = LAST_FX_SUBPARTS.lock() {
-            subparts.clear();
-            for (index, kind, cell, name) in &subpart_rows {
-                let Some(out) = results.get(*index) else {
-                    continue;
-                };
-                let Some(pos) = emitted_centroid(out) else {
-                    continue;
-                };
-                subparts.push(SubpartPlacement {
-                    kind: *kind,
-                    cell: *cell,
-                    name: (*name).to_string(),
-                    pos,
-                    turn: drawn_turn(out).map(round_hundredths),
-                });
+        if fx_probe {
+            if let Ok(mut subparts) = LAST_FX_SUBPARTS.lock() {
+                subparts.clear();
+                for (index, kind, cell, name) in &subpart_rows {
+                    let Some(out) = results.get(*index) else {
+                        continue;
+                    };
+                    let Some(pos) = emitted_centroid(out) else {
+                        continue;
+                    };
+                    subparts.push(SubpartPlacement {
+                        kind: *kind,
+                        cell: *cell,
+                        name: (*name).to_string(),
+                        pos,
+                        turn: drawn_turn(out).map(round_hundredths),
+                    });
+                }
             }
         }
-        if let Ok(mut kinds) = LAST_FX_KINDS.lock() {
-            kinds.clear();
-            kinds.extend(
-                instances
-                    .iter()
-                    .zip(&results)
-                    .filter(|(_, out)| !out.draws.is_empty() || !out.lights.is_empty())
-                    .map(|((_, inst), _)| inst.kind)
-                    .filter(|k| *k != 0),
-            );
+        if fx_probe {
+            if let Ok(mut kinds) = LAST_FX_KINDS.lock() {
+                kinds.clear();
+                kinds.extend(
+                    instances
+                        .iter()
+                        .zip(&results)
+                        .filter(|(_, out)| !out.draws.is_empty() || !out.lights.is_empty())
+                        .map(|((_, inst), _)| inst.kind)
+                        .filter(|k| *k != 0),
+                );
+            }
         }
         // The classification census (a tool of the audit): off unless OPENFORCE_FX_CENSUS.
         let census = census_on();
@@ -2572,95 +2744,111 @@ impl EffectsView {
                 *last = rows;
             }
         }
-        let batch = EffectBatch::build(&self.art, &emitted, input.camera, input.aspect);
-        let lift = instances
-            .iter()
-            .filter_map(|(_, i)| match &i.source {
-                Some(Placement::Figure(a)) if a.shoot.is_some() => {
-                    Some(a.bone_world(sf_render::effects::BONE_SHOOT)[2] - a.root.pos[2])
-                }
-                _ => None,
-            })
-            .fold(0.0, f32::max);
-        if let Ok(mut l) = LAST_TOWER_SHOT_LIFT.lock() {
-            *l = lift;
-        }
-        if let Ok(mut l) = LAST_ORB_LIFT.lock() {
-            *l = orb_lift;
-        }
-        if let Ok(mut marks) = LAST_TALK_MARKS.lock() {
-            talk_marks.sort_by_key(|m| m.slot);
-            *marks = talk_marks;
+        // The decals lie on the drawn ground (EFFECT-02-17).
+        let ground = |x: f32, z: f32| sf_render::objects::grid_height_at(input.heights, x, z);
+        let batch = EffectBatch::build_on(
+            &self.art,
+            &emitted,
+            input.camera,
+            input.aspect,
+            Some(&ground),
+        );
+        if fx_probe {
+            let lift = instances
+                .iter()
+                .filter_map(|(_, i)| match &i.source {
+                    Some(Placement::Figure(a)) if a.shoot.is_some() => {
+                        Some(a.bone_world(sf_render::effects::BONE_SHOOT)[2] - a.root.pos[2])
+                    }
+                    _ => None,
+                })
+                .fold(0.0, f32::max);
+            if let Ok(mut l) = LAST_TOWER_SHOT_LIFT.lock() {
+                *l = lift;
+            }
+            if let Ok(mut l) = LAST_ORB_LIFT.lock() {
+                *l = orb_lift;
+            }
+            if let Ok(mut marks) = LAST_TALK_MARKS.lock() {
+                talk_marks.sort_by_key(|m| m.slot);
+                *marks = talk_marks;
+            }
         }
         LAST_FX_INSTANCES.store(instances.len(), std::sync::atomic::Ordering::Relaxed);
         LAST_FX_RUNS.store(batch.runs.len(), std::sync::atomic::Ordering::Relaxed);
         LAST_FX_VERTICES.store(batch.vertices.len(), std::sync::atomic::Ordering::Relaxed);
-        if let Ok(mut lights) = LAST_FX_LIGHTS.lock() {
-            lights.clear();
-            lights.extend(
-                batch
-                    .lights
-                    .iter()
-                    .map(|l| (l.pos, l.range, l.colour, l.draws)),
-            );
+        if fx_probe {
+            if let Ok(mut lights) = LAST_FX_LIGHTS.lock() {
+                lights.clear();
+                lights.extend(
+                    batch
+                        .lights
+                        .iter()
+                        .map(|l| (l.pos, l.range, l.colour, l.draws)),
+                );
+            }
         }
-        if let Ok(mut rows) = LAST_FX_LOOT.lock() {
-            *rows = loot_rows;
+        if fx_probe {
+            if let Ok(mut rows) = LAST_FX_LOOT.lock() {
+                *rows = loot_rows;
+            }
         }
         crate::perf_probe::lap("effects_batch");
         // The probe's `render.effects.figures`: every figure a tint reached or that carries
         // effects of its own, with the alpha the figure gives them (EFFECT-02-14).
-        let mut figures: BTreeMap<u16, FigureFx> = BTreeMap::new();
-        for (slot, tint) in &tints {
-            figures.insert(
-                *slot,
-                FigureFx {
+        if fx_probe {
+            let mut figures: BTreeMap<u16, FigureFx> = BTreeMap::new();
+            for (slot, tint) in &tints {
+                figures.insert(
+                    *slot,
+                    FigureFx {
+                        slot: *slot,
+                        alpha: figure_alpha(Some(*tint)),
+                        own: 0,
+                        drawn: 0,
+                        aura: None,
+                    },
+                );
+            }
+            for (k, ((on, _), out)) in instances.iter().zip(&emitted).enumerate() {
+                if !figure_own.contains(&k) {
+                    continue;
+                }
+                let Some(slot) = on else { continue };
+                let row = figures.entry(*slot).or_insert(FigureFx {
                     slot: *slot,
-                    alpha: figure_alpha(Some(*tint)),
+                    alpha: 1.0,
                     own: 0,
                     drawn: 0,
                     aura: None,
-                },
-            );
-        }
-        for (k, ((on, _), out)) in instances.iter().zip(&emitted).enumerate() {
-            if !figure_own.contains(&k) {
-                continue;
+                });
+                row.own += 1;
+                if !out.draws.is_empty() || !out.lights.is_empty() {
+                    row.drawn += 1;
+                }
             }
-            let Some(slot) = on else { continue };
-            let row = figures.entry(*slot).or_insert(FigureFx {
-                slot: *slot,
-                alpha: 1.0,
-                own: 0,
-                drawn: 0,
-                aura: None,
-            });
-            row.own += 1;
-            if !out.draws.is_empty() || !out.lights.is_empty() {
-                row.drawn += 1;
+            // Each figure's floor ring: the row its job task or unit took ([`aura_row`]) and the
+            // scale the ring is drawn at, read off the evaluated ring (0.45 / 0.9).
+            for (index, slot, number) in &auras {
+                let Some(scale) = emitted.get(*index).and_then(ring_scale) else {
+                    continue;
+                };
+                let row = figures.entry(*slot).or_insert(FigureFx {
+                    slot: *slot,
+                    alpha: 1.0,
+                    own: 0,
+                    drawn: 0,
+                    aura: None,
+                });
+                row.aura = Some(AuraFx {
+                    row: *number,
+                    scale,
+                });
             }
-        }
-        // Each figure's floor ring: the row its job task or unit took ([`aura_row`]) and the
-        // scale the ring is drawn at, read off the evaluated ring (0.45 / 0.9).
-        for (index, slot, number) in &auras {
-            let Some(scale) = emitted.get(*index).and_then(ring_scale) else {
-                continue;
-            };
-            let row = figures.entry(*slot).or_insert(FigureFx {
-                slot: *slot,
-                alpha: 1.0,
-                own: 0,
-                drawn: 0,
-                aura: None,
-            });
-            row.aura = Some(AuraFx {
-                row: *number,
-                scale,
-            });
-        }
-        if let Ok(mut rows) = LAST_FX_FIGURES.lock() {
-            rows.clear();
-            rows.extend(figures.into_values());
+            if let Ok(mut rows) = LAST_FX_FIGURES.lock() {
+                rows.clear();
+                rows.extend(figures.into_values());
+            }
         }
         let mut fades = Vec::new();
         let mut hidden = Vec::new();
@@ -2731,8 +2919,10 @@ impl EffectsView {
             anchor.shoot = shoot;
             return Some(anchor);
         };
-        let (kind, time) = view.clip.map_or((None, 0.0), |(k, t)| (Some(k), t));
-        let points = model.bone_points(kind, time, &BONE_LOOKUPS);
+        let (movie, time) = view
+            .clip
+            .map_or((None, 0.0), |(k, t)| (Some((k, view.variant)), t));
+        let points = model.bone_points_variant(movie, time, &BONE_LOOKUPS);
         let mut anchor = Anchor::standing(root, model.height() * model.scale());
         // The corpse's rest transform (roll and slide) is applied to the bones the same way the
         // scene lays it on the drawn mesh, so a bone hangs on the body as drawn (FIG-JOB-14). The
@@ -2756,7 +2946,7 @@ impl EffectsView {
             let wanted: Vec<BoneLookup<'_>> =
                 names.iter().map(|n| BoneLookup::Name(n.as_str())).collect();
             anchor.named = model
-                .bone_points(kind, time, &wanted)
+                .bone_points_variant(movie, time, &wanted)
                 .into_iter()
                 .map(|p| p.map(|p| sf_render::rest_point(p, yaw, view.rest)))
                 .collect();
@@ -2854,6 +3044,21 @@ mod tests {
         }
     }
 
+    /// auditshell76 (REPORT.md:555): the probe statics are rebuilt only while armed.
+    /// A probe reader arms the gate (so a reader in a process without scenario pins
+    /// still gets fresh statics from the next frame), and the gate stays off until
+    /// then in a plain run.
+    #[test]
+    fn a_probe_reader_arms_the_probe_gate() {
+        FX_PROBE_ARMED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = last_frame_lights();
+        assert!(
+            FX_PROBE_ARMED.load(std::sync::atomic::Ordering::Relaxed),
+            "a probe reader did not arm the gate"
+        );
+        assert!(fx_probe_active(), "the armed gate reads inactive");
+    }
+
     /// render-r66 item 2 (0x008B7A80's fish branch, 0x0088DE60's cell map): a fish deposit
     /// stands at the lake's level, not on the lake bed; a cell no lake covers keeps the map's
     /// default 0. The base anchored the `Fish` effect on the ground (`cell_frame`).
@@ -2877,6 +3082,40 @@ mod tests {
     /// no script effect at all -> the closed leaf of a closed gate (a gate drawn open while it
     /// blocks); a live leaf of the right name keeps its start; a closed leaf left over an opened
     /// gate is not drawn - the open leaf is.
+    #[test]
+    fn a_script_effect_shows_only_on_a_cell_somebody_sees() {
+        // RENDER-01-79: unexplored 0 and explored 0x3F hide the record, the rim's 0x40 shows it.
+        let level = |c: Cell| match c.x {
+            0 => 0u8,
+            1 => 0x3F,
+            2 => 0x40,
+            _ => 0xFF,
+        };
+        let shown = |x| record_shows(Some(&level), Cell::new(x, 0));
+        assert_eq!([0, 1, 2, 3].map(shown), [false, false, true, true]);
+        assert!(record_shows(None, Cell::new(0, 0)));
+    }
+
+    /// render158 (0x00870440): a `RegisterObjectEffect` effect is part of its object's drawable,
+    /// so it stands while an object stands on its cell and goes with it; a bare world without
+    /// an object table keeps the map's list.
+    #[test]
+    fn an_object_effect_goes_with_its_object() {
+        let mut w = World::new(MapGrid::flat(16), JobTable::from_millis(&[]));
+        let cell = Cell::new(8, 8);
+        assert!(
+            carrier_stands(&w, cell),
+            "a bare world keeps the map's list"
+        );
+        assert!(w.map_objects.set(cell, 2141, 0, false, false));
+        assert!(w.map_objects.set(Cell::new(2, 2), 2141, 0, false, false));
+        assert!(carrier_stands(&w, cell));
+        let id = w.map_objects.at(cell).map(|o| o.id);
+        assert!(id.is_some_and(|id| w.map_objects.remove_row(id).is_some()));
+        assert!(!carrier_stands(&w, cell), "the torch goes with its object");
+        assert!(carrier_stands(&w, Cell::new(2, 2)));
+    }
+
     #[test]
     fn a_gate_draws_the_leaf_of_its_own_state_whatever_the_script_started() {
         let mut w = World::new(MapGrid::flat(16), JobTable::from_millis(&[]));

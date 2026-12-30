@@ -50,7 +50,7 @@ fn hostile_unit(world: &World, hero: u16) -> u16 {
             f.owner == 0
                 && f.npc_id == 0
                 && f.unit_id != 0
-                && rules.hostile(f, me, |m| world.master_race(m))
+                && rules.hostile(f, me, |m| world.master_race(m), |o| world.clan_of(o))
         })
         .map(|(_, f)| f.unit_id)
         .unwrap()
@@ -83,6 +83,40 @@ fn a_spawned_enemy_fights_the_avatar() {
         }
     }
     assert!(fought.is_some(), "the spawned enemy never fought");
+}
+
+/// A clanless spawn that nobody assigns a clan to (a script spawn's shape: unowned, no npc
+/// id, clan byte 0) takes the race arm of the auto clan (0x006CD2B0) at the next strategy
+/// pass and gets its clan's goal, as a map placement's does. Before the race arm was
+/// modelled it stood without a clan and without goals.
+#[test]
+fn a_clanless_spawn_takes_the_race_clan_and_its_goal() {
+    let Some((mut world, hero)) = greyfell() else {
+        println!("skip: no install or corpus");
+        return;
+    };
+    let unit = hostile_unit(&world, hero);
+    let at = world.spawn_cell(HERO_START, &[]).unwrap();
+    let spawned = world.spawn_figure(unit, at, 0).unwrap();
+    let race = world.figure(spawned).unwrap().race;
+    for _ in 0..40 {
+        world.step(&mut GridPlanner);
+        if world.ai.member_of.contains_key(&spawned) {
+            break;
+        }
+    }
+    let clan = *world
+        .ai
+        .member_of
+        .get(&spawned)
+        .expect("the spawn joined a strategy clan at the pass");
+    assert!((1..=27).contains(&clan), "a race clan, not clan 0: {clan}");
+    let strategy = &world.ai.clans[&clan];
+    assert_eq!(strategy.race, race, "the clan of its race");
+    assert!(
+        strategy.goal.initialized,
+        "its clan's goal was triggered (AI figures take goals)"
+    );
 }
 
 /// The clan the spawn gets makes the strategy AI take it in like a map placement: after an AI

@@ -1,0 +1,31 @@
+# apps/editor/scenarios/ednav151_newmap_play.scn - the New map is a map the game starts on.
+#
+# EDAUD-47's second half: the map the New map dialog writes is not only read by the editor, the
+# game starts on it (the editor saves, launches the game built beside it with the project mounted
+# as its mod, and the game's own line says the map loaded). The one capture is the Map tab before
+# Play. The game is ended with `playstop`.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only ednav151_newmap_play --profile dev
+#      (the runner builds the game as well as the editor for a scenario that presses play)
+# Reference: golden/ednav151_newmap_play/ (PENDING until somebody looks at the capture).
+
+set window 1280 800
+set timeout 600s
+
+newproject:New Map Play,@work/project,blank
+wait 2s
+saveproject
+newmap:path=@work/project/maps/played.map,side=256,tile=6,climate=0,create
+wait 8s
+capture map_before_play
+expect tab == Maps
+expect play.running == no
+
+play
+wait 90s
+expect play.running == yes
+expect play.report contains figures placed
+probe play.report
+probe status
+playstop
+expect play.running == no

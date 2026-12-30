@@ -52,15 +52,20 @@ wait 10f
 expect rts.build_menu.open == true
 expect rts.build_menu.selected == 4
 expect rts.placing == 4
+# The plan's preview starts at the original's start turn, within 20 degrees of the building's
+# own front plus its AngleOffset (UI-01-98, 0x00A379B0 -> 0x00677441 and 0x006683C0); our
+# view-side roll is 344 for this first preview.
+print rts.angle
+expect rts.angle == 344
 # Ctrl+wheel turns the plan's preview (r63, item 15): 15 degrees a notch, and back again.
 keydown ctrl
 wheel 2
 keyup ctrl
-expect rts.angle == 30
+expect rts.angle == 14
 keydown ctrl
 wheel -2
 keyup ctrl
-expect rts.angle == 0
+expect rts.angle == 344
 capture build_menu_selected
 
 # A plain left click on the ground places it: the nearest available workers (up to the hut's

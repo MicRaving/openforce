@@ -25,6 +25,7 @@ pub mod outputs;
 pub mod persist;
 mod plap;
 pub mod pump;
+pub mod questmaps;
 pub mod quests;
 pub mod runtime;
 pub mod sfsf;

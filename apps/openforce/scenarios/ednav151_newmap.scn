@@ -1,0 +1,21 @@
+# ednav151_newmap: the map the editor's New map dialog wrote opens in the game (EDAUD-47).
+#
+# The editor scenario of the same name writes the map into its work folder (the dialog's file),
+# and this run opens that file as the game's map: the map is the game's own format, not only the
+# editor's reader of it.
+#
+# requires file:target/editor-runs/ednav151_newmap/work/project/maps/made.map :: written by the editor scenario ednav151_newmap (cargo xtask slot -- cargo xtask editor-scenarios --only ednav151_newmap --profile dev)
+set covers rts
+set window 960 540
+set autostart on
+set speed 4
+set timeout 600s
+set map map target/editor-runs/ednav151_newmap/work/project/maps/made.map
+
+wait_until phase == InGame within 120s
+wait 3s
+print map.stem
+print phase
+# expect: the run plays the map the editor wrote (maps/made.map), not another; source: header (EDAUD-47).
+expect map.stem == made
+capture made

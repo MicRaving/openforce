@@ -143,8 +143,9 @@ impl TerrainEditor {
         };
         ui.label(
             egui::RichText::new(format!(
-                "Ground · painting tile {} · {defined} defined id(s)",
-                self.paint.tile
+                "Ground · painting tile {} · {defined} defined id{}",
+                self.paint.tile,
+                crate::ui::widgets::plural_suffix(defined)
             ))
             .small(),
         );
@@ -160,33 +161,24 @@ impl TerrainEditor {
             return;
         }
         let total = picks.len();
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Search").color(style::theme(ui.ctx()).dim));
-            let clear = if self.ground_search.is_empty() {
-                0.0
-            } else {
-                style::CONTROL_SMALL + style::SPACE_2
-            };
-            ui.add(
-                crate::ui::widgets::line_edit(&mut self.ground_search)
-                    .hint_text("name, ground row or tile id")
-                    .desired_width((ui.available_width() - clear - 4.0).max(60.0)),
-            );
-            if !self.ground_search.is_empty()
-                && widgets::icon_button(ui, Icon::Close, "Clear the search", true).clicked()
-            {
-                self.ground_search.clear();
-            }
-        });
-        let needle = self.ground_search.trim().to_lowercase();
+        crate::ui::widgets::search_field(
+            ui,
+            &mut self.ground_search,
+            "Name, ground row or tile id",
+        );
+        let needle = self.ground_search.trim();
         let visible: Vec<(Pickable, String, String)> = picks
             .into_iter()
-            .filter(|(pick, label, _)| ground_matches(label, *pick, &needle))
+            .filter(|(pick, label, _)| ground_matches(label, *pick, needle))
             .collect();
         ui.label(
-            egui::RichText::new(format!("{} of {total} ground(s)", visible.len()))
-                .small()
-                .color(ui.visuals().weak_text_color()),
+            egui::RichText::new(format!(
+                "{} of {total} ground{}",
+                visible.len(),
+                crate::ui::widgets::plural_suffix(total)
+            ))
+            .small()
+            .color(ui.visuals().weak_text_color()),
         );
         if visible.is_empty() {
             ui.label(
@@ -261,8 +253,9 @@ impl TerrainEditor {
     pub(crate) fn tile_picker(&mut self, ui: &mut egui::Ui, table: &TileTable, defined: usize) {
         ui.label(
             egui::RichText::new(format!(
-                "Tile {} selected · {defined} defined id(s) in the map's table",
-                self.paint.tile
+                "Tile {} selected · {defined} defined id{} in the map's table",
+                self.paint.tile,
+                crate::ui::widgets::plural_suffix(defined)
             ))
             .small(),
         );
@@ -348,7 +341,10 @@ impl TerrainEditor {
             egui::RichText::new(if empty {
                 "No water yet".to_string()
             } else {
-                format!("{sources} water area(s)")
+                format!(
+                    "{sources} water area{}",
+                    crate::ui::widgets::plural_suffix(sources)
+                )
             })
             .small(),
         );
@@ -462,12 +458,13 @@ impl TerrainEditor {
         }
         ui.label(
             egui::RichText::new(format!(
-                "surface {} = ground {} + depth {} · {} cell(s) too deep to wade (more than {} \
+                "surface {} = ground {} + depth {} · {} cell{} too deep to wade (more than {} \
                  below the surface)",
                 body.level,
                 body.level.saturating_sub(u32::from(body.depth)),
                 body.depth,
                 body.deep,
+                crate::ui::widgets::plural_suffix(body.deep),
                 water::WADING_DEPTH
             ))
             .small(),
@@ -476,18 +473,22 @@ impl TerrainEditor {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 format!(
-                    "{} {} building(s) or start point(s) stand in this water: lower the surface \
+                    "{} {} building{} or start point{} stand in this water: lower the surface \
                      or move them",
                     crate::ui::icons::Icon::Alert.glyph(),
-                    body.covered_fixed
+                    body.covered_fixed,
+                    crate::ui::widgets::plural_suffix(body.covered_fixed),
+                    crate::ui::widgets::plural_suffix(body.covered_fixed)
                 ),
             );
         }
         if body.covered_loose > 0 {
             ui.label(
                 egui::RichText::new(format!(
-                    "{} object(s) or unit(s) stand in this water",
-                    body.covered_loose
+                    "{} object{} or unit{} stand in this water",
+                    body.covered_loose,
+                    crate::ui::widgets::plural_suffix(body.covered_loose),
+                    crate::ui::widgets::plural_suffix(body.covered_loose)
                 ))
                 .small()
                 .weak(),
@@ -784,14 +785,16 @@ impl TerrainEditor {
             return;
         }
         let summary = format!(
-            "{} issue(s) · {} unreachable · {} on blocked cells · {} water body(s) the game drops",
+            "{} issue{} · {} unreachable · {} on blocked cells · {} water body{} the game drops",
             report.issues.len(),
+            crate::ui::widgets::plural_suffix(report.issues.len()),
             report.count(LintKind::UnreachableRegion),
             report.count(LintKind::UnitOnBlocked)
                 + report.count(LintKind::BuildingOnBlocked)
                 + report.count(LintKind::PortalOnBlocked)
                 + report.count(LintKind::StartBlocked),
-            report.count(LintKind::WaterSeedDropped)
+            report.count(LintKind::WaterSeedDropped),
+            crate::ui::widgets::plural_suffix(report.count(LintKind::WaterSeedDropped))
         );
         ui.label(egui::RichText::new(summary).small().strong());
         let rows: Vec<(usize, String, (u16, u16))> = report
@@ -806,12 +809,18 @@ impl TerrainEditor {
                 )
             })
             .collect();
+        // A big map's lint grows with its issues; the rest stay in `rows` (EDAUD-45).
+        const MAX_ROWS: usize = 200;
+        let (shown, hidden) = match rows.get(..MAX_ROWS) {
+            Some(shown) if rows.len() > MAX_ROWS => (shown, rows.len() - MAX_ROWS),
+            _ => (&rows[..], 0usize),
+        };
         egui::ScrollArea::vertical()
             .id_salt("terrain-lint")
             .max_height(200.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for (index, line, cell) in &rows {
+                for (index, line, cell) in shown {
                     if ui
                         .selectable_label(
                             self.selected_issue == Some(*index),
@@ -822,6 +831,17 @@ impl TerrainEditor {
                         self.selected_issue = Some(*index);
                         self.look_at(cell.0, cell.1);
                     }
+                }
+                if hidden > 0 {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "… {} more issue{}: fix or filter the listed ones first",
+                            hidden,
+                            crate::ui::widgets::plural_suffix(hidden)
+                        ))
+                        .weak()
+                        .small(),
+                    );
                 }
             });
     }
@@ -966,13 +986,14 @@ pub const SWATCH_PX: usize = 48;
 /// the same kind of grid as the building palettes.
 pub const GROUND_TILE_PX: f32 = 52.0;
 
-/// Whether a ground's tile is shown for a search needle: the name contains it (case-insensitive),
-/// or the needle is the tile id or the ground's material row. An empty needle shows everything.
+/// Whether a ground's tile is shown for a search needle: the one search rule (EDAUD-15) over
+/// the name — every word, any order, case-insensitive — or the needle is the tile id or the
+/// ground's material row. An empty needle shows everything.
 pub fn ground_matches(label: &str, pick: Pickable, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    if label.to_lowercase().contains(needle) {
+    if crate::ui::widgets::search_matches(needle, label) {
         return true;
     }
     let id = needle.trim();
@@ -1030,7 +1051,12 @@ pub fn ground_tile(
 /// A ground's own picture as a small swatch: the base texture at the largest shipped level,
 /// box-averaged down to [`SWATCH_PX`]. `stem` is the material texture name the install's mesh
 /// carries (`landscape_island_025_flowers`); `row` is the fallback the texture list names.
-fn ground_swatch(art: &sf_render::Art, stem: Option<&str>, row: u8) -> Option<egui::ColorImage> {
+/// Also the New map dialog's ground swatch (EDNAV-1, called with `stem = None`).
+pub(crate) fn ground_swatch(
+    art: &sf_render::Art,
+    stem: Option<&str>,
+    row: u8,
+) -> Option<egui::ColorImage> {
     let texture = stem
         .and_then(|stem| {
             (1..=12)
@@ -1219,18 +1245,8 @@ fn measure_tools(ui: &mut egui::Ui, state: &mut TerrainEditor) {
 }
 
 /// The Map tab's inspector, lower part: the map-wide settings, folded under their headings.
+/// The Textured/Tiles view toggle lives in the tab's toolbar alone (EDAUD-38: one view toggle).
 pub fn map_settings(ui: &mut egui::Ui, state: &mut TerrainEditor) -> bool {
-    let mut show_tiles = state.show_tiles();
-    let hint = "Textured: the map as the game draws it. Tiles: every cell's tile type as a flat \
-                colour, with the legend and the tile-id picker";
-    let chosen = field(ui, "View", hint, |ui| {
-        widgets::segmented(ui, &mut show_tiles, &[false, true], |tiles| {
-            if tiles { "Tiles" } else { "Textured" }.to_string()
-        })
-    });
-    if let Some(tiles) = chosen {
-        state.set_show_tiles(tiles);
-    }
     egui::CollapsingHeader::new("Overlays")
         .default_open(state.overlay != OverlayMode::None)
         .show(ui, |ui| state.overlay_tools(ui));
@@ -1269,7 +1285,7 @@ pub fn lint_chip_text(state: &TerrainEditor) -> (String, crate::ui::widgets::Bad
             if stale {
                 format!("Lint: {n} · changed")
             } else {
-                format!("Lint: {n} issue(s)")
+                format!("Lint: {n} issue{}", crate::ui::widgets::plural_suffix(n))
             },
             BadgeTone::Warn,
         ),

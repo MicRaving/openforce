@@ -139,6 +139,35 @@ fn a_des_file_re_encodes_byte_identically() {
     );
 }
 
+#[test]
+fn a_utf16_des_file_is_read_by_its_bom_and_written_back_the_same() {
+    // 0x005CC310: the stream open reads the first 16-bit unit; 0xFEFF (the bytes FF FE) marks a
+    // UTF-16LE file, whose unit count is then halved (minus the BOM), else it rewinds to
+    // Windows-1252. A mod file saved as Notepad "Unicode" is this case.
+    let text = "[Root]\r\n{\r\n\tKey = Wert \u{fc}\r\n}\r\n";
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let doc = DesDocument::parse(&bytes).unwrap();
+    assert!(doc.utf16);
+    assert_eq!(
+        doc.root.child("Root").unwrap().record("Key").unwrap().value,
+        "Wert \u{fc}"
+    );
+    assert_eq!(
+        doc.write(),
+        bytes,
+        "the BOM and the UTF-16 form survive the round trip"
+    );
+    // The same text in CP1252 opens as CP1252 (the BOM is what decides, not the bytes' look).
+    let cp = encode_cp1252(text);
+    assert!(!DesDocument::parse(&cp).unwrap().utf16);
+    // A big-endian BOM (FE FF) is not the marker the engine reads (it compares the unit with
+    // 0xFEFF after a little-endian read), so it stays CP1252.
+    assert!(!DesDocument::parse(&[0xFE, 0xFF, 0x41, 0x00]).unwrap().utf16);
+}
+
 // --- .msh -------------------------------------------------------------------------------------
 
 #[test]

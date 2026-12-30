@@ -124,9 +124,9 @@ pub type R<T> = sf_lua::R<T>;
 
 /// Install the whole register into a fresh host, and keep that host alive inside the state.
 ///
-/// Every declaration gets a home; the 757 of them that have no implementation raise
-/// `script API not bound yet: ...` when a script calls them. [`install_with_demonstrations`]
-/// also binds the three worked examples of [`demo`].
+/// Every declaration gets a home; one without an implementation raises
+/// `script API not bound yet: ...` when a script calls it. [`install_with_demonstrations`]
+/// also binds the five worked examples of [`demo`].
 ///
 /// `install` the Lua runtime's own library first (`sf_lua::install`), as the game does: the
 /// register shares `type` and `foreach` with it, and those two names are then left in place.

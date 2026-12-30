@@ -1097,7 +1097,8 @@ impl Lightmap {
     /// an error.
     pub fn parse_versioned(chunk_id: u32, version: u16, p: &[u8]) -> Result<Self, ViewError> {
         let mut lm = Self::parse(chunk_id, p)?;
-        lm.markers = LightmapPrefix::parse(chunk_id, &lm.prefix, version >= 4).ok();
+        lm.markers =
+            LightmapPrefix::parse(chunk_id, &lm.prefix, u8::try_from(version).unwrap_or(0)).ok();
         Ok(lm)
     }
 
@@ -1195,12 +1196,13 @@ pub struct Marker {
 /// **77 / 109** maps) and the labels name avatar races, but nothing in the tree reads the chunk,
 /// so the name stays descriptive. **Nothing consumes it yet.**
 ///
-/// **The engine's own reading (MAP-01-15, src: `0x0069B720` [decomp], 2026-11-22).** The map
-/// loader reads the same bytes as **sections**: chunk versions 1-3 carry three sections, for 2, 3
-/// and 4 players; version 4 puts one more section first, the free game's own list. A section for
-/// `p` players is `p` groups (one per player: the start points that player may pick from); a
-/// section whose first count is 0 is that one word and offers nothing. The flat `group*` list
-/// above is exactly the sections' groups in order, so [`LightmapPrefix::sections`] regroups it.
+/// **The engine's own reading (MAP-01-15, src: `0x0069B720` [decomp], 2026-11-22; corrected
+/// lane versus226).** The map loader reads the same bytes as **sections**: key 0, 1, 2 carry the
+/// versus sections for 2, 3 and 4 **teams** (a section for `t` teams is `t` groups, one per
+/// team: the start points the players of that team may choose); chunk versions 3 and 4 put one
+/// more section first, the free game's own list (key 3: one group). A section whose first count
+/// is 0 is that one word and offers nothing. The flat `group*` list above is exactly the
+/// sections' groups in order, so [`LightmapPrefix::sections`] regroups it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LightmapPrefix {
     /// The groups exactly as the bytes nest them.
@@ -1209,21 +1211,30 @@ pub struct LightmapPrefix {
     /// first).
     #[serde(default)]
     pub tagged: bool,
+    /// The chunk version the prefix came from (MAP-01-15: 1 and 2 carry the three versus
+    /// sections, 3 the free game's list first like 4, 4 the two tags per record). 0 in data
+    /// written before the version was kept: then `tagged` gives 4, else 2.
+    #[serde(default)]
+    pub version: u8,
 }
 
-/// The `0x35` prefix as the engine's sections (MAP-01-15, `0x0069B720`).
+/// The `0x35` prefix as the engine's sections (MAP-01-15, `0x0069B720`): the free game's list
+/// (key 3) and the three versus sections by **team limit** (key 0, 1, 2 = 2, 3, 4 teams). A
+/// section is one group per team; a group is the start points the players of that team may
+/// choose (`0x0098FD20`), so its length is the most players that team can hold.
 #[derive(Clone, Debug, Default)]
 pub struct SeatSections<'a> {
-    /// Version 4 only: the free game's list (the screen's single and co-op modes): the start
-    /// points one player picks from. Empty in version 1-3 chunks and in the versus maps.
+    /// Version 3 and 4 only: the free game's list (key 3; the screen's single and co-op modes):
+    /// one group of start points the players pick from. Empty in version 1 and 2 chunks and in
+    /// the versus maps.
     pub free_game: &'a [Marker],
-    /// Index 0, 1, 2 = a game of 2, 3, 4 players: one group per player, that player's start
-    /// points. An empty list: the map offers no game of that size.
+    /// Index 0, 1, 2 = a game of 2, 3, 4 teams (key 0, 1, 2): one group per team, that team's
+    /// start points. An empty list: the map offers no game with that team limit.
     pub versus: [Vec<&'a [Marker]>; 3],
 }
 
 impl<'a> SeatSections<'a> {
-    /// The largest player count the map offers a versus game for, and its per-player groups.
+    /// The largest team count the map offers a versus game for, and its teams.
     pub fn largest_versus(&self) -> Option<(usize, &[&'a [Marker]])> {
         self.versus
             .iter()
@@ -1232,15 +1243,72 @@ impl<'a> SeatSections<'a> {
             .find(|(_, groups)| !groups.is_empty())
             .map(|(at, groups)| (at + 2, groups.as_slice()))
     }
+
+    /// The section for a team limit (2, 3 or 4 teams: key 0, 1, 2): one group per team, the
+    /// start points the players of that team may choose. `None` when the map offers no game with
+    /// that team limit.
+    pub fn section(&self, teams: usize) -> Option<&[&'a [Marker]]> {
+        (2..=4)
+            .contains(&teams)
+            .then(|| self.versus.get(teams - 2))
+            .flatten()
+            .filter(|groups| !groups.is_empty())
+            .map(Vec::as_slice)
+    }
+
+    /// The player seats of the section for `teams` teams (`0x0098FD20`, `0x0098F4E0`): every
+    /// start point of every team's group, in team order, each with its team (the 0-based group
+    /// index, the engine's alliance byte). `None` when the map offers no game with that team
+    /// limit.
+    pub fn section_seats(&self, teams: usize) -> Option<Vec<(usize, &'a Marker)>> {
+        let section = self.section(teams)?;
+        Some(
+            section
+                .iter()
+                .enumerate()
+                .flat_map(|(team, group)| group.iter().map(move |m| (team, m)))
+                .collect(),
+        )
+    }
+
+    /// The section with the most start points over all its teams (tie: the one with more
+    /// teams).
+    pub fn fullest(&self) -> Option<(usize, &[&'a [Marker]])> {
+        self.versus
+            .iter()
+            .enumerate()
+            .filter(|(_, groups)| !groups.is_empty())
+            .map(|(at, groups)| {
+                let seats: usize = groups.iter().map(|g| g.len()).sum();
+                (seats, at + 2, groups.as_slice())
+            })
+            .max_by_key(|(seats, teams, _)| (*seats, *teams))
+            .map(|(_, teams, groups)| (teams, groups))
+    }
+
+    /// The most players and the most teams the map info names for a versus map (`0x009D98A0`):
+    /// the largest number of start points over one section's groups, and the last section's
+    /// number of teams. `None`: the map offers no versus game.
+    pub fn versus_size(&self) -> Option<(usize, usize)> {
+        let (teams, _) = self.largest_versus()?;
+        let players = self
+            .versus
+            .iter()
+            .map(|groups| groups.iter().map(|g| g.len()).sum())
+            .max()?;
+        Some((players, teams))
+    }
 }
 
 impl LightmapPrefix {
-    /// Decode a `0x35` prefix. `v4_tags` is the chunk's own version test (`version >= 4`).
+    /// Decode a `0x35` prefix of chunk `version` (MAP-01-15: 1 and 2 carry the three versus
+    /// sections, 3 the free game's list first like 4, 4 the two tags per record).
     ///
     /// Every field is bounds-checked against the prefix, every count is bounded by
     /// [`MARKER_GROUP_LIMIT`] and every tag by [`MARKER_TAG_MAX`], and a prefix that does not
     /// close **exactly** is an `Err` — a partial read is never returned.
-    pub fn parse(chunk_id: u32, prefix: &[u8], v4_tags: bool) -> Result<Self, ViewError> {
+    pub fn parse(chunk_id: u32, prefix: &[u8], version: u8) -> Result<Self, ViewError> {
+        let v4_tags = version >= 4;
         let mut groups: Vec<Vec<Marker>> = Vec::new();
         let mut at = 0usize;
         while at < prefix.len() {
@@ -1302,6 +1370,7 @@ impl LightmapPrefix {
         Ok(Self {
             groups,
             tagged: v4_tags,
+            version,
         })
     }
 
@@ -1310,17 +1379,19 @@ impl LightmapPrefix {
     pub fn sections(&self) -> Option<SeatSections<'_>> {
         let mut groups = self.groups.iter();
         let mut out = SeatSections::default();
-        if self.tagged {
+        // Versions 3 and 4 read the free game's single-group list first (key 3); versions 1
+        // and 2 start with the 2-team section.
+        if self.effective_version() >= 3 {
             let first = groups.next()?;
             out.free_game = first.as_slice();
         }
-        for (at, players) in [2usize, 3, 4].into_iter().enumerate() {
+        for (at, teams) in [2usize, 3, 4].into_iter().enumerate() {
             let first = groups.next()?;
             if first.is_empty() {
                 continue;
             }
             let mut section = vec![first.as_slice()];
-            for _ in 1..players {
+            for _ in 1..teams {
                 section.push(groups.next()?.as_slice());
             }
             if let Some(slot) = out.versus.get_mut(at) {
@@ -1330,10 +1401,23 @@ impl LightmapPrefix {
         groups.next().is_none().then_some(out)
     }
 
-    /// The seats a free game or lobby offers (MAP-01-15): the version-4 free-game list when it
-    /// has one; in a version 1-3 chunk the first group as before (the 2-player section's first
-    /// player - UI-01-66); otherwise (a version-4 versus map) one seat per player of the largest
-    /// versus game, at that player's first start point.
+    /// The chunk version: 1..=4, or from data without one 4 when tagged, else 2.
+    pub fn effective_version(&self) -> u8 {
+        if self.version != 0 {
+            self.version
+        } else if self.tagged {
+            4
+        } else {
+            2
+        }
+    }
+
+    /// The map's player seats (MAP-01-15): the free game's list (key 3) when the chunk has one;
+    /// otherwise every start point of the fullest versus section, team after team (Ankbrand 4
+    /// seats in 2 teams, Ashvale 6 in 2; tie: the section with more teams). The lobby does not
+    /// use this list for a versus map: it takes the section of its team limit
+    /// ([`SeatSections::section_seats`]). A prefix whose groups do not fill the sections keeps
+    /// its first group.
     pub fn seats(&self) -> Vec<&Marker> {
         let first_group = || -> Vec<&Marker> {
             self.groups
@@ -1341,22 +1425,16 @@ impl LightmapPrefix {
                 .map(|g| g.iter().collect())
                 .unwrap_or_default()
         };
-        let Some(sections) = self.sections().filter(|_| self.tagged) else {
+        let Some(sections) = self.sections() else {
             return first_group();
         };
-        if !sections.free_game.is_empty() {
+        if self.effective_version() >= 3 && !sections.free_game.is_empty() {
             return sections.free_game.iter().collect();
         }
-        sections
-            .largest_versus()
-            .map(|(_, groups)| {
-                groups
-                    .iter()
-                    .copied()
-                    .filter_map(<[Marker]>::first)
-                    .collect()
-            })
-            .unwrap_or_default()
+        match sections.fullest() {
+            Some((_, teams)) => teams.iter().flat_map(|g| g.iter()).collect(),
+            None => first_group(),
+        }
     }
 
     /// Every marker, group after group.

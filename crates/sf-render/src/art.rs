@@ -26,12 +26,14 @@
 use crate::anim::Animation;
 use crate::error::{err, ErrorKind, R};
 use crate::figure_anim::{ClipKind, Grip};
+use crate::movie_library::{MovieLibraries, MovieLibrary, MovieRow};
 use crate::objects::FIGURE_SHADOW_DEFAULT;
 use crate::scene::TextureData;
 use sf_data::Database;
 use sf_io::vfs::Vfs;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// The meshes and animation set that make a figure.
@@ -172,6 +174,49 @@ fn texture_stem(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+/// The environment variable that sends the missing/undecodable asset lines to a file instead of
+/// stderr (a scenario's output is a tail, so a full log needs a file).
+pub const ASSET_LOG_ENV: &str = "OPENFORCE_ASSET_LOG";
+
+/// How many model-file lookups `Art::parsed` made, and how many missed (LOG-MISSES: counts,
+/// not times - the load's probe volume, read by the probe's `render.art_lookups`).
+pub static MODEL_LOOKUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MODEL_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `($lookups, $misses)` since the process began.
+pub fn model_lookup_counts() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (MODEL_LOOKUPS.load(Relaxed), MODEL_MISSES.load(Relaxed))
+}
+
+/// Print `message` once per `key` for the process: a missing or undecodable asset is one fact,
+/// however many frames ask for it (MOD-02-38: the log names it, nothing panics). With
+/// [`ASSET_LOG_ENV`] set, the line is appended to that file instead.
+pub(crate) fn log_once(key: &str, message: &str) {
+    use std::sync::{Mutex, OnceLock};
+    static SAID: OnceLock<Mutex<std::collections::BTreeSet<String>>> = OnceLock::new();
+    let said = SAID.get_or_init(|| Mutex::new(std::collections::BTreeSet::new()));
+    let Ok(mut said) = said.lock() else {
+        return;
+    };
+    if !said.insert(key.to_string()) {
+        return;
+    }
+    match std::env::var_os(ASSET_LOG_ENV).filter(|v| !v.is_empty()) {
+        Some(path) => {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = writeln!(file, "{message}");
+            }
+        }
+        None => eprintln!("{message}"),
+    }
+}
+
 /// The file names a texture stem is read under, in order: the bare name under each of
 /// [`TEXTURE_EXTENSIONS`], then the shipped mip levels from the highest down, `.tga` before `.dds`
 /// (the engine's own order, FORMATS §10).
@@ -219,6 +264,22 @@ impl ItemArt {
     fn is_shield(&self) -> bool {
         self.category == 1 && self.subcat == SUB_SHIELD
     }
+}
+
+/// The woman's mesh of a hero garment whose row names none, or names the man's again
+/// (FIG-STAT-T4 8d): the man's mesh name with the sex swapped. 39 rows of the NPC dress (3310 to
+/// 3410) are so, and every one of these meshes ships. Ours: the original draws the man's mesh on
+/// a woman, skinned to the man's bones, which tears it.
+fn woman_twin(male: &str, female: &str) -> Option<String> {
+    let garment = male.strip_prefix("figure_hero_male_")?;
+    (female.is_empty() || female == male).then(|| format!("figure_hero_female_{garment}"))
+}
+
+/// Whether the install ships the figure mesh `m`, skinned or rigid.
+fn mesh_ships(vfs: &Vfs, m: &str) -> bool {
+    ["skinning/b20", "mesh"]
+        .iter()
+        .any(|dir| vfs.resolve(&format!("{dir}/{m}.msb")).is_some())
 }
 
 /// `sql_item` sub-categories of category 1 that dress a hero body (`object_figure_init.lua`).
@@ -382,6 +443,22 @@ fn read_through(
             format!("read {}: no handle", path.display()),
         ));
     };
+    // The length comes from the PAK entry table: refuse a span past the file before
+    // reserving it (the VFS's index check is a snapshot of the mount, and this sink reads
+    // through a caller-held handle). Audit 2026-12-12, P1.
+    let file_len = file.metadata().map_err(io)?.len();
+    if offset
+        .checked_add(u64::from(len))
+        .is_none_or(|end| end > file_len)
+    {
+        return Err(crate::error::err(
+            crate::error::ErrorKind::Io,
+            format!(
+                "read {} at {offset} ({len} bytes): past the end ({file_len} bytes)",
+                path.display()
+            ),
+        ));
+    }
     file.seek(SeekFrom::Start(offset)).map_err(io)?;
     let mut buf = vec![0u8; len as usize];
     file.read_exact(&mut buf).map_err(io)?;
@@ -414,6 +491,10 @@ pub struct Art {
     /// clones.
     pub(crate) object_library: std::sync::Arc<std::sync::OnceLock<crate::objects::ObjectLibrary>>,
     vfs: std::sync::Arc<Vfs>,
+    /// The mods folder the run mounts its mods from (`sf_mod::mods_root`): a texture the VFS
+    /// serves from a mount under it is a **mod's** file, which wins over the curated copy of the
+    /// base game ([`Art::mod_texture_bytes`], MOD-02-42, MOD-02-56).
+    mods_root: Option<PathBuf>,
     /// Category-1 items (the wearable ones) by item id.
     items: BTreeMap<u16, ItemArt>,
     /// Head id -> (male mesh, female mesh) of `sql_head`.
@@ -462,6 +543,10 @@ pub struct Art {
 /// or the scene also holds is one shared buffer and costs the cache nothing (PERF-01-90).
 const FIGURE_TEXTURE_CACHE_BYTES: usize = 256 << 20;
 
+/// The movies a figure library gets from another one ([`crate::carried_clip`], ours), shared by
+/// every model of the library; empty until they are made.
+pub type CarriedClips = std::sync::Arc<std::sync::OnceLock<BTreeMap<ClipKind, Vec<Animation>>>>;
+
 /// The textures and movies the figure models read, by name ([`Art::figure_texture`],
 /// [`Art::clip_for`], [`Art::variant_clips`]).
 #[derive(Default)]
@@ -486,6 +571,11 @@ struct FigureCache {
     decodes: u64,
     clips: std::collections::HashMap<(String, ClipKind, Grip), Option<Animation>>,
     variants: std::collections::HashMap<(String, ClipKind), Vec<Animation>>,
+    /// The movies carried over from other libraries, by the library that gets them
+    /// ([`Art::carried_clips`]).
+    carried: std::collections::HashMap<String, CarriedClips>,
+    /// The libraries of `object_figure_init.lua` ([`Art::movie_libraries`]).
+    libraries: Option<std::sync::Arc<MovieLibraries>>,
 }
 
 /// The verdicts of a converted file's `OFVerdicts` key as the scene holds them.
@@ -658,6 +748,9 @@ impl Art {
             if male.is_empty() && female.is_empty() {
                 continue;
             }
+            let female = woman_twin(&male, &female)
+                .filter(|twin| mesh_ships(&vfs, twin))
+                .unwrap_or(female);
             items.insert(
                 id as u16,
                 ItemArt {
@@ -812,6 +905,7 @@ impl Art {
             .collect();
         Ok(Art {
             vfs: std::sync::Arc::new(vfs),
+            mods_root: None,
             items,
             heads,
             unit_items,
@@ -1008,6 +1102,10 @@ impl Art {
     /// must not take the bytes the build waits for). The HD counter moves as the build's own read
     /// moved it, so the load's report does not change.
     fn file_bytes(&self, name: &str) -> Option<Vec<u8>> {
+        // A mod's own file first (MOD-02-56): the base game's curated copy is not the picture.
+        if let Some(bytes) = self.mod_texture_bytes(name) {
+            return Some(bytes);
+        }
         if !name.contains(['/', '\\']) {
             let curated = self.curated.borrow();
             if let Some((path, source)) = curated.path_of(name) {
@@ -1087,6 +1185,36 @@ impl Art {
         }
     }
 
+    /// This art with the mods folder named, so a mod's own texture file wins over the curated
+    /// copy of the base game (a mod is a later mount than the base the folder converts).
+    #[must_use]
+    pub fn with_mods_root(mut self, root: Option<PathBuf>) -> Art {
+        self.mods_root = root;
+        self
+    }
+
+    /// The bytes of a texture the run's **mods** carry, in the probe order, when the mount that
+    /// serves it is under `<mods root>\mods`: a mod replaces the game's file, so its raw copy is
+    /// the picture - not the curated conversion of the base game's (MOD-02-42, MOD-02-56).
+    fn mod_texture_bytes(&self, stem: &str) -> Option<Vec<u8>> {
+        let mods_dir = self.mods_root.as_deref()?.join("mods");
+        for name in texture_probe_names(stem) {
+            let path = format!("texture/{name}");
+            let key = sf_io::vfs::normalise(&path);
+            let from_mod = self
+                .vfs
+                .serving_mount(&key)
+                .is_some_and(|mount| mount.path().starts_with(&mods_dir));
+            if !from_mod {
+                continue;
+            }
+            if let Ok(bytes) = self.vfs.read_virtual(&key) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
     /// The bytes of a texture's file, from the curated folder first (as the GPU's blocks, so
     /// the read and the inflate are the ones the build would have paid) and then the install's
     /// own file through the virtual file system. This is the source a prefetch reads and the
@@ -1102,6 +1230,10 @@ impl Art {
             .and_then(|table| table.take_if_ready(name))
         {
             return answer;
+        }
+        // A mod's own file is the picture over the base game's curated copy (MOD-02-56).
+        if let Some(bytes) = self.mod_texture_bytes(name) {
+            return Ok(crate::texture_source::Fetched::Raw(bytes));
         }
         // The curated folder first, as the build's own lookup reads it (PERF-01-RAM): a streamed
         // texture's shape came from the curated copy, so its bytes must too.
@@ -1222,6 +1354,18 @@ impl Art {
 
     /// [`Art::streamed`] read from the files.
     fn probe_streamed(&self, name: &str) -> Option<TextureData> {
+        // A mod's own file is the picture the upload reads ([`Art::source_bytes`], MOD-02-56):
+        // the shape, alpha class and verdicts come from it too, not from the base game's
+        // curated copy of the name (blackrect152).
+        if let Some(bytes) = self.mod_texture_bytes(name) {
+            if let Ok((format, width, height)) = sf_image::probe_shape(&bytes) {
+                if let Some(texture) =
+                    self.streamed_with_texels(name, width, height, format, &bytes)
+                {
+                    return Some(texture);
+                }
+            }
+        }
         // The alpha class the file declares is the texture's verdict (PERF-01-RAM): a converted
         // or HD KTX2 carries it in its key/value data, so the streamed texture needs no texels
         // to answer the material, walk and black-sheet rules.
@@ -1775,7 +1919,7 @@ impl Art {
 
     /// Whether the install ships the figure mesh `m` (`skinning/b20` or `mesh`).
     fn mesh_exists(&self, m: &str) -> bool {
-        self.exists(&format!("skinning/b20/{m}.msb")) || self.exists(&format!("mesh/{m}.msb"))
+        mesh_ships(&self.vfs, m)
     }
 
     /// The file a body item draws for an owner colour (RTS-01-139): the item's row names the
@@ -1933,6 +2077,13 @@ impl Art {
                 return Some(data);
             }
         }
+        // MOD-02-38: a missing asset falls back visibly, and the log names it once.
+        log_once(
+            &format!("texture-missing:{stem}"),
+            &format!(
+                "sf-render: texture {stem}: no file in the curated folder, the install or a mod"
+            ),
+        );
         None
     }
 
@@ -1943,6 +2094,12 @@ impl Art {
     pub fn texture_with_pixels(&self, stem: &str) -> Option<TextureData> {
         if !self.streaming.get() {
             return self.texture(stem);
+        }
+        // A mod's own file first (MOD-02-56): its pixels are what a build-time rule must read.
+        if let Some(bytes) = self.mod_texture_bytes(stem) {
+            if let Some(data) = self.decoded_from_bytes(texture_stem(stem), &bytes) {
+                return Some(data);
+            }
         }
         for name in texture_probe_names(stem) {
             if !name.contains(['/', '\\']) {
@@ -2116,15 +2273,63 @@ impl Art {
         if let Some(known) = known {
             return known.and_then(|file| file.downcast::<T>().ok());
         }
-        let found = self
-            .read(path)
-            .and_then(|bytes| parse(&bytes))
-            .map(std::sync::Arc::new);
+        let bytes = if self.vfs.resolve_probe(path).is_some() {
+            self.read(path)
+        } else {
+            // LOG-MISSES: absence is answered from the install's name index; no archive read
+            // is attempted for a name no mount serves.
+            None
+        };
+        let found = bytes.as_deref().and_then(parse).map(std::sync::Arc::new);
+        use std::sync::atomic::Ordering::Relaxed;
+        MODEL_LOOKUPS.fetch_add(1, Relaxed);
+        if found.is_none() {
+            MODEL_MISSES.fetch_add(1, Relaxed);
+            // MOD-02-38: a mesh that is missing or unreadable is named once, not silently black.
+            // LOG-MISSES: a clip candidate's absence is the lookup's normal answer (the engine's
+            // non-strict library candidates, most of which a set does not ship) - the one line a
+            // model build owes is the figure without any clip (`clips_of`), not one per
+            // candidate. A clip that is served and does not parse still gets its line.
+            let absent_clip =
+                bytes.is_none() && path.starts_with("animation/") && path.ends_with(".bob");
+            if !absent_clip {
+                log_once(
+                    &format!("file:{path}"),
+                    &format!(
+                        "sf-render: {path}: {}",
+                        if bytes.is_some() {
+                            "does not parse"
+                        } else {
+                            "is not served by the install or a mod"
+                        }
+                    ),
+                );
+            }
+        }
         if let Ok(mut cache) = self.figures.lock() {
             let kept = found.clone().map(|file| file as Parsed);
             cache.parsed.insert(path.to_string(), kept);
         }
         found
+    }
+
+    /// Every model file this art was asked for so far (meshes, bindings, rigs, movies), sorted,
+    /// with whether it was served: what a loader read and what it missed (the birds' test,
+    /// BIRDS-01-4).
+    pub fn model_files_asked(&self) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = self
+            .figures
+            .lock()
+            .map(|cache| {
+                cache
+                    .parsed
+                    .iter()
+                    .map(|(path, file)| (path.clone(), file.is_some()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.sort();
+        out
     }
 
     /// The mesh at `path`, parsed once ([`Art::parsed`]).
@@ -2214,6 +2419,61 @@ impl Art {
         self.figures.lock().map_or(0, |c| c.decodes)
     }
 
+    /// The movies the figure libraries register, read from the install's (or a mod's) script once
+    /// for the art and its clones.
+    pub fn movie_libraries(&self) -> std::sync::Arc<MovieLibraries> {
+        let known = self
+            .figures
+            .lock()
+            .ok()
+            .and_then(|cache| cache.libraries.clone());
+        if let Some(known) = known {
+            return known;
+        }
+        let mut names: std::collections::BTreeSet<String> = self
+            .items
+            .values()
+            .map(|item| item.animset.clone())
+            .filter(|name| !name.is_empty())
+            .collect();
+        // The hero bodies' rows name no library: the script gives them these two.
+        names.extend(["figure_hero_male", "figure_hero_female"].map(String::from));
+        let vfs = std::sync::Arc::clone(&self.vfs);
+        let made = MovieLibraries::load(
+            &|path| self.read(path),
+            move |stem| vfs.resolve(&format!("animation/{stem}.bob")).is_some(),
+            &names,
+        );
+        for note in &made.notes {
+            log_once(
+                &format!("movie-library:{note}"),
+                &format!("sf-render: {note}"),
+            );
+        }
+        let made = std::sync::Arc::new(made);
+        match self.figures.lock() {
+            // Two models built at once may both have read it; the first answer is everyone's.
+            Ok(mut cache) => std::sync::Arc::clone(cache.libraries.get_or_insert(made)),
+            Err(_) => made,
+        }
+    }
+
+    /// The library an item's `animset` names, `None` when the script registers none by that name.
+    pub fn movie_library(&self, animset: &str) -> Option<std::sync::Arc<MovieLibrary>> {
+        if animset.is_empty() {
+            return None;
+        }
+        self.movie_libraries().get(animset)
+    }
+
+    /// The clips of a library's row, in its variants' order.
+    pub fn row_clips(&self, row: &MovieRow) -> Vec<Animation> {
+        row.files
+            .iter()
+            .filter_map(|stem| self.movie(&format!("animation/{stem}.bob")))
+            .collect()
+    }
+
     /// The further variants of a movie (`<base>_<name>.bob` for each name of
     /// [`ClipKind::variants_for`] that ships), read once per base and kind.
     pub fn variant_clips(&self, base: &str, kind: ClipKind) -> Vec<Animation> {
@@ -2232,6 +2492,48 @@ impl Art {
             cache.variants.insert(key, shipped.clone());
         }
         shipped
+    }
+
+    /// The movies `base` gets from another library ([`crate::carried_clip`], ours), made once: here
+    /// with the variety of figures on, else not before [`Art::make_carried_clips`].
+    pub fn carried_clips(&self, base: &str) -> CarriedClips {
+        let clips = self
+            .figures
+            .lock()
+            .map(|mut cache| cache.carried.entry(base.to_string()).or_default().clone())
+            .unwrap_or_default();
+        if crate::figure_look::enabled() {
+            clips.get_or_init(|| crate::carried_clip::carried_clips(self, base));
+        }
+        clips
+    }
+
+    /// The libraries in use whose carried movies are not made yet.
+    fn unmade_carried(&self) -> Vec<(String, CarriedClips)> {
+        self.figures
+            .lock()
+            .map(|cache| {
+                let unmade = cache.carried.iter().filter(|(_, c)| c.get().is_none());
+                unmade.map(|(base, c)| (base.clone(), c.clone())).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Whether a model in use was loaded with the variety of figures off and lacks its carried
+    /// movies.
+    pub fn lacks_carried_clips(&self) -> bool {
+        !self.unmade_carried().is_empty()
+    }
+
+    /// Make the carried movies of every library in use that lacks them; how many libraries got
+    /// some. The models have them from then on. For a thread of its own ([`Art::detached`]).
+    pub fn make_carried_clips(&self) -> usize {
+        let made = self.unmade_carried().into_iter().filter(|(base, clips)| {
+            !clips
+                .get_or_init(|| crate::carried_clip::carried_clips(self, base))
+                .is_empty()
+        });
+        made.count()
     }
 
     /// The texture named `name` from the curated folder as the GPU's block form, counting the
@@ -2351,7 +2653,7 @@ impl Art {
     }
 
     /// Whether the HD folder holds a **generated normal map** for the texture `stem`
-    /// (`<stem>_n.ktx2`, ours, RENDER-01-R26-visnorm31-2) and the HD setting is on. A cheap set
+    /// (`<stem>_n.ktx2`, ours, RENDER-01-90) and the HD setting is on. A cheap set
     /// lookup, so a material build can ask it for every texture without a file probe.
     pub fn has_normal_texture(&self, stem: &str) -> bool {
         self.curated
@@ -2519,6 +2821,12 @@ impl Art {
         // `wm_0000`), as the curated folder is flat. With the setting off the install's own file
         // is read, as before (the converted tier equals it and is for the GPU path).
         let bare = texture_stem(stem);
+        // A mod's own file wins over the curated copy of the base game (MOD-02-56).
+        if let Some(bytes) = self.mod_texture_bytes(bare) {
+            if let Some(data) = self.decoded_from_bytes(bare, &bytes) {
+                return Some(data);
+            }
+        }
         if let Some(blocks) = self.curated.borrow().load_hd_mip0(bare) {
             if let Some(data) = self.decoded_from_blocks(bare, blocks) {
                 return Some(data);
@@ -2568,6 +2876,18 @@ impl Art {
         let took = started.elapsed().as_nanos() as u64;
         match parsed.filter(|blocks| blocks.alpha.is_fully_opaque()) {
             Some(blocks) => {
+                // A black texture is named once: a mod's file that decodes to nothing is the
+                // reason a picture is black, and it must not be silent (MOD-02-38).
+                if blocks
+                    .levels
+                    .first()
+                    .is_some_and(|level| level.data.iter().all(|b| *b == 0))
+                {
+                    log_once(
+                        &format!("texture-black:{name}"),
+                        &format!("sf-render: texture {name}: every block is zero (black)"),
+                    );
+                }
                 let data = TextureData::from_blocks(name, blocks).ok()?;
                 self.update_stats(|stats| {
                     stats.native += 1;
@@ -2601,12 +2921,39 @@ impl Art {
             // A KTX2 file asked of a consumer that reads texels (the environment maps, the
             // terrain blend, the minimap, a mod's replaced texture): its blocks are decoded here,
             // so a mod may ship the compressed form the build itself prefers.
-            let blocks = crate::curated::blocks_of(bytes).ok()?;
+            let blocks = match crate::curated::blocks_of(bytes) {
+                Ok(blocks) => blocks,
+                Err(e) => {
+                    log_once(
+                        &format!("texture-undecodable:{name}"),
+                        &format!("sf-render: texture {name}: its KTX2 blocks do not read ({e})"),
+                    );
+                    return None;
+                }
+            };
             return self.decoded_from_blocks(name, blocks);
         }
         let started = Instant::now();
-        let image = sf_image::decode(bytes).ok()?;
+        let image = match sf_image::decode(bytes) {
+            Ok(image) => image,
+            Err(e) => {
+                log_once(
+                    &format!("texture-undecodable:{name}"),
+                    &format!(
+                        "sf-render: texture {name}: {} byte(s) do not decode ({e})",
+                        bytes.len()
+                    ),
+                );
+                return None;
+            }
+        };
         let took = started.elapsed().as_nanos() as u64;
+        if image.pixels.iter().all(|b| *b == 0) {
+            log_once(
+                &format!("texture-black:{name}"),
+                &format!("sf-render: texture {name}: decodes to pure black"),
+            );
+        }
         let data = TextureData::from_decoded(name, &image).ok()?;
         self.update_stats(|stats| {
             stats.decoded += 1;
@@ -2741,5 +3088,25 @@ mod tests {
                 .map(String::as_str),
             Some("grass_01.ktx2")
         );
+    }
+
+    /// The read-ahead's sink refuses a span past the file before reserving it: the length comes
+    /// from a PAK entry table (2026-12-12 audit, P1).
+    #[test]
+    fn read_through_refuses_a_span_past_the_file() {
+        let dir = std::env::temp_dir().join(format!("openforce-art-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"12345678").unwrap();
+        let mut held = None;
+        assert_eq!(
+            super::read_through(&mut held, &path, 2, 3).unwrap(),
+            b"345",
+            "inside the file the bytes come through the held handle"
+        );
+        let err = super::read_through(&mut held, &path, 4, 12).expect_err("past the end");
+        assert!(err.to_string().contains("past the end"), "{err}");
+        assert!(super::read_through(&mut held, &path, u64::MAX, 4).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

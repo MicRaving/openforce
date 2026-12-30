@@ -91,7 +91,7 @@ impl Game {
             .filter(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD))
             .map(|f| f.cell);
         match (at, here) {
-            (Some(at), Some(here)) if looting::octile(here, at) <= looting::CHEST_REACH => {
+            (Some(at), Some(here)) if looting::octile(here, at) < looting::CHEST_REACH => {
                 self.corpse_order = None;
                 match looting::check(&self.world, self.hero, corpse) {
                     Ok(()) => self.queue(Command::LootNow {
@@ -231,6 +231,7 @@ impl Game {
         // unlocked, and only then does a click loot it.
         if let Some(object) = self.chest_dialog_object(index) {
             eprintln!("spellforce: hero talks to chest object {object}");
+            self.ui_sound(sf_sound::UiCue::TalkSuccess);
             self.chest_order = None;
             self.queue(Command::TalkObject {
                 figure: self.hero,
@@ -245,6 +246,7 @@ impl Game {
         // The corpse rule: an enemy near the chest refuses the click, out of reach or not.
         if looting::enemies_near_cell(&self.world, self.hero, cell) {
             self.chest_order = None;
+            self.ui_sound(sf_sound::UiCue::LootFailed);
             self.notice(looting::refusal_text(looting::Refusal::EnemiesNear));
             return;
         }
@@ -252,6 +254,7 @@ impl Game {
         // (the corpse rule, LOOT-01-17; O5-28).
         if looting::chest_taker(&self.world, self.hero, cell).is_some() {
             self.chest_order = None;
+            self.ui_sound(sf_sound::UiCue::LootSuccess);
             let hero = self.hero;
             if let Some(ui) = self.ui.as_mut() {
                 ui.open_chest(&self.world, hero, index);
@@ -269,9 +272,11 @@ impl Game {
             .map(|(s, _)| s);
         let Some(walker) = walker else {
             self.chest_order = None;
+            self.ui_sound(sf_sound::UiCue::LootFailed);
             self.notice(looting::refusal_text(looting::Refusal::TooFar));
             return;
         };
+        self.ui_sound(sf_sound::UiCue::LootSuccess);
         let spot = feedback::spread(&self.world, cell, 1)
             .first()
             .copied()
@@ -298,7 +303,7 @@ impl Game {
             .filter(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD))
             .map(|f| f.cell);
         match (cell, here) {
-            (Some(cell), Some(here)) if looting::octile(here, cell) <= looting::CHEST_REACH => {
+            (Some(cell), Some(here)) if looting::octile(here, cell) < looting::CHEST_REACH => {
                 self.chest_order = None;
                 // An enemy that came near while the hero walked refuses the opening.
                 if looting::enemies_near_cell(&self.world, self.hero, cell) {

@@ -188,9 +188,10 @@ SFSF.Spells.Register(246, {
 -- the engine's `kGdSpellLine*` constant. Pain (line 18) gives job 14 (0x007418C0: a bolt for
 -- params[0]) and line 61 (kGdSpellLineThornShieldDamage) gives job 51, Thorns; the rows in
 -- data/2002.json are ours, so the sample's rows carry the progression
--- and the engine's body reads whichever row was cast. Line 247 also ships a level-5 row (9015)
--- and a level-10 row (9016): the engine's level lookup (getLeveledSpellID, 0x0066DE20) picks
--- the row a figure's level meets, so one line grows 1..20 without touching a shipped line.
+-- and the engine's body reads whichever row was cast. Line 247 also ships a rank-3 row (9015)
+-- and a rank-5 row (9016): the engine's lookup (getLeveledSpellID, 0x0066DE20) picks the
+-- highest row within the figure's rank (the level table's AbilityMax: 3 at level 5, 5 at
+-- level 10), so one line grows 1..20 without touching a shipped line.
 --
 -- This registration also answers the weapon-enchant proc roll (linkEnchantChanceHandler, the
 -- tail of 0x006E0B00). The engine's own chance is dex * 5 + int * 5 + 500 on a 0..10000 scale;

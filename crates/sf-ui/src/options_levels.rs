@@ -14,7 +14,6 @@ pub const LABEL_MODELS: u16 = 0xF0E2;
 pub const LABEL_LIGHTING: u16 = 0xF0E3;
 pub const LABEL_SHADOWS: u16 = 0xF0E4;
 pub const LABEL_MASTER: u16 = 0xF0E5;
-pub const LABEL_DESTRUCTION: u16 = 0xF0E6;
 pub const LABEL_SKY_CLASSIC: u16 = 0xF0E7;
 pub const LABEL_WATER_CLASSIC: u16 = 0xF0E8;
 pub const LABEL_WEATHER: u16 = 0xF0E9;
@@ -59,7 +58,10 @@ pub const LABELS: [(u16, &str); 39] = [
     (LABEL_LIGHTING, "Lighting"),
     (LABEL_SHADOWS, "Shadows"),
     (LABEL_MASTER, "General volume"),
-    (LABEL_DESTRUCTION, "Building destruction"),
+    (
+        crate::options_collapse::LABEL,
+        crate::options_collapse::TEXT,
+    ),
     (LABEL_SKY_CLASSIC, "Classic sky"),
     (LABEL_WATER_CLASSIC, "Classic water"),
     (LABEL_WEATHER, "Weather effects"),
@@ -172,7 +174,7 @@ pub const TIP_LIGHTING: &str = "Extreme: every lantern and fire lights the groun
      graphics power.";
 
 /// The tooltips above, by the label id of their row.
-pub const EFFECTS_TIPS: [(u16, &str); 9] = [
+pub const EFFECTS_TIPS: [(u16, &str); 10] = [
     (LABEL_TEXTURES, TIP_TEXTURES),
     (LABEL_LIGHTING, TIP_LIGHTING),
     (LABEL_POST_AA, TIP_POST_AA),
@@ -185,6 +187,7 @@ pub const EFFECTS_TIPS: [(u16, &str); 9] = [
         crate::options_normalmaps::LABEL_NORMAL_MAPS,
         TIP_NORMAL_MAPS,
     ),
+    (crate::options_collapse::LABEL, crate::options_collapse::TIP),
 ];
 
 /// The tooltip of a look row, by its label id.
@@ -318,7 +321,7 @@ pub struct Graphics {
     /// The ground foliage's density (`AdornMode`, 0..=3; the install ships 3), RND-10.
     pub adorn: u32,
     pub cloth: bool,
-    pub destruction_pieces: bool,
+    pub dynamic_buildings: bool,
     /// The leaves' backlight term (V-04, ours; off by default).
     pub foliage_backlight: bool,
     /// The detailed snow cover on the still objects (V-05, ours; off by default).
@@ -336,7 +339,7 @@ pub struct Graphics {
     /// The cautious bloom (lane visao31, `Graphic.Bloom`): the light above white added back, off by
     /// default.
     pub bloom: bool,
-    /// The generated normal-map look (ours, RENDER-01-R26-visnorm31-2; owner 2026-12-06):
+    /// The generated normal-map look (ours, RENDER-01-90; owner 2026-12-06):
     /// `Graphic.NormalMaps` 0 off, 1 low (0.6), 2 medium (1.0), 3 high (1.5). Off when the file
     /// does not say.
     pub normal_maps: sf_render::devtweak::NormalMaps,
@@ -478,7 +481,7 @@ impl Graphics {
             adorn: u32::try_from(s.int("Graphic", ADORN_KEY, ADORN_DEFAULT).clamp(0, 3))
                 .unwrap_or(0),
             cloth: s.int("Graphic", "ClothPhysics", 0) != 0,
-            destruction_pieces: s.int("Graphic", "BuildingCollapse", 1) != 0,
+            dynamic_buildings: crate::options_collapse::enabled(s),
             foliage_backlight: s.int("Graphic", FOLIAGE_BACKLIGHT_KEY, 0) != 0,
             object_snow: s.int("Graphic", OBJECT_SNOW_KEY, 0) != 0,
             hdr: i32::from(s.int("Graphic", "Hdr", 1) != 0),
@@ -660,7 +663,7 @@ mod tests {
         assert!(!g.classic_light && g.modern_light && g.modern_point_lights);
         assert!(!g.extreme_light, "Extreme is opt-in");
         assert_eq!(g.shadows, ShadowLevel::High);
-        assert!(g.weather && !g.cloth && g.destruction_pieces);
+        assert!(g.weather && !g.cloth && g.dynamic_buildings);
         // RND-10: the install's own value (config.lua), not the engine's fallback.
         assert_eq!(g.adorn, 3);
     }

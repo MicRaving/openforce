@@ -7,6 +7,7 @@
 #      respawn), Rohen freezes the avatar, the scene ends and the camera is back on the avatar.
 #   2. H4: drag the view with the right button; the pointer stays where it was pressed and the
 #      view pans by the raw mouse travel (INPUT-01-24; run preview-input-r39.bat on a real mouse).
+# owner-review: the scene's framing from an awkward start and the right-drag feel
 set covers render,ui
 set window 1280 720
 set windowmode borderless
@@ -27,6 +28,8 @@ hold w 2s
 wait_until cutscene == true within 60s
 wait_until cutscene == false within 240s
 wait 4s
+# expect: the scripted camera still owns the view after the Dark One's scene; source: header (state 1)
+expect camera.scripted == false
 
 # 2. Drag test: the view is on the avatar; right-drag it around by hand for a while.
 key space

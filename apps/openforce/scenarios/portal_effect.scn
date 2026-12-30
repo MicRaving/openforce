@@ -3,6 +3,7 @@
 # "Portal")): the swirl mesh, the two counter-rotating caustic rings and their waves. Before
 # M-A L4 vis-l5 the map's own objects carried no effect at all.
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: no expects and portal.json pending
 set window 1280 720
 set autostart on
 set speed 6

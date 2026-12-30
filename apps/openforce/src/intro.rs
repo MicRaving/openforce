@@ -4,9 +4,10 @@
 //! The chain, all of it in-tree except the Bink step: `videos\intro.bik` -> (ffmpeg, found at run
 //! time, `sf_io::bik_transcode`) an H.264 Annex-B stream (or AV1, for a pair the round-50 stage
 //! wrote) plus an Ogg Opus stream in the run directory -> `openh264` (or `rav1d`) pictures
-//! (`sf_render::video::decode_stream`) -> RGBA frames the live window shows -> and the Opus
-//! through `sf-audio`'s device sink. An install converted by an older setup has the H.264 + AAC
-//! pair instead, and every reader is chosen by the stream's own first bytes.
+//! (`sf_render::video::decode_stream`) -> RGBA frames the live window shows -> and the Opus fed
+//! into the game's own mixer (`sf_sound`'s fed stream, the one the music and effects play on). An
+//! install converted by an older setup has the H.264 + AAC pair instead, and every reader is
+//! chosen by the stream's own first bytes.
 //!
 //! # The start (video21)
 //!
@@ -28,7 +29,7 @@
 //! window thread for every picture, 20-40 ms at 1080p and more at 4K, which is what stuttered.)
 //! The first frame opens a gate that starts the sound, so picture and sound begin together.
 //! Dropping the player (a skip, or the window closing) stops both: the decoder's `send` fails and
-//! exits, the audio thread drops its sink.
+//! exits, the audio thread closes its stream on the mixer.
 
 use sf_io::bik::Bik;
 use sf_io::bik_transcode::{
@@ -179,8 +180,14 @@ const AUDIO_ENDED: u8 = 2;
 /// There is no audio clock (no device, a failure): the pictures keep the wall clock.
 const AUDIO_NONE: u8 = 3;
 
-/// How long the picture waits for the sound to start before it runs on the wall clock.
-const AUDIO_START_PATIENCE: Duration = Duration::from_secs(3);
+/// How long the first picture waits for the sound before the movie starts without it: an ordinary
+/// slow start loses nothing of the sound.
+const START_WAIT: Duration = Duration::from_secs(3);
+
+/// The longest a picture of the **running** movie stands still for a sound that comes later than
+/// [`START_WAIT`] (PERF-01-R27-perf207-4): only a sound this close to the picture on screen
+/// becomes its clock.
+const RUNNING_WAIT: Duration = Duration::from_millis(250);
 
 /// The audio position, published by the audio thread for the window thread to follow.
 ///
@@ -191,6 +198,9 @@ const AUDIO_START_PATIENCE: Duration = Duration::from_secs(3);
 struct AudioClock {
     state: AtomicU8,
     micros: AtomicU64,
+    /// The movie's own time while the pictures run without the sound, from the window thread:
+    /// movie time `.1` at instant `.0`. A late sound starts there.
+    film: Mutex<Option<(Instant, Duration)>>,
 }
 
 impl AudioClock {
@@ -208,6 +218,86 @@ impl AudioClock {
 
     fn position(&self) -> Duration {
         Duration::from_micros(self.micros.load(Ordering::Acquire))
+    }
+
+    fn set_film(&self, film: Option<(Instant, Duration)>) {
+        *self.film.lock().unwrap_or_else(|e| e.into_inner()) = film;
+    }
+
+    /// Where the pictures are at `now`: the beginning as long as the first one waits.
+    fn film_at(&self, now: Instant) -> Duration {
+        let film = *self.film.lock().unwrap_or_else(|e| e.into_inner());
+        film.map_or(Duration::ZERO, |(since, base)| {
+            base + now.saturating_duration_since(since)
+        })
+    }
+}
+
+/// Which moment of the movie it is now: the sound's position while the sound plays, else the wall
+/// clock (PERF-01-R27-perf207-4, VIDEO-01).
+///
+/// The wall clock only stands in: a sound that comes up after [`START_WAIT`] has been moved
+/// forward to the pictures' place ([`SoundFeed`]) and takes the clock over there, so the picture
+/// neither stands still nor jumps. A sound that ends or fails hands over at the picture on
+/// screen, so nothing is shown twice and nothing is held.
+#[derive(Default)]
+struct MediaClock {
+    /// The wall clock in use: movie time `.1` at instant `.0`.
+    wall: Option<(Instant, Duration)>,
+    /// The latest movie time a picture was chosen for.
+    shown: Duration,
+    /// How long the first picture waited for the sound, once the movie runs.
+    waited: Option<Duration>,
+}
+
+impl MediaClock {
+    /// Movie time at `now`, for a movie whose first picture was ready at `started` and whose
+    /// sound stands at `state` and `position`.
+    fn at(&mut self, now: Instant, started: Instant, state: u8, position: Duration) -> Duration {
+        let waiting = state == AUDIO_PENDING
+            && self.wall.is_none()
+            && now.saturating_duration_since(started) < START_WAIT;
+        if !waiting && self.waited.is_none() {
+            let waited = now.saturating_duration_since(started);
+            self.waited = Some(waited);
+            eprintln!(
+                "spellforce: intro: the first picture waited {:.0} ms for the sound ({})",
+                waited.as_secs_f64() * 1000.0,
+                match state {
+                    AUDIO_RUNNING => "it plays",
+                    AUDIO_PENDING => "not up yet, the movie starts without it",
+                    _ => "there is none",
+                }
+            );
+        }
+        let time = match state {
+            AUDIO_RUNNING => {
+                if self.wall.take().is_some() {
+                    eprintln!(
+                        "spellforce: intro: the sound came up {:.2} s after the first picture and \
+                         starts at {:.2} s of the movie; the picture waits {:.0} ms for it",
+                        now.saturating_duration_since(started).as_secs_f64(),
+                        position.as_secs_f64(),
+                        self.shown.saturating_sub(position).as_secs_f64() * 1000.0
+                    );
+                }
+                position
+            }
+            // Not up yet: the first picture waits for it, for a while.
+            _ if waiting => Duration::ZERO,
+            _ => {
+                // The last pictures of a sound that is over run on from where it ended.
+                let from = if state == AUDIO_ENDED {
+                    position.max(self.shown)
+                } else {
+                    self.shown
+                };
+                let (since, base) = *self.wall.get_or_insert((now, from));
+                base + now.saturating_duration_since(since)
+            }
+        };
+        self.shown = self.shown.max(time);
+        time
     }
 }
 
@@ -232,12 +322,28 @@ struct Pacing {
     offset_sum: f64,
     offset_abs_sum: f64,
     offset_max_abs: f64,
+    /// Where the largest offset was measured.
+    worst: Worst,
     offset_min: f64,
     offset_max: f64,
     offset_samples: u64,
     /// The same for the current second only.
     second: SecondStats,
     last_second_log: Option<Instant>,
+}
+
+/// The moment of the largest offset between picture and sound (PERF-01-R27-perf207-5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Worst {
+    /// Picture minus sound, ms: positive when the picture is ahead.
+    ms: f64,
+    /// The sound's position, s.
+    audio: f64,
+    /// The picture on screen.
+    picture: u64,
+    /// Polls without a decoded picture up to then: a decoder that fell behind shows here, a clock
+    /// that ran away does not.
+    starved: u64,
 }
 
 #[derive(Default)]
@@ -279,9 +385,18 @@ impl Pacing {
         self.second.dropped += count;
     }
 
-    /// One window frame: the picture on screen against the audio position, in seconds.
-    fn offset(&mut self, now: Instant, picture: f64, audio: f64) {
+    /// One window frame: the picture on screen (its index and its moment) against the audio
+    /// position, in seconds.
+    fn offset(&mut self, now: Instant, index: u64, picture: f64, audio: f64) {
         let ms = (picture - audio) * 1000.0;
+        if self.offset_samples == 0 || ms.abs() > self.offset_max_abs {
+            self.worst = Worst {
+                ms,
+                audio,
+                picture: index,
+                starved: self.starved,
+            };
+        }
         self.offset_sum += ms;
         self.offset_abs_sum += ms.abs();
         self.offset_max_abs = self.offset_max_abs.max(ms.abs());
@@ -321,7 +436,8 @@ impl Pacing {
             "{} presented frame(s), max interval {:.1} ms, {} over 60 ms; longest picture hold \
              {:.1} ms, {} starved poll(s), {} dropped and {} repeated picture(s); A/V offset \
              (picture - audio) mean {:+.1} ms, mean |.| {:.1} ms, max |.| {:.1} ms, range \
-             [{:+.1}, {:+.1}] ms over {} frame(s)",
+             [{:+.1}, {:+.1}] ms over {} frame(s); the largest, {:+.1} ms, at {:.2} s of the sound \
+             with picture {} on screen, {} starved poll(s) up to then",
             self.presents,
             ms(self.max_gap),
             self.over_60ms,
@@ -334,7 +450,11 @@ impl Pacing {
             self.offset_max_abs,
             self.offset_min,
             self.offset_max,
-            self.offset_samples
+            self.offset_samples,
+            self.worst.ms,
+            self.worst.audio,
+            self.worst.picture,
+            self.worst.starved
         )
     }
 }
@@ -355,10 +475,8 @@ pub struct Intro {
     audio: Arc<AudioClock>,
     /// Whether an audio thread is meant to run at all.
     with_audio: bool,
-    /// The wall-clock fallback: media time `.1` at instant `.0`.
-    wall: Option<(Instant, Duration)>,
-    /// When the audio's end was first seen.
-    ended_at: Option<Instant>,
+    /// Which moment of the movie it is.
+    clock: MediaClock,
     /// Pictures shown so far (for the log).
     shown: u64,
     pacing: Pacing,
@@ -407,12 +525,21 @@ impl Intro {
     /// Start preparing `install/videos/<video>.bik` (`video` is the stem: `intro`, `intro2`,
     /// `intro3`, `credits`, `extro`…); streams are cached in `cache_dir` under the same stem.
     ///
+    /// `mixer` is the game's mixer handle the sound is fed into when the run has sound
+    /// (SOUND-01-46); `None` plays the movie silently (headless, `--no-audio`).
+    ///
     /// A converted pair (the setup's `videos/`, loose or in `videos.ofpak`) plays as it is, with
     /// no Bink file and no ffmpeg: its `<stem>.meta` records the frame rate and length the Bink
     /// header declared. Only without a pair does the Bink file matter, and then a missing file or
     /// ffmpeg fails the start (so the shell can skip the movie). The Bink step itself runs on the
     /// worker, so this returns at once.
-    pub fn start(install: &Path, cache_dir: &Path, video: &str, with_audio: bool) -> R<Self> {
+    pub fn start(
+        install: &Path,
+        cache_dir: &Path,
+        video: &str,
+        with_audio: bool,
+        mixer: Option<sf_sound::MixerHandle>,
+    ) -> R<Self> {
         let asked = Instant::now();
         let source = Source::resolve(install, cache_dir, video)?;
         start_stage(asked, video, "source resolved");
@@ -430,8 +557,9 @@ impl Intro {
         } = source;
         // A movie without an audio track (the credits) has no sound to wait for: the picture
         // clock runs on the wall clock from the first picture instead of waiting out
-        // `AUDIO_START_PATIENCE` (3 s of a frozen first frame before video21).
-        let with_audio = with_audio && audio_present;
+        // `START_WAIT` (3 s of a frozen first frame before video21). A run with no
+        // mixer (headless, `--no-audio`) has no sound either.
+        let with_audio = with_audio && audio_present && mixer.is_some();
         let fps = f64::from(fps_numerator) / f64::from(fps_denominator.max(1));
         if !fps.is_finite() || fps <= 0.0 {
             return Err(err(
@@ -465,6 +593,7 @@ impl Intro {
                     &worker_stop,
                     &worker_audio,
                     asked,
+                    mixer,
                 ) {
                     eprintln!("spellforce: video {stem} stopped: {e}");
                 }
@@ -486,8 +615,7 @@ impl Intro {
             gate: Some(gate_tx),
             audio,
             with_audio,
-            wall: None,
-            ended_at: None,
+            clock: MediaClock::default(),
             shown: 0,
             pacing: Pacing::default(),
             asked,
@@ -753,9 +881,12 @@ fn read_pack_entry(pack: &Path, name: &str) -> Option<Vec<u8>> {
 
 /// A conversion started ahead of the movie's trigger (the campaign's extro: the Bink file is
 /// converted into the stream cache while the player plays, so the movie opens at once).
-/// Dropping it cancels a conversion still running and removes its partial files.
+/// Dropping it cancels a conversion still running, waits for its ffmpeg to be killed, and
+/// removes its partial files: a detached worker would leave ffmpeg behind on process exit, and
+/// the inherited stderr pipe would keep a test runner reading it from ever finishing.
 pub struct Prefetch {
     stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Prefetch {
@@ -775,7 +906,7 @@ impl Prefetch {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let stem = video.to_string();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("video-prefetch".to_string())
             .spawn(move || {
                 let began = Instant::now();
@@ -788,13 +919,21 @@ impl Prefetch {
                 }
             })
             .ok()?;
-        Some(Self { stop })
+        Some(Self {
+            stop,
+            worker: Some(worker),
+        })
     }
 }
 
 impl Drop for Prefetch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            // The worker checks the stop flag every poll (25 ms) and kills ffmpeg before it
+            // returns; waiting here keeps the child from outliving this process.
+            let _ = worker.join();
+        }
     }
 }
 
@@ -917,37 +1056,27 @@ fn convert_into(
 }
 
 impl Intro {
-    /// Media time now: the audio position while the sound plays (the master clock), the wall clock
-    /// when there is no sound or it never came up.
+    /// Media time now ([`MediaClock`]).
     fn media_time(&mut self, now: Instant, started: Instant) -> Duration {
-        if let Some((at, base)) = self.wall {
-            return base + now.saturating_duration_since(at);
-        }
         let state = if self.with_audio {
             self.audio.state()
         } else {
             AUDIO_NONE
         };
-        match state {
-            AUDIO_RUNNING => self.audio.position(),
-            AUDIO_ENDED => {
-                // The sound is over; any last pictures run on from where it ended.
-                let at = *self.ended_at.get_or_insert(now);
-                self.audio.position() + now.saturating_duration_since(at)
-            }
-            AUDIO_PENDING if now.saturating_duration_since(started) < AUDIO_START_PATIENCE => {
-                Duration::ZERO
-            }
-            _ => {
-                self.wall = Some((now, Duration::ZERO));
-                Duration::ZERO
-            }
+        let media = self.clock.at(now, started, state, self.audio.position());
+        if state == AUDIO_PENDING {
+            self.audio.set_film(self.clock.wall);
         }
+        media
     }
 
     /// Advance to now: show the newest picture whose slot has come. Older ones due at the same
     /// time are dropped, never shown late.
     pub fn poll(&mut self) -> IntroStatus {
+        self.poll_at(Instant::now())
+    }
+
+    fn poll_at(&mut self, now: Instant) -> IntroStatus {
         let period = Duration::from_secs_f64(1.0 / self.fps);
         loop {
             if self.pending.is_none() {
@@ -956,7 +1085,7 @@ impl Intro {
                     Err(TryRecvError::Empty) => {
                         // A picture was due and the worker had none ready.
                         if let Some(started) = self.started {
-                            let media = self.media_time(Instant::now(), started);
+                            let media = self.media_time(now, started);
                             let next = self.current.as_ref().map_or(0, |c| c.index + 1);
                             if media.as_secs_f64() >= next as f64 / self.fps {
                                 self.pacing.starved += 1;
@@ -971,7 +1100,6 @@ impl Intro {
                 break;
             };
             // The clock starts when the first picture is in hand.
-            let now = Instant::now();
             let started = *self.started.get_or_insert_with(|| {
                 if let Some(gate) = self.gate.take() {
                     let _ = gate.try_send(());
@@ -996,14 +1124,14 @@ impl Intro {
             if self.shown == 2 {
                 start_stage(self.asked, &self.stem, "pictures moving");
             }
-            self.pacing.picture_changed(Instant::now(), period);
+            self.pacing.picture_changed(now, period);
         }
-        self.log_offset();
+        self.log_offset(now);
         IntroStatus::Playing
     }
 
     /// Record how far the picture on screen is from the audio position.
-    fn log_offset(&mut self) {
+    fn log_offset(&mut self, now: Instant) {
         if !self.with_audio || self.audio.state() != AUDIO_RUNNING {
             return;
         }
@@ -1011,7 +1139,8 @@ impl Intro {
             return;
         };
         self.pacing.offset(
-            Instant::now(),
+            now,
+            current.index,
             current.index as f64 / self.fps,
             self.audio.position().as_secs_f64(),
         );
@@ -1061,6 +1190,28 @@ impl Intro {
     /// Pictures put on screen so far.
     pub fn shown(&self) -> u64 {
         self.shown
+    }
+
+    /// The picture-to-audio offset the pacing measured so far, in milliseconds: the mean, the
+    /// mean absolute, the max absolute and the sample count (the drift probe; positive means
+    /// the picture is ahead of the sound).
+    pub fn av_offset_ms(&self) -> (f64, f64, f64, u64) {
+        let n = self.pacing.offset_samples.max(1) as f64;
+        (
+            self.pacing.offset_sum / n,
+            self.pacing.offset_abs_sum / n,
+            self.pacing.offset_max_abs,
+            self.pacing.offset_samples,
+        )
+    }
+
+    /// The audio clock as the pictures see it: its state (0 pending, 1 running, 2 ended, 3
+    /// none) and its position in milliseconds (the probe).
+    pub fn audio_probe(&self) -> (u8, u64) {
+        (
+            self.audio.state(),
+            u64::try_from(self.audio.position().as_millis()).unwrap_or(u64::MAX),
+        )
     }
 }
 
@@ -1134,19 +1285,19 @@ fn work(
     stop: &Arc<AtomicBool>,
     clock: &Arc<AudioClock>,
     asked: Instant,
+    mixer: Option<sf_sound::MixerHandle>,
 ) -> R<()> {
     let (video, audio, pre_cropped) = match streams {
         Streams::Packed { pack, video, audio } => {
             let archive = sf_pack::Archive::open(&pack)
                 .map_err(|e| err(ErrorKind::Io, format!("{}: {e}", pack.display())))?;
-            // The sound's entry is small and the sound thread opens the device on its own: it
-            // starts before the video stream is read, so the device open overlaps that read and
-            // the first decodes.
+            // The sound's entry is small: the sound thread takes it over the game's mixer
+            // while the video stream is read and decoded.
             let audio_bytes = match (with_audio && audio_present, audio) {
                 (true, Some(name)) => Some(read_stored(&archive, &name)?),
                 _ => None,
             };
-            spawn_audio(audio_bytes, duration, gate, stop, clock, asked, stem)?;
+            spawn_audio(audio_bytes, duration, gate, stop, clock, asked, stem, mixer)?;
             let video_bytes = read_stored(&archive, &video)?;
             start_stage(
                 asked,
@@ -1219,7 +1370,7 @@ fn work(
             ),
             _ => None,
         };
-        spawn_audio(bytes, duration, gate, stop, clock, asked, stem)?;
+        spawn_audio(bytes, duration, gate, stop, clock, asked, stem, mixer)?;
     }
     let bytes = std::fs::read(&video).map_err(|e| sf_render::path_err(ErrorKind::Io, &video, e))?;
     let mut letterbox = box_for(pre_cropped);
@@ -1239,7 +1390,10 @@ fn box_for(pre_cropped: bool) -> Letterbox {
     }
 }
 
-/// Start the cutscene's audio on its own thread, behind the first picture's gate.
+/// Start the cutscene's audio on its own thread, behind the first picture's gate: it decodes
+/// the stream in chunks and feeds the game's mixer (video21), so the movie shares the game's
+/// clock, volume chain and device-loss path.
+#[allow(clippy::too_many_arguments)]
 fn spawn_audio(
     bytes: Option<Vec<u8>>,
     duration: f64,
@@ -1248,8 +1402,9 @@ fn spawn_audio(
     clock: &Arc<AudioClock>,
     asked: Instant,
     stem: &str,
+    mixer: Option<sf_sound::MixerHandle>,
 ) -> R<()> {
-    let Some(bytes) = bytes else {
+    let (Some(bytes), Some(mixer)) = (bytes, mixer) else {
         return Ok(());
     };
     let stop = Arc::clone(stop);
@@ -1258,7 +1413,8 @@ fn spawn_audio(
     std::thread::Builder::new()
         .name("intro-audio".to_string())
         .spawn(move || {
-            if let Err(e) = play_audio(&bytes, duration, &gate, &stop, &clock, asked, &stem) {
+            if let Err(e) = play_audio(&bytes, duration, &gate, &stop, &clock, asked, &stem, &mixer)
+            {
                 eprintln!("spellforce: intro audio: {e}");
                 clock.set_state(AUDIO_NONE);
             }
@@ -1317,16 +1473,17 @@ fn read_stored(archive: &sf_pack::Archive, name: &str) -> R<Vec<u8>> {
         .map_err(|e| err(ErrorKind::Io, format!("{name}: {e}")))
 }
 
-/// Wait for the first picture, then play the cutscene audio through the default output until it
+/// Wait for the first picture, then play the cutscene audio through the game's mixer until it
 /// ends or the intro is stopped, publishing the playback position on `clock` as it goes.
 ///
 /// The form is read from the stream: this round's Ogg Opus, or an older install's ADTS AAC.
 ///
-/// The sound starts from its **first chunk**: the track is decoded as it is written to the
-/// device, half a second at a time, so the picture clock (the audio position while the sound
-/// plays) starts a few milliseconds after the first picture instead of after the whole track has
-/// been decoded. The whole-track decode cost the campaign intro 1.4 s and the campaign-2 extro
-/// 3.2 s before the first picture could move (video21's measurement).
+/// The sound starts from its **first chunk** ([`SoundFeed`]): the track is decoded as it is fed,
+/// half a second at a time, so the picture clock (the stream's played position while the sound plays) starts a few
+/// milliseconds after the first picture instead of after the whole track has been decoded. The
+/// whole-track decode cost the campaign intro 1.4 s and the campaign-2 extro 3.2 s before the
+/// first picture could move (video21's measurement).
+#[allow(clippy::too_many_arguments)]
 fn play_audio(
     bytes: &[u8],
     duration: f64,
@@ -1335,112 +1492,260 @@ fn play_audio(
     clock: &AudioClock,
     asked: Instant,
     stem: &str,
+    mixer: &sf_sound::MixerHandle,
 ) -> R<()> {
-    let mut audio = CutsceneAudio::open(bytes, duration)?;
-    let format = sf_audio::playback::OutputFormat::new(audio.sample_rate(), audio.channels())?;
-    start_stage(asked, stem, "audio stream open");
-    let probe = sf_audio::sink::probe_default_output(format);
-    let Some(mut sink) = probe.sink else {
-        return Err(err(
-            ErrorKind::Unsupported,
-            format!("no audio output for the intro: {}", probe.reason),
-        ));
-    };
+    let audio = CutsceneAudio::open(bytes, duration)?;
+    let source = sf_audio::playback::OutputFormat::new(audio.sample_rate(), audio.channels())?;
+    let id = mixer.open_stream(source.sample_rate, source.channels)?;
     start_stage(
         asked,
         stem,
         &format!(
-            "audio device open (device {} Hz, stream {} Hz)",
-            sink.format().sample_rate,
-            audio.sample_rate()
+            "audio stream open ({} Hz, {} ch, mixer {} Hz)",
+            source.sample_rate,
+            source.channels,
+            mixer.rate()
         ),
     );
     // The gate opens with the first picture; a dropped sender (the worker gave up) ends the wait.
     while gate.recv_timeout(Duration::from_millis(100)) == Err(mpsc::RecvTimeoutError::Timeout) {
         if stop.load(Ordering::SeqCst) {
+            mixer.close(id);
             return Ok(());
         }
     }
     if stop.load(Ordering::SeqCst) {
+        mixer.close(id);
         return Ok(());
     }
-    let channels = usize::from(sink.format().channels).max(1);
-    let rate = u64::from(sink.format().sample_rate.max(1));
-    let target = (duration * rate as f64).round().max(1.0) as u64;
-    // Half a second per chunk when the device takes the stream's own rate: the render then only
-    // copies (and maps channels), so chunks join exactly. A device at another rate is resampled
-    // chunk by chunk, and the interpolation restarts at each boundary, so its chunks are five
-    // seconds: the restart is then rare enough not to be heard, and the first chunk still starts
-    // the sound in a few tens of milliseconds.
-    let chunk = if sink.format().sample_rate == audio.sample_rate() {
-        u64::from(audio.sample_rate()) / 2
-    } else {
-        u64::from(audio.sample_rate()) * 5
+    let mut feed = SoundFeed::new(audio, mixer, id, source, duration);
+    let outcome = loop {
+        if stop.load(Ordering::SeqCst) {
+            break Ok(());
+        }
+        let was_running = feed.running;
+        let step = feed.step(Instant::now(), clock);
+        if feed.running && !was_running {
+            start_stage(asked, stem, "sound running");
+        }
+        match step {
+            Ok(FeedStep::Busy) => {}
+            // The ring is full or plays out: the device has to pull first.
+            Ok(FeedStep::Wait) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(FeedStep::Done) => break Ok(()),
+            Err(e) => break Err(e),
+        }
     };
-    let chunk = usize::try_from(chunk.max(1)).unwrap_or(24_000);
-    let mut written = 0u64;
-    let mut running = false;
-    let mut with_clock = true;
-    while written < target && !stop.load(Ordering::SeqCst) {
-        let Some(part) = audio.read(chunk)? else {
-            break;
+    if !stop.load(Ordering::SeqCst) {
+        feed.log_end(stem);
+    }
+    mixer.close(id);
+    outcome
+}
+
+/// What [`SoundFeed::step`] leaves to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FeedStep {
+    /// More can be done at once.
+    Busy,
+    /// Nothing until the device has pulled some of the sound.
+    Wait,
+    /// The sound is over; its last state is on the clock.
+    Done,
+}
+
+/// The movie's sound on its way into the mixer, one step at a time.
+///
+/// Until the device plays it, the sound is kept at the pictures' own place
+/// ([`AudioClock::film_at`]): what lies before that is decoded and thrown away, or dropped from
+/// the mixer's ring when it was queued already. So however late the decoder or the device comes
+/// up, the first thing heard belongs to the picture on screen, and only then does the sound become
+/// the pictures' clock.
+struct SoundFeed<'a> {
+    audio: CutsceneAudio<'a>,
+    mixer: &'a sf_sound::MixerHandle,
+    id: sf_sound::FedStreamId,
+    source: sf_audio::playback::OutputFormat,
+    /// The container's length, in seconds.
+    duration: f64,
+    /// The same in source frames: the audio stream can run past the last picture (music after the
+    /// final frame), and pushing it would let the sound outrun the pictures.
+    target: u64,
+    /// Source frames pushed or thrown away.
+    fed: u64,
+    /// Seconds of the sound thrown away before they reached the mixer.
+    dropped: f64,
+    /// The decoded chunk and how much of it has been used.
+    buffer: Vec<f32>,
+    at: usize,
+    /// The decoder has nothing more.
+    decoded: bool,
+    /// The device plays and the pictures follow.
+    running: bool,
+    /// The last position and when it moved: a playing stream that stands for five seconds is not
+    /// playing any more (a dead device).
+    moved: Option<(u64, Instant)>,
+    /// The sound's position at the last step, in seconds.
+    position: f64,
+}
+
+impl<'a> SoundFeed<'a> {
+    fn new(
+        audio: CutsceneAudio<'a>,
+        mixer: &'a sf_sound::MixerHandle,
+        id: sf_sound::FedStreamId,
+        source: sf_audio::playback::OutputFormat,
+        duration: f64,
+    ) -> Self {
+        Self {
+            audio,
+            mixer,
+            id,
+            source,
+            duration,
+            target: (duration * f64::from(source.sample_rate)).round().max(1.0) as u64,
+            fed: 0,
+            dropped: 0.0,
+            buffer: Vec::new(),
+            at: 0,
+            decoded: false,
+            running: false,
+            moved: None,
+            position: 0.0,
+        }
+    }
+
+    fn step(&mut self, now: Instant, clock: &AudioClock) -> R<FeedStep> {
+        let rate = f64::from(self.mixer.rate().max(1));
+        let Some(mut played) = self.mixer.position_frames(self.id) else {
+            // The mixer let go of the stream.
+            clock.set_state(if self.running {
+                AUDIO_ENDED
+            } else {
+                AUDIO_NONE
+            });
+            return Ok(FeedStep::Done);
+        };
+        if !self.running {
+            let film = clock.film_at(now).as_secs_f64();
+            let heard = self.mixer.heard_frames(self.id).unwrap_or(0) > 0;
+            let behind = film - (self.dropped + played as f64 / rate);
+            if heard && behind <= RUNNING_WAIT.as_secs_f64() {
+                self.running = true;
+            } else if behind > 0.0 {
+                // Queued already: drop it from the ring. Decoded only: throw it away here, which
+                // is right only while nothing older waits in the ring.
+                let wanted = ((film - self.dropped) * rate).max(0.0) as u64;
+                played = self.mixer.skip_to(self.id, wanted).unwrap_or(played);
+                if self.mixer.pushed_frames(self.id) == Some(played) {
+                    self.throw_away(film - (self.dropped + played as f64 / rate));
+                }
+            }
+        }
+        self.position = self.dropped + played as f64 / rate;
+        clock.set_position((self.position.max(0.0) * 1e6) as u64);
+        if self.running {
+            clock.set_state(AUDIO_RUNNING);
+            match self.moved {
+                Some((at, since)) if at == played => {
+                    if now.saturating_duration_since(since) > Duration::from_secs(5) {
+                        clock.set_state(AUDIO_ENDED);
+                        return Ok(FeedStep::Done);
+                    }
+                }
+                _ => self.moved = Some((played, now)),
+            }
+        }
+        if self.at < self.buffer.len() && self.fed < self.target {
+            return Ok(self.push());
+        }
+        if !self.decoded && self.fed < self.target {
+            self.decode()?;
+            return Ok(FeedStep::Busy);
+        }
+        // Everything is queued: play out what is in the ring before the pictures go on alone.
+        if self.mixer.pushed_frames(self.id).unwrap_or(0) > played {
+            return Ok(FeedStep::Wait);
+        }
+        clock.set_state(if self.running {
+            AUDIO_ENDED
+        } else {
+            AUDIO_NONE
+        });
+        Ok(FeedStep::Done)
+    }
+
+    /// Decode the next half second, in the source's own shape: the mixer resamples the fed stream
+    /// to its rate, so the render here only maps channels (never a second resampler with its own
+    /// boundary restarts).
+    fn decode(&mut self) -> R<()> {
+        let chunk = usize::try_from(self.source.sample_rate / 2)
+            .unwrap_or(24_000)
+            .max(1);
+        self.buffer.clear();
+        self.at = 0;
+        let Some(part) = self.audio.read(chunk)? else {
+            self.decoded = true;
+            return Ok(());
         };
         let rendered = sf_audio::playback::render(
             &part,
-            &sf_audio::playback::RenderOptions::plain(sink.format()),
+            &sf_audio::playback::RenderOptions::plain(self.source),
         )?;
-        let mut samples = rendered.samples;
-        if written.saturating_add((samples.len() / channels) as u64) > target {
-            let keep = usize::try_from(target.saturating_sub(written)).unwrap_or(0) * channels;
-            samples.truncate(keep);
-        }
-        if samples.is_empty() {
-            break;
-        }
-        sink.write(&samples)?;
-        written = written.saturating_add((samples.len() / channels) as u64);
-        let Some(queued) = sink.queued_frames() else {
-            // The device cannot say where it is; the pictures keep the wall clock.
-            clock.set_state(AUDIO_NONE);
-            with_clock = false;
-            break;
-        };
-        clock.set_position(written.saturating_sub(queued).saturating_mul(1_000_000) / rate);
-        if !running {
-            clock.set_state(AUDIO_RUNNING);
-            running = true;
-            start_stage(asked, stem, "sound running");
+        self.buffer
+            .extend(rendered.samples.iter().map(|s| f32::from(*s) / 32_768.0));
+        Ok(())
+    }
+
+    /// Throw away up to `seconds` of the decoded chunk.
+    fn throw_away(&mut self, seconds: f64) {
+        let channels = usize::from(self.source.channels.max(1));
+        let rate = f64::from(self.source.sample_rate.max(1));
+        let left = (self.buffer.len().saturating_sub(self.at) / channels) as u64;
+        let frames = ((seconds.max(0.0) * rate) as u64)
+            .min(left)
+            .min(self.target.saturating_sub(self.fed));
+        self.at += usize::try_from(frames).unwrap_or(0) * channels;
+        self.fed += frames;
+        self.dropped += frames as f64 / rate;
+    }
+
+    /// Hand the mixer what it takes of the decoded chunk.
+    fn push(&mut self) -> FeedStep {
+        let channels = usize::from(self.source.channels.max(1));
+        let room = usize::try_from(self.target.saturating_sub(self.fed)).unwrap_or(usize::MAX);
+        let end = self
+            .buffer
+            .len()
+            .min(self.at.saturating_add(room.saturating_mul(channels)));
+        let taken = self
+            .mixer
+            .push(self.id, self.buffer.get(self.at..end).unwrap_or(&[]));
+        self.at += taken * channels;
+        self.fed = self.fed.saturating_add(taken as u64);
+        if taken == 0 {
+            FeedStep::Wait
+        } else {
+            FeedStep::Busy
         }
     }
-    if written < target && !stop.load(Ordering::SeqCst) {
-        eprintln!(
-            "spellforce: intro audio: {stem}: the stream ends {:.2} s before the container's \
-             length; the pictures run on the wall clock from there",
-            (target - written) as f64 / rate as f64
-        );
-    }
-    // The position is what the device has consumed. Wait here (never `finish`, which would block
-    // to the end) and drop the sink, which silences it, when told to stop.
-    let end = Instant::now() + Duration::from_secs_f64(duration + 2.0);
-    while with_clock && Instant::now() < end && !stop.load(Ordering::SeqCst) {
-        let Some(queued) = sink.queued_frames() else {
-            break;
-        };
-        clock.set_position(written.saturating_sub(queued).saturating_mul(1_000_000) / rate);
-        if !running {
-            clock.set_state(AUDIO_RUNNING);
-            running = true;
-            start_stage(asked, stem, "sound running");
+
+    /// The last word on a sound that was not stopped.
+    fn log_end(&self, stem: &str) {
+        if !self.running {
+            eprintln!(
+                "spellforce: intro audio: {stem}: the sound cannot be moved forward to the picture: \
+                 nothing of it is left at {:.2} s; the pictures stay on the wall clock",
+                self.position
+            );
+        } else if self.position + 0.05 < self.duration {
+            eprintln!(
+                "spellforce: intro audio: {stem}: the stream ends {:.2} s before the container's \
+                 length; the pictures run on the wall clock from there",
+                self.duration - self.position
+            );
         }
-        if queued == 0 {
-            clock.set_state(AUDIO_ENDED);
-            // Hold the sink a moment so the last buffer is heard.
-            std::thread::sleep(Duration::from_millis(200));
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
     }
-    Ok(())
 }
 
 /// The cutscene's audio, decoded as it is played.
@@ -1533,15 +1838,24 @@ mod tests {
         let with_audio = std::env::var("OF_VIDEO_AUDIO").map_or(true, |v| v != "0");
         let empty = std::env::temp_dir().join(format!("of-vid2-{}", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
+        // The movie's sound goes through the game's mixer now: this test owns an offline one and
+        // pulls it, as the device would, so the audio clock really advances.
+        let mixer = Arc::new(Mutex::new(
+            sf_sound::Mixer::new(sf_sound::MixerConfig::default()).unwrap(),
+        ));
+        let handle = sf_sound::MixerHandle::new(Arc::clone(&mixer));
         for stem in [
             "intro", "intro2", "intro3", "extro", "extro2", "extro3", "credits",
         ] {
             let t = Instant::now();
-            let mut intro = Intro::start(&empty, &empty, stem, with_audio).unwrap();
+            let mut intro =
+                Intro::start(&empty, &empty, stem, with_audio, Some(handle.clone())).unwrap();
             let mut moving = None;
             let mut sound = None;
             while t.elapsed() < Duration::from_secs(60) {
                 let _ = intro.poll();
+                let mut out = [0.0f32; 2 * 2048];
+                mixer.lock().unwrap().render(&mut out);
                 if moving.is_none() && intro.shown() >= 2 {
                     moving = Some(t.elapsed());
                 }
@@ -1572,7 +1886,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("of-vid1-{}", std::process::id()));
         let first_picture = |cache: &Path| {
             let t = Instant::now();
-            let mut intro = Intro::start(&install, cache, "extro", false).unwrap();
+            let mut intro = Intro::start(&install, cache, "extro", false, None).unwrap();
             let started = t.elapsed();
             while intro.shown() == 0 {
                 assert!(t.elapsed() < Duration::from_secs(1800), "no first picture");
@@ -1634,6 +1948,450 @@ mod tests {
         finisher.join().unwrap();
         in_flight().lock().unwrap().remove(&key);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A movie of `pictures` small pictures at 10 a second, all decoded, and its picture channel.
+    #[allow(clippy::unwrap_used)]
+    fn movie(pictures: u64, with_audio: bool) -> (Intro, SyncSender<Picture>) {
+        let (tx, frames) = mpsc::sync_channel(usize::try_from(pictures).unwrap());
+        for index in 0..pictures {
+            tx.try_send(Picture {
+                index,
+                frame: Frame {
+                    width: 1,
+                    height: 1,
+                    rgba8: vec![0, 0, 0, 255],
+                },
+            })
+            .unwrap();
+        }
+        let intro = Intro {
+            frames,
+            stop: Arc::new(AtomicBool::new(false)),
+            fps: 10.0,
+            pending: None,
+            current: None,
+            fitted: None,
+            started: None,
+            gate: None,
+            audio: Arc::new(AudioClock::default()),
+            with_audio,
+            clock: MediaClock::default(),
+            shown: 0,
+            pacing: Pacing::default(),
+            asked: Instant::now(),
+            stem: "test".to_string(),
+        };
+        (intro, tx)
+    }
+
+    /// Play the movie to `until` milliseconds in 20 ms frames; the last picture's index.
+    fn play(intro: &mut Intro, until: u64) -> Option<u64> {
+        let zero = Instant::now();
+        for ms in (0..=until).step_by(20) {
+            let _ = intro.poll_at(zero + Duration::from_millis(ms));
+        }
+        intro.current.as_ref().map(|p| p.index)
+    }
+
+    /// A mixer nobody pulls but the test, and its handle.
+    #[allow(clippy::unwrap_used)]
+    fn offline() -> (Arc<Mutex<sf_sound::Mixer>>, sf_sound::MixerHandle) {
+        let config = sf_sound::MixerConfig {
+            sample_rate: 8_000,
+            ..sf_sound::MixerConfig::default()
+        };
+        let mixer = Arc::new(Mutex::new(sf_sound::Mixer::new(config).unwrap()));
+        let handle = sf_sound::MixerHandle::new(Arc::clone(&mixer));
+        (mixer, handle)
+    }
+
+    const RAMP_SECONDS: u32 = 60;
+
+    /// A mono sound of [`RAMP_SECONDS`] whose samples say where they are: they rise evenly from 0
+    /// to the loudest over its whole length.
+    fn ramp() -> sf_audio::decode::DecodedAudio {
+        let frames = 8_000 * RAMP_SECONDS;
+        sf_audio::decode::DecodedAudio {
+            format: sf_audio::decode::AudioFormat::Opus,
+            sample_rate: 8_000,
+            channels: 1,
+            frames: u64::from(frames),
+            skipped_bytes: 0,
+            raw: (0..frames)
+                .flat_map(|i| ((u64::from(i) * 32_767 / u64::from(frames)) as i16).to_le_bytes())
+                .collect(),
+        }
+    }
+
+    /// When the sound's two halves work, in milliseconds since the first picture.
+    #[derive(Clone, Copy, Debug)]
+    struct Late {
+        /// The movie's sound thread comes up.
+        feed: u64,
+        /// The device starts to pull the mixer.
+        device: u64,
+        /// The device pulls nothing in this span (a pause).
+        pause: (u64, u64),
+    }
+
+    /// One 10 ms step of a played movie.
+    #[derive(Clone, Copy, Debug)]
+    struct Seen {
+        ms: u64,
+        picture: u64,
+        /// The movie time of the first sample heard in this step (by the ramp), if any was.
+        heard: Option<f64>,
+        state: u8,
+    }
+
+    /// Play a movie of 100 s with the ramp as its sound, on a clock of the test's own.
+    #[allow(clippy::unwrap_used)]
+    fn play_with_sound(late: Late, until: u64) -> (Intro, Vec<Seen>) {
+        let (mut intro, _tx) = movie(1_000, true);
+        let (mixer, handle) = offline();
+        let id = handle.open_stream(8_000, 1).unwrap();
+        let mut feed = SoundFeed::new(
+            CutsceneAudio::Whole(Some(ramp())),
+            &handle,
+            id,
+            sf_audio::playback::OutputFormat::new(8_000, 1).unwrap(),
+            100.0,
+        );
+        let gain = f64::from(mixer.lock().unwrap().movie_gain());
+        assert!(gain > 0.0);
+        let zero = Instant::now();
+        let mut done = false;
+        let mut seen = Vec::new();
+        for ms in (0..=until).step_by(10) {
+            let now = zero + Duration::from_millis(ms);
+            let _ = intro.poll_at(now);
+            let mut heard = None;
+            if ms >= late.device && !(late.pause.0..late.pause.1).contains(&ms) {
+                let before = handle.heard_frames(id);
+                let mut out = [0.0f32; 2 * 80];
+                mixer.lock().unwrap().render(&mut out);
+                if handle.heard_frames(id) > before {
+                    let value = f64::from(out.first().copied().unwrap_or(0.0)) / gain;
+                    heard = Some(value * 32_768.0 / 32_767.0 * f64::from(RAMP_SECONDS));
+                }
+            }
+            let mut steps = 0;
+            while !done && ms >= late.feed {
+                match feed.step(now, &intro.audio).unwrap() {
+                    FeedStep::Busy => {}
+                    FeedStep::Wait => break,
+                    FeedStep::Done => done = true,
+                }
+                steps += 1;
+                assert!(steps < 10_000, "the feed spins at {ms} ms");
+            }
+            seen.push(Seen {
+                ms,
+                picture: intro.current.as_ref().map_or(0, |p| p.index),
+                heard,
+                state: intro.audio.state(),
+            });
+        }
+        (intro, seen)
+    }
+
+    /// The longest time one picture of the running movie stood, in milliseconds (the first
+    /// picture's wait is [`start_of`]); and no picture was taken back or left out.
+    #[allow(clippy::unwrap_used)]
+    fn longest_hold(seen: &[Seen]) -> u64 {
+        let mut running = seen.iter().skip_while(|s| s.picture == 0);
+        let first = running.next().unwrap();
+        assert_eq!(first.picture, 1);
+        let (mut since, mut last, mut longest) = (first.ms, 1, 0);
+        for s in running {
+            assert!(
+                s.picture == last || s.picture == last + 1,
+                "{s:?} after {last}"
+            );
+            longest = longest.max(s.ms - since);
+            if s.picture != last {
+                (since, last) = (s.ms, s.picture);
+            }
+        }
+        longest
+    }
+
+    /// When the movie began to move, in milliseconds: its second picture less the 100 ms the
+    /// first one lasts.
+    #[allow(clippy::unwrap_used)]
+    fn start_of(seen: &[Seen]) -> u64 {
+        seen.iter().find(|s| s.picture == 1).unwrap().ms - 100
+    }
+
+    /// Play with a sound that is `late`, by its decoder, by the device and by both, and check what
+    /// holds however late it is: what is heard belongs to the picture on screen and runs on
+    /// without a gap, no picture is left out, and at the end the movie is behind by its start
+    /// only. Each run goes to `check` with the movie time of the first sample heard.
+    #[allow(clippy::unwrap_used)]
+    fn with_late_sound(late: u64, check: impl Fn(Late, &Intro, &[Seen], f64)) {
+        for (feed, device) in [(late, 0), (0, late), (late, late)] {
+            let at = Late {
+                feed,
+                device,
+                pause: (0, 0),
+            };
+            let (intro, seen) = play_with_sound(at, late + 10_000);
+            assert_eq!(intro.pacing.dropped, 0, "{at:?}");
+            let first = seen.iter().find(|s| s.heard.is_some()).unwrap();
+            assert!(first.ms <= late + 30, "{at:?}: heard only at {first:?}");
+            let mut before: Option<f64> = None;
+            for s in seen.iter().filter(|s| s.ms >= first.ms) {
+                let sound = s.heard.unwrap();
+                let picture = s.picture as f64 / 10.0;
+                assert!(
+                    (picture - 0.03..picture + 0.15).contains(&sound),
+                    "{at:?}: {s:?}"
+                );
+                if let Some(before) = before {
+                    assert!(
+                        (sound - before - 0.01).abs() < 0.004,
+                        "{at:?}: a gap at {s:?}"
+                    );
+                }
+                before = Some(sound);
+            }
+            let last = seen.last().unwrap();
+            assert_eq!(last.state, AUDIO_RUNNING, "{at:?}");
+            let expected = (last.ms - start_of(&seen)) / 100;
+            assert!(last.picture.abs_diff(expected) <= 1, "{at:?}: {last:?}");
+            check(at, &intro, &seen, first.heard.unwrap());
+        }
+    }
+
+    /// An ordinary slow start: the first picture waits for the sound, and the sound is heard from
+    /// its very first sample (PERF-01-R27-perf207-4).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_sound_within_the_start_wait_loses_nothing() {
+        for late in [0u64, 2_900] {
+            with_late_sound(late, |at, intro, seen, first| {
+                assert!(first < 0.002, "{at:?}: the sound begins at {first} s");
+                let start = start_of(seen);
+                assert!((late..=late + 40).contains(&start), "{at:?}: {start}");
+                let waited = u64::try_from(intro.clock.waited.unwrap().as_millis()).unwrap();
+                assert!((late..=late + 40).contains(&waited), "{at:?}: {waited}");
+                assert!(longest_hold(seen) <= 120, "{at:?}");
+            });
+        }
+    }
+
+    /// A sound later than the start's wait catches up: it is first heard at the place of the
+    /// picture on screen, and the running movie never stands still for it longer than
+    /// [`RUNNING_WAIT`] (the long game's movie ran 3.4 s ahead of its sound to its end).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_later_sound_starts_at_the_pictures_place() {
+        for late in [4_000u64, 30_000] {
+            with_late_sound(late, |at, intro, seen, first| {
+                let film = (late - 3_000) as f64 / 1_000.0;
+                assert!((first - film).abs() < 0.04, "{at:?}: heard from {first} s");
+                assert!((3_000..=3_040).contains(&start_of(seen)), "{at:?}");
+                assert_eq!(intro.clock.waited, Some(START_WAIT), "{at:?}");
+                // A picture lasts 100 ms; the wait would come on top of it.
+                let hold = longest_hold(seen);
+                assert!(hold <= 100 + 250, "{at:?}: a picture stood {hold} ms");
+            });
+        }
+    }
+
+    /// The same through the decoder that reads in chunks: thirty seconds of Ogg Opus are decoded
+    /// and thrown away, and the stream goes on at the pictures' place.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_late_opus_stream_is_decoded_up_to_the_picture() {
+        let pcm: Vec<i16> = (0..8_000 * 40)
+            .map(|i| if i % 40 < 20 { 6_000 } else { -6_000 })
+            .collect();
+        let bytes =
+            sf_audio::opus::encode_opus(&pcm, 1, 8_000, 16_000, sf_audio::opus::Content::Speech, 0)
+                .unwrap();
+        let (mixer, handle) = offline();
+        let audio = CutsceneAudio::open(&bytes, 40.0).unwrap();
+        let source =
+            sf_audio::playback::OutputFormat::new(audio.sample_rate(), audio.channels()).unwrap();
+        let id = handle
+            .open_stream(source.sample_rate, source.channels)
+            .unwrap();
+        let mut feed = SoundFeed::new(audio, &handle, id, source, 40.0);
+        let clock = AudioClock::default();
+        let zero = Instant::now();
+        clock.set_film(Some((zero, Duration::ZERO)));
+        let now = zero + Duration::from_secs(30);
+        while feed.step(now, &clock).unwrap() == FeedStep::Busy {}
+        assert_eq!(clock.state(), AUDIO_PENDING, "nothing is heard yet");
+        mixer.lock().unwrap().render(&mut [0.0; 2 * 80]);
+        while feed.step(now, &clock).unwrap() == FeedStep::Busy {}
+        assert_eq!(clock.state(), AUDIO_RUNNING);
+        let position = clock.position().as_secs_f64();
+        assert!((position - 30.01).abs() < 0.005, "{position}");
+        assert_eq!(handle.heard_frames(id), Some(80));
+    }
+
+    /// A pause (the device stands still and comes back) holds the picture where it is and goes on
+    /// from there: before the sound was up the pictures run on, and it joins them.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_paused_sound_holds_the_picture_and_goes_on_from_there() {
+        let at = Late {
+            feed: 4_000,
+            device: 0,
+            pause: (10_000, 13_000),
+        };
+        let (intro, seen) = play_with_sound(at, 20_000);
+        assert!(longest_hold(&seen) >= 2_900, "the picture waits");
+        assert_eq!(intro.pacing.dropped, 0);
+        let picture = |ms: u64| seen.iter().find(|s| s.ms == ms).unwrap().picture;
+        assert!(picture(12_990) <= picture(10_000) + 1);
+        assert!((19..=21).contains(&(picture(15_000) - picture(13_000))));
+        // A device that pauses before it was ever heard: the pictures do not wait for it.
+        let at = Late {
+            feed: 0,
+            device: 0,
+            pause: (0, 5_000),
+        };
+        let (_, seen) = play_with_sound(at, 8_000);
+        assert!(longest_hold(&seen) <= 350);
+        assert_eq!(seen.last().unwrap().state, AUDIO_RUNNING);
+    }
+
+    /// A sound that is over before it could start cannot be moved forward: the pictures stay on
+    /// the wall clock, without a hold.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_sound_with_nothing_left_leaves_the_wall_clock() {
+        // The first picture waits for the sound first, so the movie is that much behind the clock.
+        let waited = u64::try_from(START_WAIT.as_millis()).unwrap();
+        let late = u64::from(RAMP_SECONDS) * 1_000 + waited + 2_000;
+        for (feed, device) in [(late, 0), (0, late)] {
+            let at = Late {
+                feed,
+                device,
+                pause: (0, 0),
+            };
+            let (_, seen) = play_with_sound(at, late + 5_000);
+            assert!(seen.iter().all(|s| s.heard.is_none()), "{at:?}");
+            assert!(longest_hold(&seen) <= 350, "{at:?}");
+            assert_eq!(seen.last().unwrap().state, AUDIO_NONE, "{at:?}");
+        }
+    }
+
+    /// Skipping the movie while its late sound is still being caught up, or waits for a device
+    /// that never pulls, ends the sound's thread and closes its stream.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_skip_ends_a_sound_that_has_not_started() {
+        let bytes = sf_audio::opus::encode_opus(
+            &vec![1_000; 8_000 * 20],
+            1,
+            8_000,
+            16_000,
+            sf_audio::opus::Content::Speech,
+            0,
+        )
+        .unwrap();
+        let (mixer, handle) = offline();
+        let (intro, _tx) = movie(10, true);
+        let (gate_tx, gate) = mpsc::sync_channel::<()>(1);
+        gate_tx.send(()).unwrap();
+        intro
+            .audio
+            .set_film(Some((Instant::now(), Duration::from_secs(5))));
+        spawn_audio(
+            Some(bytes),
+            20.0,
+            gate,
+            &intro.stop,
+            &intro.audio,
+            Instant::now(),
+            "test",
+            Some(handle),
+        )
+        .unwrap();
+        let open = |wanted: usize| {
+            let t = Instant::now();
+            while mixer.lock().unwrap().fed_stream_count() != wanted {
+                assert!(t.elapsed() < Duration::from_secs(10), "still not {wanted}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        open(1);
+        drop(intro);
+        open(0);
+    }
+
+    /// The movie's last log line says when the picture was farthest from the sound, which way, and
+    /// whether pictures were missing until then.
+    #[test]
+    fn the_summary_names_the_moment_of_the_largest_offset() {
+        let mut pacing = Pacing::default();
+        let now = Instant::now();
+        pacing.offset(now, 10, 1.0, 1.02);
+        pacing.starved = 3;
+        pacing.offset(now, 12, 1.2, 1.7);
+        pacing.starved = 9;
+        pacing.offset(now, 20, 2.0, 1.9);
+        assert_eq!(
+            (pacing.worst.picture, pacing.worst.starved),
+            (12, 3),
+            "{:?}",
+            pacing.worst
+        );
+        assert!((pacing.worst.ms + 500.0).abs() < 1e-6 && (pacing.worst.audio - 1.7).abs() < 1e-9);
+        let text = pacing.summary();
+        assert!(
+            text.ends_with(
+                "the largest, -500.0 ms, at 1.70 s of the sound with picture 12 on screen, \
+                 3 starved poll(s) up to then"
+            ),
+            "{text}"
+        );
+    }
+
+    /// Without a sound (none in the movie, no device, or one that never comes up) the wall clock
+    /// runs: at once when there is none to wait for, after the patience when there might be.
+    #[test]
+    fn a_movie_whose_sound_never_starts_keeps_the_wall_clock() {
+        let last = |mut intro: Intro| play(&mut intro, 20_000);
+        let (silent, _a) = movie(1_000, false);
+        assert_eq!(last(silent), Some(200));
+        let (no_device, _b) = movie(1_000, true);
+        no_device.audio.set_state(AUDIO_NONE);
+        assert_eq!(last(no_device), Some(200));
+        let (never, _c) = movie(1_000, true);
+        assert_eq!(last(never), Some(170));
+    }
+
+    /// A sound that ends, or dies before the movie does, hands the clock over at the picture on
+    /// screen: the pictures go on from there without a jump or a hold.
+    #[test]
+    fn the_pictures_run_on_from_where_the_sound_stopped() {
+        for (state, position_ms) in [(AUDIO_ENDED, 5_000u64), (AUDIO_NONE, 5_000)] {
+            let zero = Instant::now();
+            let mut clock = MediaClock::default();
+            let at = |ms: u64| zero + Duration::from_millis(ms);
+            let position = Duration::from_millis(position_ms);
+            assert_eq!(clock.at(at(5_000), zero, AUDIO_RUNNING, position), position);
+            assert_eq!(clock.at(at(5_020), zero, state, position), position);
+            assert_eq!(
+                clock.at(at(6_020), zero, state, position),
+                Duration::from_millis(6_000)
+            );
+        }
+        // Dead from its first moment on, five seconds after the pictures were on the wall clock.
+        let zero = Instant::now();
+        let mut clock = MediaClock::default();
+        let at = |ms: u64| zero + Duration::from_millis(ms);
+        clock.at(at(3_000), zero, AUDIO_PENDING, Duration::ZERO);
+        clock.at(at(4_000), zero, AUDIO_PENDING, Duration::ZERO);
+        clock.at(at(4_100), zero, AUDIO_RUNNING, Duration::ZERO);
+        let on = clock.at(at(9_200), zero, AUDIO_ENDED, Duration::ZERO);
+        assert_eq!(on, Duration::from_secs(1), "the picture on screen");
     }
 
     #[test]

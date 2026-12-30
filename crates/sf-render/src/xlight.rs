@@ -117,6 +117,9 @@ pub struct GpuLight {
 pub struct XFrame {
     /// The far (High) sun box's clip space to the near cascade's.
     pub near_from_far: [[f32; 4]; 4],
+    /// The far (High) box's clip space to Extreme's own wide cascade's (lane
+    /// shadowflicker82 follow-up): the far branch samples that map under this box.
+    pub far_from_far: [[f32; 4]; 4],
     /// x: the grid's lights are on; y: the cascades are on; z: near half width; w: far half
     /// width.
     pub flags: [f32; 4],
@@ -138,7 +141,7 @@ pub struct XFrame {
     pub win: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<XFrame>() == 176);
+const _: () = assert!(std::mem::size_of::<XFrame>() == 240);
 const _: () = assert!(std::mem::size_of::<GpuLight>() == 48);
 
 /// What names a standing light from frame to frame: its place and reach, in half units, and
@@ -609,8 +612,8 @@ pub fn affine_inverse(m: &Mat4) -> Mat4 {
     ])
 }
 
-/// The group-2 entries Extreme adds to the world's shadow group (bindings 7..=13).
-pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 7] {
+/// The group-2 entries Extreme adds to the world's shadow group (bindings 7..=15).
+pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 9] {
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -642,6 +645,11 @@ pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 7] {
         buffer(12, storage),
         // The lit windows' boxes ([`crate::xwindows`]).
         buffer(13, storage),
+        // Extreme's own wide cascade (lane shadowflicker82 follow-up): the sun's map drawn
+        // under the frame's continuous sun, sampled in place of the held-sun wide map.
+        depth(14),
+        // The accumulated sun visibility (`crate::xscreen`), blended toward in the shaders.
+        buffer(15, storage),
     ]
 }
 
@@ -665,6 +673,8 @@ pub struct Stats {
     /// Draws into the near cascade and into the point atlas.
     pub near_draws: u32,
     pub point_draws: u32,
+    /// Draws into Extreme's own wide cascade (lane shadowflicker82 follow-up).
+    pub far_draws: u32,
 }
 
 static LAST: std::sync::Mutex<Option<Stats>> = std::sync::Mutex::new(None);
@@ -729,6 +739,13 @@ pub struct Resources {
     frame_stride: u64,
     standing: std::sync::Mutex<Standing>,
     screen: crate::xscreen::Screen,
+    /// The near cascade's anchor of the last frame (`gpu::sun_view_projection_held`).
+    pub near_anchor: std::sync::Mutex<Option<Vec3>>,
+    /// Extreme's wide cascade's map and anchor (lane shadowflicker82 follow-up).
+    far_view: wgpu::TextureView,
+    pub far_anchor: std::sync::Mutex<Option<Vec3>>,
+    /// The box the wide map was last drawn for (a pinned sun redraws nothing).
+    far_drawn: std::sync::Mutex<Option<Mat4>>,
 }
 
 impl Resources {
@@ -742,6 +759,7 @@ impl Resources {
         frame_bgl: &wgpu::BindGroupLayout,
         frame_size: u64,
         near_side: u32,
+        far_side: u32,
         extent: f32,
         base: &[wgpu::BindGroupEntry<'_>],
     ) -> Self {
@@ -769,6 +787,7 @@ impl Resources {
         let face = face_size().min(limit / 6).min(limit / rows.max(1));
         let atlas_side = (face * 6, face * rows);
         let near_view = depth(near_side, near_side, "sf-render xlight near cascade");
+        let far_view = depth(far_side, far_side, "sf-render xlight wide cascade");
         let atlas_view = depth(atlas_side.0, atlas_side.1, "sf-render xlight point atlas");
         let buffer = |size: u64, usage: wgpu::BufferUsages, label: &str| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -809,8 +828,11 @@ impl Resources {
         let screen = crate::xscreen::Screen::new(
             device,
             frame_bgl,
-            base.first().map_or_else(none, |e| e.resource.clone()),
+            // The wide cascade's own map (lane shadowflicker82 follow-up): the screen
+            // pass's sun sampling and the air's shafts read the continuous sun's map.
+            wgpu::BindingResource::TextureView(&far_view),
             base.get(1).map_or_else(none, |e| e.resource.clone()),
+            wgpu::BindingResource::TextureView(&near_view),
         );
         let mut entries: Vec<wgpu::BindGroupEntry<'_>> = base.to_vec();
         let resources = [
@@ -821,6 +843,8 @@ impl Resources {
             cells.as_entire_binding(),
             screen.result().as_entire_binding(),
             windows.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&far_view),
+            screen.sun_hist().as_entire_binding(),
         ];
         for (i, resource) in resources.into_iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
@@ -835,7 +859,8 @@ impl Resources {
         });
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment.max(1));
         let frame_stride = frame_size.div_ceil(align) * align;
-        let count = 1 + u64::from(rows) * 6;
+        // One more caster frame than the faces need: the last holds the wide cascade's box.
+        let count = 1 + u64::from(rows) * 6 + 1;
         let frames = buffer(
             frame_stride * count,
             wgpu::BufferUsages::UNIFORM,
@@ -876,6 +901,10 @@ impl Resources {
                 held: Vec::new(),
             }),
             screen,
+            near_anchor: std::sync::Mutex::new(None),
+            far_view,
+            far_anchor: std::sync::Mutex::new(None),
+            far_drawn: std::sync::Mutex::new(None),
         }
     }
 
@@ -886,6 +915,37 @@ impl Resources {
 
     pub fn near_view(&self) -> &wgpu::TextureView {
         &self.near_view
+    }
+
+    /// Extreme's wide cascade's map.
+    pub fn far_view(&self) -> &wgpu::TextureView {
+        &self.far_view
+    }
+
+    /// Whether the wide map must be drawn for `vp` (it was last drawn for another box).
+    pub fn far_needs_draw(&self, vp: &Mat4) -> bool {
+        let held = self
+            .far_drawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.as_ref() != Some(vp)
+    }
+
+    /// Mark the wide map drawn for `vp`.
+    pub fn far_drawn(&self, vp: Mat4) {
+        if let Ok(mut held) = self.far_drawn.lock() {
+            *held = Some(vp);
+        }
+    }
+
+    /// The wide cascade's caster frame (the last frame slot).
+    pub fn far_frame_group(&self) -> Option<&wgpu::BindGroup> {
+        self.frame_groups.last()
+    }
+
+    /// The wide cascade's caster-frame slot index.
+    pub fn far_frame_index(&self) -> usize {
+        self.frame_groups.len().saturating_sub(1)
     }
 
     pub fn atlas_view(&self) -> &wgpu::TextureView {
@@ -1034,6 +1094,7 @@ impl Resources {
 pub const XLIGHT_WGSL: &str = r#"
 struct XFrame {
     near_from_far: mat4x4<f32>,
+    far_from_far: mat4x4<f32>,
     flags: vec4<f32>,
     grid: vec4<f32>,
     point: vec4<f32>,
@@ -1057,6 +1118,12 @@ struct XLight {
 @group(2) @binding(12) var<storage, read> x_screen: array<vec4<f32>>;
 // The lit windows' boxes (`crate::xwindows`): 16 per texture, (u0, v0, u1 + 2 if stained, v1).
 @group(2) @binding(13) var<storage, read> x_windows: array<vec4<f32>>;
+// Extreme's own wide cascade (lane shadowflicker82 follow-up): the sun's map under the
+// frame's continuous sun and held anchor; sampled in place of the wide map when on.
+@group(2) @binding(14) var x_far_map: texture_depth_2d;
+// The accumulated sun visibility (`crate::xscreen`): (visibility, history valid, 0, 0)
+// per 960 x 540 texel; the cascade results blend toward it where the history is valid.
+@group(2) @binding(15) var<storage, read> x_sun_hist: array<vec4<f32>>;
 
 // What the lights of the last `effect_light_on` call left for the caller: their specular
 // highlight (RENDER-01-R38-xgi38-1), not multiplied by the surface's colour.
@@ -1157,15 +1224,36 @@ fn x_window(slot: f32, uv: vec2<f32>, texel: vec3<f32>, world: vec3<f32>) -> vec
 // How much of the sun an object's fragment takes. Figures receive too at Extreme
 // (RENDER-01-R35-xlight35-2): their lookup stands a little towards the sun, so a figure's own
 // layers (a cloak over the legs) do not shade each other in patches.
-fn x_object_shadow(light_pos: vec4<f32>, world: vec3<f32>, figure: f32) -> f32 {
+fn x_object_shadow(light_pos: vec4<f32>, world: vec3<f32>, figure: f32, cutout: f32) -> f32 {
     if (figure < 0.5) {
-        return sun_visibility(light_pos);
+        // A cut-out receiver (a leaf card) is filtered over at least a leaf's width
+        // (lane shadowflicker82 follow-up): its own texel-scale penumbra flipped tap by
+        // tap as the sun turned the maps - the rim flicker the accumulation cannot
+        // reach (the screen depth leaves holes out, so no history is sampled there).
+        if (cutout > 0.5) {
+            x_soft_min = X_FIGURE_SOFT;
+        }
+        let lit = x_hist_blend(sun_visibility(light_pos), world);
+        x_soft_min = 0.0;
+        return lit;
     }
     if (xframe.flags.y < 0.5) {
         return 1.0;
     }
-    return sun_visibility(frame.light_vp * vec4<f32>(world + frame.sun_dir.xyz * 0.45, 1.0));
+    // A figure's shade is filtered over a fixed width (lane xlight62): a shadow edge that crosses
+    // a face or a helmet fades over it instead of cutting it in the map's texels.
+    x_soft_min = X_FIGURE_SOFT;
+    let lit = sun_visibility(frame.light_vp * vec4<f32>(world + frame.sun_dir.xyz * 0.45, 1.0));
+    x_soft_min = 0.0;
+    return x_hist_blend(lit, world);
 }
+
+// The least width of the sun's filter on a figure, world units (ours, lane xlight62): about half
+// a head, so a shadow edge over a face is a gradient, not a block of the map's texels (a texel
+// of the wide map is 0.04 units, a quarter of a face).
+const X_FIGURE_SOFT: f32 = 0.12;
+// The least filter width the next `x_cascade` takes, world units (0: the caster's own width).
+var<private> x_soft_min: f32 = 0.0;
 
 // The sun box is 1200 units deep (`gpu::sun_view_projection_snapped`).
 const X_SUN_DEPTH: f32 = 1200.0;
@@ -1183,37 +1271,71 @@ fn x_disc(i: u32, n: u32) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a)) * r;
 }
 
+// The map's depth at `uv`, blended over the four texel centres round it (lane
+// shadowflicker82, ours): the blocker search reads it at disc points that glide sub-texel
+// as the sun turns, and a plain texel load snapped each read to one texel, so the counts
+// below flipped tap by tap and the penumbra width jumped - the ripple on a still camera's
+// large shadows. Blended, the read moves continuously with the point.
+fn x_blocker_depth(map: texture_depth_2d, uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(map));
+    let top = vec2<i32>(size) - vec2<i32>(1);
+    let p = uv * size - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(p));
+    let f = p - vec2<f32>(base);
+    var sum = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), top);
+        let side = select(vec2<f32>(1.0) - f, f, o == vec2<i32>(1));
+        sum = sum + textureLoad(map, q, 0) * (side.x * side.y);
+    }
+    return sum;
+}
+
 // How much of the sun reaches (uv, z) in one cascade of half width `half`: the mean depth of the
 // blockers round the point says how wide the penumbra is (a contact edge stays sharp).
 fn x_cascade(map: texture_depth_2d, uv: vec2<f32>, z: f32, half: f32) -> f32 {
     let size = vec2<f32>(textureDimensions(map));
     let texel = 1.0 / size.x;
     let search = max(X_SUN_SEARCH / (2.0 * half), texel * 2.0);
-    let top = vec2<i32>(size) - vec2<i32>(1);
     var depth = 0.0;
     var found = 0.0;
     for (var i = 0u; i < 8u; i = i + 1u) {
-        let p = clamp(vec2<i32>((uv + x_disc(i, 8u) * search) * size), vec2<i32>(0), top);
-        let d = textureLoad(map, p, 0);
-        if (d < z - SHADOW_BIAS) {
-            depth = depth + d;
-            found = found + 1.0;
-        }
+        let d = x_blocker_depth(map, uv + x_disc(i, 8u) * search);
+        // Soft blocker weight (lane shadowflicker82): a tap at the compare threshold fades
+        // in instead of flipping the count, so the width below is continuous in the sun's
+        // turn. The fade spans the bias, the depth range a grazing texel already straddles.
+        let w = smoothstep(0.0, SHADOW_BIAS * 4.0, (z - SHADOW_BIAS) - d);
+        depth = depth + d * w;
+        found = found + w;
     }
     // No blocker round the point: only the point's own texels can still shade it, and a lit
-    // pixel (most of them) is done here.
-    if (found == 0.0) {
-        return textureSampleCompareLevel(map, shadow_sampler, uv, z - SHADOW_BIAS);
+    // pixel (most of them) is done here. A figure's (`x_soft_min`) always takes the filter.
+    // The single-tap answer is kept for the blend below (lane shadowflicker82 follow-up):
+    // flipping between it and the filter at a hard threshold stepped the shade as the
+    // sun glided across the boundary.
+    let single = textureSampleCompareLevel(map, shadow_sampler, uv, z - SHADOW_BIAS);
+    if (found < 0.01 && x_soft_min <= 0.0) {
+        return single;
     }
-    let gap = max(z - depth / found, 0.0) * X_SUN_DEPTH;
+    let gap = max(z - depth / max(found, 1e-4), 0.0) * X_SUN_DEPTH * min(found, 1.0);
     // The lighting lab's softness multiplier (`xframe.screen.z`, 1 = as shipped).
     let soft = xframe.screen.z;
-    let width = max(min(gap * X_SUN_SPREAD * soft, X_SUN_SOFTEST * soft) / (2.0 * half), texel * 1.2);
+    let width = max(
+        max(min(gap * X_SUN_SPREAD * soft, X_SUN_SOFTEST * soft) / (2.0 * half), texel * 1.2),
+        x_soft_min / (2.0 * half),
+    );
+    // 24 taps (lane shadowflicker82): a tap flipping as the map's texels turn under the
+    // gliding sun stepped the shade by a twelfth of the shadow's contrast at 12 taps; at
+    // 24 the step halves. (A soft depth compare was tried here and measured worse: the
+    // bilinear depth itself steps when a caster texel flips coverage.)
     var lit = 0.0;
-    for (var i = 0u; i < 12u; i = i + 1u) {
-        lit = lit + textureSampleCompareLevel(map, shadow_sampler, uv + x_disc(i, 12u) * width, z - SHADOW_BIAS);
+    for (var i = 0u; i < 24u; i = i + 1u) {
+        lit = lit + textureSampleCompareLevel(map, shadow_sampler, uv + x_disc(i, 24u) * width, z - SHADOW_BIAS);
     }
-    return lit / 12.0;
+    // Blend the single tap in as the blocker weight fades (above), so no threshold flips.
+    let k = smoothstep(0.01, 0.2, found);
+    return mix(single, lit / 24.0, k);
 }
 
 // The sun (or the moon) through the cascades: the near one round the focus, blending into the
@@ -1233,15 +1355,81 @@ fn x_sun_lit(light_pos: vec4<f32>) -> f32 {
         lit = near * near_share;
     }
     if (near_share < 1.0) {
-        let ndc = light_pos.xyz / light_pos.w;
-        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
         var far = 1.0;
-        if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0 && ndc.z < 1.0) {
-            far = x_cascade(shadow_map, uv, ndc.z, xframe.flags.w);
+        // Extreme's own wide cascade (lane shadowflicker82 follow-up) when it drew: the
+        // continuous sun's map, sampled under its own box. `xframe.screen.w` is its word.
+        if (xframe.screen.w > 0.5) {
+            let fp = xframe.far_from_far * light_pos;
+            let fn2 = fp.xyz / fp.w;
+            let fuv = vec2<f32>(fn2.x * 0.5 + 0.5, 0.5 - fn2.y * 0.5);
+            if (fuv.x > 0.0 && fuv.x < 1.0 && fuv.y > 0.0 && fuv.y < 1.0 && fn2.z < 1.0) {
+                far = x_cascade(x_far_map, fuv, fn2.z, xframe.flags.w);
+            }
+        } else {
+            let ndc = light_pos.xyz / light_pos.w;
+            let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0 && ndc.z < 1.0) {
+                far = x_cascade(shadow_map, uv, ndc.z, xframe.flags.w);
+            }
         }
         lit = lit + far * (1.0 - near_share);
     }
     return lit;
+}
+
+// The accumulated sun visibility at a fragment (lane shadowflicker82 follow-up): the
+// screen pass samples the cascades at each texel's world point and accumulates the
+// reading over frames (reprojected, depth-gated, clamped to this frame's neighbourhood
+// so a moved caster cannot ghost past a quarter of its shade range). Blending toward it
+// - 85 % where the history is valid - averages out the texel-coverage flips that step
+// the shade as the gliding sun turns the maps under a still receiver. Off at a pinned
+// clock (the accumulation's valid word stays 0), so captures keep the cascade result.
+fn x_sun_hist_at(clip: vec2<f32>, world: vec3<f32>) -> vec2<f32> {
+    // Bilinear over the four texels round the fragment (lane shadowflicker82 follow-up),
+    // depth-gated like `x_screen_at`: the screen depth leaves out holed materials, so a
+    // leaf fragment's texel holds the surface behind it and blending that visibility
+    // onto leaves changed their self-shading wholesale (measured: 15 % of pixels).
+    // Foliage receivers are stabilised in `x_object_shadow` instead (a minimum filter
+    // width), where the accumulation cannot reach.
+    let g = clip * xframe.screen.xy * vec2<f32>(960.0, 540.0) - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(g));
+    let f = g - vec2<f32>(base);
+    let z = dot(world - frame.eye.xyz, frame.cam_forward.xyz);
+    var sum = vec2<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), vec2<i32>(959, 539));
+        let t = x_sun_hist[q.y * 960 + q.x].xy;
+        let texel_depth = x_screen[q.y * 960 + q.x].y;
+        let side = select(vec2<f32>(1.0) - f, f, o == vec2<i32>(1));
+        let w = (side.x * side.y) * clamp(1.0 - abs(texel_depth - z) / (0.4 + 0.012 * z), 0.0, 1.0);
+        sum = sum + t * w;
+        total = total + w;
+    }
+    if (total < 1e-4) {
+        return vec2<f32>(0.0);
+    }
+    return sum / total;
+}
+
+fn x_hist_blend(lit: f32, world: vec3<f32>) -> f32 {
+    if (xframe.flags.y < 0.5) {
+        return lit;
+    }
+    let c = frame.view_proj * vec4<f32>(world, 1.0);
+    let clip = (c.xy / c.w * 0.5 + 0.5) / xframe.screen.xy;
+    let h = x_sun_hist_at(clip, world);
+    return mix(lit, h.x, h.y * 0.85);
+}
+
+fn x_ground_cover(light_pos: vec4<f32>, clip: vec2<f32>, world: vec3<f32>) -> f32 {
+    let cover = ground_shadow_cover(light_pos);
+    if (xframe.flags.y < 0.5) {
+        return cover;
+    }
+    let h = x_sun_hist_at(clip, world);
+    return mix(cover, 1.0 - h.x, h.y * 0.85);
 }
 
 fn sun_visibility(light_pos: vec4<f32>) -> f32 {
@@ -1456,7 +1644,7 @@ pub(crate) const REWRITTEN: [(&str, &str); 6] = [
     // Figures receive the sun's shadow; the contact shadow (RENDER-01-R38-xgi38-3) on top.
     (
         "let shadowed = select(sun_visibility(in.light_pos), 1.0, in.figure > 0.5);",
-        "let x_seen = x_screen_at(in.clip.xy, in.world);\n    let shadowed = x_object_shadow(in.light_pos, in.world, in.figure) * x_contact;",
+        "let x_seen = x_screen_at(in.clip.xy, in.world);\n    let shadowed = x_object_shadow(in.light_pos, in.world, in.figure, select(1.0, 0.0, material.alpha_cut <= 0.0 && material.swing.w <= 0.5)) * select(x_contact, 1.0, in.figure > 0.5);",
     ),
     // The ambient term under the Extreme occlusion (the minimal one is not read).
     (
@@ -1482,7 +1670,7 @@ pub(crate) const REWRITTEN: [(&str, &str); 6] = [
     // The ground's sun shadow takes the contact shadow too.
     (
         "let shade = clamp(ground_shadow_cover(in.light_pos) * frame.reflection.z",
-        "let shade = clamp(max(ground_shadow_cover(in.light_pos), x_ground_contact(in.clip.xy, in.world)) * frame.reflection.z",
+        "let shade = clamp(max(x_ground_cover(in.light_pos, in.clip.xy, in.world), x_ground_contact(in.clip.xy, in.world)) * frame.reflection.z",
     ),
 ];
 
@@ -1585,6 +1773,283 @@ mod tests {
             );
             assert_eq!(air.lights[0][0][..3], [at.0, 2.0, at.1]);
         }
+    }
+
+    /// Where a world point stands inside its near-map texel, per axis (0..1).
+    fn near_phase(m: &crate::math::Mat4, p: Vec3, side: f32) -> [f32; 2] {
+        let q = m.transform_point4(p);
+        let at = |v: f32| ((v / q[3]) * 0.5 * side).rem_euclid(1.0);
+        [at(q[0]), at(q[1])]
+    }
+
+    /// The near box as `extreme_frame` builds it for a focus walking `x` across a
+    /// `SHADOW_ANCHOR` border, and the largest move of a fixed world point inside its texel
+    /// between two frames (in texels): `held` uses the held anchor, else a fresh one per frame.
+    fn largest_texel_move(held: bool) -> f32 {
+        let sun = Vec3::new(0.5, 0.7, 0.3).normalize_or(Vec3::Y);
+        let half = near_half_width(45.0);
+        let side = 2048.0;
+        let texel = 2.0 * half / side;
+        let snap = (NEAR_SNAP / texel).floor().max(1.0) * texel * 1.000_1;
+        let point = Vec3::new(130.0, 20.0, 305.0);
+        let mut anchor = None;
+        let mut last: Option<[f32; 2]> = None;
+        let mut largest = 0.0f32;
+        for step in 0..=64 {
+            let focus = Vec3::new(120.0 + step as f32 * 0.25, 20.0, 300.0);
+            let m = if held {
+                let (m, a) = crate::gpu::sun_view_projection_held(
+                    sun,
+                    focus,
+                    half,
+                    snap,
+                    anchor,
+                    crate::gpu::SHADOW_ANCHOR,
+                );
+                anchor = Some(a);
+                m
+            } else {
+                crate::gpu::sun_view_projection_snapped(sun, focus, half, snap)
+            };
+            let now = near_phase(&m, point, side);
+            if let Some(before) = last {
+                for (a, b) in before.iter().zip(now) {
+                    let d = (a - b).abs();
+                    largest = largest.max(d.min(1.0 - d));
+                }
+            }
+            last = Some(now);
+        }
+        largest
+    }
+
+    /// Lane xlight62 (the owner's "shadows flicker and slightly glitch"): a fresh anchor at each
+    /// `SHADOW_ANCHOR` cell moved the near map's texel grid under the world by a fraction of a
+    /// texel when the focus crossed a cell border - every near shadow edge jumped. The held anchor
+    /// keeps the grid where it was: a world point stays at the same place in its texel.
+    #[test]
+    fn the_near_grid_does_not_move_when_the_focus_crosses_an_anchor_cell() {
+        let fresh = largest_texel_move(false);
+        let held = largest_texel_move(true);
+        assert!(fresh > 0.02, "the fresh anchor's jump: {fresh}");
+        assert!(held < 2e-3, "the held anchor's largest move: {held} texel");
+    }
+
+    /// Lane shadowflicker82 (the owner's "shadows gradually updating and rippling" on a still
+    /// camera): the near cascade takes the frame's continuous sun, not the held one. At the
+    /// game's pace (about 0.25 degrees a second) and 60 fps the held sun's 0.01-degree steps
+    /// land every two or three frames as one jump of a sixth of a near texel at a point a
+    /// farmhouse's shadow spans, and stand still between - the crawl. The continuous sun
+    /// drifts the same distance in equal small steps. The wide box keeps the held sun: its
+    /// kept map is what the hold saves, and High's pictures stand.
+    #[test]
+    fn the_near_sun_glides_where_the_held_sun_steps() {
+        fn jumps(held_sun: bool) -> (f32, f32) {
+            let sun0 = Vec3::new(0.55, 0.62, 0.35).normalize_or(Vec3::Y);
+            let half = near_half_width(45.0);
+            let side = 2048.0;
+            let texel = 2.0 * half / side;
+            let snap = (NEAR_SNAP / texel).floor().max(1.0) * texel * 1.000_1;
+            let focus = Vec3::new(300.0, 20.0, 400.0);
+            let point = Vec3::new(308.0, 24.0, 404.0);
+            let per_frame = (0.25f32 / 60.0).to_radians();
+            let turn = |a: f32| {
+                let (s, c) = a.sin_cos();
+                Vec3::new(sun0.x * c + sun0.z * s, sun0.y, -sun0.x * s + sun0.z * c)
+                    .normalize_or(Vec3::Y)
+            };
+            // Both suns from the anchor the held one had, its 64-unit cell's middle: since
+            // RENDER-01-100 a fresh anchor stands by the focus, which alone calms the step.
+            let mut anchor = Some(Vec3::new(288.0, 32.0, 416.0));
+            let mut held = None;
+            let mut last: Option<[f32; 2]> = None;
+            let (mut largest, mut still, mut frames) = (0.0f32, 0u32, 0u32);
+            for k in 0..600 {
+                let live = turn(per_frame * k as f32);
+                let sun = if held_sun {
+                    *held.insert(crate::gpu::held_shadow_sun(held, live))
+                } else {
+                    live.to_array()
+                };
+                let sun = Vec3::from_array(sun);
+                let (m, a) = crate::gpu::sun_view_projection_held(
+                    sun,
+                    focus,
+                    half,
+                    snap,
+                    anchor,
+                    crate::gpu::SHADOW_ANCHOR,
+                );
+                anchor = Some(a);
+                let now = near_phase(&m, point, side);
+                if let Some(before) = last {
+                    frames += 1;
+                    let mut moved = false;
+                    for (x, y) in before.iter().zip(now) {
+                        let d = (x - y).abs();
+                        let d = d.min(1.0 - d);
+                        largest = largest.max(d);
+                        moved |= d > 1e-4;
+                    }
+                    if !moved {
+                        still += 1;
+                    }
+                }
+                last = Some(now);
+            }
+            (largest, still as f32 / frames.max(1) as f32)
+        }
+        let (held_jump, held_still) = jumps(true);
+        let (live_jump, live_still) = jumps(false);
+        println!("held sun: jump {held_jump:.3} texel, still {held_still:.2} of frames");
+        println!("live sun: jump {live_jump:.3} texel, still {live_still:.2} of frames");
+        assert!(held_jump > 0.14, "the held jump: {held_jump}");
+        assert!(
+            held_still > 0.45,
+            "the held sun stands between steps: {held_still}"
+        );
+        assert!(live_jump < 0.11, "the live drift per frame: {live_jump}");
+        assert!(live_still < 0.1, "the live sun never stands: {live_still}");
+    }
+
+    /// Lane shadowflicker82 follow-up: Extreme's own wide cascade takes the continuous sun
+    /// with the anchor held to the near reach, so at play distance - where most shadowed
+    /// pixels (farmhouses included) lie beyond the near box - the wide texel grid glides
+    /// instead of stepping by the held sun's 0.01 degrees. Same simulation as the near
+    /// glide, at the wide box's radius and a point 70 m from the anchor.
+    #[test]
+    fn the_wide_sun_glides_where_the_held_sun_steps() {
+        fn jumps(held_sun: bool) -> (f32, f32) {
+            let sun0 = Vec3::new(0.55, 0.62, 0.35).normalize_or(Vec3::Y);
+            let half = 80.0;
+            let side = 4096.0;
+            let focus = Vec3::new(300.0, 20.0, 400.0);
+            let point = Vec3::new(365.0, 26.0, 435.0);
+            let per_frame = (0.25f32 / 60.0).to_radians();
+            let turn = |a: f32| {
+                let (s, c) = a.sin_cos();
+                Vec3::new(sun0.x * c + sun0.z * s, sun0.y, -sun0.x * s + sun0.z * c)
+                    .normalize_or(Vec3::Y)
+            };
+            let mut anchor = None;
+            let mut held = None;
+            let mut last: Option<[f32; 2]> = None;
+            let (mut largest, mut still, mut frames) = (0.0f32, 0u32, 0u32);
+            for k in 0..600 {
+                let live = turn(per_frame * k as f32);
+                let sun = if held_sun {
+                    *held.insert(crate::gpu::held_shadow_sun(held, live))
+                } else {
+                    live.to_array()
+                };
+                let sun = Vec3::from_array(sun);
+                let (m, a) = crate::gpu::sun_view_projection_held(
+                    sun,
+                    focus,
+                    half,
+                    crate::gpu::SHADOW_SNAP,
+                    anchor,
+                    16.0,
+                );
+                anchor = Some(a);
+                let now = near_phase(&m, point, side);
+                if let Some(before) = last {
+                    frames += 1;
+                    let mut moved = false;
+                    for (x, y) in before.iter().zip(now) {
+                        let d = (x - y).abs();
+                        let d = d.min(1.0 - d);
+                        largest = largest.max(d);
+                        moved |= d > 1e-4;
+                    }
+                    if !moved {
+                        still += 1;
+                    }
+                }
+                last = Some(now);
+            }
+            (largest, still as f32 / frames.max(1) as f32)
+        }
+        let (held_jump, held_still) = jumps(true);
+        let (live_jump, live_still) = jumps(false);
+        println!("wide held sun: jump {held_jump:.3} texel, still {held_still:.2}");
+        println!("wide live sun: jump {live_jump:.3} texel, still {live_still:.2}");
+        assert!(held_jump > 0.25, "the held wide jump: {held_jump}");
+        assert!(
+            held_jump > 2.0 * live_jump,
+            "the held jump dwarfs the live drift: {held_jump} vs {live_jump}"
+        );
+        assert!(live_jump < 0.2, "the live wide drift: {live_jump}");
+        assert!(
+            live_still < 0.1,
+            "the live wide sun never stands: {live_still}"
+        );
+    }
+
+    /// Lane shadowflicker82: the penumbra's blocker search reads blended depths with soft
+    /// weights (no integer tap can flip the width), and the near cascade's shadow pass
+    /// discards cut-outs by the drawn outline. Both are Extreme text only; the base
+    /// shaders' own shadow entries keep their shape.
+    #[test]
+    fn the_cascade_blockers_and_the_near_outline_are_continuous() {
+        let extreme = extreme_source(&crate::shaders::object_source());
+        assert!(
+            extreme.contains("fn x_blocker_depth"),
+            "blended blocker reads"
+        );
+        assert!(
+            extreme.contains("smoothstep(0.0, SHADOW_BIAS * 4.0"),
+            "soft blocker weights"
+        );
+        assert!(
+            extreme.contains("shadow_outline > 0.5"),
+            "the outline shadow branch"
+        );
+        assert!(
+            extreme.contains("mix(single, lit / 24.0, k)"),
+            "the early-out blend"
+        );
+        assert!(extreme.contains("x_far_map"), "Extreme's own wide cascade");
+        assert!(extreme.contains("far_from_far"), "the wide cascade's box");
+        let base = crate::shaders::object_source();
+        assert!(
+            !base.contains("x_blocker_depth"),
+            "no cascade below Extreme"
+        );
+        assert!(
+            base.contains("override shadow_outline: f32 = 0.0;"),
+            "the outline word"
+        );
+    }
+
+    /// RENDER-01-100: a fresh anchor stands just over the focus, among the casters, it stays while
+    /// the focus is within the reach, and a new one follows the focus.
+    ///
+    /// Retired 2026-12-24: `the_held_box_starts_as_the_stateless_one_and_keeps_its_anchor` asked
+    /// for the first anchor in the middle of the focus's 64-unit cell (RENDER-01-98's rule, ours).
+    /// That middle can lie 55 units away, and the texel grid slid under every leaf by that
+    /// distance times the sun's turn. What it said of keeping and following stands below.
+    #[test]
+    fn a_held_anchor_stands_by_the_focus_and_is_kept() {
+        let sun = Vec3::new(-0.3, 0.8, 0.4).normalize_or(Vec3::Y);
+        let focus = Vec3::new(500.0, 30.0, 700.0);
+        let reach = crate::gpu::SHADOW_ANCHOR;
+        let held =
+            |at, anchor| crate::gpu::sun_view_projection_held(sun, at, 22.5, 2.0, anchor, reach).1;
+        let a = held(focus, None);
+        assert_eq!(
+            a.to_array(),
+            (focus + Vec3::new(0.0, 2.0, 0.0)).to_array(),
+            "two units over the focus"
+        );
+        let kept = held(focus + Vec3::new(20.0, 0.0, -20.0), Some(a));
+        assert_eq!(kept.to_array(), a.to_array());
+        let far = focus + Vec3::new(90.0, 0.0, 0.0);
+        let moved = held(far, Some(a));
+        assert!(
+            (moved - far).length() < 5.0,
+            "the new anchor stands by the focus: {moved:?}"
+        );
     }
 
     /// Overflowing points drop their weakest, and the shares the shader reads stay continuous:

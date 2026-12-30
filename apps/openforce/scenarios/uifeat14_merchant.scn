@@ -1,6 +1,10 @@
-# uifeat14_merchant: the merchant window picks several stacks with Ctrl (O5-14, UI-01-180). A
-# Ctrl click adds a stack to the selection (a second Ctrl click takes it out); the trade button
-# runs every deal, sales first, then the buys, one stack at a time.
+# uifeat14_merchant: the merchant window's stack clicks (0x009C0080, UI-01-180). A plain click
+# picks a stack and a second click takes it out; picks are of one side at a time, so picking
+# on the other side drops them; a backpack stack comes whole, Shift +1 and Ctrl -1, while the
+# merchant's goods go one piece and ignore the modifiers. The trade button runs every picked
+# stack, one command each (sales highest bag entry first, buys in listed order).
+# No shipped item stacks (LOOT-01-12), so a stack here is one piece; counts above one are
+# sf_ui::trade::tests::a_click_on_the_backpack_takes_the_stack_and_shift_and_ctrl_count.
 # Starts in Greyfell with the default hero beside the first merchant (as trade_merchant).
 set covers ui
 set window 1280 720
@@ -31,25 +35,75 @@ wait_until trade.open == true within 20s
 expect trade.goods > 5
 capture window_open
 
-# Two magic stacks of the merchant and one of the backpack, picked with Ctrl.
+# The goods side: plain clicks pick one piece of two magic stacks; Shift does nothing there.
 click trade tab buy 1
 wait 1s
-keydown ctrl
 click trade stack buy 0
 wait 1s
 click trade stack buy 1
 wait 1s
+keydown shift
+click trade stack buy 0
+wait 1s
+keyup shift
+print trade
+capture picked_two
+
+# A second plain click on a picked stack takes it out; the next click picks it once more.
+click trade stack buy 1
+wait 1s
+click trade stack buy 1
+wait 1s
+
+# The trade button buys every picked stack, a single piece each, in listed order.
+click trade button
+wait_until trade.deals == 2 within 10s
+capture two_deals_done
+print hero.copper
+print trade.bag
+
+# The backpack side: a plain click takes the stack, Ctrl takes the piece off (the pick ends),
+# Shift takes it again. Shift with Ctrl together and Alt alone do nothing.
 click trade tab sell 0
 wait 1s
-click trade stack sell 0
+click trade stack sell item 4410
+wait 1s
+keydown ctrl
+click trade stack sell item 4410
 wait 1s
 keyup ctrl
+capture stack_let_go
+keydown shift
+click trade stack sell item 4410
+wait 1s
+keyup shift
+print trade
+capture stack_picked
+keydown shift
+keydown ctrl
+click trade stack sell item 4410
+wait 1s
+keyup ctrl
+keyup shift
+keydown alt
+click trade stack sell item 4410
+wait 1s
+keyup alt
+
+# Picking on the goods side drops the backpack picks (the picks are of one side).
+click trade stack buy 0
 wait 1s
 print trade
-capture picked_three
-print hero.copper
+capture other_side
+
+# Back on the backpack: the goods pick goes, two stacks are picked whole, and the button
+# sells both, the highest bag entry first.
+click trade stack sell item 4410
+wait 1s
+click trade stack sell item 625
+wait 1s
 click trade button
-wait_until trade.deals == 3 within 10s
-capture three_deals_done
+wait_until trade.deals == 4 within 10s
+capture sale_done
 print hero.copper
 print trade.bag

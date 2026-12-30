@@ -57,9 +57,15 @@ print figure.$m.rest_slide
 print render.effects.loot
 expect figure.$m.rest_roll != 0
 expect render.effects.loot.0.slot == @figure.$m.slot
+# FIG-JOB-62 (0x008AAF50): with the ragdolls off the die movie is turned with the ground under
+# its hip, so a body on a slope leans and its rest carries a small horizontal slide (the old
+# exact 0 was the pre-FIG-JOB-62 flat rest); the anchor must copy that drawn rest, not the
+# sim's corpse rest above.
 expect render.effects.loot.0.rest_roll == 0
-expect render.effects.loot.0.rest_slide.0 == 0
-expect render.effects.loot.0.rest_slide.1 == 0
+expect render.effects.loot.0.rest_slide.0 > -0.1
+expect render.effects.loot.0.rest_slide.0 < 0.1
+expect render.effects.loot.0.rest_slide.1 > -0.1
+expect render.effects.loot.0.rest_slide.1 < 0.1
 # The camera is pinned on the corpse itself (renderer space, y up): the fixture's quarry lies on
 # the lawn at cell 184,303, its feet at 257.6, 424.2 game units on ground 23.12, its chest bone
 # (`render.effects.loot.0.chest`) at 256.57, 423.32, 23.27. Two oblique views from opposite sides,
@@ -93,18 +99,19 @@ print rts.monument_list
 expect render.effects.named lacks BuildingFire
 capture 03_claimed_monument_dark
 
-# The bindstone (1719..1721 are the map's bindstones; 1718 the human monument): taking one is the
-# claim that used to light the flame. It stays dark.
-setup claim 1721 for 1
+# The bindstone (1719..1721 are the map's bindstones; 1718 the human monument): binding to one
+# makes the free stone the binder's with power 1000; the old claim used to light the flame. It
+# stays dark.
+setup bindstone 1721 for 1
 wait 3s
 print rts.monument_list
 expect render.effects.named lacks BuildingFire
 capture 04_claimed_bindstone_dark
 
-# A blow lights the flame (the rule the owner wanted kept: an attacked stone burns). Fixtures: the
-# stone's power is brought down through the real blow handler, the way a siege does, and the
-# `power`/`power_max` printed above say how far - over the 25 % line, short of emptying it.
-setup monument_hit 1718 100
+# A blow lights the flame (an attacked stone burns, RTS-01-66): the flame's input is the blows
+# taken since the claim, so the `MonumentHit` event reports `max - power` and the blow must be
+# over the 25 % line of the slot's maximum (2625 -> over 656) and short of emptying it.
+setup monument_hit 1718 700
 wait 2s
 print rts.monument_list
 expect render.effects.named contains BuildingFire

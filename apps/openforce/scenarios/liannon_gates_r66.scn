@@ -14,6 +14,10 @@ wait_until phase == InGame within 300s
 wait 3s
 setup reveal all
 wait 5s
+# The goblins and casters by the gates kill the hero placed beside them (the battle AI is the
+# engine's); the gates are what this scene observes, so keep the hero out of fights.
+setup peace
+setup vip
 
 expect object.66.203.kind == 2013
 expect object.160.156.kind == 2142

@@ -119,6 +119,11 @@ impl State {
         self.steps = 0;
     }
 
+    /// The instruction budget in force (`u64::MAX` when unbounded).
+    pub fn step_budget(&self) -> u64 {
+        self.step_budget
+    }
+
     /// Instructions the bytecode machine has executed since the budget was last set.
     pub fn steps(&self) -> u64 {
         self.steps
@@ -297,6 +302,17 @@ impl State {
     }
 
     // ----- the call stack a failed call reports (scripts-r70) ---------------------------------
+
+    /// The script file whose function is running, as the host named it: the innermost frame
+    /// compiled from a file (``file `path'``). A chunk made by `load` belongs to the file that
+    /// called it. `None` when no file's function is on the stack.
+    pub fn running_file(&self) -> Option<&str> {
+        self.frames
+            .iter()
+            .rev()
+            .find(|f| f.source.starts_with("file `"))
+            .map(|f| chunk_spelling(&f.source))
+    }
 
     /// The frames the state is inside, innermost last.
     pub fn frames(&self) -> &[CallStackFrame] {

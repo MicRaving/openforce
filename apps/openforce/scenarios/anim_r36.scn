@@ -19,6 +19,7 @@
 #
 # The standard camera looks towards +y, so a state's subject stands at a higher cell y than the
 # hero.
+# owner-review: figures posed in the cutscene, the war-walk clip, the two gate door leaves moving
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -47,12 +48,20 @@ wait 30s
 setup vip
 setup hero_at 461 308
 wait 3s
+# expect: the Liannon gate does not start closed; source: header (state 3)
+expect object.461.320.kind == 2114
 setup flag GreyfellLiannonGateOpen on
 wait 25s
+# expect: the flag did not open the Liannon gate; source: header (state 3)
+expect object.461.320.kind == 2014
 
 # 4. The Farlorn gate (object 2114 at (457,232), flag GreyfellFarlornGateOpen): another opening
 #    door, close up.
 setup hero_at 457 220
 wait 3s
+# expect: the Farlorn gate does not start closed; source: header (state 4)
+expect object.457.232.kind == 2114
 setup flag GreyfellFarlornGateOpen on
 wait 20s
+# expect: the flag did not open the Farlorn gate; source: SCRIPT-02 (StadtTor 2114/2014)
+expect object.457.232.kind == 2014

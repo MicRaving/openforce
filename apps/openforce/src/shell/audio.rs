@@ -2,6 +2,7 @@
 //! The shell's sound: the music, the fight sounds and the dialog voices.
 
 use super::*;
+use sf_sound::variety::step_cue;
 use std::collections::BTreeSet;
 
 /// Read a script of the install: the packed install's `base.ofpak` and any loose `script/` file,
@@ -27,12 +28,23 @@ fn read_install_script(install: &Path, corpus: Option<&Path>, name: &str) -> Opt
     vfs.read_virtual(&format!("script/{name}")).ok()
 }
 
+/// The map name the music script keys its tables by: `SndSetAvatarPosition`'s first argument
+/// (SOUND-01-28), the retail path `map\<folder>\<file>.map` a save's game info also carries.
+/// The script lowercases it for the plain-track table (`strlower(desc.Map)`) and uses it as
+/// written for the location regions, which `SndTracks.lua` spells `map\Campaign\...`; the
+/// retail spelling keeps the folders the install has (`campaign`, `lan`, `lanfreegame`, ...)
+/// and the file's own case, so a free-game or LAN map finds its rows instead of being
+/// mistaken for a campaign map named after its file.
+fn map_music_key(map: &Path) -> String {
+    retail_map_path(map)
+}
+
 impl Shell {
     /// The map's terrain ambience: the `SndEnvSounds.lua` category the ground under most of the
     /// map's land cells carries, and how many `AttachSound` rows that category has ready.
     ///
-    /// This is the map's wind-loop category and the placement the world-ambience one-shots would
-    /// use: the engine's emitter is a terrain tile holding its landscape category
+    /// The category is for the probe and the seed; the rows of every category go to the nodes: the
+    /// engine's emitter is a terrain tile holding its landscape category
     /// (`SOUND-01-9`), which is the same `AttachTexture` chain. OURS: the engine's zones are per
     /// region; this is the map's most common landscape category.
     pub(super) fn map_ambience(
@@ -62,7 +74,7 @@ impl Shell {
             .copied()
             .collect();
         let side = world.grid.size();
-        // Sum the ground's weight per **category** for the pick the wind loop and the probe use,
+        // Sum the ground's weight per **category** for the pick the probe uses,
         // and per **landscape number** for the one-shot nodes: the engine's terrain map holds one
         // sound block per landscape, so several landscapes that attach to one category (numbers
         // 2, 3, 4, 5, 6, 15, 22 are all `grass`) roll once each (SOUND-01-42).
@@ -97,26 +109,31 @@ impl Shell {
         let mut sorted: Vec<(String, u32)> = counts.into_iter().collect();
         sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let (category, _) = sorted.first()?.clone();
-        // How many one-shot rows the category has ready (the script's own `AttachSound` rows; a
-        // commented row is not one, `attach_sounds` skips comments).
-        let sounds: Vec<sf_sound::ambience::EnvSound> = env
-            .sounds
-            .into_iter()
-            .filter(|s| s.category == category)
-            .collect();
+        // How many rows the category has ready (the script's own `AttachSound` rows; a commented
+        // row is not one, `attach_sounds` skips comments).
+        let rows = env.sounds.iter().filter(|s| s.category == category).count() as u32;
+        // The terrain table of the frame's sound counts (SOUND-01-59): the texture slots each
+        // tile entry names and chunk 4's slot -> landscape number table.
+        let slots = sf_sound::ambience::TerrainSlots::new(&numbers, |t| world.grid.tile(t).bytes);
         // Keep the heaviest categories for the probe: the weight table is how the pick is checked
         // (the script's own labels are deliberately arbitrary - `064_grassD` is `desert`).
         sorted.truncate(8);
         Some(MapAmbience {
             category,
-            rows: sounds.len() as u32,
+            rows,
             weights: sorted,
             nodes: landscapes
                 .into_iter()
                 .map(|(n, (c, w))| (n, c, w))
                 .collect(),
-            sounds,
+            sounds: env.sounds,
+            slots,
         })
+    }
+
+    /// Whether the varied sounds are on (ours, SOUND-01-47..-52).
+    fn varied(&self) -> bool {
+        sf_ui::options_sound::enabled(&self.settings)
     }
 
     /// Read `DrwSound.lua`'s cue table for planning, without a mixer (`--no-audio` scenarios
@@ -137,6 +154,22 @@ impl Shell {
         if let Some(bytes) = bytes {
             self.battle_cues = self.cue_table_of(&bytes);
         }
+        // The varied sounds' cues are part of the same table when their recordings are present
+        // (SOUND-01-47..-52). A run without a mixer (`--no-audio`, scenarios) never calls
+        // `start_sound`, so the table is completed here from the folders that run mounts: the
+        // log must still name the cue a hook asks for (e.g. `of_walk_snow`).
+        let install = self.options.install.clone();
+        let corpus = self.options.corpus.clone();
+        let extra = sf_assets::GamedataDir::resolve().map(|g| g.root().join("audio_extra"));
+        let present = |file: &str| {
+            let rel = format!("sound/{file}.wav");
+            extra.as_ref().is_some_and(|dir| dir.join(&rel).is_file())
+                || corpus
+                    .as_ref()
+                    .is_some_and(|root| root.join(&rel).is_file())
+                || install.join(&rel).is_file()
+        };
+        sf_sound::variety::add_cues(&mut self.battle_cues, &present);
     }
 
     /// The cue table of `DrwSound.lua`'s bytes. The declarative copy (the install's loose
@@ -189,6 +222,17 @@ impl Shell {
         if let Err(e) = mounted {
             self.note(format!("no sound: cannot mount the script tree: {e}"));
             return None;
+        }
+        // The extra recordings of the varied sounds (ours, SOUND-01-47): a folder of their own beside
+        // the converted audio, so they lie next to a packed `audio.ofpak` without hiding it.
+        if let Some(gamedata) = sf_assets::GamedataDir::resolve() {
+            let dir = gamedata.root().join("audio_extra");
+            if dir.join("sound").is_dir() {
+                match vfs.add_directory("", &dir) {
+                    Ok(_) => self.note(format!("sound: extra recordings from {}", dir.display())),
+                    Err(e) => self.note(format!("sound: cannot mount {}: {e}", dir.display())),
+                }
+            }
         }
         // The mods mount after the base paks and the loose script tree, so a mod's
         // `script/SndTracks.lua`, `script/DrwSound.lua` or `sound/` file shadows the base copy
@@ -250,10 +294,21 @@ impl Shell {
         for note in mods.mount_audio(&mut vfs) {
             self.note(format!("sound: {note}"));
         }
+        // The cues of the varied sounds (ours, `sf_sound::variety`); a missing recording leaves
+        // the shipped sound.
+        sf_sound::variety::add_cues(&mut self.battle_cues, &|file| {
+            vfs.resolve_probe(&format!("sound/{file}.wav")).is_some()
+        });
         // Remember the shipped fight tracks before the library moves into the sound system, so
-        // the music director can ask for them from the combat status (SndSetCombatStatus).
-        self.combat_music_track = library.tracks_of_type("Combat").first().copied();
-        self.battle_music_track = library.tracks_of_type("Battle").first().copied();
+        // the music director can ask for them from the combat status (SndSetCombatStatus). The
+        // script's `random` is seeded from the clock; a run without a device repeats its picks.
+        let seed = match self.options.audio {
+            AudioMode::Device => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            _ => 0,
+        };
+        self.fight_music = sf_sound::variety::FightMusic::new(&library, seed);
         // The message clips the mount carries, for the mod voices' clip check (SOUND-01-MODS):
         // read here, once, while the mount is in hand; the game is handed the set when it runs.
         self.speech_bank = Some(speech_message_stems(&vfs));
@@ -281,30 +336,28 @@ impl Shell {
                 sound.stop(voice);
             }
         }
+        // The time of day goes in at once: a game loaded at night starts with the night's piece.
+        // Moments of the game before the first look (none in practice) stay queued in it.
+        let platform_time = self.game.as_deref().map_or(0.5, Game::time_of_day);
         if let Some(sound) = self.sound.as_mut() {
             sound.set_standard_camera(true);
-            let name = map.file_name().map(|n| {
-                format!(
-                    "map\\campaign\\{}",
-                    n.to_string_lossy().to_ascii_lowercase()
-                )
-            });
             sound.set_music_state(MusicState {
                 game_running: true,
-                map: name,
+                map: Some(map_music_key(map)),
+                platform_time,
                 ..MusicState::default()
             });
             sound.push_music_event(MusicEvent::PlatformEntered);
         }
     }
 
-    /// The track id the fight music asks for, from the combat status and the shipped library.
-    pub(super) fn wanted_fight_track(&self) -> Option<u32> {
-        match self.game.as_deref().and_then(Game::combat_music) {
-            Some(sf_game::ai::CombatMusic::Combat) => self.combat_music_track,
-            Some(sf_game::ai::CombatMusic::Battle) => self.battle_music_track,
-            None => None,
-        }
+    /// The track id the fight music asks for, from the combat status and the shipped library
+    /// (SOUND-01-52).
+    fn follow_fight(&mut self) -> Option<u32> {
+        let fight = self.game.as_deref().and_then(Game::combat_music);
+        let battle = fight.map(|m| m == sf_game::ai::CombatMusic::Battle);
+        let varied = self.varied();
+        self.fight_music.follow(battle, varied)
     }
 
     /// Play the sounds this tick asked for: the fight's cues (SOUND-01-1..-4), the world's work,
@@ -334,9 +387,29 @@ impl Shell {
             }
         }
         // Fight music: the combat status the sim derived (SndSetCombatStatus, AI-01-16).
-        let wanted = self.wanted_fight_track();
-        if let Some(sound) = self.sound.as_mut() {
-            sound.music_state_mut().combat_track = wanted;
+        let wanted = self.follow_fight();
+        // The music's other inputs: the time of day, the avatar's death, and the moments the
+        // openers wait for (SOUND-01-53).
+        let facts = self.game.as_deref_mut().map(Game::take_music_facts);
+        if let (Some(sound), Some((time, dead, events))) = (self.sound.as_mut(), facts) {
+            let state = sound.music_state_mut();
+            state.combat_track = wanted;
+            state.platform_time = time;
+            state.avatar_dead = dead;
+            for event in events {
+                sound.push_music_event(event);
+            }
+        }
+        // Region music: the avatar's cell, fed every tick as `CAppSound::Trigger` calls
+        // `SndSetAvatarPosition(map, x, y)` per frame (0x005BCEA0, SOUND-01-28), so the
+        // director can play the location region the avatar stands in. The map name is the
+        // one `set_game_music` put in the state. (The same engine call also copies the
+        // avatar's FEMALE flag bit into its speech-bank field +0x194 for the speech player
+        // 0x005BEAC0; that bank selection is `dialog_audio`'s, below, and no "inside" bit
+        // reaches the music.)
+        let avatar_cell = self.game.as_deref().and_then(Game::avatar_cell);
+        if let (Some(sound), Some(cell)) = (self.sound.as_mut(), avatar_cell) {
+            sound.set_avatar_position(i32::from(cell.x), i32::from(cell.y));
         }
         if crate::perf_probe::profiling() && world.len() + battle.len() >= 8 {
             // A burst of cues in one tick (PERF-01-FIRST-61): what it is made of.
@@ -358,10 +431,11 @@ impl Shell {
                 battle.len()
             );
         }
+        let varied = self.varied();
         // What the hooks ask for, recorded even without a mixer (the scenario log reads this).
         let mut planned: Vec<String> = Vec::new();
         for (cue, model) in &battle {
-            if let Some(name) = battle_cue_name(cue, model, &self.battle_cues) {
+            if let Some(name) = battle_cue_name(cue, model, &self.battle_cues, varied) {
                 planned.push(name);
             }
         }
@@ -373,8 +447,12 @@ impl Shell {
                     planned.push(sf_sound::combat::arrow_shot_cue().to_string());
                 }
                 // A walk repeats one cue; the log counts steps instead of printing them.
-                crate::play::WorldSfx::Step { .. } => {
-                    self.steps_played = self.steps_played.saturating_add(1);
+                crate::play::WorldSfx::Step { avatar, ground } => {
+                    let name = step_cue(&self.battle_cues, &cue.model, *avatar, *ground);
+                    if let Some(name) = name {
+                        self.steps_played = self.steps_played.saturating_add(1);
+                        *self.step_cues.entry(name).or_insert(0) += 1;
+                    }
                 }
                 crate::play::WorldSfx::FigureIdle { cue } => planned.push(cue.clone()),
                 crate::play::WorldSfx::Effect { cue } => planned.push(cue.clone()),
@@ -399,7 +477,7 @@ impl Shell {
                 return;
             };
             for (cue, model) in battle {
-                let Some(name) = battle_cue_name(&cue, &model, &self.battle_cues) else {
+                let Some(name) = battle_cue_name(&cue, &model, &self.battle_cues, varied) else {
                     continue;
                 };
                 // Game space is z up; the listener space is y up.
@@ -429,11 +507,14 @@ impl Shell {
                             .play_battle(&self.battle_cues, name, at)
                             .map(|v| v.map(|_| name.to_string()))
                     }
-                    crate::play::WorldSfx::Step { avatar } => sound
-                        .play_step(&self.battle_cues, &cue.model, *avatar, at)
-                        .map(|v| {
-                            v.map(|_| sf_sound::footstep_cue(&cue.model, *avatar).to_string())
-                        }),
+                    crate::play::WorldSfx::Step { avatar, ground } => {
+                        match step_cue(&self.battle_cues, &cue.model, *avatar, *ground) {
+                            Some(name) => sound
+                                .play_step(&self.battle_cues, &name, at)
+                                .map(|v| v.map(|_| name)),
+                            None => Ok(None),
+                        }
+                    }
                     crate::play::WorldSfx::FigureIdle { cue }
                     | crate::play::WorldSfx::Effect { cue } => sound
                         .play_script_cue(&self.battle_cues, cue, at, false)
@@ -530,13 +611,28 @@ impl Shell {
                 _ => {}
             }
         }
+        let in_cutscene = ui.in_cutscene();
+        self.info_audio(in_cutscene);
+        let Some(ui) = self.game.as_deref_mut().and_then(Game::ui_mut) else {
+            return;
+        };
         if let Some(sound) = self.sound.as_mut() {
             if let Some((name, started)) = sound.poll_cue() {
+                let info = self
+                    .info_pending
+                    .as_deref()
+                    .is_some_and(|tag| tag.trim().eq_ignore_ascii_case(name.trim()));
                 let wanted = self
                     .voice_pending
                     .as_deref()
                     .is_some_and(|tag| tag.trim().eq_ignore_ascii_case(name.trim()));
-                if !wanted {
+                if info {
+                    self.info_pending = None;
+                    match started {
+                        Ok(id) => self.info_voice = Some(id),
+                        Err(e) => eprintln!("spellforce: note: no speech for '{name}': {e}"),
+                    }
+                } else if !wanted {
                     // A line the dialog moved on from: its voice must not play.
                     if let Ok(id) = started {
                         sound.stop(id);
@@ -566,6 +662,42 @@ impl Shell {
                 }
             }
         }
+    }
+
+    /// The speech of the tutorial's box (0x009E52C0 asks for it by the text's tag): start it, stop
+    /// it with the text or when a cutscene takes the HUD (0x009F0300), and tell the box how it does.
+    fn info_audio(&mut self, in_cutscene: bool) {
+        let Some(game) = self.game.as_deref_mut() else {
+            return;
+        };
+        let asked = game.take_info_speech();
+        let Some(sound) = self.sound.as_mut() else {
+            return;
+        };
+        if asked.is_some() || in_cutscene {
+            self.info_pending = None;
+            if let Some(old) = self.info_voice.take() {
+                sound.stop(old);
+            }
+        }
+        if let (Some(Some(tag)), false) = (asked, in_cutscene) {
+            match sound.request_cue(CueKind::Speech, &tag) {
+                Ok(Some(id)) => self.info_voice = Some(id),
+                // Decoding on the cue thread: the voice starts in a later frame.
+                Ok(None) => self.info_pending = Some(tag),
+                Err(e) => eprintln!("spellforce: note: no speech for '{tag}': {e}"),
+            }
+        }
+        let status = match self.info_voice {
+            _ if self.info_pending.is_some() => VoiceStatus::Playing,
+            Some(id) if sound.is_playing(id) => VoiceStatus::Playing,
+            Some(_) => VoiceStatus::Done,
+            None => VoiceStatus::Absent,
+        };
+        if status == VoiceStatus::Done {
+            self.info_voice = None;
+        }
+        game.info_voice(status);
     }
 
     /// Headless runs have no device pulling audio: render one tick worth so clips play out.
@@ -658,6 +790,7 @@ fn battle_cue_name(
     cue: &crate::feedback::BattleCue,
     model: &str,
     table: &CueTable,
+    varied: bool,
 ) -> Option<String> {
     match cue.kind {
         crate::feedback::CueKind::Hit => sf_sound::hit_cue(cue.weapon).map(str::to_string),
@@ -676,8 +809,11 @@ fn battle_cue_name(
                 crate::feedback::CueKind::Scream => sf_sound::Voice::Scream,
                 _ => sf_sound::Voice::Die,
             };
-            sf_sound::voice_cues(model, voice)
+            // Ours (SOUND-01-50): a cry for an animal whose own cue is silence.
+            let cry = sf_sound::variety::animal_cue(model, voice).filter(|_| varied);
+            cry.map(str::to_string)
                 .into_iter()
+                .chain(sf_sound::voice_cues(model, voice))
                 .find(|c| table.get(c).is_some())
         }
     }
@@ -731,6 +867,26 @@ fn reconcile_ambience(
     }
 }
 
+/// The ground under each tile type of the map (ours, SOUND-01-47): the one most of the tile's
+/// landscape textures show. A tile without a texture has none.
+pub(super) fn tile_grounds(
+    doc: Option<&sf_map::MapDocument>,
+    world: &sf_game::World,
+) -> Vec<Option<sf_sound::variety::Ground>> {
+    let chunk = doc.and_then(|doc| doc.chunks_with(4).into_iter().next());
+    let Some(chunk) = chunk else {
+        return Vec::new();
+    };
+    let numbers: Vec<u8> = chunk.payload.iter().take(63).copied().collect();
+    (0..=u8::MAX)
+        .map(|tile| {
+            let entry = world.grid.tile(tile).bytes;
+            let mix = sf_render::terrain_blend::tile_mix(tile, &entry, &numbers);
+            sf_render::terrain_blend::walked_ground(&mix).map(|(ground, _)| ground)
+        })
+        .collect()
+}
+
 /// The map's terrain ambience (see `Shell::map_ambience`).
 pub(super) struct MapAmbience {
     /// The `SndEnvSounds.lua` category the map's ground carries most.
@@ -742,6 +898,39 @@ pub(super) struct MapAmbience {
     /// The per-landscape ground table, `(landscape number, category, weight)`: one ambience
     /// node per landscape (the engine's terrain sound blocks).
     pub nodes: Vec<(u16, String, u32)>,
-    /// The category's `AttachSound` rows: the one-shot scheduler's sources (`SOUND-01-9`).
+    /// Every category's `AttachSound` rows: each block takes those of its own category
+    /// (SOUND-01-42).
     pub sounds: Vec<sf_sound::ambience::EnvSound>,
+    /// The terrain slots of each tile and the slot -> landscape number table, for the
+    /// visible frame's counts (SOUND-01-59).
+    pub slots: sf_sound::ambience::TerrainSlots,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_music_key;
+    use std::path::Path;
+
+    /// SOUND-01-28: the key is the map's own retail path, so a free-game, LAN or add-on map is
+    /// not looked up under `campaign` by its file name.
+    #[test]
+    fn the_music_key_keeps_the_maps_own_folder() {
+        assert_eq!(
+            map_music_key(Path::new("D:\\sf\\map\\Campaign3\\P204_Empyria.map")),
+            "map\\Campaign3\\P204_Empyria.map"
+        );
+        assert_eq!(
+            map_music_key(Path::new("D:\\sf\\map\\lanfreegame\\Coop_02_dark.map")),
+            "map\\lanfreegame\\Coop_02_dark.map"
+        );
+        assert_eq!(
+            map_music_key(Path::new("D:\\sf\\map\\lan\\Ashvale.map")),
+            "map\\lan\\Ashvale.map"
+        );
+        // A path with no map folder keeps the helper's campaign fallback.
+        assert_eq!(
+            map_music_key(Path::new("D:\\sf\\elsewhere\\custom.map")),
+            "map\\Campaign\\custom.map"
+        );
+    }
 }

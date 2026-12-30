@@ -1,0 +1,3 @@
+# OpenForce settings (scenario fixture, measure208): Dynamic buildings on.
+Language.Text = 1
+Graphic.BuildingCollapse = 1

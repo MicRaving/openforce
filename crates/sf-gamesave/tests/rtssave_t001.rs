@@ -652,9 +652,10 @@ fn a_rally_point_survives_a_save_and_reload() {
         "a set rally point differs from the angle's default, so the flag shows"
     );
 
-    // A produced worker walks to the rally cell: the released walk's target is the standing place
-    // around the slot's exit (0x006BEC60 -> 0x0074EAE0).
-    let (figure, before) = released_worker_target(&mut world, 1718);
+    // A produced army unit walks to the rally cell (workers always walk to the monument's front,
+    // 0x006BEC60): the released walk's target is the standing place around the slot's exit
+    // (0x006BEC60 -> 0x0074EAE0).
+    let (figure, before) = released_army_target(&mut world, 1718);
     let expected = world
         .standing_place(figure, rally, 15, true)
         .unwrap_or(rally);
@@ -681,8 +682,8 @@ fn a_rally_point_survives_a_save_and_reload() {
         session2.save(&back).unwrap() == written,
         "and the reloaded world writes the same file again"
     );
-    // The reloaded world's produced worker still walks to the saved cell.
-    let (figure, after) = released_worker_target(&mut back, 1718);
+    // The reloaded world's produced army unit still walks to the saved cell.
+    let (figure, after) = released_army_target(&mut back, 1718);
     let expected = back
         .standing_place(figure, rally, 15, true)
         .unwrap_or(rally);
@@ -692,9 +693,9 @@ fn a_rally_point_survives_a_save_and_reload() {
     );
 }
 
-/// Queue one worker at the monument, run the production out at once and return the released
-/// figure and its walk target (the slot's exit cell's standing place).
-fn released_worker_target(world: &mut World, monument: u16) -> (u16, Cell) {
+/// Queue one army unit (Human Recruit, 543) at the monument, run the production out at once and
+/// return the released figure and its walk target (the slot's exit cell's standing place).
+fn released_army_target(world: &mut World, monument: u16) -> (u16, Cell) {
     // The small headquarters caps the human workers at 30 and the T-001 save has them; the medium
     // one (kind 1) has room (0x00727880), as `the_production_queue_...` does. Idempotent, so the
     // reloaded world (already medium) is fine.
@@ -709,15 +710,18 @@ fn released_worker_target(world: &mut World, monument: u16) -> (u16, Cell) {
         world.rts.records.get_mut(i).unwrap().kind = 1;
     }
     assert!(!hq.is_empty(), "the player's headquarters");
+    // Human recruit 543 costs 50 iron and needs the human forge's iron category (race 1, 0).
+    world.rts.stocks.get_mut(1).add(0, good::IRON, 500);
+    world.rts.production_workers.insert((1, 1, 0), 1);
     world
-        .queue_production(1, monument, sf_game::rts::ProductionItem::Worker)
+        .queue_production(1, monument, sf_game::rts::ProductionItem::Unit(543))
         .unwrap();
     world.monument_pass(); // starts the production
     let figure = world.rts.monuments[&monument].queue.front().unwrap().figure;
     world.rts.monuments.get_mut(&monument).unwrap().progress = 1;
-    world.monument_pass(); // runs it out and releases the worker
+    world.monument_pass(); // runs it out and releases the unit
     let f = world.figure(figure).unwrap();
-    assert_eq!(f.job.id, sf_game::JobId::GOTO, "the released worker walks");
+    assert_eq!(f.job.id, sf_game::JobId::GOTO, "the released unit walks");
     (figure, Cell::new(f.job.walk_to.0, f.job.walk_to.1))
 }
 
@@ -1265,6 +1269,8 @@ fn a_slot_reservation_is_written_into_the_cell_word() {
         y: 0,
     };
     job.walk_to = (x, y);
+    // The walk to a monument under attack: the job whose x-data group holds the key.
+    job.id = sf_game::job::JobId::WALK_TO_ATTACK_MONUMENT;
 
     let written = session.save(&world).unwrap();
     let held: Vec<_> = words(&written).into_iter().filter(|c| c.3 != 0).collect();
@@ -1309,8 +1315,8 @@ fn a_slot_reservation_is_written_into_the_cell_word() {
     );
     assert_eq!(
         sf_gamesave::rtssave::xdata_word(&chunk(&left, 0x18), packet(&left), 0x2E),
-        Some(index),
-        "nothing clears the x-data key 0x2E (the engine leaves it stale too)"
+        None,
+        "leaving the job's x-data group takes the key 0x2E with it (0x006DF6E0)"
     );
 }
 

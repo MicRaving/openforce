@@ -5,6 +5,7 @@
 #   (forced onto it, the open clip moves 164 of its 358 vertices and stretches an edge 56 times), so
 #   our loader refuses it too. Shut, then emptied: the chest stays exactly as it was. The base
 #   chest's lid (the one that does move) is in objectr2_review.scn.
+# owner-review: the chest looks unchanged after it is emptied
 set covers render
 set windowmode borderless
 set hdmodels on
@@ -29,8 +30,16 @@ print chests
 view 182,35.5,359.5,185,32.8,364
 
 # 1. the `_03` chest shut
+# expect: the chest in frame is not the _03 look; source: header; objects_r51_03chest.scn
+expect chests.0.object == 1011
+# expect: the chest does not start shut; source: header (state 1)
+expect chests.0.open == false
 wait 24s
 # 2. emptied: the lid must not move
 setup empty_chest 132 260
 wait 24s
+# expect: the chest was not emptied; source: header (state 2)
+expect chests.0.open == true
+# expect: the _03 chest's lid moved; source: header; OBJECT-01-11
+expect chests.0.lid == false
 print chests

@@ -219,14 +219,14 @@ fn hash_activity(h: &mut SyncHasher, activity: &Activity) {
         Activity::Attack {
             enemy,
             area,
-            target,
+            preset,
             record,
         } => {
             h.u8(3);
             h.u8(*enemy);
             hash_area(h, area);
-            h.u16(target.x);
-            h.u16(target.y);
+            h.u16(preset.x);
+            h.u16(preset.y);
             h.bytes(record);
         }
         Activity::Scout(scout) => {

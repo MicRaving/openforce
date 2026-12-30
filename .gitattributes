@@ -2,3 +2,12 @@
 # Windows, Linux and macOS builds carry the same mod (the same hash) whatever core.autocrlf says.
 assets/mods/** text eol=lf
 *.ofpak binary
+# The extra recordings are embedded in the setup too, and their checksums are of these bytes.
+assets/audio_extra/LICENSES.txt text eol=lf
+tools/sounds/SHA256SUMS text eol=lf
+xtask/own-files.sums text eol=lf
+# The editor fixtures are compared byte for byte (originals.sha256 pins leaked.orig, own-files.sums
+# pins them all): they are stored and checked out as raw bytes, never converted by core.autocrlf,
+# and leaked.orig carries a NUL so a checkout without these attributes still treats it as binary.
+apps/editor/scenarios/fixtures/publish143/** binary
+*.wav binary

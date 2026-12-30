@@ -897,9 +897,11 @@ pub fn write_package(
     Ok((target, bytes))
 }
 
-/// A plain mod id from a name.
+/// A plain mod id from a name: the one identity of a mod over its versions and forms
+/// (MOD-02-51, `sf_mod::legacy::canonical_id`): "SpellForce Resurrection 3.0" and its 4.0
+/// Nexus download are both `spellforce-resurrection`.
 fn id_from(name: &str) -> String {
-    crate::mods::sanitize_id(name)
+    sf_mod::legacy::canonical_id(name)
 }
 
 /// Import the mod at `source` as `<install>/mods/<id>.ofpak`: unpack, classify, convert, pack.
@@ -993,9 +995,13 @@ fn import_in(
             if title.trim().is_empty() {
                 base_id.to_string()
             } else {
-                title.trim().to_string()
+                sf_mod::legacy::strip_version(title.trim())
             },
-            "0".to_string(),
+            // The version the title names, so the converted package and the legacy folder of
+            // the same mod carry the same identity (MOD-02-51).
+            sf_mod::legacy::version_in(title)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "0".to_string()),
             true,
         ),
     };
@@ -1774,6 +1780,49 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_slice(&archive.read("sfmod.json").unwrap()).unwrap();
         assert_eq!(manifest["kind"], "overhaul");
+    }
+
+    /// MOD-02-51: importing a legacy folder gives the id and the version the legacy loader gives
+    /// it, so the converted package and the unpacked folder are one identity.
+    #[test]
+    fn a_legacy_folder_imports_under_the_same_id_and_version() {
+        let Some(install_dir) = std::env::var_os("SPELLFORCE_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let cff = install_dir.join("data").join("GameData.cff");
+        if !cff.is_file() {
+            return;
+        }
+        let root = scratch("legacy-id");
+        let wrapper = "SpellForce Resurrection 3.0";
+        let folder = root.join("mods").join("Resurrection").join(wrapper);
+        std::fs::create_dir_all(folder.join("data")).unwrap();
+        std::fs::create_dir_all(folder.join("map/campaign")).unwrap();
+        std::fs::copy(&cff, folder.join("data/GameData.cff")).unwrap();
+        std::fs::write(folder.join("map/campaign/000_greyfell.map"), b"map").unwrap();
+        let install = root.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // The Convert button passes the folder's own name as the hint and the label.
+        let built = import(
+            &install,
+            &Source::of(&folder).unwrap(),
+            wrapper,
+            wrapper,
+            &Settings::default(),
+            &cancel,
+            &quiet(),
+        )
+        .unwrap();
+        let legacy = sf_mod::legacy::detect(&folder);
+        assert_eq!(legacy.mods.len(), 1, "{:?}", legacy.notes);
+        assert_eq!(built.id, legacy.mods[0].id);
+        assert_eq!(built.id, "spellforce-resurrection");
+        let archive = sf_pack::Archive::open(&built.path).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&archive.read("sfmod.json").unwrap()).unwrap();
+        assert_eq!(manifest["version"], legacy.mods[0].version.to_string());
+        assert_eq!(manifest["version"], "3.0");
     }
 
     #[test]

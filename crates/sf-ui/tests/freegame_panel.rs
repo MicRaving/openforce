@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The free-game setup screen built from the install: the 85 `lanfreegame` maps, a seat toggled
-//! to the computer player, Start. Needs `SPELLFORCE_INSTALL` and `SPELLFORCE_CORPUS`; every test
-//! skips when either is absent.
+//! The free-game setup screen built from the install: the 85 `lanfreegame` entries (84 listed in
+//! the single game: `test.map` has no start point and the host page's filter hides it, MAP-01-15,
+//! `0x0099D3E0`), a seat toggled to the computer player, Start. Needs `SPELLFORCE_INSTALL` and
+//! `SPELLFORCE_CORPUS`; every test skips when either is absent.
 
 #![allow(
     clippy::unwrap_used,
@@ -52,6 +53,7 @@ fn entries(install: &std::path::Path, db: &Database) -> Vec<MapEntry> {
                             race: race_of_label(k.label_id).unwrap_or(1),
                             one_race: race_of_label(k.label_id).is_some(),
                             cell: (k.x, k.y),
+                            team: 0,
                         })
                         .collect()
                 })
@@ -85,8 +87,11 @@ fn entries(install: &std::path::Path, db: &Database) -> Vec<MapEntry> {
                 side: doc.map_size().unwrap_or(0),
                 faction: tags.0,
                 level_range: tags.1,
+                versus_size: None,
                 seats,
                 preview,
+                race_starts: false,
+                teams: Default::default(),
             }
         })
         .collect()
@@ -113,7 +118,11 @@ fn the_panel_lists_the_shipped_maps_and_starts_with_one_ai_seat() {
         vec!["pdc_01".to_string(), "pdc_02".to_string()],
     )
     .unwrap();
-    assert_eq!(panel.map_count(), 85);
+    // The single game's player limit is 1 and the map list's filter (0x0099D3E0, MAP-01-15)
+    // keeps only maps with a start point: `test.map` has no 0x35 chunk, so 84 of the 85 entries
+    // are listed.
+    assert_eq!(panel.map_count(), 84);
+    assert!(panel.maps().iter().all(|m| m.stem != "test"));
     panel.set_hero(Some(sf_ui::freegame::HeroInfo::new("Mic", "Level 1")));
     assert!(panel.select_stem("Coop_17_light"));
     // Three seats; on a coop map every other seat starts closed (owner decision 11-20,
@@ -224,29 +233,41 @@ fn a_coop_map_closes_its_computer_seats_and_a_listed_map_keeps_its_default() {
 }
 
 #[test]
-fn the_stage_avatar_button_opens_the_hero_choice_and_picks_one() {
+fn the_first_ready_made_hero_stands_in_without_a_hero_of_its_own() {
     let Some((mut panel, _loader)) = panel_and_loader() else {
         eprintln!("skip: no install/corpus");
         return;
     };
+    // With a hero of the step (a created or imported avatar) the setup asks for no template.
+    panel.set_hero(Some(sf_ui::freegame::HeroInfo::new("Mic", "Level 3")));
     panel.act(FreeGameAction::Accept);
-    assert!(panel.is_stage());
-    // The stage's "predefined Avatar" button opens cntChooseChar.
-    panel.act(FreeGameAction::ChooseHero);
-    assert!(panel.is_hero_choice());
-    assert!(panel.avatar_rect().is_none(), "no 3-D hero over the page");
-    // A picture click picks that hero and returns to the stage.
-    panel.act(FreeGameAction::PickHero(1));
-    assert!(panel.is_stage());
     let Some(FreeGameEvent::Start(setup)) = panel.act(FreeGameAction::Start) else {
         panic!("Start gives the setup");
     };
-    assert_eq!(setup.template, "pdc_02");
-    // Escape on the page goes back to the stage, not to the menu.
-    panel.act(FreeGameAction::ChooseHero);
-    assert!(panel.is_hero_choice());
-    assert_eq!(panel.escape(), None);
-    assert!(panel.is_stage());
+    assert_eq!(setup.template, "", "the hero of the step plays");
+    // Without one the first of the ten ready-made heroes stands in (UI-01-327).
+    panel.act(FreeGameAction::Cancel);
+    panel.set_hero(None);
+    panel.act(FreeGameAction::Accept);
+    let Some(FreeGameEvent::Start(setup)) = panel.act(FreeGameAction::Start) else {
+        panic!("Start gives the setup");
+    };
+    assert_eq!(
+        setup.template, "pdc_01",
+        "the first ready-made hero stands in"
+    );
+    // The retained ready-made pick (the dev `--freegame` path, the sim tests): the first one.
+    panel.act(FreeGameAction::Cancel);
+    panel.set_hero(Some(sf_ui::freegame::HeroInfo::new("Mic", "Level 3")));
+    panel.choose_first_ready_made();
+    panel.act(FreeGameAction::Accept);
+    let Some(FreeGameEvent::Start(setup)) = panel.act(FreeGameAction::Start) else {
+        panic!("Start gives the setup");
+    };
+    assert_eq!(
+        setup.template, "pdc_01",
+        "the picked ready-made hero replaces the hero"
+    );
 }
 
 #[test]
@@ -346,7 +367,7 @@ fn the_stage_drop_downs_set_the_start_point_and_the_controllers() {
         &[SlotKind::Human, SlotKind::Closed, SlotKind::Closed]
     );
     // `cbStartpoint` stands in the human's own row of the Startpoint column
-    // (501, seat_top, ..; owner 2026-12-03, UI-01-R26-netui29-2): click it, then the third seat.
+    // (501, seat_top, ..; owner 2026-12-03, UI-01-328): click it, then the third seat.
     click(&mut panel, 600, 195);
     assert_eq!(panel.open_combo(), Some(Combo::Startpoint));
     click(&mut panel, 600, 209 + 2 * 29 + 10);

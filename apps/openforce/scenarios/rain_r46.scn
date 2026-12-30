@@ -1,6 +1,7 @@
 # rain_r46 (lane rain-r46): the reworked rain in the live window. The hero stands on open
 # ground (the camera follows him), the drops fall under gravity to the actual surface and
 # splash where they land. Borderless at the monitor's resolution; each state holds 20 s+.
+# owner-review: rain fall, splashes, wind slant and drying
 set covers render
 set windowmode borderless
 set window 2560 1440
@@ -26,11 +27,19 @@ wheel 1
 # Light rain at the RPG camera: the drops reach the ground and splash where they land.
 weather rain
 wait 24s
+# expect: the rain weather is not in force; source: header (light rain)
+expect weather contains kind rain
+# expect: no rain or snow is drawn; source: header (light rain)
+expect render.rain.slots > 0
 capture rain_rpg_light
 
 # Heavy rain with wind: the streaks slant with the wind, the splashes thicken.
 weather storm
 wait 24s
+# expect: the storm weather is not in force; source: header (heavy rain)
+expect weather contains kind storm
+# expect: no rain or snow is drawn; source: header (heavy rain)
+expect render.rain.slots > 0
 capture rain_rpg_heavy
 
 # The RTS camera: the same rain seen from above, the drops reaching the ground.
@@ -44,4 +53,8 @@ speed 4
 wait 40s
 speed 1
 wait 2s
+# expect: the clear weather is not in force; source: header (the drying)
+expect weather contains kind clear
+# expect: drops still fall after the rain stopped; source: header (the drying)
+expect render.rain.slots == 0
 capture rain_drying

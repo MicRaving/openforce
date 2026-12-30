@@ -163,6 +163,69 @@ fn dwell_at(kind: u8, near: Cell) -> Option<u64> {
     spent
 }
 
+/// FIG-JOB-58 (0x007693A0 case 15 -> 68): a cattle breeder that carried meat to
+/// the food store walks home (15) and goes in at its farm's door (68) before feeding again —
+/// on Greyfell with the real catalog, the store within the search radius of the farm.
+#[test]
+fn a_breeder_walking_home_goes_in_at_the_farm_door() {
+    if greyfell().is_none() {
+        println!("skip: install or corpus absent");
+        return;
+    }
+    let mut world = greyfell().unwrap();
+    let monument = world.rts.monument_at(MONUMENT).unwrap();
+    world.claim_monument(1, monument).unwrap();
+    let worker = world
+        .queue_production(1, monument, ProductionItem::Worker)
+        .unwrap();
+    for _ in 0..100 {
+        world.step(&mut GridPlanner);
+    }
+    let farm = building(&mut world, 6, Cell::new(186, 300)).unwrap();
+    // The store must stand within the breeder's search radius (25) of the farm's actual
+    // cell, wherever the placement search put the farm.
+    let farm_cell = world.rts.records[&farm].cell;
+    let store = building(&mut world, 8, farm_cell).unwrap();
+    let store_cell = world.rts.records[&store].cell;
+    assert!(
+        sf_game::buildings::engine_distance(farm_cell, store_cell) <= 25,
+        "farm {farm_cell:?} store {store_cell:?} out of the breeder's radius"
+    );
+    assert!(world.employ(worker, farm), "the worker breeds at the farm");
+
+    // Record the job-id transitions until the breeder, having fed and carried meat to the
+    // store (9 -> 11), walked home (15), went in (68) and feeds again (135). The hire's own
+    // door entry (13 -> 68) comes first and does not count.
+    let mut seen: Vec<u16> = Vec::new();
+    let mut last = 0u16;
+    let (mut walked_home, mut went_in) = (false, false);
+    for _ in 0..60_000u32 {
+        world.step(&mut GridPlanner);
+        let f = world.figure(worker).unwrap();
+        let job = f.job.id.0;
+        if job != last {
+            seen.push(job);
+            last = job;
+        }
+        if job == 15 {
+            walked_home = true;
+        } else if walked_home && job == 68 {
+            went_in = true;
+        } else if went_in && job == 135 {
+            break;
+        }
+    }
+    assert!(
+        went_in,
+        "the breeder went in at the farm door after walking home; transitions: {seen:?} (store {store})"
+    );
+    assert_eq!(
+        world.figure(worker).unwrap().building,
+        farm,
+        "still the farm's breeder"
+    );
+}
+
 /// A food store (type 8: 3000 ms) takes 30 ticks at its door; a farm (type 12) has no door and
 /// no job 68.
 #[test]
@@ -298,8 +361,8 @@ fn a_keeper_ordered_away_comes_out_of_the_door_before_it_walks() {
             break;
         }
     }
-    // The dwell is 30 ticks; the walk takes over in the turn that finds its countdown below 2,
-    // the dwell's last tick.
+    // The dwell is 30 ticks. The engine's gate refuses 69 at every countdown, so the order
+    // waits out the dwell: 69's handler ends into job 1 and the walk switches in next pass.
     assert_eq!(out, Some(30), "the order waited for the door");
     let from = world.figure(worker).unwrap().cell;
     for _ in 0..40 {
@@ -539,11 +602,24 @@ fn a_keeper_sent_to_work_elsewhere_walks_out_of_the_old_store_first() {
             break;
         }
     }
-    let (after, job) = switched.expect("the walk to the sawmill starts");
+    let (after, job) = switched.expect("the way out ends");
     assert!(
         (28..=31).contains(&after),
         "the way out held the employment {after} ticks"
     );
-    assert_eq!(job, 13);
+    // The engine's gate refuses job 69 at every countdown (0x006E2A50), so the waiting walk
+    // to work cannot switch out of it directly: 69's handler ends into the idle (job 1,
+    // 0x006E8AE0) and the pending 13 applies on the next pass.
+    assert_eq!(
+        job, 1,
+        "69 ends in the idle, the switch gate refusing 69 itself"
+    );
+    for _ in 0..10 {
+        world.step(&mut GridPlanner);
+        if world.figure(worker).unwrap().job.id.0 == 13 {
+            break;
+        }
+    }
+    assert_eq!(world.figure(worker).unwrap().job.id.0, 13);
     assert_eq!(world.figure(worker).unwrap().job.target.index, sawmill);
 }

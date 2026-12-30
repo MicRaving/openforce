@@ -223,8 +223,9 @@ pub fn apply_edit(src: &[u8], edit: &DialogEdit) -> Result<Vec<u8>, String> {
             let mut list = ActionList::parse(src, interior)?;
             if *at > list.line_count() {
                 return Err(format!(
-                    "line {at} is past the handler's {} line(s)",
-                    list.line_count()
+                    "line {at} is past the handler's {} line{}",
+                    list.line_count(),
+                    crate::ui::widgets::plural_suffix(list.line_count())
                 ));
             }
             let code = line_code(line)?;
@@ -284,8 +285,9 @@ pub fn apply_edit(src: &[u8], edit: &DialogEdit) -> Result<Vec<u8>, String> {
             let mut list = ActionList::parse(src, interior)?;
             if *to >= list.line_count() {
                 return Err(format!(
-                    "line {to} is past the handler's {} line(s)",
-                    list.line_count()
+                    "line {to} is past the handler's {} line{}",
+                    list.line_count(),
+                    crate::ui::widgets::plural_suffix(list.line_count())
                 ));
             }
             let Some(item) = list.line_item(*from) else {

@@ -54,6 +54,8 @@ pub struct CatalogState {
     shown: Kind,
     /// Why the last load failed (shown above the grid).
     notice: Option<String>,
+    /// A Find command asked to focus the search field (EDAUD-29).
+    focus_search: bool,
 }
 
 impl Default for CatalogState {
@@ -75,7 +77,18 @@ impl CatalogState {
             row_height: None,
             shown: Kind::Buildings,
             notice: None,
+            focus_search: false,
         }
+    }
+
+    /// EDAUD-29: the Find command focuses the palette's search field.
+    pub fn request_find(&mut self) {
+        self.focus_search = true;
+    }
+
+    /// The search text the field holds (a scenario probe).
+    pub fn search_text(&self) -> &str {
+        &self.filter.search
     }
 
     /// Stop the icon worker and wait for it (the shell calls this before it releases the window's
@@ -88,7 +101,15 @@ impl CatalogState {
     /// install's art.
     pub fn load_install(&mut self, install: &Path) -> Result<(), String> {
         let doc = crate::dbedit::model::TableDoc::load_install(install)?;
-        self.catalog = Catalog::from_database(doc.baseline());
+        self.use_install(install, doc.baseline());
+        Ok(())
+    }
+
+    /// Take the catalogue and the icons from a database the caller already read: the shell's
+    /// database load reads the file once for the tables and this catalogue both (EDAUD-46),
+    /// and the icons' own warm-up stays on the UI thread.
+    pub fn use_install(&mut self, install: &Path, db: &sf_data::Database) {
+        self.catalog = Catalog::from_database(db);
         self.install = Some(install.to_path_buf());
         self.icons.set_install(install);
         // Open the database, the art tables and the devices now: the first tile does not wait.
@@ -96,7 +117,6 @@ impl CatalogState {
         self.filter = Filter::default();
         self.selected = None;
         self.notice = None;
-        Ok(())
     }
 
     /// Build from a database the caller already has (tests and the shell's own document).
@@ -110,6 +130,12 @@ impl CatalogState {
     /// The catalogue.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// The install folder the catalogue was built from (`use_install` sets it): the database
+    /// load's result carries its own folder, and the tests read it back (EDAUD-46 review).
+    pub fn install(&self) -> Option<&Path> {
+        self.install.as_deref()
     }
 
     /// The filter (search, chosen categories, map toggle).
@@ -253,7 +279,13 @@ impl CatalogState {
                     }
                     let mut on = self.filter.chosen.contains(&summary.category.id);
                     let label = format!("{} ({})", summary.category.label, summary.count);
-                    if ui.checkbox(&mut on, label).changed() {
+                    let checkbox = ui.checkbox(&mut on, label);
+                    // The data's own label behind the display name (EDAUD-42).
+                    let checkbox = match &summary.category.raw {
+                        Some(raw) => checkbox.on_hover_text(format!("the data's race row: {raw}")),
+                        None => checkbox,
+                    };
+                    if checkbox.changed() {
                         toggles.push((summary.category.id.clone(), on));
                     }
                 }
@@ -273,14 +305,16 @@ impl CatalogState {
                     changed = true;
                 }
             });
-            if ui
-                .add(
-                    crate::ui::widgets::line_edit(&mut self.filter.search)
-                        .hint_text("Search by name, id or category")
-                        .desired_width(180.0),
-                )
-                .changed()
-            {
+            let search = crate::ui::widgets::search_field(
+                ui,
+                &mut self.filter.search,
+                "Search by name, id or category",
+            );
+            if self.focus_search {
+                search.request_focus();
+                self.focus_search = false;
+            }
+            if search.changed() {
                 changed = true;
             }
             if let Some(placed) = placed {

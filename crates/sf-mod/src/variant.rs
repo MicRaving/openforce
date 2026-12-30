@@ -51,8 +51,15 @@ pub struct Variant {
     pub version: String,
     /// The mod folder (`<mods>\<id>`).
     pub dir: PathBuf,
-    /// The tree that mirrors the game folder (`<mods>\<id>\game`).
+    /// The tree that mirrors the game folder (`<mods>\<id>\game`), or the stripped root of a
+    /// legacy folder ([`crate::legacy`]).
     pub game_dir: PathBuf,
+    /// Whether the source is an unconverted folder of the original's layout: its manifest was
+    /// synthesised, nothing of it is converted (MOD-02-50).
+    pub legacy: bool,
+    /// Other sources of the same id that are **not** mounted, in path order (MOD-02-52): the
+    /// menu names them beside the winner instead of listing them.
+    pub shadowed: Vec<PathBuf>,
 }
 
 impl Variant {
@@ -84,10 +91,13 @@ pub struct VariantScan {
     pub notes: Vec<String>,
 }
 
-/// The overhauls installed under `mount_root\mods`. Folders only: a packed overhaul is reported
-/// in the notes (unpack it, the layout is the folder's). A missing folder finds nothing.
+/// The overhauls installed under `mount_root\mods`, one source per id (MOD-02-31a, MOD-02-52):
+/// a manifest folder or package, and a legacy folder of the original's layout without
+/// `sfmod.json` ([`crate::legacy`]). A packed overhaul is reported in the notes (unpack it, the
+/// layout is the folder's). A missing folder finds nothing.
 pub fn list(mount_root: &Path) -> VariantScan {
     let mut scan = VariantScan::default();
+    let mut sources: Vec<(PathBuf, Variant)> = Vec::new();
     for found in crate::discover::scan_mod_folder(&mount_root.join("mods")) {
         let Some(manifest) = found.manifest.as_ref() else {
             continue;
@@ -95,32 +105,86 @@ pub fn list(mount_root: &Path) -> VariantScan {
         if manifest.kind != ModKind::Overhaul {
             continue;
         }
-        if scan.variants.len() >= MAX_VARIANTS {
-            scan.notes.push(format!(
-                "{}: more than {MAX_VARIANTS} overhauls; the rest are not listed",
-                found.path.display()
-            ));
-            break;
-        }
         match from_manifest(&found.path, manifest) {
-            Ok(variant) => {
-                if let Some(first) = scan.variants.iter().find(|v| v.id == variant.id) {
-                    scan.notes.push(format!(
-                        "{}: id \"{}\" is already used by {}",
-                        found.path.display(),
-                        variant.id,
-                        first.dir.display()
-                    ));
-                } else {
-                    scan.variants.push(variant);
-                }
-            }
+            Ok(variant) => sources.push((found.path.clone(), variant)),
             Err(reason) => scan
                 .notes
                 .push(format!("{}: {reason}", found.path.display())),
         }
     }
+    // The unconverted overhauls: a folder of the original's layout, described in memory.
+    let legacy = crate::legacy::scan(&mount_root.join("mods"));
+    scan.notes.extend(legacy.notes);
+    for m in legacy.mods {
+        if m.kind != ModKind::Overhaul {
+            continue;
+        }
+        sources.push((
+            m.root.clone(),
+            Variant {
+                id: m.id.clone(),
+                title: m.title.clone(),
+                author: String::new(),
+                description: String::new(),
+                version: m.version.to_string(),
+                dir: m.root.clone(),
+                game_dir: m.root.clone(),
+                legacy: true,
+                shadowed: Vec::new(),
+            },
+        ));
+    }
+    // One source per id: the converted form beats the legacy folder, then the higher version,
+    // then the first path (the rule of MOD-02-31a, written in MOD-02-52).
+    sources.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut kept: Vec<Variant> = Vec::new();
+    for (path, variant) in sources {
+        if kept.len() >= MAX_VARIANTS {
+            scan.notes.push(format!(
+                "{}: more than {MAX_VARIANTS} overhauls; the rest are not listed",
+                path.display()
+            ));
+            break;
+        }
+        match kept.iter().position(|k| k.id == variant.id) {
+            None => kept.push(variant),
+            Some(at) => {
+                let Some(current) = kept.get(at).cloned() else {
+                    continue;
+                };
+                let (mut winner, loser) = if beats(&current, &variant) {
+                    (current, variant)
+                } else {
+                    (variant, current)
+                };
+                // Every source of the id that lost so far, plus this one.
+                let mut shadowed = kept.get(at).map(|k| k.shadowed.clone()).unwrap_or_default();
+                shadowed.push(loser.dir.clone());
+                shadowed.sort();
+                shadowed.dedup();
+                winner.shadowed = shadowed;
+                if let Some(slot) = kept.get_mut(at) {
+                    *slot = winner;
+                }
+            }
+        }
+    }
+    scan.variants = kept;
     scan
+}
+
+/// Whether `a` is the source of its id over `b`: the converted form beats a legacy folder, then
+/// the higher version wins, then the earlier path (the caller sorted by path).
+fn beats(a: &Variant, b: &Variant) -> bool {
+    if a.legacy != b.legacy {
+        return !a.legacy;
+    }
+    variant_version(a) >= variant_version(b)
+}
+
+/// A variant's version as a number for the identity rules (`0` when the text is not one).
+fn variant_version(v: &Variant) -> crate::manifest::ModVersion {
+    crate::manifest::ModVersion::parse(&v.version).unwrap_or_default()
 }
 
 fn from_manifest(dir: &Path, manifest: &ModManifest) -> Result<Variant, String> {
@@ -135,6 +199,8 @@ fn from_manifest(dir: &Path, manifest: &ModManifest) -> Result<Variant, String> 
             version: manifest.version.to_string(),
             dir: dir.to_path_buf(),
             game_dir: dir.to_path_buf(),
+            legacy: false,
+            shadowed: Vec::new(),
         });
     }
     if !dir.is_dir() {
@@ -154,6 +220,8 @@ fn from_manifest(dir: &Path, manifest: &ModManifest) -> Result<Variant, String> 
         version: manifest.version.to_string(),
         dir: dir.to_path_buf(),
         game_dir,
+        legacy: false,
+        shadowed: Vec::new(),
     })
 }
 
@@ -270,6 +338,32 @@ pub fn check_save(saved_mods: &[String], active: Option<&str>) -> Result<(), Str
             "this savegame belongs to the original game; the game variant \"{now}\" is running"
         )),
     }
+}
+
+/// The warning a save load shows when the save was made with **another version** of the same
+/// variant (MOD-02-53): the ids match, so the save loads ([`check_save`] does not refuse it - a
+/// variant's folder is one per id, MOD-02-34), but the mod-set hashes differ, so it was another
+/// version's files. `None` when there is nothing to warn about (different ids, an empty hash, or
+/// the same set). A save records no version of its variant, its mod-set hash is the identity it
+/// does record, so the line names that and the running version.
+pub fn version_warning(
+    saved_mods: &[String],
+    saved_hash: &str,
+    active: Option<&str>,
+    active_version: Option<&str>,
+    active_hash: &str,
+) -> Option<String> {
+    let saved = variant_of_mods(saved_mods)?;
+    let now = active?;
+    if saved != now || saved_hash.is_empty() || active_hash.is_empty() || saved_hash == active_hash
+    {
+        return None;
+    }
+    Some(format!(
+        "this savegame was made with another version of the game variant \"{now}\" (its mod \
+         set was {saved_hash}; version {} is running)",
+        active_version.unwrap_or("0")
+    ))
 }
 
 /// A location-independent identity of a variant's files: the sorted relative paths and sizes
@@ -494,6 +588,118 @@ mod tests {
         assert!(check_save(&original, Some("a"))
             .unwrap_err()
             .contains("original game"));
+        // The same id is the same variant, whatever version or form made the save: it loads,
+        // and a changed mod set only warns (MOD-02-53).
+        assert_eq!(check_save(&in_a, Some("a")), Ok(()));
+        assert_eq!(
+            version_warning(
+                &in_a,
+                "0123456789abcdef",
+                Some("a"),
+                Some("3.0"),
+                "0123456789abcdef"
+            ),
+            None,
+            "the same set is no warning"
+        );
+        let warning = version_warning(
+            &in_a,
+            "0123456789abcdef",
+            Some("a"),
+            Some("4.0"),
+            "fedcba9876543210",
+        )
+        .expect("another version warns");
+        assert!(warning.contains("4.0"), "{warning}");
+        assert!(warning.contains("0123456789abcdef"), "{warning}");
+        assert_eq!(
+            version_warning(&in_a, "0123", Some("b"), Some("4.0"), "4567"),
+            None,
+            "another variant is check_save's refusal, not a version warning"
+        );
+    }
+
+    /// MOD-02-50: an unconverted folder of the original's layout is listed as a variant, its
+    /// stripped root the game tree.
+    #[test]
+    fn a_legacy_folder_is_listed_as_a_variant() {
+        let root = temp("legacy-list");
+        write(
+            &root,
+            "mods/resurrection/SpellForce Resurrection 3.0/data/GameData.cff",
+            "c",
+        );
+        write(
+            &root,
+            "mods/resurrection/SpellForce Resurrection 3.0/map/campaign/a.map",
+            "m",
+        );
+        let scan = list(&root);
+        assert_eq!(scan.variants.len(), 1, "{:?}", scan.notes);
+        let v = &scan.variants[0];
+        assert_eq!(v.id, "spellforce-resurrection");
+        assert_eq!(v.title, "SpellForce Resurrection");
+        assert_eq!(v.version, "3.0");
+        assert!(v.legacy);
+        assert_eq!(
+            v.game_dir,
+            root.join("mods/resurrection/SpellForce Resurrection 3.0")
+        );
+        assert!(v.data_cff().is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// MOD-02-52: one source per id - the converted package beats the legacy folder, and of two
+    /// legacy versions the higher wins; the loser is named in a note.
+    #[test]
+    fn one_source_per_variant_id() {
+        let root = temp("legacy-one");
+        write(
+            &root,
+            "mods/resurrection/SpellForce Resurrection 3.0/data/GameData.cff",
+            "c",
+        );
+        let scan = list(&root);
+        assert_eq!(scan.variants.len(), 1);
+        assert_eq!(scan.variants[0].version, "3.0");
+        // The higher legacy version wins.
+        write(
+            &root,
+            "mods/resurrection/SpellForce Resurrection (4.0) 87 4 2026-08-30T15-17Z VnzRGa9NA/data/GameData.cff",
+            "c",
+        );
+        let scan = list(&root);
+        assert_eq!(scan.variants.len(), 1, "{:?}", scan.notes);
+        assert_eq!(scan.variants[0].version, "4.0");
+        assert_eq!(
+            scan.variants[0].shadowed.len(),
+            1,
+            "the 3.0 folder is named"
+        );
+        // The converted package beats both.
+        let packed = root.join("mods").join("spellforce-resurrection.ofpak");
+        let bytes = crate::package::build(
+            "spellforce-resurrection",
+            "5.0",
+            None,
+            vec![
+                (
+                    "sfmod.json".to_string(),
+                    br#"{"id":"spellforce-resurrection","name":"SpellForce Resurrection","version":"5.0","kind":"overhaul"}"#
+                        .to_vec(),
+                ),
+                ("data/GameData.cff".to_string(), b"c".to_vec()),
+            ],
+        )
+        .unwrap();
+        std::fs::write(&packed, bytes).unwrap();
+        let scan = list(&root);
+        assert_eq!(scan.variants.len(), 1, "{:?}", scan.notes);
+        assert_eq!(scan.variants[0].version, "5.0");
+        assert!(!scan.variants[0].legacy);
+        assert_eq!(scan.variants[0].dir, packed);
+        assert_eq!(scan.variants[0].shadowed.len(), 2, "both folders are named");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

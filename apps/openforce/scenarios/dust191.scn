@@ -1,0 +1,214 @@
+# dust191: the ground click's dust puff (EFFECT-02-16) and the disc under it (EFFECT-02-17), by the
+# owner's report of 2026-12-24 that it is hardly there. The same click at the normal play zoom and
+# close up on grass (Greyfell), sand (Kathai) and snowy ground (Icegate Marsh), and with a unit and
+# a worker selected instead of the hero. The number in a capture's name is the puff's drawn age in
+# tenths of a second (`render.effects.clock` less the order's tick): the order goes out on the
+# release's first frame, the step takes two and a capture one, so 0.3 s is the youngest.
+set covers render
+set retired a lane's before/after captures for the eye; clickdust131 is the golden
+set window 1280 720
+set hour 10
+set lighting modern
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+setup select_hero
+wait 500ms
+pan_to cell 180 295
+wait 1s
+move cell 180 295
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture grass_play_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture grass_play_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture grass_play_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+capture grass_play_none
+setup hero_at 190 297
+wheel 1
+wheel 1
+pan_to cell 180 295
+wait 1s
+move cell 180 295
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture grass_close_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture grass_close_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture grass_close_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+
+# A unit, then a worker selected.
+wheel -1
+wheel -1
+setup spawn 783 186 299 1 1
+setup select_own
+wait 500ms
+expect selection.len == 1
+print selection
+move cell 180 295
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture grass_unit_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+setup worker 1 1 184 292
+wait 500ms
+click nearest worker
+wait 200ms
+expect selection.len == 1
+print selection
+move cell 180 295
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture grass_worker_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 180s
+wait_until phase == InGame within 600s
+speed 6
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 123 448
+setup select_hero
+wait 500ms
+pan_to cell 117 447
+wait 1s
+move cell 117 447
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture sand_play_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture sand_play_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture sand_play_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+capture sand_play_none
+setup hero_at 123 448
+wheel 1
+wheel 1
+pan_to cell 117 447
+wait 1s
+move cell 117 447
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture sand_close_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture sand_close_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture sand_close_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem == 006_icegate_marsh within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 265 163
+setup select_hero
+wait 500ms
+pan_to cell 260 162
+wait 1s
+move cell 260 162
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture snow_play_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture snow_play_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture snow_play_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms
+capture snow_play_none
+setup hero_at 265 163
+wheel 1
+wheel 1
+pan_to cell 260 162
+wait 1s
+move cell 260 162
+down right
+up right
+expect rts.click_dust_count == 1
+print render.effects.clock
+capture snow_close_3
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture snow_close_6
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 2f
+capture snow_close_9
+print render.effects.clock
+expect rts.click_dust_count == 1
+wait 1500ms

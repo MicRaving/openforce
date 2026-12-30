@@ -4,7 +4,9 @@
 # (`DB 0x815` v4, entry {63, 62, 249}; CAMPAIGN-01-04/-13). The death camera orbits the corpse
 # (radius 8, height 5, one turn per 1.5 s); the screen takes a click after the first turn and
 # sends `0xFF1`, which makes the sim's pending respawn entry due. The world's next death pass
-# places the avatar on the active bind point with its life, mana and stamina filled again.
+# puts the avatar, its life, mana and stamina filled again, into the bindstone on the active bind
+# point; the stone works for 600 ticks from the death on at full rune power (CAMPAIGN-01-16c) and
+# lets it out.
 set covers campaign,ui,save
 set window 1280 720
 set autostart on
@@ -45,15 +47,20 @@ wait 2s
 click left px 640 400
 wait_until post_mortem == false within 10s
 wait 1s
+# The stone works while the avatar waits inside it.
+capture bindstone_works
+expect hero.dead == false
+expect hero.waiting == true
+wait_until hero.waiting == false within 60s
+wait 10t
 capture respawned
 expect hero.dead == false
-# The stone's own cell (62, 249) is blocked by its footprint; the free-place search puts the
-# avatar on (61, 248), the first passable cell of the ring scan around the bind point.
-expect hero.cell == [61, 248]
 expect hero.life > 0
 
 # The save from before the death loads: the avatar is alive and back where it saved.
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 capture respawn_reloaded

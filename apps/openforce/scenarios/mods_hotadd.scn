@@ -1,0 +1,29 @@
+# mods_hotadd (MODREPO-01-121, -133): a campaign mod fixture is added to the mods folder and
+# `.repo/state.json`'s serial is bumped while the game is at the main menu with Custom Campaigns
+# open; the game's poll re-runs `sf_mod::apply::classify`, mounts it additively and refreshes the
+# list without a restart, and announces "New campaign available: <name>".
+# env OPENFORCE_MODS_ROOT=../../../target/modrepo/hotadd_root
+# prepare cargo test -p openforce --bin openforce generate_modrepo_l5_fixtures -- --ignored
+set covers ui
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+expect custom_rows lacks "Hot Add Campaign"
+setup mods_hotadd target/modrepo/hotadd_src/alpha_campaign.ofpak
+wait_until custom_rows contains "Hot Add Campaign" within 10s
+expect mods_runtime.hot_verdict == "hot"
+expect mods_runtime.hot_added contains "alpha_campaign"
+expect mods_runtime.new_campaign == "Hot Add Campaign"
+expect mods_runtime.apply_banner contains "New campaign available"
+# MODREPO-BANNER: the strip sits in the free bottom band, inset clear of the corner leaves.
+expect mods_runtime.apply_banner_rect == [160,628,960,34]
+wait 3f
+capture mods_hotadd
+# Later dismisses the hot-add notice (its button is inside the strip).
+click px 1050 645
+expect mods_runtime.apply_banner == ""
+setup mods_hotadd_cleanup target/modrepo/hotadd_src/alpha_campaign.ofpak
+expect errors.total == 0

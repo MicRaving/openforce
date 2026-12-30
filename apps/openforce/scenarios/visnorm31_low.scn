@@ -1,9 +1,10 @@
-# visnorm31_low: Low: 0.6 normal maps (lane visnorm31, ours RENDER-01-R26-visnorm31-2).
+# visnorm31_low: Low: 0.6 normal maps (lane visnorm31, ours RENDER-01-90).
 #
 # Owner decision 2026-12-06: Off / Low / Medium / High = 0.6 / 1.0 / 1.5, scaled on a map
 # generated once at 1.0. Same Greyfell camera at low sun for all four levels; the sawmill and the
 # foodstore are captured as a pair one tick apart (an animated building moves), so the crops line
 # up across the levels. Review tier: borderless, every state held 12 s or more.
+# owner-review: Low normal-map relief on the sawmill and foodstore at low sun
 set covers render
 set windowmode borderless
 set autostart on
@@ -24,6 +25,9 @@ wait 4s
 # The sawmill (kind 5, animated) from the path south of it, the camera following the avatar.
 setup scenery_building 5 184 287
 setup scenery_building 8 193 280
+# expect: the sawmill or foodstore to judge is missing; source: header and step comments (kinds 5 and 8)
+expect building_at.184.287.kind == 5
+expect building_at.193.280.kind == 8
 setup hero_at 184 291
 wait 4s
 wheel 3

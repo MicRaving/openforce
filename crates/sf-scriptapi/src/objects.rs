@@ -27,7 +27,29 @@ pub enum Obj {
     Node(usize),
     /// The string object `State:GetName()` returns (`:CMbStr()` gives the Lua string).
     Name(usize),
+    /// `GameView`: only its way to the atmosphere.
+    GameView,
+    /// `Atmosphere` (`CDrwAtmosphere`): the weather (WORLD-01-03).
+    Atmosphere,
 }
+
+/// The atmosphere's methods that write or show its light tables. The renderer carries the shipped
+/// tables (RENDER-03-14) and follows the world's clock, so they are recorded no-ops.
+const ATMOSPHERE_NOOP_METHODS: &[&str] = &[
+    "ClearAll",
+    "ClearAngle",
+    "FogCorrection",
+    "Refresh",
+    "SaveAngle",
+    "SetAngle",
+    "SetLinearity",
+    "SetNow",
+    "WeatherCloudLayer",
+    "WeatherNameSet",
+];
+/// `Atmosphere:WeatherMaxGet()` (0x00879470): the highest kind with a saved light table, which the
+/// console's start script leaves at 7 (`Weather0.lua` .. `Weather7.lua`).
+const WEATHER_MAX: f64 = 7.0;
 
 /// Node methods that only shape a message the pump never reads; they count as recorded no-ops.
 /// (`SetMessage` and `AddAnswer` fill a talk object and are handled in [`call`].)
@@ -432,6 +454,34 @@ fn call(sh: &Sh, obj: Obj, name: &str, args: &[Value]) -> R<Vec<Value>> {
             }
             Ok(Vec::new())
         }
+        (Obj::GameView, "GetAtmosphere") => {
+            sh.borrow_mut().cov.hit_bound(&label("CDrwGameView"));
+            Ok(vec![object(Obj::Atmosphere)])
+        }
+        (Obj::Atmosphere, "WeatherActivate") => {
+            let mut shared = sh.borrow_mut();
+            shared.cov.hit_bound(&label("CDrwAtmosphere"));
+            // The wrapper 0x007BD5E0 wants all three numbers.
+            let (Some(kind), Some(transition), Some(rearm)) =
+                (num_arg(args, 0), num_arg(args, 1), num_arg(args, 2))
+            else {
+                return Err(LuaError::runtime("#ferror in function 'WeatherActivate'."));
+            };
+            if kind >= 0.0 {
+                shared
+                    .weather
+                    .push((kind as u32, transition as i32, rearm as i32 == 1));
+            }
+            Ok(Vec::new())
+        }
+        (Obj::Atmosphere, "WeatherMaxGet") => {
+            sh.borrow_mut().cov.hit_bound(&label("CDrwAtmosphere"));
+            Ok(vec![Value::num(WEATHER_MAX)])
+        }
+        (Obj::Atmosphere, m) if ATMOSPHERE_NOOP_METHODS.contains(&m) => {
+            sh.borrow_mut().cov.hit_noop(&label("CDrwAtmosphere"));
+            Ok(Vec::new())
+        }
         (Obj::Node(n), m) if NODE_NOOP_METHODS.contains(&m) => {
             let mut shared = sh.borrow_mut();
             let class = node_class(&shared, n);
@@ -447,6 +497,8 @@ fn call(sh: &Sh, obj: Obj, name: &str, args: &[Value]) -> R<Vec<Value>> {
                 Obj::Transition(_) => "CGdsTransition".to_string(),
                 Obj::Node(n) => node_class(&sh.borrow(), n),
                 Obj::Name(_) => "CMbString".to_string(),
+                Obj::GameView => "CDrwGameView".to_string(),
+                Obj::Atmosphere => "CDrwAtmosphere".to_string(),
             };
             let full = format!("{class}:{name}");
             let site = {

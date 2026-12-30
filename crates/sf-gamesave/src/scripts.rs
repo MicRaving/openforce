@@ -212,6 +212,7 @@ impl ScriptChunks {
             seats: None,
             groups: None,
             camera: None,
+            ui: None,
         }
     }
 }

@@ -25,6 +25,13 @@ impl GameUi {
         self.touch_windows();
     }
 
+    /// Mark the rows on the chosen quest's next maps (HINTS-01-04); repaints when one changed.
+    pub(crate) fn mark_travel(&mut self, maps: &std::collections::BTreeSet<u32>) {
+        if self.travel.mark(maps) {
+            self.touch_windows();
+        }
+    }
+
     pub fn close_travel(&mut self) {
         self.travel.close();
         self.touch_windows();

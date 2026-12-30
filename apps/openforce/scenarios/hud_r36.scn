@@ -10,6 +10,7 @@
 #      workers so the human worker sits in the race row's last slot);
 #   4. the attack cursor over a hostile;
 #   5. the in-game **Save Game** opening the CUiSave window (not a quicksave).
+# owner-review: spell row, build button, attack cursor and Save window as they look
 set covers ui
 set window 1280 720
 set windowmode borderless
@@ -32,11 +33,15 @@ setup hero_at 190 297
 key space
 click px 80 450
 wait 25s
+# expect: the click on empty ground kept a selection; source: header (state 1)
+expect selection.len == 0
 
 # 2. Selecting the avatar fills the row with its memorised spells (CUiMain's QS-sub update
 #    0x009E3550).
 setup select_hero
 wait 25s
+# expect: the avatar is not selected; source: header (state 2)
+expect selection.len == 1
 
 # 3. The global build button: claim the human monument and produce four workers, so the worker
 #    icon is in the race row's last slot (x = 967) and the build button hangs centred under it.
@@ -64,3 +69,5 @@ key escape
 wait 2s
 click options menu 1
 wait 30s
+# expect: the menu's Save did not open the save window; source: header (state 5)
+expect saveload.open == true

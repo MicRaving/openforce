@@ -1305,4 +1305,27 @@ mod tests {
             assert_eq!(untouched, list, "len {len}: a value that is not there");
         }
     }
+    /// 0x007230E0 (round 2 rest239): the border-neighbour test scans all eight neighbours of
+    /// a blocked border cell, including the west cell (x-1, y). With only the west neighbour
+    /// blocked the 32 x 32 block is not uniform and splits; with that one cell alone blocked
+    /// the block stays uniform.
+    #[test]
+    fn a_blocked_border_cell_splits_its_block_when_its_west_neighbour_is_blocked_too() {
+        let mut grid = MapGrid::flat(64);
+        grid.or_flags(Cell::new(32, 16), crate::map::cell_flags::BLOCKED);
+        let tree = QuadTree::build(&grid);
+        let leaf = tree.leaf_at(Cell::new(40, 16)).unwrap();
+        assert_eq!(
+            tree.node(leaf).unwrap().size,
+            32,
+            "a lone blocked border cell with open neighbours is uniform"
+        );
+        grid.or_flags(Cell::new(31, 16), crate::map::cell_flags::BLOCKED);
+        let tree = QuadTree::build(&grid);
+        let leaf = tree.leaf_at(Cell::new(40, 16)).unwrap();
+        assert!(
+            tree.node(leaf).unwrap().size < 32,
+            "the block splits when the west neighbour of the blocked border cell is blocked"
+        );
+    }
 }

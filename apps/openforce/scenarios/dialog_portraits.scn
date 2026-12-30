@@ -3,6 +3,7 @@
 # Fixtures: the hero is placed beside Greyfell's captain (figure 44 at (68,151)) and the map is
 # revealed so the capture shows the dialog.
 set covers ui
+set gamedata needed
 set window 1280 720
 set autostart on
 set speed 4
@@ -38,7 +39,9 @@ wait 1s
 expect ui.answers.len == 0
 capture dialog_answered
 
-# The dialog ends; the minimap is back.
+# The dialog ends; the minimap is back. The camera returns from the dialog through its entry
+# step and eases back over about 0.3 s (DIALOG-01-09, 0x007E9E00/0x007E9770); capture after it.
 wait_until ui.dialog == false within 60s
 expect minimap != null
+wait 1s
 capture dialog_closed

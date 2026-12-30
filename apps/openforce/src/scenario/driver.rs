@@ -119,7 +119,12 @@ enum Block {
 /// A wait counted in sim ticks: it ends when the sim reaches `until`, or when the run has drawn
 /// the frames those ticks would have taken (`by_frame`). A paused game menu, the main menu and a
 /// load stop the sim, so a tick-target alone could never be reached there and a scripted wait
-/// would hang; the frame bound is the same amount of time the wait asked for.
+/// would hang. For a condition wait (`wait_until ... within S`) the frame bound is the nominal
+/// wall time S at 60 fps (so a multiplayer session held for a peer, whose sim time does not pass,
+/// waits S in frames); for a counted wait it is the frames S ticks take at the run's speed.
+/// Before the game runs (menus and loads, no sim time) the fixed clock counts presented frames at
+/// the nominal 60 fps cadence with `until` at `u64::MAX`: a loaded machine runs frames slower in
+/// wall time, so its waits are bounded by work done, never by the wall clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TickWait {
     until: u64,
@@ -207,8 +212,8 @@ fn devmenu_row_step(label: Option<&str>, want: &str, presses: u32) -> DevRowStep
     DevRowStep::Press
 }
 
-/// When a wait gives up: sim ticks (the fixed clock) or wall time (a real-time run, and a wait
-/// that starts before the game runs, where no sim time passes at all).
+/// When a wait gives up: sim ticks (or presented frames before the game runs) on the fixed
+/// clock, wall time on the real-time clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Deadline {
     Ticks(TickWait),
@@ -257,6 +262,22 @@ fn wave_view(cells: &[[f32; 2]], ty: f32) -> Option<[f32; 6]> {
     Some([x, ty + 40.0 * back, z - 42.0 * back, x, ty, z])
 }
 
+/// Drop the array rows that begin with any of `prefixes` (`keep NAME <path> except PREFIX...`).
+/// A non-array value is left as it is; identity rows are `name@cell...` strings.
+fn without_prefixes(value: serde_json::Value, prefixes: &[String]) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(rows) => serde_json::Value::Array(
+            rows.into_iter()
+                .filter(|row| {
+                    !row.as_str()
+                        .is_some_and(|s| prefixes.iter().any(|p| s.starts_with(p)))
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 pub struct Driver<'a> {
     shell: &'a mut Shell,
     scenario: Scenario,
@@ -295,6 +316,8 @@ pub struct Driver<'a> {
     kept: std::collections::BTreeMap<String, serde_json::Value>,
     /// `setup peace`: keep every figure of the player's side out of fights for the rest of the run.
     peace: bool,
+    /// `setup alone`: keep every figure that is not the player's out of the world.
+    alone: bool,
     /// `view follow ai_wave`: the target height and the camera pinned for the last frame.
     follow: Option<(f32, Option<[f32; 6]>)>,
     /// The paths a `watch` step samples every tick.
@@ -313,6 +336,8 @@ pub struct Driver<'a> {
     /// A warm reset began: the next scene the shell hands over is its own and is rebuilt cold
     /// (`Scene::cold_reset`).
     warm_reset_armed: bool,
+    /// The step `measure`'s running stretch.
+    stretch: super::measure::Stretch,
 }
 
 /// A warm process' remaining scenarios, and the state its reset puts back.
@@ -413,6 +438,7 @@ impl<'a> Driver<'a> {
             vars: probe::Vars::new(),
             kept: std::collections::BTreeMap::new(),
             peace: false,
+            alone: false,
             follow: None,
             watch_paths: Vec::new(),
             remote: None,
@@ -420,6 +446,7 @@ impl<'a> Driver<'a> {
             warm: None,
             adapter: String::new(),
             warm_reset_armed: false,
+            stretch: Default::default(),
         }
     }
 
@@ -568,6 +595,7 @@ impl<'a> Driver<'a> {
         self.vars.clear();
         self.kept.clear();
         self.peace = false;
+        self.alone = false;
         self.follow = None;
         self.watch_paths.clear();
         self.handed_over = false;
@@ -693,17 +721,25 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// A wait of `secs` on the run's clock: ticks (10 a second) on the fixed clock, wall time
-    /// otherwise. A wait that starts before the game runs keeps wall time: no sim time passes
-    /// while the world loads.
+    /// A wait of `secs` on the run's clock: sim ticks at 10 Hz once the game runs, presented
+    /// frames at the nominal 60 fps before it (menus and loads: no sim time passes there, and a
+    /// wall-clock budget would expire under load while the work is still pending), wall time on
+    /// the real-time clock.
     fn deadline(&self, secs: f32) -> Deadline {
-        if self.clock == Clock::Fixed && self.shell.game().is_some() {
-            Deadline::Ticks(TickWait::new(
-                self.tick(),
-                secs_to_ticks(secs),
-                self.frame,
-                self.ticks_per_frame(),
-            ))
+        if self.clock == Clock::Fixed {
+            if self.shell.game().is_some() {
+                Deadline::Ticks(TickWait {
+                    until: self.tick() + secs_to_ticks(secs),
+                    // A held session (mp_hold, sim time stopped): the wait's nominal wall time
+                    // in presented frames, not the frames at the speed rate (net25_place).
+                    by_frame: self.frame + secs_to_frames(secs),
+                })
+            } else {
+                Deadline::Ticks(TickWait {
+                    until: u64::MAX,
+                    by_frame: self.frame + secs_to_frames(secs),
+                })
+            }
         } else {
             Deadline::Instant(Instant::now() + Duration::from_secs_f32(secs))
         }
@@ -990,9 +1026,22 @@ impl<'a> Driver<'a> {
                     .extend([Act::Frames(s), Act::Button(*b, false), Act::Frames(s)]);
             }
             Op::PanTo(t) => {
+                // A pan runs one sim tick per frame (`frame_tick_budget`), so its 60 s deadline
+                // counts frames at one tick each, not at the run's `speed`: at speed 30 the
+                // speed-sized frame bound expired after 20 frames before a long pan arrived.
+                let deadline = if self.clock == Clock::Fixed && self.shell.game().is_some() {
+                    Deadline::Ticks(TickWait::new(
+                        self.tick(),
+                        secs_to_ticks(60.0),
+                        self.frame,
+                        1,
+                    ))
+                } else {
+                    Deadline::Instant(Instant::now() + Duration::from_secs_f32(60.0))
+                };
                 self.block = Some(Block::Pan(
                     t.clone(),
-                    self.deadline(60.0),
+                    deadline,
                     Vec::new(),
                     PanWatch::default(),
                 ));
@@ -1007,9 +1056,13 @@ impl<'a> Driver<'a> {
                 self.speed = *x;
                 super::set_time_scale(*x);
             }
+            Op::Window(w, h) => sf_render::resize_harness_window(*w, *h),
             Op::Clock(seconds) => super::set_clock(Some(*seconds)),
             Op::Sea(look, flash) => super::set_sea(*look, *flash),
-            Op::Weather(kind, hold) => super::set_weather(Some(*kind), *hold),
+            Op::Weather(kind, hold, transition) => {
+                super::set_weather(Some(*kind), *hold, *transition)
+            }
+            Op::WeatherSim => super::set_weather_sim(true),
             Op::WindOff => {
                 sf_render::wind::reset();
                 self.notes.push(format!(
@@ -1062,6 +1115,21 @@ impl<'a> Driver<'a> {
                 sf_render::cutout::set_smooth(*on);
                 sf_render::cutout::set_smooth_sheets(*sheets);
             }
+            Op::Measure(None) => self.stretch.start(),
+            Op::Measure(Some(name)) => {
+                let scene = self
+                    .shell
+                    .game()
+                    .map_or_else(Default::default, |g| g.scene_size());
+                let line = self.stretch.line(name, scene);
+                eprintln!("{line}");
+                self.notes.push(line);
+                #[cfg(feature = "mem-count")]
+                crate::mem_probe::mark(&format!("measure {name}"));
+                // The device's own line comes from the render thread, after its next frame.
+                sf_render::vram::ask_report(name);
+                self.block = Some(Block::Frames(5));
+            }
             Op::ClothFull => {
                 sf_render::cloth::set_enabled(true);
                 sf_render::cloth::set_simplify_share(Some(0.0));
@@ -1075,6 +1143,25 @@ impl<'a> Driver<'a> {
                 sf_render::cloth::set_simplify_share(None);
                 self.notes.push(format!(
                     "line {}: cloth physics {} (RENDER-10)",
+                    step.line, on
+                ));
+            }
+            Op::Birds(on) => {
+                sf_render::birds::set_enabled(*on);
+                self.notes
+                    .push(format!("line {}: birds {} (BIRDS-01)", step.line, on));
+            }
+            Op::Traces(on) => {
+                sf_render::ground_marks::set_enabled(*on);
+                self.notes.push(format!(
+                    "line {}: ground traces {} (TRACES-01)",
+                    step.line, on
+                ));
+            }
+            Op::BuildParts(on) => {
+                sf_render::collapse::set_pieces(*on);
+                self.notes.push(format!(
+                    "line {}: dynamic buildings {} (DESTRUCT-01-BUILDUP)",
                     step.line, on
                 ));
             }
@@ -1253,7 +1340,12 @@ impl<'a> Driver<'a> {
             }
             Op::Expect(cond) => {
                 let path = self.subst(&cond.path);
-                let have = probe::read(self.shell, &path, self.frame, self.viewport);
+                // `%NAME` as the path reads the value a `keep` remembered, so two kept
+                // filtered snapshots compare (`expect %AFTER == %BEFORE`).
+                let have = match path.strip_prefix('%').and_then(|name| self.kept.get(name)) {
+                    Some(kept) => Some(kept.clone()),
+                    None => probe::read(self.shell, &path, self.frame, self.viewport),
+                };
                 if !probe::holds(have.as_ref(), &self.with_value(cond)) {
                     self.expect_failures += 1;
                     self.step_failed = Some(format!(
@@ -1279,6 +1371,9 @@ impl<'a> Driver<'a> {
                     .push(format!("line {}: setup: {note}", step.line));
                 if matches!(setup, Setup::Peace) {
                     self.peace = true;
+                }
+                if matches!(setup, Setup::Alone) {
+                    self.alone = true;
                 }
                 if matches!(
                     setup,
@@ -1316,6 +1411,15 @@ impl<'a> Driver<'a> {
                 let path = self.subst(path);
                 let have = probe::read(self.shell, &path, self.frame, self.viewport)
                     .ok_or_else(|| format!("keep {name}: {path} reads nothing"))?;
+                self.notes
+                    .push(format!("line {}: %{name} = {path} = {have}", step.line));
+                self.kept.insert(name.clone(), have);
+            }
+            Op::KeepExcept(name, path, except) => {
+                let path = self.subst(path);
+                let have = probe::read(self.shell, &path, self.frame, self.viewport)
+                    .ok_or_else(|| format!("keep {name}: {path} reads nothing"))?;
+                let have = without_prefixes(have, except);
                 self.notes
                     .push(format!("line {}: %{name} = {path} = {have}", step.line));
                 self.kept.insert(name.clone(), have);
@@ -1903,6 +2007,9 @@ impl<'a> Driver<'a> {
             // monument's queue) is left alone too.
             let _ = probe::keep_peace(self.shell);
         }
+        if self.alone && self.shell.game().is_some() {
+            let _ = probe::keep_alone(self.shell);
+        }
         if self.finished.is_none()
             && self.remote.is_none()
             && self.started.elapsed().as_secs_f32() > self.scenario.settings.timeout_s
@@ -1948,9 +2055,14 @@ impl<'a> Driver<'a> {
                 }
                 Some(Block::Watch(left)) if left > 0 => {
                     let tick = self.tick();
+                    // One probe tree per sample for all watched paths: each path used to build
+                    // the whole snapshot again (six per tick in avatarjump20, where the watch
+                    // steps were 170 of the run's 186 s - flaky29/avatarjump-scn).
+                    let mut tree = None;
                     let mut text = format!("watch t{tick}:");
                     for path in &self.watch_paths {
-                        let have = probe::read(self.shell, path, self.frame, self.viewport);
+                        let have =
+                            probe::read_in(self.shell, path, self.frame, self.viewport, &mut tree);
                         text.push_str(&format!(
                             " {path}={}",
                             have.map_or("(nothing)".to_string(), |v| v.to_string())
@@ -2226,6 +2338,7 @@ impl LiveApp for Driver<'_> {
         }
         self.viewport = viewport;
         self.frame += 1;
+        self.stretch.frame();
         // A scenario capture the window never reads back (no frame reached the surface) fails
         // with its cause, instead of holding the run to its whole time limit (r42: 855 s).
         if self.closing.is_none()
@@ -2444,6 +2557,15 @@ fn secs_to_ticks(secs: f32) -> u64 {
     (f64::from(secs) * 10.0).round().max(1.0) as u64
 }
 
+/// A duration in seconds as presented frames at the fixed clock's nominal 60 fps, for the waits
+/// before the game runs (menus and loads).
+fn secs_to_frames(secs: f32) -> u64 {
+    if secs <= 0.0 {
+        return 1;
+    }
+    (f64::from(secs) * 60.0).round().max(1.0) as u64
+}
+
 /// Whether the target is a figure that walks on while a click settles.
 fn walks(target: &Target) -> bool {
     matches!(
@@ -2580,7 +2702,9 @@ mod tests {
         assert_eq!(driver.next, 2, "no step is left to run");
     }
 
-    /// The fixed clock counts waits in ticks at the sim's 10 Hz (`docs/TESTING.md`).
+    /// The fixed clock counts waits in ticks at the sim's 10 Hz (`docs/TESTING.md`); before the
+    /// game runs it counts presented frames at 60 fps, so a loaded machine's slow frames do not
+    /// spend the budget while the work (menu boot, conversion, load) is still pending.
     #[test]
     fn a_second_is_ten_ticks() {
         assert_eq!(secs_to_ticks(1.0), 10);
@@ -2589,6 +2713,14 @@ mod tests {
         assert_eq!(secs_to_ticks(1.5), 15);
         assert_eq!(secs_to_ticks(0.0), 0);
         assert_eq!(secs_to_ticks(0.01), 1);
+        assert_eq!(secs_to_frames(1.0), 60);
+        assert_eq!(secs_to_frames(35.0), 2100);
+        let wait = TickWait {
+            until: u64::MAX,
+            by_frame: 100 + secs_to_frames(35.0),
+        };
+        assert!(!wait.done(0, 100 + 2099), "the frame budget still stands");
+        assert!(wait.done(0, 100 + 2100), "and ends after its frames");
     }
 
     /// round 26: `devmenu row` walks to its row by the label, so a row inserted above the wanted
@@ -2644,6 +2776,26 @@ mod tests {
                 "devmenu row: the panel's row is not readable (is the game running?)".into()
             )
         );
+    }
+
+    /// `keep ... except PREFIX...`: only string rows with one of the prefixes leave the array.
+    #[test]
+    fn keep_except_drops_the_named_effect_rows() {
+        let rows = serde_json::json!([
+            "BuildingLightHuman@246,155",
+            "BuildingLightElf@181,244",
+            "HumanMonumentClaimed@245,159",
+            "Destroy@248,155"
+        ]);
+        let kept = without_prefixes(
+            rows,
+            &["BuildingLightHuman@".into(), "HumanMonumentClaimed@".into()],
+        );
+        assert_eq!(
+            kept,
+            serde_json::json!(["BuildingLightElf@181,244", "Destroy@248,155"])
+        );
+        assert_eq!(without_prefixes(serde_json::json!(7), &["x".into()]), 7);
     }
 
     /// pt-lia L1/L9: a pan that cannot move the view fails after its stall frames, not after the

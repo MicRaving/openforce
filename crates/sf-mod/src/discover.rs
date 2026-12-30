@@ -180,6 +180,9 @@ pub struct FoundMod {
 /// The mods that sit directly in `dir`: every sub-folder and every `.ofpak` file, sorted by file
 /// name. A missing `dir` finds nothing. Nothing is loaded; this is the "what is installed" list a
 /// mod browser shows next to `mods.json`'s "what loads".
+///
+/// Every name starting with `.` is ignored (MODREPO-01-77): the repository's own `.repo/`
+/// folder is housekeeping, never a mod, and no dot-folder is listed or mounted.
 pub fn scan_mod_folder(dir: &Path) -> Vec<FoundMod> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -188,6 +191,12 @@ pub fn scan_mod_folder(dir: &Path) -> Vec<FoundMod> {
     paths.sort();
     let mut out = Vec::new();
     for path in paths {
+        let is_dot_name = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if is_dot_name {
+            continue;
+        }
         let package = crate::modfiles::ModFiles::is_package_path(&path);
         if !(package && path.is_file() || path.is_dir()) {
             continue;

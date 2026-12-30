@@ -1,0 +1,81 @@
+# dust191_decals: three more effects that lay a decal on the ground (EFFECT-02-17): the rally
+# click's wave (RallyFade), Freeze's cast ring and ice foot, Rain of Fire's scorch discs.
+set covers render
+set retired a lane's before/after captures for the eye; rally_fade_r50 is the golden
+set window 1280 720
+set hour 10
+set autostart on
+set speed 6
+set timeout 1500
+set hero_spells 7,76
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup vip
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+wait 1s
+pan_to cell 186 286
+wait 1s
+rclick cell 184 284
+wait 2f
+capture rally_early
+wait 0.3s
+capture rally_mid
+setup select_hero
+wait 3s
+
+setup stop
+setup hero_at 178 300
+key space
+wait 2s
+wheel 1
+wheel 1
+wait 1s
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 7
+click figure $m
+move px 900 650
+wait 0.5s
+capture freeze_cast_a
+wait 0.5s
+capture freeze_cast_b
+wait 1s
+capture freeze_cast_c
+wait 1s
+capture freeze_hit
+wait 15s
+
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let k = nearest hostile
+click hud Command(1)
+expect armed_spell == 76
+click figure $k
+move px 900 650
+wait 1s
+capture rain_a
+wait 1s
+capture rain_b
+wait 0.5s
+capture rain_c
+wait 0.5s
+capture rain_d
+wait 1s
+capture rain_e

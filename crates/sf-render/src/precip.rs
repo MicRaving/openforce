@@ -776,6 +776,11 @@ const RAIN_EXPOSURE: f32 = 0.026;
 const RAIN_WIND_SHARE: f32 = 0.95;
 // The thinnest a streak is drawn, pixels; a thinner one keeps this width at its coverage.
 const RAIN_MIN_PX: f32 = 1.25;
+// The encoding the land's fog is mixed in (`shaders.rs` GAMMA).
+const FOG_GAMMA: f32 = 2.2;
+// The last share of the fog's visibility a drop goes out over: behind it may be the sky, which has
+// not the fog's colour. A drop in thinner fog keeps its veil.
+const FOG_LAST: f32 = 0.15;
 
 struct Drop {
     @builtin(position) clip: vec4<f32>,
@@ -829,6 +834,9 @@ fn volume_home(s: vec2<f32>, advect: vec2<f32>, centre: vec2<f32>, side: f32, fa
 // The fog's visibility at an eye distance, the frame's own shifted curve (as COMMON_WGSL's
 // `fog_visibility`): the drops vanish into the fog like everything they fall past.
 fn drop_fog(dist: f32) -> f32 {
+    if (frame.fog_colour.w < 0.5) {
+        return 1.0;
+    }
     let a = frame.fog_a.x;
     let b = frame.fog_a.y;
     let c = frame.fog_a.z;
@@ -840,6 +848,14 @@ fn drop_fog(dist: f32) -> f32 {
         dist < b,
     );
     return clamp(v, 0.0, 1.0);
+}
+
+// A linear colour through the fog with the visibility `v` left, as COMMON_WGSL's `fog_over`: the
+// fog colour is an encoded one, so the mix is made there. A drop the fog has taken then has the
+// very colour of the land the fog has taken behind it.
+fn fogged(colour: vec3<f32>, v: f32) -> vec3<f32> {
+    let encoded = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / FOG_GAMMA));
+    return pow(mix(frame.fog_colour.rgb, encoded, v), vec3<f32>(FOG_GAMMA));
 }
 
 // The ground (x) and the water's level (y) at a world point, bilinear over the field's four
@@ -967,8 +983,7 @@ fn rain_colour(view: vec3<f32>, dist: f32) -> vec4<f32> {
     let toward = pow(clamp(dot(view, sun), 0.0, 1.0), 6.0) * clamp(sun.y * 4.0, 0.0, 1.0);
     var c = mix(water, frame.fog_colour.rgb, 0.3) + frame.sun_colour.rgb * toward * 0.6;
     let fogv = drop_fog(dist);
-    c = mix(frame.fog_colour.rgb, c, fogv);
-    return vec4<f32>(c, fogv);
+    return vec4<f32>(fogged(c, fogv), fogv);
 }
 
 // A motion-blurred streak's corner (round 48): the quad is built in screen pixels from the
@@ -1090,7 +1105,7 @@ fn rain_drop(i: u32, q: vec2<f32>) -> Drop {
     let lit = rain_colour(view / max(dist, 1e-3), dist);
     out.clip = vec4<f32>(corner.xy, clamp(corner.z, 0.0, 1.0), 1.0);
     out.colour = lit.rgb;
-    out.alpha = strength * gate * home_volume.z * sky_share * near * corner.w * mix(0.3, 1.0, lit.w);
+    out.alpha = strength * gate * home_volume.z * sky_share * near * corner.w * mix(0.3, 1.0, lit.w) * smoothstep(0.0, FOG_LAST, lit.w);
     out.effect = vec2<f32>(0.0, 0.0);
     out.edge = q;
     return out;
@@ -1304,6 +1319,14 @@ mod tests {
     use super::*;
 
     const ADVECT: [f32; 2] = [0.0, 0.0];
+
+    /// The drops take the fog in the encoding the land's shaders take it in; a second gamma would
+    /// put bright specks on land the fog has already hidden.
+    #[test]
+    fn the_rain_is_fogged_in_the_lands_encoding() {
+        let line = format!("const FOG_GAMMA: f32 = {:?};", crate::math::DISPLAY_GAMMA);
+        assert!(PRECIP_WGSL.contains(&line), "{line}");
+    }
 
     /// RND-05: a rain streak stops at the surface it falls into - its lower tip never hangs
     /// under the ground or the water - and the WGSL carries the same cut before it builds the

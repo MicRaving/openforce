@@ -64,9 +64,9 @@ fn the_compiled_script_gives_the_declarative_scripts_rows() {
         compiled.sounds.len()
     );
     assert_eq!(compiled.textures, text.textures, "texture categories");
-    // The paks' copy is the shipped (shorter) script; the corpus text is a later revision with
-    // extra rows (the `_30..` takes), so every compiled row must be a row of the text, not the
-    // other way round.
+    // Both hold the same rows, the add-ons' blocks (`if SndAddonInstalled`) included: the run
+    // copy must see the globals the engine sets (SOUND-01-58).
+    assert_eq!(compiled.sounds.len(), text.sounds.len(), "every row");
     let missing: Vec<&str> = compiled
         .sounds
         .iter()

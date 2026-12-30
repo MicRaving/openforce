@@ -1,0 +1,55 @@
+# tips213_tutorial_4k_de (UI-01-361): the same at 3840x2160 with German texts.
+set covers ui,campaign
+set retired suite243, covered elsewhere: same steps/expects as tips213_tutorial lines 14-50, only window/config/capture names; no golden; cannot fail independently
+set window 3840 2160
+set config apps/openforce/scenarios/fixtures/german.cfg.txt
+set autostart on
+set tutorial on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+wait 2s
+key escape
+wait_until cutscene == false within 120s
+# The first flow: white tips that end by themselves, then the yellow task that stays.
+wait_until ui.info_tag == "TutInfo002" within 60s
+expect ui.info_closes == true
+# The tutorial's first transition begins quests 473 and 474 (script/P78/n3358.lua:37-38), so the
+# HUD shows the questbook notice (0x009EDBA0 quest_notice / 0x006613D0, UI string 0x1B2C); the tip
+# is in its box, not on the notice line.
+expect ui.notice == @ui.quest_notice_text
+capture 01_white
+# Enter: the next one comes at once.
+key enter
+wait_until ui.info_tag == "TutInfo003" within 1s
+key enter
+wait_until ui.info_tag == "TutInfo004" within 1s
+key enter
+wait_until ui.info_tag == "TutInfo005" within 1s
+key enter
+wait_until ui.info_tag == "TutInfo006" within 1s
+capture 01_long
+key enter
+wait_until ui.info_tag == "TutInfo007" within 1s
+key enter
+wait_until ui.info_tag == "TutInfo267" within 1s
+key enter
+wait_until ui.info_tag == "TutInfo011" within 1s
+expect ui.info_closes == false
+expect ui.chat_open == false
+# The yellow task stays (ColorYellow sets ClearAfterSpeech FALSE on platforms 78/79,
+# script/GdsActions.lua:883-886) and Enter does not take it (0x009EFEC0): it is still up a moment
+# later.
+key enter
+wait 1s
+expect ui.info_tag == "TutInfo011"
+capture 01_task
+# The avatar is selected at the map start (owner finding 11-06, INPUT-01-22), so n3358.lua's
+# Tutorial#1 -> Tutorial#2 transition (CGdsIsNpcSelected(Avatar) and CGdsIsInfoTextActive,
+# script/P78/n3358.lua:57-68) follows: TutorialTextFlow clears the box (script/GdsStateSystem.lua:90)
+# and shows TutInfo012 (n3358.lua:72).
+wait_until ui.info_tag == "TutInfo012" within 15s
+expect ui.info_closes == true
+expect errors.total == 0

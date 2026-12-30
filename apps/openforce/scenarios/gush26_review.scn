@@ -10,6 +10,7 @@
 #
 # Run it with the built copy:
 #   <the copy>.exe run --scenario gush26_review --realtime --no-audio
+# owner-review: grass, bushes and rain bend away from each blast out to 10 cells and settle within 2.2 s
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -44,6 +45,9 @@ wait 3s
 setup mana 4000
 click hud Command(0)
 wait 8s
+# expect: state 1 has no rain, or the blast pushes no plant 8 cells out; source: header state 1; RENDER-04 (value as gush26)
+expect weather contains "kind rain"
+expect render.gush_push >= 0.02
 setup stop
 click hud Command(0)
 wait 8s
@@ -58,6 +62,8 @@ wait 8s
 weather clear
 setup mana 4000
 wait 6s
+# expect: state 2 is not in clear weather; source: header state 2
+expect weather contains "kind clear"
 setup stop
 click hud Command(0)
 wait 8s

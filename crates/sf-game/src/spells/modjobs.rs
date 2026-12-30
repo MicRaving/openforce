@@ -713,7 +713,13 @@ mod tests {
         );
 
         // getLeveledSpellID (0x0066DE20) over the same line: the highest row whose requirement
-        // level the figure meets, the base row when none does.
+        // is within the level table's rank, nothing without a table.
+        assert_eq!(w.best_spell_of_line(9001, 7), None);
+        let mut table = crate::experience::XpCatalog::default();
+        for level in 1..=20 {
+            table.insert_ability_max(level, level);
+        }
+        w.xp.catalog = Some(std::sync::Arc::new(table));
         assert_eq!(w.best_spell_of_line(9001, 1), Some(9001));
         assert_eq!(w.best_spell_of_line(9001, 7), Some(9007));
         assert_eq!(w.best_spell_of_line(9001, 20), Some(9020));

@@ -61,6 +61,9 @@ capture summon_follows
 let s = summon 0
 setup spawn 783 198 297 0
 let g = nearest hostile
+# The goblin takes the no-clan byte 100 (AI-01-03: no strategy), so its race clan's idle
+# activity does not walk it out of the summon's fight.
+setup no_ai figure $g
 expect figure.$g.exists == true
 wait_until figure.$s.job == 40 within 40s
 pan_to hero
@@ -77,6 +80,8 @@ pan_to hero
 wait 300ms
 capture summon_selected
 key k
+wait 2f
+click rts Confirm(OK)
 wait_until summons.len == 0 within 10s
 expect hero.dead == false
 capture summon_dismissed

@@ -1,0 +1,31 @@
+# import_two_passes (saves172, SAVE-01-78, SAVE-01-81): the Shadow of the Phoenix's import panel
+# lists the base campaign's save folder first and its campaign2 folder second, in two colours:
+# palette 0x141 (0,255,246) for the first pass, 0x142 (0,255,36) for the second (0x00A09870,
+# 0x00A195D0). A hero of the second pass starts on P202 with the Shadow Blade (3764), not on P201
+# (0x00595E10 case 9, 0x0058A140).
+set covers ui,campaign
+set save_fixture target/scenario-saves/importboth
+set window 1280 720
+set intro off
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 35s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 1s
+# Row 1 (first pass) is chosen.
+capture import_two_passes
+# Row 2 (second pass; canvas 600,164).
+click px 750 154
+wait 1s
+capture import_second_chosen
+# The panel's Accept (canvas 936,705).
+click px 1168 660
+wait_until phase == InGame within 600s
+expect map.stem == P202_City_Of_Souls
+wait_until hero.exists == true within 60s
+print hero
+wait 2s
+capture imported_second

@@ -3,8 +3,8 @@
 #  (b) the inventory's spell memory row: the right click on a memorised spell removes it;
 #  (c) the unclaimed monument's claim button has no black frame;
 #  (d) the bottom-left portrait of a troll titan;
-#  (e) the M key rings the selected monument on the minimap;
-#  (f) the global build menu has one button per race (and shows that race's plans).
+#  (e) the M key rings the selected monument on the minimap.
+# The global build menu's race buttons are covered in polish12_hud12_travel.
 set covers rts,ui
 set window 1280 720
 set autostart on

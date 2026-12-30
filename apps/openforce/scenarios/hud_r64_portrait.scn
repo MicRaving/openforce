@@ -2,6 +2,7 @@
 # window 0x00A33120 only for hero-class figures, 0x007D8790: the window is picked by the figure's
 # own female bit). On the base the probe has no selection_classes (reads null).
 set covers ui,hud
+set gamedata needed
 set window 1280 720
 set autostart on
 set speed 6

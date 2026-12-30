@@ -3,6 +3,7 @@
 # the frame is sky (the first review looked down at the ground). Each kind is held 22 s after
 # its ramp so the drift, the lit crowns and the shaded bases can be judged; launched by
 # preview-clouds-r46.bat. The numbers (opacity share per kind) come from clouds_r46_kinds.scn.
+# owner-review: the cloud deck's drift, lit crowns and shaded bases per weather kind
 set covers render
 set windowmode borderless
 set autostart on
@@ -22,18 +23,26 @@ view 700,40,600,700,40,200
 
 weather clear
 wait 22s
+# expect: the clear weather is not in force; source: header (one state per kind)
+expect weather contains kind clear
 capture live_clear
 
 weather overcast
 wait 22s
+# expect: the overcast weather is not in force; source: header (one state per kind)
+expect weather contains kind overcast
 capture live_overcast
 
 weather rain
 wait 22s
+# expect: the rain weather is not in force; source: header (one state per kind)
+expect weather contains kind rain
 capture live_rain
 
 weather storm
 wait 22s
+# expect: the storm weather is not in force; source: header (one state per kind)
+expect weather contains kind storm
 capture live_storm
 
 weather clear

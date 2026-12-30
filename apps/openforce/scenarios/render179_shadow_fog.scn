@@ -1,0 +1,61 @@
+# render179_shadow_fog (lane render179): two rules of the scene's draw on Mirraw Thur.
+# 1. RENDER-06-D51: the mountain birches' crowns (blend mode 2) cast their shadow, because their
+#    mesh is in the engine's shadow mask (0x007B54F0, 0x0094D720); before, only the trunks did.
+# 2. RENDER-01-79: the goblin camp's fire at 137,117 is a script's SetEffect (p101/n0.lua): a world
+#    effect record, drawn only on a cell somebody sees (0x00891E10), not on an explored one.
+set covers render
+set map map/campaign2/P101_Mirraw_Thur.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait 8s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup vip
+weather clear
+hour 10
+setup reveal all
+setup hero_at 168 410
+key space
+pan_to cell 164 414
+wait 8s
+capture 01_birches
+
+# The camp is explored, nobody sees it: no fire.
+pan_to cell 137 117
+wait 6s
+print script_fx
+print render.effects.named
+expect render.effects.named lacks Campfire
+capture 02_camp_unseen
+
+# The fog switched off, the hero still away: the record was there all the time.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+key left
+key escape
+wait 3s
+expect render.effects.named contains Campfire
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+key right
+key escape
+wait 3s
+expect render.effects.named lacks Campfire
+
+# Somebody stands there: the same record draws.
+setup hero_at 141 121
+wait 8s
+print render.effects.named
+expect render.effects.named contains Campfire
+capture 03_camp_seen

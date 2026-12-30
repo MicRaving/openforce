@@ -68,6 +68,18 @@ fn key(path: &Path) -> String {
 }
 
 fn inside(folder: &Path, path: &Path) -> bool {
+    // A path that steps up with `..` is never held, whatever its text starts with: the mod
+    // folder is the boundary and the lexical check below cannot see where `..` lands (a
+    // junction, another case). Callers build mod paths from one folder, so a `..` here is data
+    // (a texture path from a skin, say), not a spelling; writing it now, like any other path
+    // outside the project, is the safe answer where staging it would let the Save write outside
+    // the folder the user opened.
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
     let folder = key(folder);
     let path = key(path);
     // The project opened by a bare file name lives in the working folder (`.`, an empty key):
@@ -364,7 +376,7 @@ pub fn discard() {
 
 /// Write `bytes` to `path` now: to a temporary file beside it, renamed over it, so a failed write
 /// leaves the old file whole. Parent folders are made first.
-fn write_now(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_now(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = path
@@ -595,6 +607,37 @@ mod tests {
         assert_eq!(len(&file), Some(1), "a size without reading the file");
         assert_eq!(len(&dir.join("script/p63/missing.lua")), None);
         assert!(is_pending(&file));
+        let _ = std::fs::remove_dir_all(&dir);
+        set_root(None);
+    }
+
+    /// A path that steps up with `..` is never held, even when its text starts with the mod
+    /// folder: the folder is the boundary, and the lexical check cannot see where `..` lands
+    /// (a junction, another case). Data-driven callers build such paths from skin and mod data,
+    /// and a held one would be written outside the project at the one Save.
+    #[test]
+    fn a_path_that_steps_up_is_never_held() {
+        let dir = temp("dotdot");
+        project(&dir);
+        for path in [
+            dir.join("../escape.txt"),
+            dir.join("sub/../file.txt"),
+            dir.join("sub/.."),
+            dir.join(".."),
+        ] {
+            assert!(!holds(&path), "{}", path.display());
+        }
+        // `.` and a doubled separator are the same file as before.
+        assert!(holds(&dir.join("./data/a.json")));
+        assert!(holds(&dir.join("data//a.json")));
+        // The escaping write is an ordinary write now, not one that waits for Save and lands
+        // outside the mod folder at the next one.
+        let escape = dir.join("../escape.txt");
+        write(&escape, b"x").unwrap();
+        assert!(!is_pending(&escape));
+        assert!(is_empty(), "nothing waits for Save");
+        assert_eq!(std::fs::read(&escape).unwrap(), b"x");
+        let _ = std::fs::remove_file(&escape);
         let _ = std::fs::remove_dir_all(&dir);
         set_root(None);
     }

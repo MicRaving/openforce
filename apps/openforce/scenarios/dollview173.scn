@@ -1,0 +1,50 @@
+# dollview173 (lane hud173, UI-01-298, UI-01-337, FIG-STAT-T4 8d): the character window's doll
+# through the original's camera and light (whole figure, turned a little to the screen's left, lit
+# from the viewer's left), on both pages; then a woman in a chest and trousers whose item rows name
+# only a man's mesh: the woman's own meshes, not a torn man's.
+set covers ui,render
+set window 1920 1080
+set autostart on
+set avatar_head female 1
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set timeout 400
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page equipment
+wait_until ui.doll != null within 20s
+wait 1s
+print ui.doll
+expect ui.doll.top >= 5
+expect ui.doll.bottom >= 85
+expect ui.doll.bottom <= 99
+# The light stands to the viewer's left (98 and 73 of 255).
+expect ui.doll.left_light >= 90
+expect ui.doll.right_light <= 82
+capture equipment_page
+click charwin page charinfo
+wait 3s
+print ui.doll
+expect ui.doll.top >= 5
+expect ui.doll.bottom >= 85
+expect ui.doll.bottom <= 99
+capture character_page
+click charwin page equipment
+wait 1s
+setup wear 2 3310
+setup wear 5 3314
+wait 3s
+print ui.inventory_worn
+expect ui.inventory_worn.2 == 3310
+expect ui.inventory_worn.5 == 3314
+print ui.doll
+expect ui.doll.bottom >= 85
+capture womans_mail
+click charwin page charinfo
+wait 3s
+capture womans_mail_large

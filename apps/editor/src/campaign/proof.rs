@@ -128,7 +128,9 @@ mod tests {
             let rules = w.battle.as_ref().expect("battle rules");
             w.figures()
                 .filter(|(i, f)| {
-                    *i != avatar && !f.is_free() && rules.hostile(me, f, |m| w.master_race(m))
+                    *i != avatar
+                        && !f.is_free()
+                        && rules.hostile(me, f, |m| w.master_race(m), |o| w.clan_of(o))
                 })
                 .min_by_key(|(_, f)| f.level)
                 .map(|(_, f)| (f.unit_id, f.clan, f.level))
@@ -911,9 +913,11 @@ mod tests {
         );
         let written = quest::write_book(&data, &mut book, &previous, &facts).expect("write quests");
         report.push(format!(
-            "quest {q}: {} file(s), {} text(s)",
+            "quest {q}: {} file{}, {} text{}",
             written.files.len(),
-            written.texts
+            crate::ui::widgets::plural_suffix(written.files.len()),
+            written.texts,
+            crate::ui::widgets::plural_suffix(written.texts)
         ));
         let data = CampaignData::load(&install, Some(&mod_dir)).expect("data");
         assert_eq!(

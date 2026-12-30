@@ -22,12 +22,14 @@ fn shell() -> Option<Shell> {
         return None;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -123,9 +125,12 @@ fn peer_with_cards(
         clans: vec![(1, 0), (2, 0), (3, 1), (4, 1)],
         heroes,
         order_stagger,
+        formation_fight: false,
+        team_limit: 2,
     };
     let setup = sf_ui::FreeGameSetup {
         levels: Vec::new(),
+        races: Vec::new(),
         map_stem: "The_Pit".to_string(),
         slots: vec![
             if me == 1 {
@@ -158,6 +163,7 @@ fn solo_with_avatar_row(avatar_auto_attack: i32) -> Option<Shell> {
         .set("Game", "AvatarAutoAttack", avatar_auto_attack);
     let setup = sf_ui::FreeGameSetup {
         levels: Vec::new(),
+        races: Vec::new(),
         map_stem: "Coop_05_light".to_string(),
         slots: vec![
             sf_ui::SlotKind::Human,
@@ -171,6 +177,54 @@ fn solo_with_avatar_row(avatar_auto_attack: i32) -> Option<Shell> {
     shell.start_free_game_with(setup, None);
     shell.load_game().unwrap();
     Some(shell)
+}
+
+/// UI-01-375: the LAN lobby's name field names the game this side hosts and the
+/// player it joins as; the field opens on the current name (the stored setting, else
+/// OPENFORCE_MP_NAME, else the machine's user name) and its text is stored as Net.PlayerName.
+#[test]
+fn the_lobby_name_field_names_the_hosted_lobby() {
+    let Some(mut shell) = shell() else {
+        return;
+    };
+    // A free port so the test does not collide with another on the default lobby port.
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .and_then(|s| s.local_addr())
+        .map(|a| a.port())
+        .unwrap_or(0);
+    if port == 0 {
+        return;
+    }
+    shell.options.mp.port = port;
+    shell.free_game_network(sf_ui::freegame::NetMode::Lan);
+    assert_eq!(
+        shell.lobby_name_field(),
+        shell.lobby_default_name(),
+        "the field opens on the current name"
+    );
+    let panel = &mut shell.free_ui.as_mut().unwrap().panel;
+    panel.set_field(sf_ui::freegame::Field::Name, "Alicia");
+    assert!(shell.lobby_event(&sf_ui::FreeGameEvent::Host {
+        password: String::new()
+    }));
+    let lobby = shell.lobby.as_ref().expect("the lobby opened");
+    assert_eq!(
+        lobby.name, "Alicia",
+        "the announced name is the field's text"
+    );
+    let host = lobby.host.as_ref().expect("the host's state");
+    assert_eq!(host.name, "Alicia");
+    match lobby.announce(host) {
+        sf_net::proto::Message::Announce { name, .. } => {
+            assert_eq!(name, "Alicia", "the announcement carries the field's name")
+        }
+        other => panic!("not an announce: {other:?}"),
+    }
+    assert_eq!(
+        shell.settings.get_str("Net", "PlayerName"),
+        Some("Alicia"),
+        "the field's text is stored as the current name"
+    );
 }
 
 #[test]
@@ -334,7 +388,7 @@ fn assert_imported_hero(shell: &Shell, owner: u16, carry: &crate::saves::Importe
         carry.progress.xp > 0,
         "the fixture save carries experience: {progress:?}"
     );
-    for (slot, item) in &carry.worn {
+    for (slot, item) in &carry.worn() {
         assert_eq!(
             figure.equipment.get(usize::from(*slot)),
             Some(item),
@@ -343,11 +397,11 @@ fn assert_imported_hero(shell: &Shell, owner: u16, carry: &crate::saves::Importe
     }
     assert_eq!(world.loot.copper(owner), carry.copper, "the save's purse");
     let bag = world.loot.inventory(owner).expect("the save's bag");
-    for wanted in &carry.bag.entries {
+    for wanted in carry.carried() {
         assert!(
-            bag.entries
-                .iter()
-                .any(|e| e.page == wanted.page && e.slot == wanted.slot && e.item == wanted.item),
+            bag.entries.iter().any(|e| e.page == wanted.kind
+                && e.slot == wanted.position
+                && e.item == wanted.item),
             "the save's bag entry {wanted:?} is in the bag"
         );
     }
@@ -504,7 +558,9 @@ fn every_peer_loads_the_checkpoint_as_the_same_world() {
     let mut loaded = Vec::new();
     for me in [1u16, 2] {
         a.mp_resume_me = Some(me);
-        let built = a.build_game(Some(&path)).unwrap();
+        let built = a
+            .build_game(Some(&path), crate::shell::loading::LoadNotice::None)
+            .unwrap();
         let world = built.game.world_ref();
         assert_eq!(world.tick, live.tick);
         assert_eq!(
@@ -585,6 +641,7 @@ fn a_failed_checkpoint_load_drops_the_session_resume() {
         child_exit: None,
         go_pending: std::collections::BTreeSet::new(),
         rejoins: 0,
+        leaving: std::collections::BTreeSet::new(),
     };
     let dir = std::env::temp_dir().join(format!("of-mp-failed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -620,6 +677,7 @@ fn a_failed_checkpoint_load_drops_the_session_resume() {
     // The next start is a single free game and runs no session.
     let setup = sf_ui::FreeGameSetup {
         levels: Vec::new(),
+        races: Vec::new(),
         map_stem: "Coop_05_light".to_string(),
         slots: vec![
             sf_ui::SlotKind::Human,
@@ -672,7 +730,9 @@ fn a_checkpoint_load_leaves_each_window_on_its_own_avatar() {
     a.mp_cards = got_cards;
     for me in [1u16, 2] {
         a.mp_resume_me = Some(me);
-        let built = a.build_game(Some(&path)).unwrap();
+        let built = a
+            .build_game(Some(&path), crate::shell::loading::LoadNotice::None)
+            .unwrap();
         let game = &built.game;
         let hero = game
             .world_ref()
@@ -888,4 +948,104 @@ fn a_single_free_games_world_hash_is_unchanged() {
 /// parts are identical), as `handlers::Handlers::sync_hash` hashes the spell books. The after-320
 /// part is the same world run on with that hero's art on its bar. Both values therefore move
 /// together: built `681e00d741235dd1`, after 320 ticks `071f3bb3c5ad04bf`.
-const SINGLE_PIN: &str = "681e00d741235dd1/071f3bb3c5ad04bf";
+///
+/// Round 26 (aisides116, rtsjobs117, figevents118; freegamefix129): bisected over
+/// `62cfe821e..af8a7383b` with this test. aisides116 (friendly clan-byte gate 0x006DA420,
+/// engine `IsCivilian` kind==2 at the battle gates 0x00679CC0; `ai/mod.rs`, `battle.rs`)
+/// moves only the after-320 value (`071f3bb3c5ad04bf` -> `0d7b4c3abded13b8`): the opener's
+/// fights take the gated paths from the first ticks, and the built value is unchanged (the
+/// corpus count in AI-01-03 has no race-arm placement). rtsjobs117 (switch gate 0x006E2A50,
+/// FIG-JOB-04; the pending record kept across `enter()`; the job-1 idle draw, FIG-JOB-09;
+/// `world.rs`) then moves only the after-320 value again (-> `af3f231e6982980a`).
+/// figevents118 (the delayed-event queue 0x006E0120, FIG-JOB-01) hashes the queue in
+/// `sync.rs` (its length and records), so the built value moves too (`681e00d741235dd1` ->
+/// `7c195363a38369bb`: the stream gains the empty queue's length word), and its
+/// service/splash/set-bonus arms move the after-320 value to `28245132041b5550`.
+/// uitips120 and scriptsnd119 leave both values unchanged (measured at their merges), and
+/// every merge after figevents118 reads the same pair. No sim rule beyond those three
+/// merges' cited bodies changed.
+///
+/// Round 27 (sim171), each step measured per subsystem on that branch; the built value never moves.
+/// The previous-job record (FIG-JOB-04: the switch 0x006E2A50 writes the goto to take up again,
+/// commit dc12d3193) moves `Figures` alone, `28245132041b5550` -> `3d2ce97dd7c483be`: the hashed
+/// `previous_job` slot now holds what the engine's +625 holds, and every other part is identical. The
+/// per-job arms at a job's end (FIG-JOB-58, 3d4efb4f3) leave it there. The battle check's one
+/// comparison (FIG-JOB-59, 0x0075C5C1, 575c95fce) then moves it to `69c41804d28af968`: every scored
+/// candidate draws `rand(5)` from the world's stream, so `Core` (the stream) and what draws after it
+/// move - `Figures`, `Rts`, `Players`, `Ai`, `Effects`, `Visibility`; the opener's two monument claims
+/// fall on ticks 126 and 156 instead of 104 and 130. The goal change applied once and the weather a
+/// script sets (WORLD-01-03) leave both values unchanged.
+///
+/// hud173 (the chests' loot mark, LOOT-01-10): `LootState::sync_hash` hashes the marked chests.
+/// Measured with that one line out and in: without it the pair above holds; with it **only
+/// `Subsystem::Loot` moves** (`0b16b073ee5867fc` -> `fe98009ef8a049ff`; the other 16 parts are
+/// identical), so no sim rule changed.
+///
+/// rules174 (SIM171-OPEN, FIG-JOB-59): the sight pass's friends and seen vectors are now stored
+/// in the look's visit order (8x8-cell blocks, block row outermost, block column inside, id
+/// inside a block; SPELL-01-40) and the battle check walks those stored vectors instead of
+/// re-scanning the vision box by figure id. Measured per subsystem on this branch, with the
+/// baseline world in a copy: **only `Subsystem::Ai` moves** (`ae9d4110c5ddd2bc` ->
+/// `407a63ccf9f99d01`); `Core` (the RNG stream), `Figures`, `Rts`, `Players`, `Effects`,
+/// `Visibility` and the other 11 parts are identical, and the opener's two claims still fall on
+/// ticks 126 and 156. `ai::sync::hash_sight` hashes the three stored lists in their order
+/// (`ai/sync.rs:321-327`), so the move is that list order: in these 320 ticks no pick or draw
+/// differed. The after-320 value moves `ea27b4ac41dc9b10` -> `8d7d3021bb712f7c`, the built value
+/// is unchanged (`cde75ec21c96d02d`).
+///
+/// Round 28 (batch28 = main 47dcd81f9 + deaths209, small215, parity210, armour221 + summon217,
+/// teamhostile232 + sight224 + fognight228, sound216): sight224's rule moves the after-320 value
+/// to `76fcad7517d52a4a` (the same pair sight224 measured on its own branch, target/review/
+/// sight224/evening-results.md). The built value is unchanged (`cde75ec21c96d02d`), the opener's
+/// two claims still fall on ticks 126 and 156, and no other merged rule moves either value:
+/// measured on batch28 before this re-pin: built `cde75ec21c96d02d`, after 320 ticks
+/// `76fcad7517d52a4a`. The per-subsystem hashes printed by the test (Core a1503f38f5a34385,
+/// Ai 533cab7d8b6477ed, Figures 1c1a487613e4ecd9, ...) name what moved if it moves again.
+/// Round 29 (batch29 = main 3e29d858c + strikes214, spellrest229, ai225, leaverest235,
+/// armour221): the **built** value moves `cde75ec21c96d02d` -> `d0546d5aa27926ec` by spellrest229
+/// alone: Core (`e146ae1a8`, the new hashed `World::active_bind_points`, built
+/// `{1: (0,253,426), 2: (0,129,428)}`, no rule change) and Rts (`caeaef914`, `SLOT_POWER_START`
+/// 1000 -> 1 per constructor `0x00754B40`; the map's ten monuments stand at 1/1). No other merged
+/// lane moves the built world (measured at the merge: built `d0546d5aa27926ec`).
+/// The **after-320** value moves `76fcad7517d52a4a` -> `644ed0fd1731e373`: spellrest229's own
+/// after-320 movement is Core (same hashed field), Rts (the bindstone claim power `0x006B9D30`,
+/// half the small headquarters life times the level factor = 525/525) and Spells (`c2592978a`,
+/// unit spells by level hashed in `spellbooks`: `468dd66158ab957b` -> `c42c778e85277722`, the
+/// value kept here). ai225's PATH-01-T4 walk-target nudge / AI-01-17b redraw then moves the
+/// opener: its claim records move from `[(126,0),(156,0)]` to `[(126,0),(155,0)]`, so the shared
+/// draw stream and the dependent parts move (Core, Figures, Rts, Ai, Effects, Visibility); the
+/// unchanged parts are Grid, Buildings, Players, Loot, Trade, Xp, Heroes, Formations, Script and
+/// Outputs. strikes214 measured the pin unchanged on its branch (no shot in the window);
+/// leaverest235 touches no pinned-window state. Claim records on batch29 before this re-pin:
+/// built `d0546d5aa27926ec`, after 320 ticks `644ed0fd1731e373`.
+///
+/// Round 30 (batch30 = main 3e29d858c + versus226/tips213/mapinfo223, parity212, small231, ui218
+/// as in ui227, then batch29 25d29570b and ui227 04eb004e9): both sides' halves explain the final
+/// pair. From batch30 before the merge: tips213's `InfoText` layout moved the pin from batch28's
+/// `cde75ec21c96d02d/76fcad7517d52a4a` to `5d9c31dcc165ffe4/8a0579a9bd2caa13` (Core); parity212
+/// then adds the active bind point to `Subsystem::Core` and removes the group give-up (AI-01-30)
+/// and moves the claim/bind hand-over paths (RTS-01-33/-48, CAMPAIGN-01-15) inside 320 ticks,
+/// moving both values to `af5b06326a33590e/f8445a524e950375`. From batch29: its built half is the
+/// hashed `World::active_bind_points` and `SLOT_POWER_START = 1` (0x00754B40), and its after-320
+/// half is the bindstone claim power (0x006B9D30) with unit spells by level (`Spells` stays
+/// `c42c778e85277722`) and ai225's opener claim records moving to `[(126,0),(155,0)]`, which moves
+/// the shared draw stream's dependent parts (Core, Figures, Rts, Ai, Effects, Visibility).
+/// Measured on the merged tree (one `active_bind_points` field hashed once, active-bind v30 and
+/// falls v31 in extras, claim writes no bind point, Bind 0x1F95 runs restore_bindstones at
+/// power 1000): the **built** value is `d294de5cdf3c07b8` and the **after-320** value is
+/// `5b060a0e43acf98e`. Final after-320 parts: Core 6e84563396fb8f10, Grid ba165e6561edab8b,
+/// Figures f7a4832a74dc0b48, Buildings a8640388afae9c51, Rts 8036ecb546aa134e, Players
+/// 7107c58d2810279e, Ai 3de2d80944394d8d, Spells c42c778e85277722, Effects ad0cbb2523d06968,
+/// Loot fe98009ef8a049ff, Trade 4ee4e65c152f72d0, Xp d1397168d22fd645, Heroes 4a4c3ab32d8c3dd9,
+/// Formations 11710b54d0df7b9e, Visibility aa94c0398b65cca8, Script 4678e7c16ed6a2d5, Outputs
+/// c314c9449221d674; the opener's claim records are `[(126,0),(155,0)]`. ui227's cutscene/bust
+/// bodies and small231's spell-line keys leave the single-game hash unchanged.
+///
+/// Re-pinned after perf240 A (4f06d0b82, PERF-01-R27-perf240-1) on main 50dcdb9c2: the built
+/// half moves from `d294de5cdf3c07b8` to `d9d06ed5123e7dce` and the after-320 half stays
+/// `5b060a0e43acf98e` with every after-320 subsystem part identical. The load's warm paint now
+/// runs `Game::warm_first_hud` before `load_game` returns; its `GameUi::update_fog` ->
+/// `ensure_seat` enables the world's visibility seat for the hero's owner there (previously the
+/// first frame did, after the built hash was taken). The seat is sim state the first tick's fog
+/// pass has either way, so no rule or result changed - only when the built world gained its seat.
+const SINGLE_PIN: &str = "d9d06ed5123e7dce/5b060a0e43acf98e";

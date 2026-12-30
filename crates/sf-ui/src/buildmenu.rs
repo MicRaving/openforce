@@ -82,6 +82,19 @@ pub struct BuildMenuView {
     /// The board scrolled this many pixels up (0 = the first row). The wheel over the panel sets
     /// it; [`BuildMenuView::max_scroll`] bounds it, so a board that fits does not move.
     pub scroll: u32,
+    /// Where a mod UI's document put the panel (`build.panel`, UI-MOD-23), in canvas pixels;
+    /// `None` keeps the original place (under the top bar at the right edge).
+    pub place: Option<PanelPlace>,
+}
+
+/// A panel place a mod UI document gives (ours, UI-MOD-23): the panel's right edge and top, and
+/// the most height it may take (it scrolls beyond), all in canvas pixels. The panel keeps its
+/// own width (five plan columns).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PanelPlace {
+    pub right: i32,
+    pub top: i32,
+    pub max_height: i32,
 }
 
 /// The menu's art: the original build button skins.
@@ -280,6 +293,22 @@ impl BuildMenuView {
         ))
     }
 
+    /// The band the footer line is written in: the panel's width from its left edge, and on to the
+    /// canvas' right edge. The line is not cut at the panel's edge, so it may be wider than the
+    /// panel and a full paint writes it as far as the canvas reaches; the band a partial repaint
+    /// clears and paints must reach as far too, wherever a mod UI places the panel (UI-MOD-23) -
+    /// not stop at a multiple of the panel's width (PERF-01-R27-perf207-8).
+    pub fn footer_area(&self) -> Area {
+        let (x, y, w, h) = self.area();
+        let room = u32::try_from(CANVAS_WIDTH as i32 - x).unwrap_or(0);
+        (
+            x,
+            y + i32::try_from(h).unwrap_or(0) - FOOTER,
+            room.max(w),
+            u32::try_from(FOOTER).unwrap_or(0),
+        )
+    }
+
     /// The race whose button lies under a canvas position.
     pub fn tab_hit(&self, x: i32, y: i32) -> Option<u8> {
         (0..self.tabs.len())
@@ -325,12 +354,31 @@ impl BuildMenuView {
     /// between the bars is scrolled by [`BuildMenuView::scroll`] (the wheel over the panel).
     pub fn area(&self) -> Area {
         let h = self.visible_height();
+        let (right, top) = self
+            .place
+            .map_or((PANEL_RIGHT, PANEL_TOP), |p| (p.right, p.top));
         (
-            PANEL_RIGHT - i32::try_from(PANEL_WIDTH).unwrap_or(0),
-            PANEL_TOP,
+            right - i32::try_from(PANEL_WIDTH).unwrap_or(0),
+            top,
             PANEL_WIDTH,
             u32::try_from(h).unwrap_or(0),
         )
+    }
+
+    /// The most height the panel may take: down to the bottom panel, or the height a mod UI's
+    /// place gives (at least one row with its header and footer, so the board stays usable).
+    fn max_height(&self) -> i32 {
+        match self.place {
+            Some(p) => {
+                // The first row's own top (its tier divider above it) plus the row and footer.
+                let first = self
+                    .row_layout()
+                    .first()
+                    .map_or(self.head(), |(_, _, top)| *top);
+                p.max_height.max(first + ROW_STEP + self.foot())
+            }
+            None => BOTTOM_Y - BOTTOM_GAP - PANEL_TOP,
+        }
     }
 
     /// The height the whole board needs, unclipped (header, the tier rows and the footer).
@@ -346,8 +394,7 @@ impl BuildMenuView {
 
     /// The visible panel height: the board's, kept above the bottom panel.
     fn visible_height(&self) -> i32 {
-        let max_h = BOTTOM_Y - BOTTOM_GAP - PANEL_TOP;
-        self.content_height().min(max_h)
+        self.content_height().min(self.max_height())
     }
 
     /// How far the board can scroll (0 when the whole board fits).
@@ -436,8 +483,7 @@ impl BuildMenuView {
 
     /// The content band one page shows (the visible panel height less its header and footer).
     fn page_height(&self) -> i32 {
-        let max_h = BOTTOM_Y - BOTTOM_GAP - PANEL_TOP;
-        (max_h - self.head() - self.foot()).max(ROW_STEP)
+        (self.max_height() - self.head() - self.foot()).max(ROW_STEP)
     }
 
     /// How many pages the board has (1 when it fits; a page is one content band, the engine's
@@ -1080,6 +1126,103 @@ mod tests {
                 assert!(ey + i32::try_from(eh).unwrap_or(0) <= BOTTOM_Y - BOTTOM_GAP);
             }
         }
+    }
+
+    /// UI-MOD-23 (UICOMB-4): a mod UI's place moves the panel and bounds its height; every
+    /// button and the board's scrolling follow it.
+    #[test]
+    fn a_placed_panel_takes_its_right_edge_top_and_height() {
+        let place = PanelPlace {
+            right: 900,
+            top: 200,
+            max_height: 260,
+        };
+        let view = BuildMenuView {
+            entries: (0..40).map(|i| entry(i, 1)).collect(),
+            place: Some(place),
+            ..BuildMenuView::default()
+        };
+        let (x, y, w, h) = view.area();
+        assert_eq!((x + i32::try_from(w).unwrap_or(0), y), (900, 200));
+        assert_eq!(h, 260, "the long board is held to the place's height");
+        assert!(view.max_scroll() > 0, "and scrolls");
+        for i in 0..40 {
+            if let Some((ex, ey, ew, eh)) = view.entry_area_at(i) {
+                assert!(ex >= x && ex + i32::try_from(ew).unwrap_or(0) <= 900);
+                assert!(ey >= 200 && ey + i32::try_from(eh).unwrap_or(0) <= 460);
+            }
+        }
+        // A short board keeps its own height inside the place.
+        let short = BuildMenuView {
+            entries: vec![entry(4, 1)],
+            place: Some(place),
+            ..BuildMenuView::default()
+        };
+        assert!(short.area().3 < 260);
+        // A place too small for one row still shows one.
+        let tiny = BuildMenuView {
+            entries: vec![entry(4, 1)],
+            place: Some(PanelPlace {
+                max_height: 10,
+                ..place
+            }),
+            ..BuildMenuView::default()
+        };
+        assert!(tiny.entry_area_at(0).is_some());
+    }
+
+    /// PERF-01-R27-perf207-8 (review 1226 finding 3): the footer line runs past the panel to the
+    /// canvas' right edge and a full paint draws it there unclipped; the band a repaint clears and
+    /// paints reaches that edge wherever a mod UI places the panel, never less than the panel.
+    #[test]
+    fn the_footer_band_reaches_the_canvas_edge_wherever_the_panel_stands() {
+        let board = |place: Option<PanelPlace>| BuildMenuView {
+            entries: vec![entry(4, 1)],
+            place,
+            ..BuildMenuView::default()
+        };
+        // The default place: from the panel's left edge to the canvas' right edge, no wider. (It
+        // used to stop at twice the panel's width, which here is behind the canvas' edge.)
+        let view = board(None);
+        let (px, py, pw, ph) = view.area();
+        let (fx, fy, fw, fh) = view.footer_area();
+        assert_eq!(
+            (fx, fw),
+            (px, CANVAS_WIDTH - px as u32),
+            "the default place"
+        );
+        assert_eq!(fw, pw + (CANVAS_WIDTH as i32 - (px + pw as i32)) as u32);
+        assert_eq!((fy, fh), (py + ph as i32 - FOOTER, FOOTER as u32));
+        // A mod UI's place moved left: the band still reaches the canvas' edge. At right 600 and
+        // 500 the old cap of twice the panel's width stopped at canvas x 918 and 818.
+        for right in [500, 600, 705, 706, 900] {
+            let view = board(Some(PanelPlace {
+                right,
+                top: 120,
+                max_height: 300,
+            }));
+            let (px, _, pw, _) = view.area();
+            let (fx, _, fw, _) = view.footer_area();
+            assert_eq!(fx, px, "{right}: the panel's left edge");
+            assert!(fw >= pw, "{right}: at least the panel");
+            assert!(
+                fx + fw as i32 >= CANVAS_WIDTH as i32,
+                "{right}: the band reaches the canvas' right edge, ends at {}",
+                fx + fw as i32
+            );
+            assert!(
+                fx + fw as i32 <= (right + PANEL_WIDTH as i32).max(CANVAS_WIDTH as i32),
+                "{right}: and no farther than the line can reach"
+            );
+        }
+        // Placed off the canvas' right edge: the panel's own width, which covers what shows.
+        let view = board(Some(PanelPlace {
+            right: 1100,
+            top: 120,
+            max_height: 300,
+        }));
+        let (fx, _, fw, _) = view.footer_area();
+        assert_eq!((fx, fw), (1100 - PANEL_WIDTH as i32, PANEL_WIDTH));
     }
 
     #[test]

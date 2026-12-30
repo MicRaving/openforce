@@ -10,6 +10,17 @@ pub(super) fn avatar_female(avatar: Option<&AvatarChoice>, look: sf_render::Hero
     look.female || avatar.is_some_and(|a| a.female)
 }
 
+/// The notice the HUD shows once a load is done (PERF-01-R27-perf240-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LoadNotice {
+    /// A fresh game or a load behind the loading screen: no line.
+    None,
+    /// The in-game load of a named save: "Loaded".
+    Loaded,
+    /// F9: "Quickloaded", with the mods/rules warning when the save was played under others.
+    Quickload,
+}
+
 /// A game built but not yet running.
 pub(super) struct Built {
     pub(super) game: Game,
@@ -30,6 +41,8 @@ pub(super) struct Built {
     /// State a map change could not restore (a dump part that did not apply, scripts that did not
     /// come back): shown to the player at the install (REVISIT-005/006), never only logged.
     pub(super) lost_state: Vec<String>,
+    /// The mod-set hash the game was built with: what is mounted over the paks.
+    pub(super) mods_hash: String,
 }
 
 /// The in-game menu being sampled on a thread of its own ([`build_game_ui`]): the dialog comes
@@ -49,6 +62,20 @@ type Loaded = (
     Option<sf_scriptapi::ScriptApi>,
     std::collections::BTreeMap<u16, String>,
 );
+
+/// The phase that runs beside the others, on its own thread: the interface is built while the
+/// scene is. What the load waited for it is the phase "hud wait".
+const BESIDE: &str = "hud";
+
+/// How long a build took by the clock: the sum of its phases without the one that ran beside them
+/// (PERF-01-R27-perf207-2).
+pub(super) fn clock_ms(phases: &[(String, f64)]) -> f64 {
+    phases
+        .iter()
+        .filter(|(name, _)| name != BESIDE)
+        .map(|(_, ms)| *ms)
+        .sum()
+}
 
 /// The phases of one build: the timer as the build progresses.
 pub(super) struct PhaseTimer {
@@ -220,6 +247,24 @@ pub(super) fn restore_scripts(
 #[cfg(test)]
 mod platform_tests {
     use super::*;
+
+    /// The interface is built beside the scene: its own time is listed but not added up, the wait
+    /// for it is.
+    #[test]
+    fn the_load_total_leaves_the_parallel_hud_build_out() {
+        let phases: Vec<(String, f64)> = [
+            ("map build", 1000.0),
+            ("scene build", 4000.0),
+            ("hud wait", 500.0),
+            ("hud", 4400.0),
+            ("effects", 250.0),
+        ]
+        .into_iter()
+        .map(|(name, ms)| (name.to_string(), ms))
+        .collect();
+        assert!((clock_ms(&phases) - 5750.0).abs() < 1e-9);
+        assert!(clock_ms(&[]).abs() < 1e-9);
+    }
 
     #[test]
     fn a_free_games_unlisted_map_runs_the_coop_platform() {
@@ -432,6 +477,7 @@ fn build_game_ui(
     abilities: Vec<[u8; 3]>,
     name: String,
     spells: &[u16],
+    listable: &[u16],
     prewarm: Option<(u32, u32)>,
     sheets: sf_ui::SheetCache,
 ) -> Option<(GameUi, Option<MenuWarm>)> {
@@ -497,7 +543,10 @@ fn build_game_ui(
             let fonts = prewarm.map(|(w, h)| {
                 (
                     FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS),
-                    FontSet::load(&mut loader, h, HUD_FONTS),
+                    FontSet::load(&mut loader, h, HUD_FONTS).map(|mut set| {
+                        set.load_label(&mut loader, h);
+                        set
+                    }),
                     (w, h),
                 )
             });
@@ -676,15 +725,14 @@ fn build_game_ui(
                 ui.set_rune_catalog(boot.catalogs.heroes.clone());
                 ui.set_plan_names(ingame::plan_names(db, sf_data::language::text_language()));
                 if let Some(catalog) = boot.catalogs.spells.as_ref() {
-                    ui.set_item_spell_tips(
-                        ingame::SpellTipper::new(
-                            db,
-                            &boot.strings,
-                            catalog,
-                            sf_data::language::text_language(),
-                        )
-                        .scroll_tips(),
+                    let tipper = ingame::SpellTipper::new(
+                        db,
+                        &boot.strings,
+                        catalog,
+                        sf_data::language::text_language(),
                     );
+                    ui.set_effect_texts(tipper.effect_texts());
+                    ui.set_item_spell_tips(tipper.scroll_tips());
                 }
             }
             // The art the HUD loads after its first frame (the spell icons of every re-listed
@@ -713,6 +761,10 @@ fn build_game_ui(
                     }),
                     meshes,
                 );
+                // What the heroes' memories hold is read here, not on the frame that selects the
+                // hero (PERF-01-R27-perf207-6).
+                ui.prepare_spell_icons(&mut loader, listable);
+                lap.done("heroes' spell icons");
             }
             ui.set_font_source(Box::new(move |height| {
                 // The faces load again on every window-height step and on a language switch; the
@@ -720,7 +772,9 @@ fn build_game_ui(
                 // again each time).
                 let mut loader =
                     super::font_loader(std::sync::Arc::clone(&font_art), &install_owned);
-                FontSet::load(&mut loader, height, HUD_FONTS).ok()
+                let mut set = FontSet::load(&mut loader, height, HUD_FONTS).ok()?;
+                set.load_label(&mut loader, height);
+                Some(set)
             }));
             lap.done("tables");
             if crate::perf_probe::profiling() {
@@ -826,7 +880,7 @@ impl Shell {
     /// Loading -> InGame: the world, the avatar, the scene, the scripts, the game music.
     pub fn load_game(&mut self) -> R<()> {
         let load = self.load_request();
-        let built = self.build_game(load.as_deref())?;
+        let built = self.build_game(load.as_deref(), LoadNotice::None)?;
         self.finish_load(built);
         Ok(())
     }
@@ -1007,7 +1061,7 @@ impl Shell {
                 worker.mp_cards = mp_cards;
                 worker.last_viewport = viewport;
                 worker.ui_sheets = ui_sheets;
-                let built = worker.build_game(load.as_deref());
+                let built = worker.build_game(load.as_deref(), LoadNotice::None);
                 let Some(boot) = worker.boot.take() else {
                     return;
                 };
@@ -1045,7 +1099,7 @@ impl Shell {
         let traveling = self.travel.is_some();
         let load = self.options.load.clone();
         let map = built.map.clone();
-        let total: f64 = built.phases.iter().map(|(_, ms)| *ms).sum();
+        let total = clock_ms(&built.phases);
         self.profile_campaign_start("world built");
         self.note(format!(
             "load of {} in {} phases, {} ms: {}",
@@ -1161,7 +1215,7 @@ impl Shell {
 
     /// Build a game: from the save at `load`, else a fresh Greyfell. Nothing of the shell changes
     /// until [`Shell::install_game`], so a failed quickload leaves the running game alone.
-    pub(super) fn build_game(&self, load: Option<&Path>) -> R<Built> {
+    pub(super) fn build_game(&self, load: Option<&Path>, notice: LoadNotice) -> R<Built> {
         let Some(boot) = self.boot.as_ref() else {
             return Err(err(ErrorKind::Schema, "loading needs boot"));
         };
@@ -1312,7 +1366,15 @@ impl Shell {
                     (world, map, None, hero, loaded.placed)
                 } else {
                     let map = self.map_path();
-                    let loaded = play::build_world(&map, &boot.catalogs)?;
+                    // A free game's seats play the races the stage chose (FACTION-02-4): their
+                    // monuments are re-kinded before the world is built. Campaign maps never.
+                    let seat_kinds: Vec<Option<u16>> = match (&self.game_type, &self.free_start) {
+                        (GameType::FreeGame, Some(start)) => {
+                            start.chosen_kinds(&super::freegame::mod_races(&boot.catalogs))
+                        }
+                        _ => Vec::new(),
+                    };
+                    let loaded = play::build_world_with(&map, &boot.catalogs, &seat_kinds)?;
                     let mut world = loaded.world;
                     world.apply_tuning(
                         self.tuning_rules,
@@ -1434,6 +1496,14 @@ impl Shell {
                         .map(|k| k.starter.clone())
                         .filter(|k| !k.spellbook.is_empty() || !k.memorized.is_empty());
                     let hero = play::choose_hero(&mut world, None, hero_at, figure)?;
+                    // The first placement binds the player to the map's start and hands it the
+                    // bindstone there (CAMPAIGN-01-13/-16b). A free game's start is the seat's own
+                    // (below).
+                    if !matches!(self.game_type, GameType::FreeGame) && world.platform != 0 {
+                        if let Some(start) = world.map_start {
+                            world.bind_at_start(play::HERO_OWNER, start);
+                        }
+                    }
                     // The player database's hero progress exists from the start (level 1, no
                     // experience): the engine's player has it, a save writes it into the hero
                     // block and a load reads it back, so a new game without it would gain the
@@ -1476,7 +1546,7 @@ impl Shell {
                         let seat = hero_at.or(world.map_start);
                         if let Some(cell) = seat {
                             world.map_start = Some(cell);
-                            world.add_bind_point(sf_game::BindPoint::at(world.platform, cell));
+                            world.bind_at_start(play::HERO_OWNER, cell);
                         }
                     }
                     // An avatar of the original game keeps its sheet, worn items, purse, bag,
@@ -1488,6 +1558,33 @@ impl Shell {
                     // and from the character save that card carries when the hero was imported
                     // (NET-04) - never from this window's own import.
                     let imported = self.imported && template.is_none() && mp_one.is_none();
+                    // The avatar-type word the fresh save writes into the hero block (`+0xD2`,
+                    // SAVE-01-63/-81): in a multiplayer lobby game every human player's hero
+                    // record carries the lobby's type - 1 in a co-op game (the friendly group
+                    // whose kill experience is shared; 0x005832D0 with the free-game flag set)
+                    // and 2 on a versus map (the LAN versus lobby, 0x005969C0) - which is also
+                    // the group key the kill reward reads (FIG-STAT-T6 rule 2). Otherwise 3/4/7
+                    // for campaign slots 0/1/2 (0x00584FA0 -> 0x005A1A80), 7 for an imported hero
+                    // (0x0058A140), the starter block's 3 in a single free game.
+                    world.avatar_type = if mp_one.is_some() {
+                        if saves::is_versus_map(&map) {
+                            2
+                        } else {
+                            1
+                        }
+                    } else if imported {
+                        7
+                    } else {
+                        match self.game_type {
+                            GameType::OrderOfDawn => 3,
+                            GameType::BreathOfWinter => 4,
+                            GameType::ShadowOfThePhoenix => 7,
+                            GameType::FreeGame => 3,
+                        }
+                    };
+                    // The import fills the rune board and makes its heroes, so the hero tables
+                    // come first.
+                    world.heroes.catalog = boot.catalogs.heroes.clone();
                     if let Some(carry) = self.import_carry.as_deref().filter(|_| imported) {
                         crate::saves::apply_import(
                             &mut world,
@@ -1510,8 +1607,9 @@ impl Shell {
                     // table: slot 0 `SK_ALL.des`, slot 1 `SK_all_addoncampaign.des`, co-op
                     // `SK_all_coop.des`), whatever way the hero was made - created on the screen
                     // or picked from the predefined panel; slot 2's own template carries its
-                    // six-race set (PLAY-01-09). An imported hero takes none (start mode 3,
-                    // PLAY-01-10) and the prologue uses the tutorial template's own `[Plans]`.
+                    // six-race set (PLAY-01-09). An imported hero takes none: it brings its own
+                    // plan pages (start mode 3, PLAY-01-10, SAVE-01-81). The prologue uses the
+                    // tutorial template's own `[Plans]`.
                     // The predefined base-campaign templates (`pds_*`/`pdc_*`) carry no `[Plans]`,
                     // so taking the template's set first left them with an empty board while a
                     // created hero had the slot's (bowfix report (a), pt-bow2 B3).
@@ -1522,11 +1620,12 @@ impl Shell {
                     };
                     let plans = if self.tutorial {
                         boot.catalogs.tutorial.as_ref().map(|t| &t.plans)
+                    } else if imported || mp_one_import.is_some() {
+                        None
                     } else if matches!(self.game_type, GameType::FreeGame) {
                         // Every free-game seat holds a plan board (R7): the lobby avatar's own,
-                        // else the free-game template's - an imported or created hero plays the
-                        // seat's board too, since a free game has no campaign kit and an
-                        // imported hero carries no board (see `free_game_plans`).
+                        // else the free-game template's; a created hero plays the seat's board
+                        // too, since a free game has no campaign kit (see `free_game_plans`).
                         let seat = boot
                             .catalogs
                             .predefined
@@ -1541,8 +1640,6 @@ impl Shell {
                             template.as_ref().map(|(hero, _)| *hero),
                             seat,
                         )
-                    } else if self.imported {
-                        None
                     } else if let Some(kit) = custom_kit {
                         // A custom campaign's own starter kit (MOD-02-24).
                         Some(&kit.plans).filter(|k| !k.is_empty())
@@ -1566,7 +1663,8 @@ impl Shell {
                         world.give_faction_plans(play::HERO_OWNER);
                     }
                     // And the kit's rune board (HERO-01-02): the slot kit's, the SotP
-                    // template's own five companions; none for an imported hero or a free game.
+                    // template's own five companions; an imported hero brought its own above, and
+                    // a free game takes only its template's.
                     let runes = if self.tutorial {
                         None
                     } else if matches!(self.game_type, GameType::FreeGame) {
@@ -1588,7 +1686,6 @@ impl Shell {
                         }
                     };
                     if let Some(board) = runes {
-                        world.heroes.catalog = boot.catalogs.heroes.clone();
                         world.start_rune_board(play::HERO_OWNER, board);
                     }
                     // The template's own purse (PLAY-01-23): the engine's character loader
@@ -1603,12 +1700,17 @@ impl Shell {
                     }
                     // The SotP side item (PLAY-01-09): the granted item of the chosen side, when
                     // the template does not already wear it (`pdc3_01p` carries the Phoenix Stone
-                    // through `[Misc]`, whose semantics are open; the others wear theirs).
+                    // through `[Misc]`, whose semantics are open; the others wear theirs) and the
+                    // imported hero did not bring it (SAVE-01-81).
                     if let Some(item) = self.game_type.side_item(self.sotp_side) {
                         let worn = world
                             .figure(hero)
                             .is_some_and(|f| f.equipment.contains(&item));
-                        if !worn {
+                        let carried = world
+                            .figure(hero)
+                            .and_then(|f| world.loot.inventory(f.owner))
+                            .is_some_and(|bag| bag.entries.iter().any(|e| e.item == item));
+                        if !worn && !carried {
                             let owner = world
                                 .figure(hero)
                                 .map(|f| f.owner)
@@ -1714,10 +1816,15 @@ impl Shell {
             hero
         };
         let bar = world.spellbook(hero).to_vec();
-        let (art, doc) = match boot.catalogs.database.as_deref() {
+        let listable = ingame::listable_spells(&world);
+        let (art, mut doc) = match boot.catalogs.database.as_deref() {
             Some(db) if self.options.art => play::open_art_with(&map, &install, db),
             _ => (None, None),
         };
+        // The renderer draws the monuments the world plays (FACTION-02-4).
+        if let Some(doc) = doc.as_mut() {
+            sf_game::rts::substitute::apply(doc, &world.rts.rekinds);
+        }
         if let Some(art) = art.as_ref() {
             super::hdtextures::apply(art, self.settings());
             super::hdmodels::apply(art, self.settings());
@@ -1841,6 +1948,7 @@ impl Shell {
                             abilities,
                             job_name,
                             &bar,
+                            &listable,
                             std::env::var_os("OPENFORCE_NO_HUD_WARM")
                                 .is_none()
                                 .then_some(warm_viewport),
@@ -1866,8 +1974,20 @@ impl Shell {
                                 // The in-game menu's dialog (3 s at 4K) is sampled by the
                                 // HUD's options thread (PERF-01-85), not here.
                                 ui.defer_menu_prewarm(warm_viewport);
+                                // This thread's own laps: the parts of the first paint.
+                                crate::perf_probe::begin_frame();
                                 let _ = ui.hud_layer(warm_viewport, &scratch, 0);
+                                let laps = crate::perf_probe::end_frame();
                                 if crate::perf_probe::profiling() {
+                                    let parts: Vec<String> = laps
+                                        .iter()
+                                        .filter(|(_, ms)| *ms >= 1.0)
+                                        .map(|(name, ms)| format!("{name} {ms:.1}"))
+                                        .collect();
+                                    eprintln!(
+                                        "profile: HUD warm paint, ms by part: {}",
+                                        parts.join(", ")
+                                    );
                                     eprintln!(
                                         "profile: HUD warmed at {}x{} in {:.1} ms",
                                         warm_viewport.0,
@@ -2096,6 +2216,13 @@ impl Shell {
                             match restore_scripts(&mut api, saved, &empty_state) {
                                 ScriptRestore::Restored => {
                                     restored = true;
+                                    // What the scripts had started in a save of the original.
+                                    let running = match (applied.as_ref(), session.as_ref()) {
+                                        (Some(dump), _) => dump.script_effects(&world),
+                                        (None, Some(s)) => s.script_effects(&world),
+                                        (None, None) => Vec::new(),
+                                    };
+                                    api.adopt_script_effects(&running);
                                     if let Some(dump) = applied.as_ref() {
                                         // A map change into a visited platform sets the platform-loaded
                                         // flag as a first visit does; a savegame load does not
@@ -2137,6 +2264,17 @@ impl Shell {
                                 if game_type_of_world(self.game_type, &world) == GameType::FreeGame
                                 {
                                     self.start_coop_spawns(&mut api, &map, self.coop_skill());
+                                }
+                                // The animals of a map on platform 6666 come back after their death
+                                // (SCRIPT-01-100). Fresh maps only, like the camps: a save brings the
+                                // machines with it.
+                                let animals = sf_scriptapi::loader::animals_of(&world);
+                                let respawning = api.start_animal_spawns(&animals);
+                                if respawning > 0 {
+                                    self.note(format!(
+                                        "animal respawn: {respawning} of {} animals",
+                                        animals.len()
+                                    ));
                                 }
                             }
                             // A restored platform ran no map script, but a mod's event scripts are code:
@@ -2216,7 +2354,7 @@ impl Shell {
                 phases.done("hud wait");
                 Ok((ui, live, fx, script, avatar_names))
             })?;
-        phases.record("hud", hud_ms);
+        phases.record(BESIDE, hud_ms);
         if let Some(ui) = ui.as_mut() {
             // The hero block's name (a save) or the creation screen's wins over the player folder's.
             let block_name = hud_name.clone();
@@ -2233,7 +2371,11 @@ impl Shell {
             if let Some(a) = art.as_ref() {
                 a.set_streaming(false);
             }
-            ui.set_bust(ingame::hero_bust(&live, art.as_ref(), hero));
+            // With its class: a bust is a man's until told, and a woman avatar framed as a man
+            // sat a third of a unit too low in every view of her (0x00A33120, UI-01-241).
+            let class = ingame::figure_class(&world, hero, hero);
+            let bust = ingame::hero_bust(&live, art.as_ref(), hero);
+            ui.set_bust(bust.map(|b| b.with_class(class)));
             if let Some(a) = art.as_ref() {
                 a.set_streaming(streaming);
             }
@@ -2370,6 +2512,24 @@ impl Shell {
                 self.note(note);
             }
         }
+        // The line the HUD shows when the load is done (the in-game load's "Loaded", the
+        // quickload's "Quickloaded" and the mods/rules warning): set before the warm paint below,
+        // so the warmed picture carries it and the first frame does not repaint the notice's band
+        // (PERF-01-R27-perf240-1). A load behind the loading screen says none.
+        let load_notice: Option<String> = match notice {
+            LoadNotice::None => None,
+            LoadNotice::Loaded => Some("Loaded".to_string()),
+            LoadNotice::Quickload => Some(
+                match session
+                    .as_ref()
+                    .and_then(|s| s.saved_tuning())
+                    .and_then(|saved| saved.mismatch(&world))
+                {
+                    Some(warning) => format!("Quickloaded: {warning}"),
+                    None => "Quickloaded".to_string(),
+                },
+            ),
+        };
         // The window's first scene, snapshotted before the game takes the live scene
         // (campload-r46): the clone is the hand-over's cost, paid here on the loading thread
         // instead of on the window thread at the install.
@@ -2429,13 +2589,9 @@ impl Shell {
         game.set_map(map.clone());
         install_lap.done("computers and saved seats");
         // The map's terrain category and its one-shot row count (the world-ambience placement,
-        // SOUND-01-9), and its wind loop.
+        // SOUND-01-9).
         let ambience = self.map_ambience(doc.as_ref(), game.world_ref());
-        let wind = ambience
-            .as_ref()
-            .and_then(|a| sf_sound::ambience::wind_cue(&a.category))
-            .map(str::to_string);
-        game.set_map_ambience_cue(wind);
+        game.set_tile_grounds(super::audio::tile_grounds(doc.as_ref(), game.world_ref()));
         game.set_map_ambience(
             ambience.as_ref().map(|a| a.category.clone()),
             ambience.as_ref().map_or(0, |a| a.rows),
@@ -2451,10 +2607,13 @@ impl Shell {
                 .as_ref()
                 .map(|a| a.sounds.clone())
                 .unwrap_or_default(),
+            ambience
+                .as_ref()
+                .map(|a| a.slots.clone())
+                .unwrap_or_default(),
         );
         install_lap.done("ambience");
         game.set_campaign(true);
-        game.set_platform_titles(&boot.catalogs.campaign);
         game.set_dev_maps(self.dev_map_picks(&boot.catalogs.campaign));
         self.load_bind_labels(&mut game, boot);
         install_lap.done("bind labels and titles");
@@ -2467,20 +2626,6 @@ impl Shell {
         if let Some(script) = script {
             game.attach_script(script);
         }
-        // The in-game menu's dialog comes back from its prewarm thread, if the load has not
-        // outlasted it already. A warm process' reset does not wait for it: the game it replaces
-        // had its own prewarm running (12.6 s measured in the reset), and the dialog is not a
-        // scenario's subject - the previous scenario's thread is let go of
-        // (`crate::scenario::warm::resetting`).
-        if crate::scenario::warm::take_resetting() {
-            drop(menu_warm);
-        } else if let (Some(ui), Some(job)) = (ui.as_mut(), menu_warm) {
-            let window = job
-                .join()
-                .map_err(|_| err(ErrorKind::Internal, "the menu prewarm stopped"))?;
-            ui.set_options_window(Some(window));
-        }
-        install_lap.done("menu prewarm join");
         if let Some(ui) = ui {
             game.attach_ui(ui);
             game.set_chests(chests);
@@ -2495,6 +2640,38 @@ impl Shell {
         // is built from the scene's nodes at the selection change.
         install_lap.done("attach art, effects, ui");
         game.select(Some(hero));
+        // The selection and the six control groups of a save of the original (SAVE-01-T61): a
+        // retail save keeps them in the engine's own chunks 0x1388 v2 and 0x1389 v1 slots 2..=7,
+        // for the current map (the session) and for a map the player had left (the dump the
+        // travel overlaid). A save of ours keeps its groups in the trailer record, restored
+        // above, and selects the avatar. The avatar's owner is the local player the engine
+        // filters the lists by (0x00A29640, 0x00A2A140).
+        let player = game
+            .world_ref()
+            .figure(hero)
+            .map_or(play::HERO_OWNER, |f| f.owner);
+        let picked = {
+            let world = game.world_ref();
+            match (applied.as_ref(), session.as_ref()) {
+                (Some(dump), _) => dump.picked_selection(world, player),
+                (None, Some(s)) => s.saved_selection(world, player),
+                (None, None) => None,
+            }
+        };
+        if let Some(selected) = picked {
+            game.restore_selection(selected);
+        }
+        let groups = {
+            let world = game.world_ref();
+            match (applied.as_ref(), session.as_ref()) {
+                (Some(dump), _) => dump.picked_groups(world, player),
+                (None, Some(s)) => s.saved_control_groups(world, player),
+                (None, None) => None,
+            }
+        };
+        if let Some(lists) = groups {
+            game.restore_control_groups(lists);
+        }
         game.refresh_view();
         install_lap.done("select and refresh view");
         game.warm_first_buildings();
@@ -2513,10 +2690,39 @@ impl Shell {
         if let Some(art) = game.figure_art() {
             art.forget_figure_textures();
         }
+        // PERF-01-R27-perf240-1: the HUD's reading of the world (the hero's inventory page, the
+        // hero buttons, the command row, the strip, the RTS view and the race slots, the minimap's
+        // fog and marks), the pictures made off the frame and the fog veil's light plane, then the
+        // warm paint - the kept picture is the one the first frame wants. Done before the join
+        // below, while the options thread still samples the in-game menu's dialog: the wait for
+        // it passed with this thread idle, and the repaint the first frame then needed took
+        // 300-450 ms at 4K.
         if std::env::var_os("OPENFORCE_NO_HUD_WARM").is_none() {
-            game.warm_hud(self.last_viewport);
+            if let (Some(text), Some(ui)) = (load_notice, game.ui_mut()) {
+                ui.set_notice(text);
+            }
+            game.warm_first_hud(self.last_viewport);
         }
         install_lap.done("forget textures, warm hud");
+        // The in-game menu's dialog comes back from its prewarm thread, if the load has not
+        // outlasted it already. A warm process' reset does not wait for it: the game it replaces
+        // had its own prewarm running (12.6 s measured in the reset), and the dialog is not a
+        // scenario's subject - the previous scenario's thread is let go of
+        // (`crate::scenario::warm::resetting`).
+        if crate::scenario::warm::take_resetting() {
+            drop(menu_warm);
+        } else if let Some(job) = menu_warm {
+            let window = job
+                .join()
+                .map_err(|_| err(ErrorKind::Internal, "the menu prewarm stopped"))?;
+            if let Some(ui) = game.ui_mut() {
+                ui.set_options_window(Some(window));
+            }
+        }
+        install_lap.done("menu prewarm join");
+        // The building portraits that came back while the dialog was sampled: taken here, so the
+        // first tick does not take them (PERF-01-R27-perf240-1).
+        game.poll_portraits();
         phases.done("scene install");
         let PhaseTimer { phases, .. } = phases;
         self.note(format!(
@@ -2532,6 +2738,30 @@ impl Shell {
             look,
             scene,
             lost_state,
+            mods_hash,
+        })
+    }
+
+    /// The background read of which scripts solve which quest (HINTS-01-04): one per mounted
+    /// file set (install, campaign payload, mod set), kept over map changes. The thread mounts
+    /// that set for itself.
+    fn read_quest_maps(&mut self, mods_hash: String) -> sf_scriptapi::questmaps::Solved {
+        let install = self.options.install.clone();
+        let payload = self.custom.as_ref().map(|c| c.payload_root.clone());
+        let key = (install.clone(), payload.clone(), mods_hash);
+        self.quest_scan.get(key, move || {
+            let pack = payload.clone().filter(|p| sf_mod::is_pack_path(p));
+            let overlay = payload.as_deref().filter(|p| !sf_mod::is_pack_path(p));
+            let mod_set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&install));
+            let mount = |vfs: &mut sf_io::vfs::Vfs| {
+                // The load has already said what did not mount.
+                let _ = mod_set.mount_scripts(vfs);
+                if let Some(pack) = pack.as_deref() {
+                    let _ = sf_mod::mount_payload(vfs, pack);
+                }
+            };
+            sf_scriptapi::files::ScriptFiles::open_mounted(&install, &mount, overlay)
+                .map(|files| sf_scriptapi::questmaps::solve_maps(&files))
         })
     }
 
@@ -2560,6 +2790,7 @@ impl Shell {
             scene,
             hero_name,
             lost_state,
+            mods_hash,
             ..
         } = built;
         self.hero_name = hero_name;
@@ -2656,6 +2887,17 @@ impl Shell {
         self.session = session;
         self.loaded_tick = self.session.as_ref().map(|_| game.tick());
         self.adopt_session_dumps(traveling);
+        // The maps the quest book and the travel window may name (HINTS-01-04).
+        if let Some(boot) = self.boot.as_ref() {
+            game.set_known_maps(
+                &boot.catalogs.campaign,
+                boot.catalogs.database.clone(),
+                self.dumps.values().map(|d| d.platform),
+            );
+        }
+        if !self.options.no_scripts {
+            game.set_quest_scan(self.read_quest_maps(mods_hash));
+        }
         // The scene the window uploads first (campload-r46): built here on the loading thread,
         // so the window thread never clones the whole scene at the install.
         game.note_handed(&scene);
@@ -2667,6 +2909,7 @@ impl Shell {
         let only = creation::autoset_only(self.hero_kit, self.game_type, self.tutorial);
         if let Some(ui) = game.ui_mut() {
             ui.set_autoset_only(only);
+            ui.set_tutorial(self.tutorial);
         }
         self.game = Some(Box::new(game));
         self.restore_current_fog();
@@ -2721,6 +2964,17 @@ impl Shell {
         let draining = !game.world_ref().plan_queue().is_empty();
         let session = refreshing || host_stagger.is_some();
         game.keep_order_stagger(session.then_some(stagger || draining));
+        // "Formations fight on the way" (FORMATION-01-11): the same rule - the host's value in a
+        // session, the save's own at a checkpoint.
+        let fight = if refreshing {
+            game.world_ref().formation_fight()
+        } else {
+            self.free_start
+                .as_ref()
+                .and_then(|s| s.mp.as_ref())
+                .is_some_and(|mp| mp.formation_fight)
+        };
+        game.keep_formation_fight(session.then_some(fight));
         // Whether this world is one peer of a session at all: a free game the lobby started as a
         // network game, even when no socket attached ("the game has no lobby socket; it runs
         // alone"), or a checkpoint resumed into one (`game.mp()`). Read by the rules that must not
@@ -2939,8 +3193,19 @@ impl Shell {
             .unwrap_or(direct)
     }
 
+    /// A multiplayer player says goodbye before its game goes (orders26), so the others post the
+    /// engine's `0x1B90` at once instead of waiting out the silence watch. Every deliberate end comes
+    /// here: the way back to the menu ([`Shell::leave_game`]), and the closed window or the quit from
+    /// the menu, which both end the window loop. A crash does not: that player may come back.
+    pub(super) fn say_goodbye(&mut self) {
+        if let Some(mp) = self.game.as_deref_mut().and_then(|g| g.mp_mut()) {
+            mp.leave();
+        }
+    }
+
     /// Esc: back to the main menu; the game is dropped.
     pub(super) fn leave_game(&mut self) {
+        self.say_goodbye();
         self.game = None;
         // A menu return ends any checkpoint load that was pending (mpresume26).
         self.abandon_mp_resume();
@@ -3007,6 +3272,44 @@ impl Shell {
         // The load worker is spawned from the first step; a second map must not find the last
         // map's finished job waiting (it would install the old map again).
         self.load_job = None;
+    }
+
+    /// Start the full game on `map` at once (`--start-map`, the editor's Play): the same load a
+    /// campaign or free-game start runs - the loading screen, the world, the map's Lua scripts
+    /// bound to the script API, the HUD and the in-game menu - with the engine's default avatar
+    /// (the creation screen's opening state) when no character is chosen; a free-game map takes
+    /// the free game's ready-made hero instead. The game kind comes from the map's folder
+    /// ([`GameType::from_map_path`]). `openforce play --map` stays the developer's minimal live
+    /// view (no script host, no HUD).
+    pub(crate) fn start_full_game(&mut self, map: &std::path::Path) -> Result<(), String> {
+        if !map.is_file() {
+            return Err(format!("{}: no such map", map.display()));
+        }
+        let game_type = GameType::from_map_path(map);
+        self.game_type = game_type;
+        self.tutorial = false;
+        self.sotp_side = false;
+        self.sotp_template = None;
+        self.imported = false;
+        self.import_carry = None;
+        self.free_start = None;
+        self.free_ui = None;
+        self.prologue_avatar = None;
+        self.avatar = match game_type {
+            GameType::FreeGame => None,
+            _ => Some(AvatarChoice::engine_start()),
+        };
+        self.note(format!(
+            "start-map: {} ({game_type:?}{})",
+            map.display(),
+            if self.avatar.is_some() {
+                ", the default avatar"
+            } else {
+                ", the free game's ready-made hero"
+            }
+        ));
+        self.start_map(map);
+        Ok(())
     }
 
     /// The Loading state's two steps: show the screen once, then load.

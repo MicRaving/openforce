@@ -3,6 +3,8 @@
 # resolution, two Greyfell slopes, each seen for 24 s while the camera creeps (a quarter of a unit
 # per second), all revealed. Look for: no dark cell-shaped patches on the faces, no shimmer.
 # Run: copy target\release\openforce.exe to a unique name and `<copy> run --scenario ground17_review`.
+# owner-review: no black patches or shimmer on the steep faces
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set wallclock on

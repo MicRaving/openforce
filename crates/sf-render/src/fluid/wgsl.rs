@@ -833,8 +833,19 @@ fn foam_pattern(p: vec2<f32>, t: f32, foot: f32) -> f32 {
 // pass 0x00BF4950 / 0x00BF4CB0. The world here is the renderer's (y up); the engine's game
 // axes are (x, z, y) of it - its up is our y.
 
-// The ocean's pixel constants (0x0094E8C0): c0 = (1,1,1,1) - its .z is the opaque alpha -
-// and c1 / c2 below.
+// The ocean's shader constants (0x0094E8C0, read in full for renderwater125): the pixel
+// constants go through the pixel-constant setter 0x005D0000 at slots 0, 1, 2 - c0 =
+// (1,1,1,1) (its .z is the opaque alpha), c1 and c2 below. The vertex constants go through
+// the vertex-constant setter 0x005D7830: c2 = the camera position, c41 = argument 3,
+// c30 = (0.5,0.5,0.5,0.5), c31 = (a, -a, 0, a + 0.5) from the ocean's +0x44, c32 = the sun
+// position, c42 = (2,2,2,2); and through the matrix setter 0x0093FE40: constants 34..37 =
+// the renderer's cached 3x4 (0x005F4DF0, expanded by 0x0094E850), and the axis rows
+// c38 = (0,1,0,1), c39 = (1,0,0,1), c40 = (0,0,1,1). The c30/c34..c40 chain (the ocean
+// vertex shader 0x00BF3A50's operands) builds the texture coordinates' w components from
+// the world position; the ocean pixel shader (0x00BF3D08) samples with plain texld, which
+// reads only the xy coordinates, so that chain never reaches the colour - ours computes
+// the xy samples directly and needs no w. (The lake vertex shader's same chain does reach
+// its colour through texm3x3vspec; `original_lake` computes that direction itself.)
 const OCEAN_C1: vec3<f32> = vec3<f32>(0.3, 0.3, 0.4);
 const OCEAN_C2: vec3<f32> = vec3<f32>(0.05, 0.12, 0.5);
 // The ocean grid's texture coordinates: 1.28 per 200-unit cell (0x00893BC0).
@@ -1109,6 +1120,16 @@ fn far_sea(world: vec3<f32>, v: vec3<f32>, dist: f32, foot: f32) -> vec3<f32> {
     return colour;
 }
 
+// What the fog leaves of the water at `dist`. In clear weather the modern sea keeps its long view
+// (ours: the land's curve stretched to `oceanfog`). As a dull weather closes in, the engine's own
+// laws take over (RENDER-01-99): the sea `1 / (1 + 0.01 d)`, a lake the land's curve. The
+// engine's draw never reads `oceanfog`.
+fn water_visibility(dist: f32, lake: bool) -> f32 {
+    let long = fog_visibility(dist * fluid.sea.z);
+    let own = select(1.0 / (1.0 + OCEAN_FOG_DENSITY * dist), fog_visibility(dist), lake);
+    return mix(long, min(long, own), weather_closing());
+}
+
 @fragment
 fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     // The lake's second pass belongs to the engine's lake shader (RENDER-01-58, Classic): the
@@ -1173,7 +1194,7 @@ fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     if (!lake && fluid.sea.x < 0.5 && far_reach >= 1.0 && far_alone) {
         let edge = 1.0 - smoothstep(SEA_EDGE_FADE_START, SEA_EDGE_FADE_END, dist);
         let colour = far_sea(in.world, normalize(frame.eye.xyz - in.world), dist, foot);
-        return vec4<f32>(apply_fog(colour, dist * fluid.sea.z, 0.0), edge);
+        return vec4<f32>(fog_over(colour, water_visibility(dist, lake), 0.0), edge);
     }
     let t0 = fluid.cascade.x / 256.0;
     let t1 = fluid.cascade.y / 256.0;
@@ -1652,7 +1673,7 @@ fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     if (kill == 22) {
         // Debug 22: the far band (the eye distance over SEA_HORIZON, the sea fog's visibility,
         // the far weight).
-        return vec4<f32>(sqrt(dist / SEA_HORIZON), fog_visibility(dist * fluid.sea.z), far_w, 1.0);
+        return vec4<f32>(sqrt(dist / SEA_HORIZON), water_visibility(dist, lake), far_w, 1.0);
     }
 
     // The lightning: a strike lights the whole surface, the crests and the foam most
@@ -1667,7 +1688,7 @@ fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     // colour, so the dissolve reads as nothing.
     alpha = alpha * (1.0 - smoothstep(SEA_EDGE_FADE_START, SEA_EDGE_FADE_END, dist));
 
-    return vec4<f32>(apply_fog(colour, dist * fluid.sea.z, 0.0), alpha);
+    return vec4<f32>(fog_over(colour, water_visibility(dist, lake), 0.0), alpha);
 }
 "#;
 
@@ -1948,6 +1969,33 @@ mod tests {
             r.contains("return vec3<f32>(gv.x - 1000.0 * t, a.y, a.w);"),
             "the field's lake flag must reach the shader"
         );
+    }
+
+    /// Kept, by the owner's 2026-12-18 rule (renderwater125): the engine's lake vertex
+    /// alpha saturates at 0.6 units of depth (0x0088DE60 path 0), but our soft shoreline
+    /// (RENDER-01-23) is the deliberate improvement - the single-sample fade stays
+    /// `smoothstep(0.0, 0.3, depth)` and this test names the lines that keep it so.
+    #[test]
+    fn our_soft_shoreline_keeps_its_own_fade() {
+        let r = render_source();
+        assert!(
+            r.contains("alpha = alpha * smoothstep(0.0, 0.3, depth);"),
+            "our shoreline fade (RENDER-01-23) must stay"
+        );
+        assert!(!r.contains("LAKE_DEPTH_ALPHA_RAMP"), "our shore fade stays");
+    }
+
+    /// The ocean's constants are the pixel-shader constants of 0x0094E8C0 (renderwater125):
+    /// c1/c2 reach the shader, and the c30/c38..c40 vertex chain that builds the texture
+    /// coordinates' w is documented where the constants are named - the ocean pixel
+    /// shader's plain texld never reads w, so no term is missing from the colour.
+    #[test]
+    fn the_ocean_constants_are_the_pixel_constants_of_0094e8c0() {
+        let r = render_source();
+        assert!(r.contains("const OCEAN_C1: vec3<f32> = vec3<f32>(0.3, 0.3, 0.4);"));
+        assert!(r.contains("const OCEAN_C2: vec3<f32> = vec3<f32>(0.05, 0.12, 0.5);"));
+        assert!(r.contains("c30 = (0.5,0.5,0.5,0.5)"), "c30 must be named");
+        assert!(r.contains("c38 = (0,1,0,1)"), "c38 must be named");
     }
 
     /// The shore band follows the ground per pixel, not the sea grid per vertex (render2-r66,

@@ -4,6 +4,7 @@
 # Run with the owner's half-size mirror from the fixture:
 #
 #   cargo run --release -p openforce -- run --scenario water_blend_r26_review
+# owner-review: the water reflection at four pitches, at night and in rain
 set covers render
 set windowmode borderless
 set wallclock on
@@ -47,6 +48,9 @@ hour 10
 weather rain
 wait 22s
 capture review_rain
+# expect: the rain state shows no rain; source: header/step comment (then in rain)
+expect weather contains kind rain
+expect render.rain.slots > 0
 
 weather clear
 view off

@@ -36,7 +36,7 @@ wait 4s
 print render.effects.named
 expect render.effects.named contains Bindstone
 capture n_unclaimed
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 wait 5s
 print render.effects.named
 expect render.effects.named contains MonumentBind

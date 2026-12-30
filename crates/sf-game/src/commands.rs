@@ -60,6 +60,15 @@ pub enum Command {
     },
     /// A formation is toggled on a group (`World::toggle_formation`, FORMATION-01).
     Formation { group: Vec<u16>, kind: u8 },
+    /// The formations of a group are dissolved (ours, `World::dissolve_formation`,
+    /// FORMATION-01-10).
+    DissolveFormation { group: Vec<u16> },
+    /// A group's attack-move (`World::order_group_attack_move`, FORMATION-01-11): a formation
+    /// walks it as such while "Formations fight on the way" is on.
+    GroupAttackMove { group: Vec<u16>, to: Cell },
+    /// "Formations fight on the way" is switched on or off (ours, FORMATION-01-11,
+    /// `Game.FormationFight`; a setting and world state, like [`Command::SetOrderStagger`]).
+    SetFormationFight { on: bool },
     /// A cast, now or queued behind the caster's current order (`World::try_order_cast` /
     /// `World::try_queue_cast`, INPUT-01-08, INPUT-01-21): at a figure, or at a ground cell for
     /// the position spells (`World::try_order_cast_at` / `World::try_queue_cast_at`).
@@ -123,6 +132,8 @@ pub enum Command {
     SetAvatarChase { on: bool },
     /// A monument is claimed (`World::claim_monument`, RTS-01-33/34).
     ClaimMonument { player: u16, object: u16 },
+    /// The Bind button of a bindstone's window (`0x1F95`, `World::bind_stone`, CAMPAIGN-01-13).
+    BindStone { player: u16, cell: Cell },
     /// The holder gives a monument up (`0xFCA`, `World::release_monument`, UI-01-118).
     ReleaseMonument { player: u16, object: u16 },
     /// The player takes a rune-board place off its board (`0xFBF`, `World::unbind_monument_place`,
@@ -349,13 +360,20 @@ pub enum CommandResult {
     Formation(bool),
     /// An order's answer (`World::issue` and the queue variants).
     Issued(bool),
-    /// A spell book action's answer (the requirements notice, SPELL-01).
-    SpellBook(Result<(), crate::spellmemory::SpellError>),
+    /// A spell book action's answer (the requirements notice, SPELL-01), with the page the spell
+    /// was to land on (9 the book, 10 the memory; `None` for one taken out): the page picks the
+    /// answer's sample (SOUND-01-24).
+    SpellBook(Option<u8>, Result<(), crate::spellmemory::SpellError>),
+    /// Whether a backpack entry was destroyed (the answer `0x1F4F`, SOUND-01-56).
+    ItemDestroyed(bool),
     /// A trade's answer: what the deal was, and whether it was a purchase
     /// (`World::trade_buy` / `World::trade_sell`).
     Traded(Result<crate::trade::Deal, crate::trade::TradeError>, bool),
     /// A rune board action's answer (HERO-01).
     Rune(Result<(), crate::heroes::RuneError>),
+    /// A plan scroll's answer (0x1F4D, 0x009786C0, RTS-01-17): the scroll was learned, the
+    /// board holds the plan already, or the scroll was not one the player held.
+    PlanLearned(crate::rts::LearnPlan),
     /// A character's equip or unequip answer (`World::equip_character` / `unequip_character`):
     /// `Ok` carries the item that went back to the backpack, if any; `Err` is the equip check's
     /// refusal (the answer `0x1F4D`'s first byte, SOUND-01-37).
@@ -498,6 +516,19 @@ impl Command {
                 let group: Vec<u16> = group.into_iter().filter(|s| orderable(world, *s)).collect();
                 CommandResult::Formation(world.toggle_formation(&group, kind))
             }
+            Command::DissolveFormation { group } => {
+                let group: Vec<u16> = group.into_iter().filter(|s| orderable(world, *s)).collect();
+                CommandResult::Formation(world.dissolve_formation(&group))
+            }
+            Command::GroupAttackMove { group, to } => {
+                let group: Vec<u16> = group.into_iter().filter(|s| orderable(world, *s)).collect();
+                world.order_group_attack_move(&group, to);
+                CommandResult::Done
+            }
+            Command::SetFormationFight { on } => {
+                world.set_formation_fight(on);
+                CommandResult::Done
+            }
             Command::Cast {
                 caster,
                 spell,
@@ -607,6 +638,10 @@ impl Command {
             }
             Command::SetAvatarChase { on } => {
                 world.set_avatar_chase(on);
+                CommandResult::Done
+            }
+            Command::BindStone { player, cell } => {
+                world.bind_stone(player, cell);
                 CommandResult::Done
             }
             Command::ClaimMonument { player, object } => {
@@ -776,8 +811,7 @@ impl Command {
                 CommandResult::Rune(world.take_rune(owner, slot).map(|_| ()))
             }
             Command::LearnPlan { owner, item } => {
-                let _ = world.learn_plan(owner, item);
-                CommandResult::Done
+                CommandResult::PlanLearned(world.learn_plan(owner, item))
             }
             Command::LearnSpell { owner, index } => {
                 let rules = world
@@ -787,6 +821,7 @@ impl Command {
                         u.item_rules().clone()
                     });
                 CommandResult::SpellBook(
+                    Some(9),
                     world
                         .learn_spell(owner, usize::from(index), &rules)
                         .map(|_| ()),
@@ -805,6 +840,7 @@ impl Command {
                         u.item_rules().clone()
                     });
                 CommandResult::SpellBook(
+                    Some(10),
                     world
                         .memorise_spell(owner, 0, hero, item, slot.map(usize::from), &rules)
                         .map(|_| ()),
@@ -815,16 +851,14 @@ impl Command {
                 hero,
                 from,
                 to,
-            } => CommandResult::SpellBook(world.swap_spell_memory(
-                owner,
-                0,
-                hero,
-                usize::from(from),
-                usize::from(to),
-            )),
-            Command::ForgetSpell { owner, hero, slot } => {
-                CommandResult::SpellBook(world.forget_spell(owner, 0, hero, usize::from(slot)))
-            }
+            } => CommandResult::SpellBook(
+                Some(10),
+                world.swap_spell_memory(owner, 0, hero, usize::from(from), usize::from(to)),
+            ),
+            Command::ForgetSpell { owner, hero, slot } => CommandResult::SpellBook(
+                None,
+                world.forget_spell(owner, 0, hero, usize::from(slot)),
+            ),
             Command::SortInventory { owner, places } => {
                 world.sort_inventory_as(owner, &places);
                 CommandResult::Done
@@ -833,10 +867,9 @@ impl Command {
                 world.move_inventory_item(owner, usize::from(index), slot);
                 CommandResult::Done
             }
-            Command::DestroyItem { owner, index } => {
-                world.destroy_inventory_item(owner, usize::from(index));
-                CommandResult::Done
-            }
+            Command::DestroyItem { owner, index } => CommandResult::ItemDestroyed(
+                world.destroy_inventory_item(owner, usize::from(index)),
+            ),
             Command::TakeFromChest { hero, chest, pick } => {
                 world.take_from_chest(hero, chest, pick.map(usize::from));
                 CommandResult::Done
@@ -917,10 +950,15 @@ pub fn facing(world: &World, figure: u16) -> Direction {
 ///
 /// A tower's shooter takes none either: it is part of its building (flag `TOWER`, RTS-01-13;
 /// the UI never selects it), so a group order that names it by mistake leaves it standing.
+///
+/// Nor does a figure that waits inside a monument (`RESERVED_ONLY`): an avatar on its way back
+/// into the world cannot be ordered before its bindstone lets it out (CAMPAIGN-01-16c).
 pub fn orderable(world: &World, figure: u16) -> bool {
-    !world
-        .figure(figure)
-        .is_some_and(|f| f.job.task == crate::figure::KIND_PET || f.is_immobile())
+    !world.figure(figure).is_some_and(|f| {
+        f.job.task == crate::figure::KIND_PET
+            || f.is_immobile()
+            || f.has_flag(crate::figure::figure_flags::RESERVED_ONLY)
+    })
 }
 
 /// A first-in, first-out list of commands that a caller can also apply directly (the serial

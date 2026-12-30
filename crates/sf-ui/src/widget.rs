@@ -56,6 +56,15 @@ pub struct Label {
     pub colour: [u8; 3],
 }
 
+/// A plain colour filling a rectangle (ours): the opaque ground under a panel's art, or an
+/// element's own colour when it names no picture.
+#[derive(Clone, Debug)]
+pub struct Fill {
+    pub name: String,
+    pub rect: Rect,
+    pub colour: [u8; 4],
+}
+
 /// The skins of one button kind. Cheap to share between buttons.
 #[derive(Clone, Debug)]
 pub struct ButtonSkins {
@@ -99,6 +108,13 @@ pub enum Widget<A> {
     /// mesh's own size (ours): a 9-slice whose caller wants it taller or wider than the mesh
     /// (the pre-game first-start window, UI-01-84).
     Stretched(Image),
+    /// A picture drawn as a **nine-slice** into its rectangle (ours, `mod_ui`): the corners keep
+    /// their size, the edges stretch along one axis only and the middle both. The number is the
+    /// corner inset in the skin's own pixels.
+    Nine(Image, u16),
+    /// A plain colour in a rectangle (ours): the ground under a panel's art, a card's opaque
+    /// backing.
+    Fill(Fill),
     Label(Label),
     Button(Button<A>),
 }
@@ -130,7 +146,8 @@ pub struct Screen<A> {
 /// A widget's name (`<>name` in the engine's Init).
 pub(crate) fn widget_name<A>(widget: &Widget<A>) -> &str {
     match widget {
-        Widget::Image(i) | Widget::Stretched(i) => &i.name,
+        Widget::Image(i) | Widget::Stretched(i) | Widget::Nine(i, _) => &i.name,
+        Widget::Fill(f) => &f.name,
         Widget::Label(l) => &l.name,
         Widget::Button(b) => &b.name,
     }
@@ -214,6 +231,16 @@ impl<A: Copy> Screen<A> {
         self.widgets.push(Widget::Stretched(image));
     }
 
+    /// Add a picture drawn as a nine-slice with this corner inset (`Widget::Nine`).
+    pub fn push_nine(&mut self, image: Image, inset: u16) {
+        self.widgets.push(Widget::Nine(image, inset));
+    }
+
+    /// Add a plain colour in a rectangle (`Widget::Fill`).
+    pub fn push_fill(&mut self, fill: Fill) {
+        self.widgets.push(Widget::Fill(fill));
+    }
+
     /// Add a stretched picture drawn at `opacity` (0..=255): the alpha pass of a stretched
     /// panel.
     pub fn push_stretched_veil(&mut self, image: Image, opacity: u8) {
@@ -291,10 +318,22 @@ impl<A: Copy> Screen<A> {
         })
     }
 
+    /// Every label, for a pass that fits their texts to their rectangles (a mod UI's one-line
+    /// labels end in an ellipsis, UI-MOD-23).
+    pub fn labels_mut(&mut self) -> impl Iterator<Item = &mut Label> {
+        self.widgets.iter_mut().filter_map(|w| match w {
+            Widget::Label(label) => Some(label),
+            _ => None,
+        })
+    }
+
     /// The rectangle of the widget called `name` (any kind), for a mod's UI layout.
     pub fn rect_mut(&mut self, name: &str) -> Option<&mut Rect> {
         self.widgets.iter_mut().find_map(|w| match w {
-            Widget::Image(i) | Widget::Stretched(i) if i.name == name => Some(&mut i.rect),
+            Widget::Image(i) | Widget::Stretched(i) | Widget::Nine(i, _) if i.name == name => {
+                Some(&mut i.rect)
+            }
+            Widget::Fill(f) if f.name == name => Some(&mut f.rect),
             Widget::Label(l) if l.name == name => Some(&mut l.rect),
             Widget::Button(b) if b.name == name => Some(&mut b.rect),
             _ => None,
@@ -456,6 +495,8 @@ impl<A: Copy> Screen<A> {
                 Widget::Stretched(_) => 1,
                 Widget::Label(_) => 2,
                 Widget::Button(_) => 3,
+                Widget::Nine(_, _) => 4,
+                Widget::Fill(_) => 5,
             };
             match widget {
                 Widget::Image(image) => {
@@ -492,6 +533,34 @@ impl<A: Copy> Screen<A> {
                         opacity,
                         [255; 3],
                     );
+                }
+                Widget::Nine(image, inset) => {
+                    report.skin_texels +=
+                        draw_nine(surface, &image.skin, image.rect, *inset, scale);
+                }
+                Widget::Fill(fill) => {
+                    let (x0, y0) = (scale.x(fill.rect.x), scale.y(fill.rect.y));
+                    let (x1, y1) = (
+                        scale.x(fill
+                            .rect
+                            .x
+                            .saturating_add(i32::try_from(fill.rect.w).unwrap_or(0))),
+                        scale.y(fill
+                            .rect
+                            .y
+                            .saturating_add(i32::try_from(fill.rect.h).unwrap_or(0))),
+                    );
+                    if x1 > x0 && y1 > y0 {
+                        surface.fill_rect(
+                            Rect::new(
+                                x0,
+                                y0,
+                                u32::try_from(x1 - x0).unwrap_or(0),
+                                u32::try_from(y1 - y0).unwrap_or(0),
+                            ),
+                            fill.colour,
+                        );
+                    }
                 }
                 Widget::Label(label) => {
                     draw_caption(
@@ -605,6 +674,8 @@ impl<A: Copy> Screen<A> {
                 let (rect, skin_span, caption) = match widget {
                     Widget::Image(image) => (image.rect, image.skin.span(), None),
                     Widget::Stretched(image) => (image.rect, None, None),
+                    Widget::Nine(image, _) => (image.rect, None, None),
+                    Widget::Fill(fill) => (fill.rect, None, None),
                     Widget::Label(label) => {
                         let caption = (label.text.as_str(), label.font, label.align);
                         (label.rect, None, Some(caption))
@@ -667,6 +738,17 @@ impl<A: Copy> Screen<A> {
                         1u8.hash(&mut h);
                         image.skin.hash_look(&mut h);
                         (image.rect, None, None)
+                    }
+                    Widget::Nine(image, inset) => {
+                        4u8.hash(&mut h);
+                        image.skin.hash_look(&mut h);
+                        inset.hash(&mut h);
+                        (image.rect, None, None)
+                    }
+                    Widget::Fill(fill) => {
+                        5u8.hash(&mut h);
+                        fill.colour.hash(&mut h);
+                        (fill.rect, None, None)
                     }
                     Widget::Label(label) => {
                         2u8.hash(&mut h);
@@ -947,6 +1029,102 @@ pub(crate) fn caption_span(
     ))
 }
 
+/// One piece of a nine-slice: where it lands on the surface, how the whole skin is scaled under
+/// it, and where the skin's own origin sits in the piece's local coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlicePiece {
+    pub target: Rect,
+    pub scale: (f32, f32),
+    pub origin: (i32, i32),
+}
+
+/// The nine pieces of `rect` (surface pixels) for a `skin`-sized picture with an `inset`-pixel
+/// border: the four corners at their own size, the edges stretched along one axis, the middle
+/// both. The order is top-left, top, top-right, left, centre, right, bottom-left, bottom,
+/// bottom-right. `None` when the rectangle is smaller than two insets (the caller stretches the
+/// whole picture instead).
+pub fn nine_slice(rect: Rect, inset: u32, skin: (u32, u32)) -> Option<[SlicePiece; 9]> {
+    let inset = inset.min(skin.0 / 2).min(skin.1 / 2);
+    if inset == 0 || rect.w < 2 * inset || rect.h < 2 * inset {
+        return None;
+    }
+    let (sw, sh) = (skin.0 as i32, skin.1 as i32);
+    let i = inset as i32;
+    let (rw, rh) = (rect.w as i32, rect.h as i32);
+    let mid_w = rw - 2 * i;
+    let mid_h = rh - 2 * i;
+    let sx = mid_w as f32 / (sw - 2 * i) as f32;
+    let sy = mid_h as f32 / (sh - 2 * i) as f32;
+    let target = |x: i32, y: i32, w: i32, h: i32| {
+        Rect::new(
+            rect.x.saturating_add(x),
+            rect.y.saturating_add(y),
+            w.max(0) as u32,
+            h.max(0) as u32,
+        )
+    };
+    let piece =
+        |x: i32, y: i32, w: i32, h: i32, src_x: i32, src_y: i32, scale: (f32, f32)| SlicePiece {
+            target: target(x, y, w, h),
+            scale,
+            origin: (
+                -(src_x as f32 * scale.0).round() as i32,
+                -(src_y as f32 * scale.1).round() as i32,
+            ),
+        };
+    Some([
+        piece(0, 0, i, i, 0, 0, (1.0, 1.0)),
+        piece(i, 0, mid_w, i, i, 0, (sx, 1.0)),
+        piece(rw - i, 0, i, i, sw - i, 0, (1.0, 1.0)),
+        piece(0, i, i, mid_h, 0, i, (1.0, sy)),
+        piece(i, i, mid_w, mid_h, i, i, (sx, sy)),
+        piece(rw - i, i, i, mid_h, sw - i, i, (1.0, sy)),
+        piece(0, rh - i, i, i, 0, sh - i, (1.0, 1.0)),
+        piece(i, rh - i, mid_w, i, i, sh - i, (sx, 1.0)),
+        piece(rw - i, rh - i, i, i, sw - i, sh - i, (1.0, 1.0)),
+    ])
+}
+
+/// Draw `skin` into `rect` as a nine-slice with an `inset` border, at the canvas `scale`: the
+/// corners keep their size, the edges stretch along one axis only (a frame's ornaments are not
+/// smeared diagonally). A rectangle too small for two insets is stretched whole.
+fn draw_nine(surface: &mut Surface, skin: &Skin, rect: Rect, inset: u16, scale: UiScale) -> u64 {
+    let (x0, y0) = (scale.x(rect.x), scale.y(rect.y));
+    let x1 = scale.x(rect.x.saturating_add(i32::try_from(rect.w).unwrap_or(0)));
+    let y1 = scale.y(rect.y.saturating_add(i32::try_from(rect.h).unwrap_or(0)));
+    let target = Rect::new(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
+    // The inset in surface pixels (the skin is authored for the canvas).
+    let inset_px = (scale.x(i32::from(inset)) - scale.x(0)).max(0) as u32;
+    let Some(pieces) = nine_slice(target, inset_px, skin.size()) else {
+        return skin.draw_into(
+            surface,
+            target.x,
+            target.y,
+            target.w as i32,
+            target.h as i32,
+        );
+    };
+    let mut written = 0;
+    for piece in pieces {
+        let (w, h) = (piece.target.w.max(1), piece.target.h.max(1));
+        let Ok(mut tmp) = Surface::new(w, h) else {
+            continue;
+        };
+        written += skin.draw_scaled(
+            &mut tmp,
+            piece.origin.0,
+            piece.origin.1,
+            255,
+            UiScale {
+                sx: piece.scale.0,
+                sy: piece.scale.1,
+            },
+        );
+        crate::hud::blit(surface, &tmp, piece.target.x, piece.target.y);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1022,6 +1200,79 @@ mod tests {
             .changed_since(&before, &fonts, scale)
             .expect("a partial change");
         assert_eq!(rects.len(), 3);
+    }
+
+    #[test]
+    fn a_nine_slice_tiles_its_rect_with_whole_corners() {
+        // One 180 x 150 panel (design units) at the four widescreen resolutions: the corners
+        // keep the inset, the edges stretch along one axis, and the nine pieces cover the
+        // rectangle without overlapping.
+        for (width, height) in [(1920u32, 1080u32), (2560, 1440), (3840, 2160), (3440, 1440)] {
+            let view = crate::mod_ui::View::new(width, height);
+            let unit = view.unit();
+            let rect = Rect::new(
+                10,
+                20,
+                (180.0 * unit).round() as u32,
+                (150.0 * unit).round() as u32,
+            );
+            let inset = (16.0 * unit).round() as u32;
+            let pieces = nine_slice(rect, inset, (128, 128)).expect("big enough");
+            let at = |x: i32, y: i32, w: i32, h: i32| {
+                Rect::new(
+                    rect.x + x,
+                    rect.y + y,
+                    u32::try_from(w).unwrap(),
+                    u32::try_from(h).unwrap(),
+                )
+            };
+            let (i, rw, rh) = (inset as i32, rect.w as i32, rect.h as i32);
+            assert_eq!(pieces[0].target, at(0, 0, i, i), "{width}x{height} TL");
+            assert_eq!(pieces[2].target, at(rw - i, 0, i, i), "{width}x{height} TR");
+            assert_eq!(pieces[6].target, at(0, rh - i, i, i), "{width}x{height} BL");
+            assert_eq!(
+                pieces[8].target,
+                at(rw - i, rh - i, i, i),
+                "{width}x{height} BR"
+            );
+            assert_eq!(
+                pieces[1].target,
+                at(i, 0, rw - 2 * i, i),
+                "{width}x{height} top"
+            );
+            assert_eq!(
+                pieces[3].target,
+                at(0, i, i, rh - 2 * i),
+                "{width}x{height} left"
+            );
+            assert_eq!(
+                pieces[4].target,
+                at(i, i, rw - 2 * i, rh - 2 * i),
+                "{width}x{height} centre"
+            );
+            let area: u64 = pieces
+                .iter()
+                .map(|p| u64::from(p.target.w) * u64::from(p.target.h))
+                .sum();
+            assert_eq!(
+                area,
+                u64::from(rect.w) * u64::from(rect.h),
+                "{width}x{height}"
+            );
+            for a in 0..9 {
+                for b in (a + 1)..9 {
+                    let (p, q) = (pieces[a].target, pieces[b].target);
+                    let overlap = p.x < q.x + q.w as i32
+                        && q.x < p.x + p.w as i32
+                        && p.y < q.y + q.h as i32
+                        && q.y < p.y + p.h as i32;
+                    assert!(!overlap, "{width}x{height}: piece {a} and {b} overlap");
+                }
+            }
+        }
+        // Too small for two insets: stretched whole instead.
+        assert!(nine_slice(Rect::new(0, 0, 20, 20), 16, (128, 128)).is_none());
+        assert!(nine_slice(Rect::new(0, 0, 200, 200), 0, (128, 128)).is_none());
     }
 
     #[test]

@@ -1,0 +1,47 @@
+# relief205_look_off (lane relief205): placed rocks with the generated surface relief off
+# (RENDER-01-R27-relief205-1). The pair of relief205_look.
+#
+# The row is read when a map's objects are built, so Off against High is two runs of the same
+# script; the fixed clock pairs the captures. The folder OPENFORCE_GOLDEN_GAMEDATA names must hold
+# the rocks' maps (textures_hd/nature_prop_*rock*_n.ktx2, *granite*_n.ktx2), else both runs match.
+set gamedata needed
+set hdtextures on
+set normalmaps off
+set covers render
+set retired suite243, viewing only, its pictures cannot be compared: no expects, no golden refs at all; pair of relief205_look
+set map map/campaign/000_Greyfell.map
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+setup vip
+setup reveal all
+setup follow on
+weather clear
+hour 8
+
+# 1. Granite rocks (cells 284,305 and 285,311) at the default distance.
+setup hero_at 286 308
+wait 8s
+capture 01_granite_default
+# 2. Greenland rocks (cells 326,258 to 327,257) at the default distance.
+setup hero_at 328 259
+wait 8s
+capture 02_greenland_default
+# 3. The same rocks at the nearest zoom.
+wheel 12
+wait 6s
+capture 03_greenland_near
+# 4. The granite at the nearest zoom.
+setup hero_at 286 308
+wait 8s
+capture 04_granite_near
+print render.textures

@@ -7,15 +7,15 @@
 //! `getn`, `tinsert`, `foreach`, ...) stay where the engine put them and are visible to 5.5
 //! code as plain globals.
 //!
-//! Not provided (ours): `coroutine`, `utf8`, `io`/`os` beyond the engine's own, `require`,
-//! `load`, `string.pack`, `string.dump`.
+//! Not provided (ours): `coroutine` (a tree walker has no stack switching), `io`/`os`
+//! beyond the engine's own, `string.dump`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::error::{LuaError, LuaErrorKind, R};
 use crate::interp55::{binary, call, index, meta, normalise, tostr};
-use crate::value::{clone_of, truthy, LuaFn, Table, Value, TABLE_CELL_BYTES};
+use crate::value::{clone_of, truthy, LuaFn, LuaString, Table, UserData, Value, TABLE_CELL_BYTES};
 use crate::vm::State;
 
 type TableRef = Rc<RefCell<Table>>;
@@ -42,6 +42,59 @@ fn rt(m: impl Into<String>) -> LuaError {
     LuaError::runtime(m)
 }
 
+/// `line N: ` for the call at `level` (1 is where `error` was called), when the state keeps
+/// that frame's line; empty when the level is out of reach or has no line yet.
+fn where_level(st: &State, level: i64) -> String {
+    if level <= 0 {
+        return String::new();
+    }
+    let frames = st.frames();
+    let Some(frame) = frames
+        .len()
+        .checked_sub(level as usize)
+        .and_then(|i| frames.get(i))
+    else {
+        return String::new();
+    };
+    if frame.line == 0 {
+        String::new()
+    } else {
+        format!("line {}: ", frame.line)
+    }
+}
+
+/// Raise `value` as a 5.5 error object, unchanged (no position): what `assert` does.
+/// A non-string object's message is a description a host can print when the error
+/// escapes.
+fn raise_object(value: Value) -> LuaError {
+    let value = if value.is_nil() {
+        Value::str("nil")
+    } else {
+        value
+    };
+    let msg = match &value {
+        Value::Str(s) => String::from_utf8_lossy(s).into_owned(),
+        other => format!("(error object is a {} value)", other.type_name()),
+    };
+    LuaError::runtime(msg).with_object(value)
+}
+
+/// Raise `value` as `error(v, level)` does: a string gets the position prefix of the
+/// call at `level` (0 = none); any other value is the object, unchanged; a nil becomes
+/// the string `"nil"` without a prefix.
+fn raise_error(st: &mut State, value: Value, level: i64) -> LuaError {
+    if value.is_nil() {
+        return raise_object(value);
+    }
+    match value {
+        Value::Str(s) => {
+            let text = String::from_utf8_lossy(&s).into_owned();
+            let msg = format!("{}{text}", where_level(st, level));
+            LuaError::runtime(msg.clone()).with_object(Value::str(&msg))
+        }
+        other => raise_object(other),
+    }
+}
 fn arg(a: &[Value], i: usize) -> Value {
     a.get(i).map(clone_of).unwrap_or(Value::Nil)
 }
@@ -234,7 +287,7 @@ fn install(st: &mut State, g: &TableRef) {
                 }
                 // A budget stop is the host cutting the script off, not an error to swallow.
                 Err(e) if e.kind == LuaErrorKind::Limit => Err(e),
-                Err(e) => Ok(vec![Value::Bool(false), Value::str(&e.message)]),
+                Err(e) => Ok(vec![Value::Bool(false), e.error_value()]),
             }
         }),
     );
@@ -251,11 +304,42 @@ fn install(st: &mut State, g: &TableRef) {
                 }
                 Err(e) if e.kind == LuaErrorKind::Limit => Err(e),
                 Err(e) => {
-                    let mut r = call(st, &h, vec![Value::str(&e.message)])?;
-                    r.insert(0, Value::Bool(false));
-                    Ok(r)
+                    let object = e.error_value();
+                    match call(st, &h, vec![object]) {
+                        Ok(mut r) => {
+                            r.insert(0, Value::Bool(false));
+                            Ok(r)
+                        }
+                        Err(he) if he.kind == LuaErrorKind::Limit => Err(he),
+                        Err(he) => Ok(vec![Value::Bool(false), he.error_value()]),
+                    }
                 }
             }
+        }),
+    );
+    reg(
+        g,
+        "error",
+        nat(|st, a| {
+            let value = arg(a, 0);
+            let level = opt_int(a, 1, "error", 1)?;
+            Err(raise_error(st, value, level))
+        }),
+    );
+    reg(
+        g,
+        "assert",
+        nat(|_, a| {
+            if truthy(&arg(a, 0)) {
+                return Ok(a.to_vec());
+            }
+            // assert adds no position: the message is the error object as given (the
+            // default when absent, nil when explicitly nil - the reference's settop(1)).
+            let value = match a.get(1) {
+                Some(v) => clone_of(v),
+                None => Value::str("assertion failed!"),
+            };
+            Err(raise_object(value))
         }),
     );
     reg(
@@ -452,6 +536,191 @@ fn install(st: &mut State, g: &TableRef) {
             })])
         }),
     );
+    setf(
+        &s,
+        "pack",
+        nat(|st, a| {
+            let fmt = utf8_bytes(&arg(a, 0), 0, "pack")?;
+            let ops = parse_pack_format(&fmt)?;
+            let mut out: Vec<u8> = Vec::new();
+            let mut argi = 1usize;
+            for op in &ops {
+                let pad = pack_padding(out.len(), op.align);
+                if out.len().saturating_add(pad) > PACK_MAXTOTAL {
+                    return Err(rt("format result too large"));
+                }
+                if pad > 0 {
+                    st.charge_alloc(pad as u64)?;
+                    out.resize(out.len() + pad, 0);
+                }
+                match &op.item {
+                    PackItem::Align => {}
+                    PackItem::Padding => {
+                        st.charge_alloc(1)?;
+                        out.push(0);
+                    }
+                    PackItem::Int { size, signed } => {
+                        let v = int(a, argi, "pack")?;
+                        if !pack_fits(v, *size, *signed) {
+                            return Err(rt(format!(
+                                "bad argument #{} to 'pack' (integer overflow)",
+                                argi + 1
+                            )));
+                        }
+                        st.charge_alloc(*size as u64)?;
+                        write_uint(&mut out, v as u128, *size, op.little);
+                        argi += 1;
+                    }
+                    PackItem::Float { size } => {
+                        let v = num(a, argi, "pack")?;
+                        st.charge_alloc(*size as u64)?;
+                        write_uint(&mut out, float_bits(v, *size), *size, op.little);
+                        argi += 1;
+                    }
+                    PackItem::Fixed(size) => {
+                        let text = str_bytes(&arg(a, argi), argi, "pack")?;
+                        if text.len() > *size {
+                            return Err(rt(format!(
+                                "bad argument #{} to 'pack' (string longer than given size)",
+                                argi + 1
+                            )));
+                        }
+                        st.charge_alloc(*size as u64)?;
+                        out.extend_from_slice(&text);
+                        out.resize(out.len() + (*size - text.len()), 0);
+                        argi += 1;
+                    }
+                    PackItem::ZeroTerm => {
+                        let text = str_bytes(&arg(a, argi), argi, "pack")?;
+                        if text.contains(&0) {
+                            return Err(rt(format!(
+                                "bad argument #{} to 'pack' (string contains zeros)",
+                                argi + 1
+                            )));
+                        }
+                        st.charge_alloc(text.len() as u64 + 1)?;
+                        out.extend_from_slice(&text);
+                        out.push(0);
+                        argi += 1;
+                    }
+                    PackItem::Sized(size) => {
+                        let text = str_bytes(&arg(a, argi), argi, "pack")?;
+                        let len = text.len();
+                        if !pack_fits(len as i64, *size, false)
+                            || (*size < 8 && len as u64 >= 1u64 << (8 * size))
+                        {
+                            return Err(rt(format!(
+                                "bad argument #{} to 'pack' (string length does not fit in given size)",
+                                argi + 1
+                            )));
+                        }
+                        st.charge_alloc((*size).saturating_add(len) as u64)?;
+                        write_uint(&mut out, len as u128, *size, op.little);
+                        out.extend_from_slice(&text);
+                        argi += 1;
+                    }
+                }
+            }
+            Ok(vec![Value::Str(Rc::new(out))])
+        }),
+    );
+    setf(
+        &s,
+        "packsize",
+        nat(|_, a| {
+            let fmt = utf8_bytes(&arg(a, 0), 0, "packsize")?;
+            let ops = parse_pack_format(&fmt)?;
+            let mut total = 0usize;
+            for op in &ops {
+                total = pack_total(total, pack_padding(total, op.align))?;
+                match &op.item {
+                    PackItem::Align => {}
+                    PackItem::Padding => total = pack_total(total, 1)?,
+                    PackItem::Int { size, .. }
+                    | PackItem::Float { size }
+                    | PackItem::Fixed(size) => total = pack_total(total, *size)?,
+                    PackItem::Sized(_) | PackItem::ZeroTerm => {
+                        return Err(rt("variable-length format"))
+                    }
+                }
+            }
+            Ok(vec![Value::Int(total as i64)])
+        }),
+    );
+    setf(
+        &s,
+        "unpack",
+        nat(|_, a| {
+            let fmt = utf8_bytes(&arg(a, 0), 0, "unpack")?;
+            let data = utf8_bytes(&arg(a, 1), 1, "unpack")?;
+            let ops = parse_pack_format(&fmt)?;
+            let len = data.len();
+            let pos = posrelat(opt_int(a, 2, "unpack", 1)?, len);
+            if pos < 1 || pos > len as i64 + 1 {
+                return Err(rt(
+                    "bad argument #3 to 'unpack' (initial position out of string)",
+                ));
+            }
+            let mut at = (pos - 1) as usize;
+            let mut out: Vec<Value> = Vec::new();
+            for op in &ops {
+                let pad = pack_padding(at, op.align);
+                unpack_need(len, at, pad)?;
+                at += pad;
+                match &op.item {
+                    PackItem::Align => {}
+                    PackItem::Padding => {
+                        unpack_need(len, at, 1)?;
+                        at += 1;
+                    }
+                    PackItem::Int { size, signed } => {
+                        unpack_need(len, at, *size)?;
+                        let v = read_uint(&data, at, *size, op.little);
+                        out.push(Value::Int(unpack_int(v, *size, *signed)));
+                        at += size;
+                    }
+                    PackItem::Float { size } => {
+                        unpack_need(len, at, *size)?;
+                        let bits = read_uint(&data, at, *size, op.little) as u64;
+                        out.push(Value::Number(if *size == 4 {
+                            f32::from_bits(bits as u32) as f64
+                        } else {
+                            f64::from_bits(bits)
+                        }));
+                        at += size;
+                    }
+                    PackItem::Fixed(size) => {
+                        unpack_need(len, at, *size)?;
+                        let piece = data.get(at..at + size).unwrap_or(&[]).to_vec();
+                        out.push(Value::Str(Rc::new(piece)));
+                        at += size;
+                    }
+                    PackItem::ZeroTerm => {
+                        let rest = data.get(at..).unwrap_or(&[]);
+                        let end = rest
+                            .iter()
+                            .position(|b| *b == 0)
+                            .ok_or_else(|| rt("unfinished string for format 'z'"))?;
+                        out.push(Value::Str(Rc::new(rest.get(..end).unwrap_or(&[]).to_vec())));
+                        at += end + 1;
+                    }
+                    PackItem::Sized(size) => {
+                        unpack_need(len, at, *size)?;
+                        let n = read_uint(&data, at, *size, op.little);
+                        at += size;
+                        let n = usize::try_from(n).map_err(|_| rt("data string too short"))?;
+                        unpack_need(len, at, n)?;
+                        out.push(Value::Str(Rc::new(
+                            data.get(at..at + n).unwrap_or(&[]).to_vec(),
+                        )));
+                        at += n;
+                    }
+                }
+            }
+            out.push(Value::Int(at as i64 + 1));
+            Ok(out)
+        }),
+    );
     st.registry()
         .borrow_mut()
         .raw_set(Value::str("lua55.string"), Value::Table(Rc::clone(&s)))
@@ -603,6 +872,137 @@ fn install(st: &mut State, g: &TableRef) {
         }),
     );
     reg(g, "table", Value::Table(t));
+
+    // ---- load / require (the sandbox: source strings and the host's own module files)
+    reg(
+        g,
+        "load",
+        nat(|st, a| {
+            let mode = arg(a, 2);
+            if let Value::Str(m) = &mode {
+                if !m.contains(&b't') {
+                    return Ok(vec![
+                        Value::Nil,
+                        Value::str("attempt to load a binary chunk (mode is 'b')"),
+                    ]);
+                }
+            }
+            let text = match arg(a, 0) {
+                Value::Str(s) => (*s).clone(),
+                f @ Value::Function(_) => {
+                    // The reader form: the function returns the chunk piece by piece.
+                    let mut out: Vec<u8> = Vec::new();
+                    loop {
+                        // A reader is arbitrary code: one step per piece, so the host's
+                        // step budget stops a reader that never returns nil.
+                        crate::interp::charge_step(st)?;
+                        let piece = call(st, &f, Vec::new())?;
+                        match piece.first() {
+                            None | Some(Value::Nil) => break,
+                            Some(v) => match v.to_bytes() {
+                                Some(b) if !b.is_empty() => {
+                                    st.charge_alloc(b.len() as u64)?;
+                                    out.extend_from_slice(&b);
+                                }
+                                Some(_) => break,
+                                None => return Err(rt("reader function must return a string")),
+                            },
+                        }
+                    }
+                    out
+                }
+                other => {
+                    return Err(rt(format!(
+                        "bad argument #1 to 'load' (function expected, got {})",
+                        other.type_name()
+                    )))
+                }
+            };
+            if text.starts_with(b"\x1b") {
+                return Ok(vec![
+                    Value::Nil,
+                    Value::str("attempt to load a binary chunk"),
+                ]);
+            }
+            let chunkname = match arg(a, 1) {
+                Value::Str(s) => String::from_utf8_lossy(&s).into_owned(),
+                _ => "=(load)".to_string(),
+            };
+            let env = match arg(a, 3) {
+                // Only an absent (nil) env means the default one; any other value is the
+                // chunk's _ENV as given, even a non-table (indexing it then raises).
+                Value::Nil => None,
+                v => Some(v),
+            };
+            match crate::parse55(&chunkname, &text, crate::lex::Dialect::Lua55) {
+                Ok(chunk) => Ok(vec![crate::interp55::chunk_function_env(
+                    st,
+                    &chunk,
+                    crate::lex::Dialect::Lua55,
+                    env,
+                )]),
+                Err(e) => Ok(vec![Value::Nil, Value::str(&e.message)]),
+            }
+        }),
+    );
+    let loaded = Table::shared();
+    let _ = st.registry().borrow_mut().raw_set(
+        Value::str("lua55.package.loaded"),
+        Value::Table(Rc::clone(&loaded)),
+    );
+    let pkg = Table::shared();
+    setf(&pkg, "loaded", Value::Table(loaded));
+    reg(g, "package", Value::Table(pkg));
+    reg(
+        g,
+        "require",
+        nat(|st, a| {
+            let name = String::from_utf8_lossy(&str_bytes(&arg(a, 0), 0, "require")?).into_owned();
+            // The loader resolves the name to a mod's own file; the resolved key is what
+            // `package.loaded` holds, so two mods' modules of one name stay apart.
+            let Some(m) = module_source(st, &name) else {
+                return Err(rt(format!("module '{name}' not found")));
+            };
+            let loaded = package_loaded(st);
+            let key = Value::str(&m.key);
+            let have = loaded.borrow().raw_get(&key);
+            if !have.is_nil() {
+                return Ok(vec![have]);
+            }
+            let loading = loading_table(st);
+            if !loading.borrow().raw_get(&key).is_nil() {
+                return Err(rt(format!(
+                    "loop or previous error loading module '{}'",
+                    m.key
+                )));
+            }
+            let _ = loading.borrow_mut().raw_set(key.clone(), Value::Bool(true));
+            // The caller's dialect: require only exists in the 5.5 library, so an unmarked
+            // module runs as 5.5; an explicit 5.0 marker still routes it to `run50`.
+            let chunkname = format!("file `{}'", m.key);
+            let r = if crate::lex::wants_lua50(&m.source) {
+                crate::run50(st, &chunkname, &m.source)
+            } else {
+                crate::run55(st, &chunkname, &m.source)
+            };
+            let _ = loading.borrow_mut().raw_set(key.clone(), Value::Nil);
+            match r {
+                Ok(vals) => {
+                    let v = vals.first().cloned().unwrap_or(Value::Nil);
+                    if !v.is_nil() {
+                        let _ = loaded.borrow_mut().raw_set(key.clone(), v);
+                    } else if loaded.borrow().raw_get(&key).is_nil() {
+                        let _ = loaded.borrow_mut().raw_set(key.clone(), Value::Bool(true));
+                    }
+                    Ok(vec![loaded.borrow().raw_get(&key)])
+                }
+                Err(e) => {
+                    let _ = loaded.borrow_mut().raw_set(key, Value::Nil);
+                    Err(e)
+                }
+            }
+        }),
+    );
 
     // ---- math
     let m = Table::shared();
@@ -765,6 +1165,184 @@ fn install(st: &mut State, g: &TableRef) {
         nat(move |st, a| call(st, &seed, a.to_vec())),
     );
     reg(g, "math", Value::Table(m));
+
+    // ---- utf8 (§6.6): basic UTF-8 handling, up to the original 6-byte encoding.
+    let u = Table::shared();
+    setf(
+        &u,
+        "char",
+        nat(|st, a| {
+            let mut out: Vec<u8> = Vec::new();
+            for k in 0..a.len() {
+                let cp = int(a, k, "char")?;
+                if !(0..=0x7FFF_FFFF).contains(&cp) || !utf8_encode(cp as u32, &mut out) {
+                    return Err(rt(format!(
+                        "bad argument #{} to 'char' (value out of range)",
+                        k + 1
+                    )));
+                }
+            }
+            st.charge_alloc(out.len() as u64)?;
+            Ok(vec![Value::Str(Rc::new(out))])
+        }),
+    );
+    setf(
+        &u,
+        "charpattern",
+        Value::Str(Rc::new(b"[\0-\x7F\xC2-\xFD][\x80-\xBF]*".to_vec())),
+    );
+    setf(
+        &u,
+        "codes",
+        nat(|_, a| {
+            let s = arg(a, 0);
+            utf8_bytes(&s, 0, "codes")?;
+            let lax = truthy(&arg(a, 1));
+            let it = nat(move |_, a| {
+                let bytes = arg(a, 0).to_bytes().unwrap_or_default();
+                let len = bytes.len();
+                let ctl = int(a, 1, "codes")?;
+                // The control is the 1-based start of the previous character; the next
+                // one starts after it, and a malformed previous character is an error.
+                let n: usize = if ctl <= 0 {
+                    0
+                } else {
+                    let prev = usize::try_from(ctl - 1).unwrap_or(len);
+                    match utf8_decode(&bytes, prev, lax) {
+                        Some((_, l)) => prev.saturating_add(l),
+                        None => return Err(rt("invalid UTF-8 code")),
+                    }
+                };
+                if n >= len {
+                    return Ok(vec![Value::Nil]);
+                }
+                match utf8_decode(&bytes, n, lax) {
+                    Some((cp, _)) => Ok(vec![Value::Int(n as i64 + 1), Value::Int(cp as i64)]),
+                    None => Err(rt("invalid UTF-8 code")),
+                }
+            });
+            Ok(vec![it, s, Value::Int(0)])
+        }),
+    );
+    setf(
+        &u,
+        "codepoint",
+        nat(|_, a| {
+            let bytes = utf8_bytes(&arg(a, 0), 0, "codepoint")?;
+            let len = bytes.len();
+            let lax = truthy(&arg(a, 3));
+            let mut i = posrelat(opt_int(a, 1, "codepoint", 1)?, len);
+            let j = posrelat(opt_int(a, 2, "codepoint", i)?, len);
+            if i < 1 || i > len as i64 + 1 {
+                return Err(rt("bad argument #2 to 'codepoint' (out of bounds)"));
+            }
+            if j > len as i64 {
+                return Err(rt("bad argument #3 to 'codepoint' (out of bounds)"));
+            }
+            let mut out = Vec::new();
+            while i <= j {
+                let at = (i - 1) as usize;
+                match utf8_decode(&bytes, at, lax) {
+                    Some((cp, l)) => {
+                        out.push(Value::Int(cp as i64));
+                        i += l as i64;
+                    }
+                    None => return Err(rt("invalid UTF-8 code")),
+                }
+            }
+            Ok(out)
+        }),
+    );
+    setf(
+        &u,
+        "len",
+        nat(|_, a| {
+            let bytes = utf8_bytes(&arg(a, 0), 0, "len")?;
+            let len = bytes.len();
+            let lax = truthy(&arg(a, 3));
+            let i = posrelat(opt_int(a, 1, "len", 1)?, len);
+            let j = posrelat(opt_int(a, 2, "len", -1)?, len);
+            if i < 1 || i > len as i64 + 1 {
+                return Err(rt(
+                    "bad argument #2 to 'len' (initial position out of bounds)",
+                ));
+            }
+            if j < 0 || j > len as i64 {
+                return Err(rt(
+                    "bad argument #3 to 'len' (final position out of bounds)",
+                ));
+            }
+            let mut n = 0i64;
+            let mut pos = i - 1;
+            while pos < j {
+                match utf8_decode(&bytes, pos as usize, lax) {
+                    Some((_, l)) => {
+                        pos += l as i64;
+                        n += 1;
+                    }
+                    None => return Ok(vec![Value::Nil, Value::Int(pos + 1)]),
+                }
+            }
+            Ok(vec![Value::Int(n)])
+        }),
+    );
+    setf(
+        &u,
+        "offset",
+        nat(|_, a| {
+            let bytes = utf8_bytes(&arg(a, 0), 0, "offset")?;
+            let len = bytes.len() as i64;
+            let mut n = int(a, 1, "offset")?;
+            let def = if n >= 0 { 1 } else { len + 1 };
+            let i = posrelat(opt_int(a, 2, "offset", def)?, len as usize);
+            if i < 1 || i > len + 1 {
+                return Err(rt("bad argument #3 to 'offset' (position out of bounds)"));
+            }
+            let mut posi = i;
+            if n == 0 {
+                // Back to the start of the sequence the byte belongs to.
+                while posi > 1 && bytes.get(posi as usize - 1).is_some_and(|b| is_cont(*b)) {
+                    posi -= 1;
+                }
+            } else {
+                if bytes.get(posi as usize - 1).is_some_and(|b| is_cont(*b)) {
+                    return Err(rt("initial position is a continuation byte"));
+                }
+                if n < 0 {
+                    while n < 0 && posi > 1 {
+                        posi -= 1;
+                        while posi > 1 && bytes.get(posi as usize - 1).is_some_and(|b| is_cont(*b))
+                        {
+                            posi -= 1;
+                        }
+                        n += 1;
+                    }
+                } else {
+                    n -= 1;
+                    while n > 0 && posi <= len {
+                        posi += 1;
+                        while posi <= len
+                            && bytes.get(posi as usize - 1).is_some_and(|b| is_cont(*b))
+                        {
+                            posi += 1;
+                        }
+                        n -= 1;
+                    }
+                }
+            }
+            if n != 0 {
+                return Ok(vec![Value::Nil]);
+            }
+            // The character's start and end (a position just past the end is the
+            // virtual '\0' the manual names).
+            let end = match bytes.get(posi as usize - 1) {
+                Some(first) => posi + seq_len(*first) as i64 - 1,
+                None => posi,
+            };
+            Ok(vec![Value::Int(posi), Value::Int(end)])
+        }),
+    );
+    reg(g, "utf8", Value::Table(u));
 }
 
 fn tb_set(st: &mut State, t: &TableRef, k: Value, v: Value) -> R<()> {
@@ -857,6 +1435,70 @@ fn tonumber(a: &[Value]) -> Value {
     }
 }
 
+/// What a module loader returns: the module's source and the key `package.loaded` stores
+/// it under (the resolved path, so two mods' modules of the same name stay apart).
+#[derive(Clone, Debug)]
+pub struct LoadedModule {
+    pub key: String,
+    pub source: Vec<u8>,
+}
+
+/// The host's module loader for `require`.
+type ModuleSearch = Box<dyn Fn(&str, &str) -> Option<LoadedModule>>;
+
+struct ModuleLoader(ModuleSearch);
+
+/// Give `require` the files it may load. The closure gets the file that asks (empty when none is
+/// running, [`State::running_file`]) and the module's name. It is the sandbox: only what this closure returns
+/// (a mod's own files), never the filesystem or the OS. Without a loader, `require`
+/// finds nothing.
+pub fn set_module_loader(st: &mut State, f: impl Fn(&str, &str) -> Option<LoadedModule> + 'static) {
+    let ud = UserData::new(0, ModuleLoader(Box::new(f)));
+    let _ = st
+        .registry()
+        .borrow_mut()
+        .raw_set(Value::str("lua55.module_loader"), Value::UserData(ud));
+}
+
+/// `package.loaded`: the modules already loaded.
+fn package_loaded(st: &State) -> TableRef {
+    match st
+        .registry()
+        .borrow()
+        .raw_get(&Value::str("lua55.package.loaded"))
+    {
+        Value::Table(t) => t,
+        _ => Table::shared(),
+    }
+}
+
+/// The modules currently loading (a `require` cycle is an error, not a loop).
+fn loading_table(st: &State) -> TableRef {
+    if let Some(t) = registry_table(st, "lua55.package.loading") {
+        return t;
+    }
+    let t = Table::shared();
+    let _ = st.registry().borrow_mut().raw_set(
+        Value::str("lua55.package.loading"),
+        Value::Table(Rc::clone(&t)),
+    );
+    t
+}
+
+/// The source of a module, from the host's loader only.
+fn module_source(st: &State, name: &str) -> Option<LoadedModule> {
+    match st
+        .registry()
+        .borrow()
+        .raw_get(&Value::str("lua55.module_loader"))
+    {
+        Value::UserData(u) => u
+            .downcast_ref::<ModuleLoader>()
+            .and_then(|l| (l.0)(st.running_file().unwrap_or_default(), name)),
+        _ => None,
+    }
+}
+
 /// A stable merge sort whose comparison can fail (`table.sort`).
 fn merge_sort(st: &mut State, v: Vec<Value>, comp: &Value) -> R<Vec<Value>> {
     if v.len() <= 1 {
@@ -887,4 +1529,426 @@ fn merge_sort(st: &mut State, v: Vec<Value>, comp: &Value) -> R<Vec<Value>> {
     out.extend(l);
     out.extend(r);
     Ok(out)
+}
+
+// ------------------------------------------------------------------------- utf8
+
+/// A string argument's bytes (§6.6 works on byte strings; a number coerces as in
+/// `luaL_checklstring`).
+fn utf8_bytes(v: &Value, i: usize, who: &str) -> R<LuaString> {
+    str_bytes(v, i, who)
+}
+
+/// A string argument (a number coerces, as `luaL_checklstring` does).
+fn str_bytes(v: &Value, i: usize, who: &str) -> R<LuaString> {
+    match v.to_bytes() {
+        Some(b) => Ok(b),
+        None => Err(rt(format!(
+            "bad argument #{} to '{who}' (string expected, got {})",
+            i + 1,
+            v.type_name()
+        ))),
+    }
+}
+
+fn is_cont(b: u8) -> bool {
+    b & 0xC0 == 0x80
+}
+
+/// The length a UTF-8 sequence's first byte announces (1 for an invalid lead).
+fn seq_len(first: u8) -> usize {
+    match first {
+        b if b < 0x80 => 1,
+        b if b & 0xE0 == 0xC0 => 2,
+        b if b & 0xF0 == 0xE0 => 3,
+        b if b & 0xF8 == 0xF0 => 4,
+        b if b & 0xFC == 0xF8 => 5,
+        b if b & 0xFE == 0xFC => 6,
+        _ => 1,
+    }
+}
+
+/// Decode one UTF-8 sequence at `i` (0-based): `(code point, length)`, or `None` for a
+/// malformed or overlong sequence. `lax` lifts the Unicode-range checks (values above
+/// 0x10FFFF and surrogates), as §6.6 of the 5.5 manual describes.
+fn utf8_decode(s: &[u8], i: usize, lax: bool) -> Option<(u32, usize)> {
+    let first = *s.get(i)?;
+    if first < 0x80 {
+        return Some((u32::from(first), 1));
+    }
+    let len = seq_len(first);
+    if len < 2 {
+        return None;
+    }
+    let mut cp = u32::from(first) & (0x7F >> len);
+    for k in 1..len {
+        let b = *s.get(i + k)?;
+        if !is_cont(b) {
+            return None;
+        }
+        cp = (cp << 6) | u32::from(b & 0x3F);
+    }
+    // Overlong encodings are refused in every mode.
+    let min = [0u32, 0, 0x80, 0x800, 0x1_0000, 0x20_0000, 0x400_0000];
+    if cp < *min.get(len)? {
+        return None;
+    }
+    if !lax && (cp > 0x10FFFF || (0xD800..=0xDFFF).contains(&cp)) {
+        return None;
+    }
+    Some((cp, len))
+}
+
+/// Encode `cp` in the original (up to six bytes) UTF-8 form; `false` above 0x7FFFFFFF.
+fn utf8_encode(cp: u32, out: &mut Vec<u8>) -> bool {
+    if cp > 0x7FFF_FFFF {
+        return false;
+    }
+    if cp < 0x80 {
+        out.push(cp as u8);
+        return true;
+    }
+    let n = if cp < 0x800 {
+        2
+    } else if cp < 0x1_0000 {
+        3
+    } else if cp < 0x20_0000 {
+        4
+    } else if cp < 0x400_0000 {
+        5
+    } else {
+        6
+    };
+    let lead = [0u8, 0, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC];
+    let mut buf = [0u8; 6];
+    let mut v = cp;
+    for k in (1..n).rev() {
+        if let Some(slot) = buf.get_mut(k) {
+            *slot = 0x80 | (v & 0x3F) as u8;
+        }
+        v >>= 6;
+    }
+    if let Some(slot) = buf.get_mut(0) {
+        *slot = lead.get(n).copied().unwrap_or(0xFC) | v as u8;
+    }
+    out.extend_from_slice(buf.get(..n).unwrap_or(&[]));
+    true
+}
+
+/// A relative string position (0-based lengths, 1-based positions): negative counts
+/// from the end, and an out-of-range one clamps to 0 (`luaL_posrelat`).
+fn posrelat(pos: i64, len: usize) -> i64 {
+    if pos >= 0 {
+        pos
+    } else if pos.unsigned_abs() > len as u64 {
+        0
+    } else {
+        len as i64 + pos + 1
+    }
+}
+
+// ------------------------------------------------- string.pack / unpack (§6.5.2)
+
+/// Sizes of the C types pack names. **Ours:** fixed at their 64-bit values so a packed
+/// string is the same on every platform (real Lua follows the C compiler, where `long`
+/// is 4 bytes on Windows and 8 elsewhere).
+const PACK_SIZEOF_INT: usize = 4;
+const PACK_SIZEOF_LONG: usize = 8;
+const PACK_SIZEOF_SIZE_T: usize = 8;
+/// The largest integral size a format may name (`i16`/`I16`/`s16`).
+const PACK_MAXINT: usize = 16;
+/// The largest fixed string `cN` may name; the bytes are charged to the memory budget.
+const PACK_MAXCHAR: usize = 1 << 24;
+
+/// One item of a parsed format.
+enum PackItem {
+    Int {
+        size: usize,
+        signed: bool,
+    },
+    Float {
+        size: usize,
+    },
+    /// `cN`: a string of exactly N bytes.
+    Fixed(usize),
+    /// `z`: a zero-terminated string.
+    ZeroTerm,
+    /// `sN`: a string preceded by its length in N bytes.
+    Sized(usize),
+    /// `x`: one padding byte.
+    Padding,
+    /// `Xop`: alignment only (the alignment is on the op, the item carries nothing).
+    Align,
+}
+
+/// A parsed item with the byte order and alignment in force where it was written.
+struct PackOp {
+    item: PackItem,
+    little: bool,
+    align: usize,
+}
+
+/// Parse a pack format string (§6.5.2).
+fn parse_pack_format(fmt: &[u8]) -> R<Vec<PackOp>> {
+    let mut ops = Vec::new();
+    let mut little = true;
+    let mut maxalign = 1usize;
+    let mut i = 0usize;
+    while let Some(b) = fmt.get(i).copied() {
+        i += 1;
+        let item = match b {
+            b'<' => {
+                little = true;
+                continue;
+            }
+            b'>' => {
+                little = false;
+                continue;
+            }
+            // Native endianness: every machine this project builds for is little endian.
+            b'=' => {
+                little = true;
+                continue;
+            }
+            b'!' => {
+                maxalign = pack_num(fmt, &mut i, 8, 16)?;
+                if !maxalign.is_power_of_two() {
+                    return Err(rt("format asks for alignment not power of 2"));
+                }
+                continue;
+            }
+            b' ' => continue,
+            b'x' => PackItem::Padding,
+            b'X' => {
+                let size = pack_option_size(fmt, &mut i)?;
+                let align = size.min(maxalign);
+                if align > 1 && !align.is_power_of_two() {
+                    return Err(rt("format asks for alignment not power of 2"));
+                }
+                ops.push(PackOp {
+                    item: PackItem::Align,
+                    little,
+                    align,
+                });
+                continue;
+            }
+            b'b' => PackItem::Int {
+                size: 1,
+                signed: true,
+            },
+            b'B' => PackItem::Int {
+                size: 1,
+                signed: false,
+            },
+            b'h' => PackItem::Int {
+                size: 2,
+                signed: true,
+            },
+            b'H' => PackItem::Int {
+                size: 2,
+                signed: false,
+            },
+            b'l' => PackItem::Int {
+                size: PACK_SIZEOF_LONG,
+                signed: true,
+            },
+            b'L' => PackItem::Int {
+                size: PACK_SIZEOF_LONG,
+                signed: false,
+            },
+            b'j' => PackItem::Int {
+                size: 8,
+                signed: true,
+            },
+            b'J' => PackItem::Int {
+                size: 8,
+                signed: false,
+            },
+            b'T' => PackItem::Int {
+                size: PACK_SIZEOF_SIZE_T,
+                signed: false,
+            },
+            b'i' => PackItem::Int {
+                size: pack_num(fmt, &mut i, PACK_SIZEOF_INT, PACK_MAXINT)?,
+                signed: true,
+            },
+            b'I' => PackItem::Int {
+                size: pack_num(fmt, &mut i, PACK_SIZEOF_INT, PACK_MAXINT)?,
+                signed: false,
+            },
+            b'f' => PackItem::Float { size: 4 },
+            b'd' | b'n' => PackItem::Float { size: 8 },
+            b'c' => {
+                let size = pack_num(fmt, &mut i, 0, PACK_MAXCHAR)?;
+                if size == 0 {
+                    return Err(rt("missing size for format option 'c'"));
+                }
+                PackItem::Fixed(size)
+            }
+            b'z' => PackItem::ZeroTerm,
+            b's' => PackItem::Sized(pack_num(fmt, &mut i, PACK_SIZEOF_SIZE_T, PACK_MAXINT)?),
+            other => {
+                return Err(rt(format!(
+                    "invalid next option '{}' in format",
+                    char::from(other)
+                )))
+            }
+        };
+        let size = match &item {
+            PackItem::Int { size, .. } | PackItem::Float { size } | PackItem::Sized(size) => *size,
+            _ => 1,
+        };
+        if matches!(item, PackItem::Fixed(_) | PackItem::ZeroTerm) {
+            ops.push(PackOp {
+                item,
+                little,
+                align: 1,
+            });
+            continue;
+        }
+        let align = size.min(maxalign);
+        if align > 1 && !align.is_power_of_two() {
+            return Err(rt("format asks for alignment not power of 2"));
+        }
+        ops.push(PackOp {
+            item,
+            little,
+            align,
+        });
+    }
+    Ok(ops)
+}
+
+/// The size of the option at `i` (X's argument), consuming it.
+fn pack_option_size(fmt: &[u8], i: &mut usize) -> R<usize> {
+    let b = fmt
+        .get(*i)
+        .copied()
+        .ok_or_else(|| rt("invalid next option for option 'X'"))?;
+    *i += 1;
+    Ok(match b {
+        b'b' | b'B' | b'x' => 1,
+        b'h' | b'H' => 2,
+        b'l' | b'L' => PACK_SIZEOF_LONG,
+        b'j' | b'J' => 8,
+        b'T' => PACK_SIZEOF_SIZE_T,
+        b'i' | b'I' => pack_num(fmt, i, PACK_SIZEOF_INT, PACK_MAXINT)?,
+        b'f' => 4,
+        b'd' | b'n' => 8,
+        b's' => pack_num(fmt, i, PACK_SIZEOF_SIZE_T, PACK_MAXINT)?,
+        b'c' | b'z' => return Err(rt("invalid next option for option 'X'")),
+        _ => {
+            return Err(rt(format!(
+                "invalid next option '{}' in format",
+                char::from(b)
+            )))
+        }
+    })
+}
+
+/// The optional numeral after a format option (`i4`, `s1`): `default` when absent.
+fn pack_num(fmt: &[u8], i: &mut usize, default: usize, max: usize) -> R<usize> {
+    let mut n = 0usize;
+    let mut digits = 0usize;
+    while let Some(d) = fmt.get(*i).copied().filter(|d| d.is_ascii_digit()) {
+        n = n.saturating_mul(10).saturating_add((d - b'0') as usize);
+        *i += 1;
+        digits += 1;
+    }
+    if digits == 0 {
+        return Ok(default);
+    }
+    if n == 0 || n > max {
+        return Err(rt("integral size out of limits"));
+    }
+    Ok(n)
+}
+
+/// The reference's limit for a packed result (`MAXSIZE`): a format cannot promise more.
+const PACK_MAXTOTAL: usize = 0x7FFF_FFFF;
+
+/// Add `more` bytes to a running pack total, refusing past [`PACK_MAXTOTAL`].
+fn pack_total(total: usize, more: usize) -> R<usize> {
+    let next = total.saturating_add(more);
+    if next > PACK_MAXTOTAL {
+        return Err(rt("format result too large"));
+    }
+    Ok(next)
+}
+
+/// Padding before an item so it starts at a multiple of `align`.
+fn pack_padding(off: usize, align: usize) -> usize {
+    if align <= 1 {
+        0
+    } else {
+        (align - off % align) % align
+    }
+}
+
+/// Whether `v` fits in `size` bytes for a signed/unsigned pack option.
+fn pack_fits(v: i64, size: usize, signed: bool) -> bool {
+    if size >= 8 {
+        return true;
+    }
+    let bits = size * 8;
+    if signed {
+        let lo = -(1i64 << (bits - 1));
+        let hi = 1i64 << (bits - 1);
+        v >= lo && v < hi
+    } else {
+        (v as u64) < (1u64 << bits)
+    }
+}
+
+/// Little- or big-endian bytes as an integer (up to 16 bytes).
+fn read_uint(s: &[u8], at: usize, size: usize, little: bool) -> u128 {
+    let mut v: u128 = 0;
+    for k in 0..size {
+        let b = u128::from(s.get(at + k).copied().unwrap_or(0));
+        let shift = if little { 8 * k } else { 8 * (size - 1 - k) };
+        v |= b << shift;
+    }
+    v
+}
+
+/// The low `size` bytes of `v`, in the given order.
+fn write_uint(out: &mut Vec<u8>, v: u128, size: usize, little: bool) {
+    for k in 0..size {
+        let shift = if little { 8 * k } else { 8 * (size - 1 - k) };
+        out.push((v >> shift) as u8);
+    }
+}
+
+/// A read integer as a Lua integer: sign-extended for a signed option, else the
+/// unsigned value reinterpreted (Lua's `I8` of 0xFFFF... is -1).
+fn unpack_int(v: u128, size: usize, signed: bool) -> i64 {
+    if signed && size < 8 {
+        let bits = size * 8;
+        let mask = (1u128 << bits) - 1;
+        let m = v & mask;
+        if (m >> (bits - 1)) & 1 == 1 {
+            (m | !mask) as i64
+        } else {
+            m as i64
+        }
+    } else {
+        v as i64
+    }
+}
+
+/// The IEEE bits of a float for `f`/`d`/`n`.
+fn float_bits(v: f64, size: usize) -> u128 {
+    if size == 4 {
+        u128::from((v as f32).to_bits())
+    } else {
+        u128::from(v.to_bits())
+    }
+}
+
+/// Refuse a read past the end of the data string.
+fn unpack_need(len: usize, at: usize, size: usize) -> R<()> {
+    if at.saturating_add(size) > len {
+        return Err(rt("data string too short"));
+    }
+    Ok(())
 }

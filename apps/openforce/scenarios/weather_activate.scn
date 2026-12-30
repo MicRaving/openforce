@@ -1,0 +1,55 @@
+# weather_activate: a script sets the weather (Atmosphere:WeatherActivate, 0x007BD5E0 -> 0x00879330,
+# WORLD-01-03) and the sky follows, through the world's own weather scheduler (`weather sim`; without
+# it a scenario holds clear weather). Small event scripts in the running map's script host: clear at
+# once, a storm over the 30 s blend, clear again and a storm at once. The probe `sim_weather` is the
+# scheduler (kind, how far its blend is, ticks to the next roll), `print weather` what is drawn.
+#
+# Run: cargo xtask scenarios --only weather_activate --profile dev
+set covers render,script
+set window 1280 720
+set autostart on
+set scripts on
+set speed 6
+set daylight on
+set timeout 400
+
+weather sim
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+pan_to cell 80 255
+wait 2s
+
+setup script_event apps/openforce/scenarios/fixtures/scripts/weather_clear_now.lua
+wait_until sim_weather.kind == 0 within 5s
+expect sim_weather.blend == 1
+wait 1s
+print weather
+capture clear
+
+# Blended: two seconds in, the storm is the kind and the mix is only partway.
+setup script_event apps/openforce/scenarios/fixtures/scripts/weather_storm_blend.lua
+wait_until sim_weather.kind == 2 within 5s
+wait 2s
+expect sim_weather.blend < 0.5
+print sim_weather
+print weather
+capture storm_blend
+
+setup script_event apps/openforce/scenarios/fixtures/scripts/weather_clear_now.lua
+wait_until sim_weather.kind == 0 within 5s
+wait 1s
+print weather
+
+# At once: the whole storm on its first frame, and the next roll at least 80 s away.
+setup script_event apps/openforce/scenarios/fixtures/scripts/weather_storm_now.lua
+wait_until sim_weather.kind == 2 within 5s
+expect sim_weather.blend == 1
+expect sim_weather.next_in > 800
+wait 1s
+print sim_weather
+print weather
+capture storm_now

@@ -2,10 +2,12 @@
 //! Experience and level-up (FIG-STAT-T6).
 //!
 //! A kill pays experience to the player it is credited to (the same handler that pays the coins,
-//! 0x00625CA0): the victim's unit row gives a base amount and a falloff, the amount is shared by
-//! the party, and every further kill of the same unit type by the same figure is worth less. The
-//! player database then adds it to the hero (0x0064F620): when the total reaches the next level's
-//! row of the level table the hero gains one level, 5 attribute points and 2 ability points.
+//! 0x00625CA0): the victim's unit row gives a base amount and a falloff, every member of the
+//! credited player's group (the human players with a hero record of the same type word) gets its
+//! own kill counter and its own falloff, and in the friendly group (type 1) the base is divided
+//! among the members first. The player database then adds it to the member's hero (0x0064F620):
+//! when the total reaches the next level's row of the level table the hero gains one level, 5
+//! attribute points and 2 ability points.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use sf_data::Database;
 
 use crate::avatar::HERO_OWNER;
 use crate::figure::{Figure, KIND_AVATAR};
-use crate::loot::credited_figure;
+use crate::loot::credited_owner;
 use crate::stats::AttributeId;
 use crate::world::World;
 
@@ -147,9 +149,25 @@ impl XpCatalog {
         self.stat_max.get(&level).copied().unwrap_or(0)
     }
 
+    /// The `BaseStatMax` row of a level, when the table has one (the sheet check asks).
+    pub fn stat_max_row(&self, level: u8) -> Option<u8> {
+        self.stat_max.get(&level).copied()
+    }
+
     /// `AbilityMax` of a level (the highest rank of an ability).
     pub fn ability_max(&self, level: u8) -> u8 {
         self.ability_max.get(&level).copied().unwrap_or(0)
+    }
+
+    /// The `AbilityMax` row of a level, when the table has one (the sheet check asks).
+    pub fn ability_max_row(&self, level: u8) -> Option<u8> {
+        self.ability_max.get(&level).copied()
+    }
+
+    /// Total experience needed to reach `level`, when the table has the row (the sheet
+    /// check brackets the hero's total between two rows).
+    pub fn xp_at(&self, level: u8) -> Option<u32> {
+        self.levels.get(&level).copied()
     }
 
     /// The engine's level-table lookup (0x0066EF60): `AbilityMax` of the **largest** row level at
@@ -176,13 +194,18 @@ impl XpCatalog {
     pub fn insert_ability_max(&mut self, level: u8, max: u8) {
         self.ability_max.insert(level, max);
     }
+
+    /// Set a level's `BaseStatMax` (tests).
+    pub fn insert_stat_max(&mut self, level: u8, max: u8) {
+        self.stat_max.insert(level, max);
+    }
 }
 
-/// What a kill of a unit is worth to one member of the party (LOOT-01 handler 0x00625CA0).
+/// What a kill of a unit is worth to one group member (LOOT-01 handler 0x00625CA0).
 ///
-/// `base`/`falloff` are the victim's columns, `party` the number of party members (a party of
-/// the main player shares the amount, rounded to nearest) and `kills` the number of kills of
-/// that unit type the member has made, this one included.
+/// `base`/`falloff` are the victim's columns, `party` the group's member count when the group is
+/// group 1 (the friendly co-op group: the base is divided among them, rounded to nearest), else
+/// 1, and `kills` the number of kills of that unit type the member has made, this one included.
 pub fn kill_xp(base: u32, falloff: u16, party: u32, kills: u32) -> u32 {
     let mut xp = base;
     if party > 1 {
@@ -315,6 +338,86 @@ impl HeroProgress {
             .unwrap_or(from);
         (self.xp.saturating_sub(from), to.saturating_sub(from).max(1))
     }
+}
+
+/// A hero sheet as the ability level-limit check reads it (0x006249A0, FIG-STAT-11): the
+/// player-database hero record's fields (`GdAvatarInternal`): level at +4, the seven base
+/// attributes at +0x65, the four resistances at +0x73, walk/fight/cast speed at +0x7B, the ten
+/// ability slots at +0x81, the experience total at +0xB9, the unspent ability/stat points at
+/// +0xBD/+0xBF and the avatar-type word at +0xD2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeroSheet<'a> {
+    pub level: u8,
+    pub xp: u32,
+    pub ability_points: u16,
+    pub stat_points: u16,
+    /// The seven base attributes in record order (agility, charisma, dexterity, intelligence,
+    /// stamina, strength, wisdom); the check reads only their cap and their sum.
+    pub attributes: [u16; 7],
+    /// The four resistance bases (fire, ice, black, mind).
+    pub resistances: [i16; 4],
+    /// Walk, fight and cast speed bases (percent).
+    pub speeds: [i16; 3],
+    /// The ten ability slots `{school, specialisation, level}`.
+    pub slots: &'a [[u8; 3]],
+    /// The record's avatar-type word (+0xD2); type 5 is exempt from the speed mask.
+    pub avatar_type: i16,
+}
+
+/// The whole-sheet check behind the new-ability message (0x006249A0
+/// `Eng_figure_Hero_CheckAbilityLevelLimit`, FIG-STAT-11): a sheet is inside its level's
+/// budget only when the experience total sits between this level's and the next level's XP
+/// rows (chunk 2048 through the catalog's +0x220 getter), no slot level passes the level's
+/// `AbilityMax` (+0x218), the slot levels plus the unspent ability points fit `level * 2 + 2`,
+/// the seven attributes reach at most `BaseStatMax` (+0x21C; a missing row asks nothing) and
+/// with the unspent stat points fit `(level + 40) * 5`, the four resistances stand at their
+/// creation 30, and - unless the avatar type is 5 - the three speeds stand at their creation
+/// 100. A level above 50 never passes.
+pub fn check_ability_level_limit(catalog: &XpCatalog, sheet: &HeroSheet) -> bool {
+    let level = sheet.level;
+    if level > 50 {
+        return false;
+    }
+    let (Some(lo), Some(hi)) = (catalog.xp_at(level), catalog.xp_at(level + 1)) else {
+        return false;
+    };
+    if sheet.xp < lo || sheet.xp > hi {
+        return false;
+    }
+    let Some(cap) = catalog.ability_max_row(level) else {
+        return false;
+    };
+    let mut slot_sum: u16 = 0;
+    for slot in sheet.slots.iter().take(10) {
+        if slot[0] != 0xFF {
+            if slot[2] > cap {
+                return false;
+            }
+            slot_sum = slot_sum.wrapping_add(u16::from(slot[2]));
+        }
+    }
+    if sheet.ability_points.wrapping_add(slot_sum) > u16::from(level) * 2 + 2 {
+        return false;
+    }
+    if let Some(attr_cap) = catalog.stat_max_row(level) {
+        if sheet.attributes.iter().any(|a| *a > u16::from(attr_cap)) {
+            return false;
+        }
+    }
+    let attr_sum = sheet
+        .attributes
+        .iter()
+        .fold(sheet.stat_points, |acc, a| acc.wrapping_add(*a));
+    if attr_sum > (u16::from(level) + 40) * 5 {
+        return false;
+    }
+    if sheet.resistances.iter().any(|r| *r != 30) {
+        return false;
+    }
+    if sheet.avatar_type != 5 && sheet.speeds.iter().any(|s| *s != 100) {
+        return false;
+    }
+    true
 }
 
 /// The experience side of a world.
@@ -487,8 +590,17 @@ impl World {
         Some(self.hero_progress_of(index)?.bar(catalog))
     }
 
-    /// Pay the experience of a kill (0x00625CA0, after the coins): to the credited player's
-    /// avatar. The party is the avatar alone (the heroes' own progress is not modelled).
+    /// Pay the experience of a kill (0x00625CA0, after the coins; FIG-STAT-T6 rules 1 and 2).
+    /// The credit is the owner of the last player-owned hate entry - any owned figure of the
+    /// player, not only the avatar (0x006F7E04) - and a prey race never reaches here
+    /// ([`credited_owner`] is 0). The handler pays the credited player's **group**: every human
+    /// seat with an avatar figure (one joined hero record each; a computer seat has no hero
+    /// record and is no member, the credited player is always paid), in owner order. Each
+    /// member gets its own kill counter (0x0064F440) and its own falloff and level-up; group 1
+    /// (the hero record's type word [`World::avatar_type`] == 1, the co-op lobby) divides the
+    /// base among the members when there is more than one, `(xp * 100 / n + 50) / 100`, every
+    /// other group word (2 versus, 5, 3/4/7) pays each member the full base. Coins stay with
+    /// the credited player alone (LOOT-01-3).
     pub(crate) fn award_kill_xp(&mut self, victim: u16, killer: u16) {
         let Some(dead) = self.figure(victim) else {
             return;
@@ -497,25 +609,88 @@ impl World {
             return;
         }
         let unit = dead.unit_id;
-        // Only the avatar's own kills pay: a kill credited to another unit of the player (a
-        // follower, a summon) adds nothing [trace T-001: 6 such kills, no experience].
-        let Some(avatar) = credited_figure(self, dead, killer) else {
+        let credited = credited_owner(self, dead, killer);
+        if credited == 0 {
             return;
-        };
-        let Some(owner) = self
-            .figure(avatar)
-            .filter(|f| is_avatar(f))
-            .map(|f| f.owner)
-        else {
-            return;
-        };
+        }
         let Some(row) = self.xp.catalog.as_ref().and_then(|c| c.unit(unit)) else {
             return;
         };
-        let count = self.xp.kills.entry((owner, unit)).or_default();
-        *count += 1;
-        let amount = kill_xp(row.gain, row.falloff, 1, *count);
-        self.award_xp(owner, amount);
+        // The group's members: the human seats with an avatar figure; a computer seat is not
+        // one (it takes no share of a human's kill), while the credited player is always paid
+        // in its own right.
+        let mut owners: BTreeMap<u16, ()> = self
+            .figures()
+            .filter(|(_, f)| !f.is_free() && f.owner != 0 && f.owner != u16::MAX)
+            .map(|(_, f)| (f.owner, ()))
+            .collect();
+        owners.insert(credited, ());
+        let members: Vec<u16> = owners
+            .into_keys()
+            .filter(|owner| {
+                *owner == credited
+                    || (!self.computer_seats().contains_key(owner)
+                        && avatar_of(self, *owner).is_some())
+            })
+            .collect();
+        let share = if self.avatar_type == 1 {
+            u32::try_from(members.len()).unwrap_or(u32::MAX)
+        } else {
+            1
+        };
+        for member in members {
+            let count = self.xp.kills.entry((member, unit)).or_default();
+            *count += 1;
+            let amount = kill_xp(row.gain, row.falloff, share, *count);
+            self.award_xp(member, amount);
+        }
+    }
+
+    /// Whether `owner`'s hero sheet is inside its level's budget (0x006249A0,
+    /// [`check_ability_level_limit`]): the progress, the slots and the avatar figure's bases
+    /// as one sheet. The avatar-type word is the world's (`World::avatar_type`, the hero
+    /// block's `+0xD2`), so type 5 is exempt from the speed mask as in the engine. No hero,
+    /// no slots or no avatar figure: false.
+    pub fn hero_sheet_valid(&self, owner: u16) -> bool {
+        let Some(catalog) = self.xp.catalog.clone() else {
+            return false;
+        };
+        let (Some(progress), Some(slots)) = (self.xp.hero(owner), self.xp.abilities(owner)) else {
+            return false;
+        };
+        let Some(figure) = avatar_of(self, owner).and_then(|i| self.figure(i)) else {
+            return false;
+        };
+        let base = |id: AttributeId| figure.stats.get(id).base;
+        let sheet = HeroSheet {
+            level: progress.level,
+            xp: progress.xp,
+            ability_points: progress.ability_points,
+            stat_points: progress.stat_points,
+            attributes: [
+                base(AttributeId::Agility),
+                base(AttributeId::Charisma),
+                base(AttributeId::Dexterity),
+                base(AttributeId::Intelligence),
+                base(AttributeId::Stamina),
+                base(AttributeId::Strength),
+                base(AttributeId::Wisdom),
+            ],
+            resistances: [
+                base(AttributeId::ResistFire) as i16,
+                base(AttributeId::ResistIce) as i16,
+                base(AttributeId::ResistBlack) as i16,
+                base(AttributeId::ResistMind) as i16,
+            ],
+            speeds: [
+                base(AttributeId::WalkSpeed) as i16,
+                base(AttributeId::FightSpeed) as i16,
+                base(AttributeId::CastSpeed) as i16,
+            ],
+            slots,
+            avatar_type: self.avatar_type,
+        };
+        check_ability_level_limit(&catalog, &sheet)
     }
 
     /// Give a player's hero experience: a script's `TransferXP` or a kill. Levels the avatar's
@@ -1004,7 +1179,7 @@ mod tests {
             ..Figure::default()
         };
         w.insert(167, hero);
-        // A worker: owned, no unit row, race 1: its kills pay the hero nothing.
+        // A worker: owned, no unit row, race 1: credited like any owned figure.
         let worker = Figure {
             owner: 1,
             race: 1,
@@ -1035,13 +1210,35 @@ mod tests {
             .contains(&XpEvent::LevelUp { owner: 1, level: 2 }));
     }
 
-    /// HERO-01-08: a rune hero has no experience of its own (its record carries level but no XP
-    /// field), so though a hero's kill credits its player, the party the XP pays is the player
-    /// group's and only an avatar's kill reaches it - a hero's own kill pays nothing.
+    /// **Retired openly** (FIG-STAT-T6 rule 1 / HERO-01-08, parity212):
+    /// `a_rune_heros_kill_pays_nothing` and `a_workers_kill_pays_nothing` pinned the rule "only
+    /// an avatar's own kill pays". That rule was an inference from trace T-001's 12 unpaid
+    /// kills, which are all prey animals (deer, moose) shot by hunters - the race flag bit 2
+    /// skips the credit broadcast 0x006F7E04 altogether (0x006F4A57 -> 0x0066DB10). The credit
+    /// is the last player-owned hate entry whoever its figure is, and the handler pays the
+    /// credited player's group. `a_workers_or_rune_heros_kill_pays_the_credited_players_group`
+    /// and `a_prey_animals_death_pays_no_experience` below pin the engine's rule. The parity210
+    /// test `an_animals_kill_pays_no_experience` (catalog.prey_races) is retired with its rule:
+    /// the race Flags copy in the spell catalog is the one rule, and it covers both the chunk-
+    /// 2022 flags and runtime overrides (`set_race_flags`).
     #[test]
-    fn a_rune_heros_kill_pays_nothing() {
+    fn a_workers_or_rune_heros_kill_pays_the_credited_players_group() {
         let mut w = world();
-        // The party's rune hero: kind 9, unit-less and of race 0 like the avatar (HERO-01).
+        // The worker's hate entry credits player 1 though the worker is no avatar.
+        crate::combat::add_hate(w.figure_mut(17).unwrap(), 20, 100);
+        w.deal_damage(0, 17, 10);
+        assert!(w
+            .figure(17)
+            .unwrap()
+            .has_flag(crate::figure::figure_flags::DEAD));
+        assert_eq!(
+            w.xp.hero(1).map(|p| p.xp),
+            Some(12),
+            "the worker's kill pays the group"
+        );
+        assert_eq!(w.xp.kills_of(1, 1148), 1);
+        // A rune hero (kind 9, unit-less, race 0) is no avatar either: its hate credits player 1
+        // and the second kill of the type pays 11 (falloff 50).
         let rune_hero = Figure {
             owner: 1,
             job: crate::job::JobRecord {
@@ -1052,25 +1249,111 @@ mod tests {
             ..Figure::default()
         };
         w.insert(168, rune_hero);
-        w.deal_damage(168, 17, 10);
+        crate::combat::add_hate(w.figure_mut(18).unwrap(), 168, 100);
+        w.deal_damage(0, 18, 10);
         assert!(w
-            .figure(17)
+            .figure(18)
             .unwrap()
             .has_flag(crate::figure::figure_flags::DEAD));
-        assert_eq!(w.xp.hero(1), None, "the avatar gains nothing");
-        assert_eq!(w.xp.kills_of(1, 1148), 0, "and no counter moves");
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(23));
+        assert_eq!(w.xp.kills_of(1, 1148), 2);
     }
 
+    /// FIG-STAT-T6 rule 1 / RACE-01-10: a victim of a prey race (race Flags bit 2, 0x0066DB10)
+    /// never sends the credit event 0xD (0x006F4A57 skips 0x006F7E04): no experience and no
+    /// counter, though the avatar itself dealt the blow.
     #[test]
-    fn a_workers_kill_pays_nothing() {
+    fn a_prey_animals_death_pays_no_experience() {
         let mut w = world();
-        w.deal_damage(20, 17, 10);
+        w.handlers
+            .spells
+            .set_race_flags(131, crate::race::flags::PREY);
+        w.figure_mut(17).unwrap().race = 131;
+        w.deal_damage(167, 17, 10);
         assert!(w
             .figure(17)
             .unwrap()
             .has_flag(crate::figure::figure_flags::DEAD));
-        assert_eq!(w.xp.hero(1), None);
+        assert_eq!(w.xp.hero(1), None, "a prey race pays no experience");
         assert_eq!(w.xp.kills_of(1, 1148), 0);
+    }
+
+    /// FIG-STAT-T6 rule 2 (0x00625CA0): in group 1 (the hero block's type word 1, the co-op
+    /// lobby) every member's own kill counter moves and the base is divided among the members,
+    /// `(xp * 100 / n + 50) / 100` (12 / 2 = 6), with each member's own falloff on top (the
+    /// second kill of the type: 6 * 100 / (100 + 100 / 50) = 5).
+    #[test]
+    fn a_coop_kill_pays_every_group_member_its_own_counter_and_a_share_of_the_base() {
+        let mut w = world();
+        w.avatar_type = 1;
+        let hero2 = Figure {
+            owner: 2,
+            level: 1,
+            cell: Cell::new(9, 10),
+            ..Figure::default()
+        };
+        w.insert(200, hero2);
+        w.deal_damage(167, 17, 10);
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(6));
+        assert_eq!(w.xp.hero(2).map(|p| p.xp), Some(6));
+        assert_eq!((w.xp.kills_of(1, 1148), w.xp.kills_of(2, 1148)), (1, 1));
+        w.deal_damage(167, 18, 10);
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(11));
+        assert_eq!(w.xp.hero(2).map(|p| p.xp), Some(11));
+        assert_eq!((w.xp.kills_of(1, 1148), w.xp.kills_of(2, 1148)), (2, 2));
+    }
+
+    /// FIG-STAT-T6 rule 2: every group word but 1 pays each member the full base - the versus
+    /// lobby's type 2 here; each member still has its own falloff counter.
+    #[test]
+    fn a_versus_kill_pays_every_group_member_the_full_amount() {
+        let mut w = world();
+        w.avatar_type = 2;
+        let hero2 = Figure {
+            owner: 2,
+            level: 1,
+            cell: Cell::new(9, 10),
+            ..Figure::default()
+        };
+        w.insert(200, hero2);
+        w.deal_damage(167, 17, 10);
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(12));
+        assert_eq!(w.xp.hero(2).map(|p| p.xp), Some(12));
+        assert_eq!((w.xp.kills_of(1, 1148), w.xp.kills_of(2, 1148)), (1, 1));
+        w.deal_damage(167, 18, 10);
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(23));
+        assert_eq!(w.xp.hero(2).map(|p| p.xp), Some(23));
+    }
+
+    /// FIG-STAT-T6 rule 2: the members are the human seats with a hero record and an avatar;
+    /// a computer seat is no member and takes no share of a human's kill (two humans + one
+    /// computer in group 1: n = 2, 12 / 2 = 6 each to the humans, nothing to the computer).
+    #[test]
+    fn a_computer_seat_takes_no_share_of_a_humans_kill() {
+        let mut w = world();
+        w.avatar_type = 1;
+        w.set_free_game(true);
+        assert!(w.add_computer_seat(3, 1, Cell::new(5, 5), 0));
+        let hero2 = Figure {
+            owner: 2,
+            level: 1,
+            cell: Cell::new(9, 10),
+            ..Figure::default()
+        };
+        w.insert(200, hero2);
+        // The seat's own avatar figure (the app gives a computer seat its avatar and plan board).
+        let computer_avatar = Figure {
+            owner: 3,
+            level: 1,
+            cell: Cell::new(5, 5),
+            ..Figure::default()
+        };
+        w.insert(201, computer_avatar);
+        w.deal_damage(167, 17, 10);
+        assert_eq!(w.xp.hero(1).map(|p| p.xp), Some(6));
+        assert_eq!(w.xp.hero(2).map(|p| p.xp), Some(6));
+        assert_eq!(w.xp.hero(3), None, "the computer seat gets nothing");
+        assert_eq!(w.xp.kills_of(3, 1148), 0);
     }
 
     #[test]
@@ -1278,5 +1561,150 @@ mod tests {
         assert!(!r.allowed);
         assert!(!w.spend_ability_point_learning(1, 2, 0));
         assert_eq!(w.xp.abilities(1).unwrap(), full.as_slice());
+    }
+
+    /// 0x006249A0 (FIG-STAT-11): the whole-sheet budget - XP bracketed by the level rows,
+    /// slot caps and point budgets, attribute cap and sum, the resistances at 30 and (off
+    /// type 5) the speeds at 100.
+    #[test]
+    fn the_sheet_check_brackets_every_budget_of_the_level() {
+        let mut c = catalog();
+        c.insert_ability_max(2, 2);
+        c.insert_ability_max(3, 2);
+        c.insert_stat_max(2, 42);
+        let slots: [[u8; 3]; 10] = [
+            [1, 0, 2],
+            [2, 0, 1],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+        ];
+        fn sheet(slots: &[[u8; 3]]) -> HeroSheet<'_> {
+            HeroSheet {
+                level: 2,
+                xp: 35,
+                ability_points: 2,
+                stat_points: 5,
+                attributes: [20; 7],
+                resistances: [30; 4],
+                speeds: [100; 3],
+                slots,
+                avatar_type: 0,
+            }
+        }
+        let ok = sheet(&slots);
+        assert!(check_ability_level_limit(&c, &ok));
+        // The XP bracket: [row 2, row 3] = [30, 165], both ends in.
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                xp: 29,
+                ..ok.clone()
+            }
+        ));
+        assert!(check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                xp: 165,
+                ..ok.clone()
+            }
+        ));
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                xp: 166,
+                ..ok.clone()
+            }
+        ));
+        // A missing next row refuses, and so does a level past 50.
+        let mut short = XpCatalog::default();
+        short.insert_level(1, 0);
+        short.insert_level(2, 30);
+        short.insert_ability_max(2, 2);
+        short.insert_stat_max(2, 42);
+        assert!(!check_ability_level_limit(&short, &ok));
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                level: 51,
+                ..ok.clone()
+            }
+        ));
+        // Slot cap (AbilityMax 2) and the ability budget (2 * 2 + 2 = 6).
+        let over_cap: [[u8; 3]; 10] = [
+            [1, 0, 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+            [0xFF; 3],
+        ];
+        assert!(!check_ability_level_limit(&c, &sheet(&over_cap)));
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                ability_points: 4,
+                ..ok.clone()
+            }
+        ));
+        // Attribute cap (BaseStatMax 42) and budget ((2 + 40) * 5 = 210).
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                attributes: [43, 20, 20, 20, 20, 20, 20],
+                ..ok.clone()
+            }
+        ));
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                attributes: [42; 7],
+                stat_points: 0,
+                ..ok.clone()
+            }
+        ));
+        // A missing BaseStatMax row asks no cap (the +0x21C getter's zero arm).
+        let mut no_cap = c.clone();
+        no_cap.stat_max.remove(&2);
+        assert!(check_ability_level_limit(
+            &no_cap,
+            &HeroSheet {
+                attributes: [100, 10, 10, 10, 10, 10, 10],
+                stat_points: 0,
+                ..ok.clone()
+            }
+        ));
+        // Resistances at their creation 30, speeds at 100 unless the type is 5.
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                resistances: [30, 30, 29, 30],
+                ..ok.clone()
+            }
+        ));
+        assert!(!check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                speeds: [100, 99, 100],
+                ..ok.clone()
+            }
+        ));
+        assert!(check_ability_level_limit(
+            &c,
+            &HeroSheet {
+                speeds: [100, 99, 100],
+                avatar_type: 5,
+                ..ok.clone()
+            }
+        ));
     }
 }

@@ -1,0 +1,61 @@
+# strikes214_hands: a dark elf Assassin (428, a blade in each hand) strikes with its right and its left hand by turns,
+# each with that hand's own clip (`Left`, 149/100; FIG-JOB-T4 rule 2); a human holds a log on its shoulder while it
+# stands (1/11) and while it sets it down (147/11), with the log still in its hands (FIG-JOB-T4 rule 5a).
+set covers render
+set window 1280 720
+set speed 3
+set timeout 900s
+set wallclock off
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+setup spawn 1238 190 287 6
+wait 1f
+setup spawn 428 189 289 5
+wait 1f
+let a = nearest hostile
+expect figure.$a.unit == 428
+setup spar 428 1238
+wait_until figure.$a.job == 40 within 30s
+speed 1
+watch 200 figure.$a.job figure.$a.clip figure.$a.clip_variant figure.$a.clip_time figure.$a.action_type figure.$a.left_next
+# Right hand: action 10000 (the slot-1 weapon), clip modifier 0 (Strike or Stab, 149/0 or 150/0).
+wait_until figure.$a.action_type == 10000 within 60s
+wait_until figure.$a.clip contains "/0" within 60s
+wait 8f
+capture right_hand
+# Left hand: action 0x2711 (10001, the slot-3 weapon), clip modifier 100 Left (149/100 or 150/100).
+wait_until figure.$a.action_type == 10001 within 60s
+wait_until figure.$a.clip contains "/100" within 60s
+wait 8f
+capture left_hand
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+setup spawn 475 189 289 5
+wait 1f
+let h = nearest hostile
+setup act 475 42 100 3
+wait 1s
+expect figure.$h.clip == Movie(1/11)
+expect figure.$h.good == 3
+capture stands_with_log
+setup act 475 10 40 3
+wait 10f
+expect figure.$h.clip == Movie(147/11)
+expect figure.$h.good == 3
+capture sets_log_down

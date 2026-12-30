@@ -3,6 +3,7 @@
 # camera (`view ex,ey,ez,tx,ty,tz`, renderer space) for this shot. The shafts are ours
 # (RENDER-01-17): the scene's silhouette, a radial march to the sun and an additive composite.
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: checks nothing: no expect, sole capture rays pending
 set window 1280 720
 set autostart on
 set speed 6

@@ -10,6 +10,8 @@
 #   4. the sun 25 degrees left of the view axis: the halo there, the flares on the line from
 #      the sun through the screen centre, two of them past it;
 #   5. turned 90 degrees from the sun: nothing.
+# owner-review: sun halo and lens flares: present facing the sun, shared by branches, gone behind pines and at 90 degrees
+# no check: sun halo and flares are pixels only.
 set covers render
 set windowmode borderless
 set autostart on

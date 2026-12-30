@@ -23,9 +23,34 @@ pub mod hud {
     /// order; the table lists wood, iron, stone, ...).
     pub const RESOURCES: [u16; 7] = [0x8d, 0x8f, 0x8e, 0x90, 0x91, 0x92, 0x93];
     pub const CLOCK: u16 = 0x94;
-    pub const OPTIONS: u16 = 0x95;
+    /// The Menu button (0x009DF550; the older text 0x95 is set by no code).
+    pub const OPTIONS: u16 = 0x174;
+    /// An effect icon on the portrait, helpful and harmful (0x00A43510).
+    pub const STATUS: [u16; 2] = [0xaa, 0xab];
     /// The symbol of the avatar in the quick-select row.
     pub const AVATAR: u16 = 0x96;
+    /// A hero's symbol and a worker race's in the same row, and the button of a control group
+    /// (0x009E5730).
+    pub const HERO: u16 = 0x97;
+    pub const WORKERS: u16 = 0x9e;
+    pub const GROUP: u16 = 0x9d;
+    /// The cells of the multi-selection panel (0x00A47170): one unit, a stack, and a cell the
+    /// orders go to alone.
+    pub const CELL_SINGLE: u16 = 0xa3;
+    pub const CELL_STACK: u16 = 0xa4;
+    pub const CELL_HIGHLIGHTED: u16 = 0xa6;
+
+    /// The tooltip of a selection cell: a highlighted one says what the highlight does, any
+    /// other how to highlight it.
+    pub fn selection_cell(highlighted: bool, count: u16) -> u16 {
+        if highlighted {
+            CELL_HIGHLIGHTED
+        } else if count > 1 {
+            CELL_STACK
+        } else {
+            CELL_SINGLE
+        }
+    }
     /// The control-group tab: empty slot with a selection (define), the group that is the
     /// selection (ungroup), another occupied slot (reassign), and the disabled tab
     /// (`0x009E5AA0`, UI-01-75).
@@ -128,7 +153,15 @@ pub mod window {
     pub const PLAN_PAGER: u16 = 0x32;
     pub const MEMORY_USED: u16 = 0x17;
     pub const MEMORY_FREE: u16 = 0x18;
+    /// A memory slot a hero does not have: the blocker `<Ctrl>imgHeroBlocked`
+    /// (`ui_cnt_spellbook_t2_slotblocker.msb`, 0x009BA7C0, shown by 0x009B2EC0; text 0x009C1080).
+    pub const MEMORY_DISABLED: u16 = 0x19;
+    /// A spell of the book the shown character may memorise, and one it may not (0x009C2A10).
     pub const BOOK_SPELL: u16 = 0x1b;
+    pub const BOOK_SPELL_UNUSABLE: u16 = 0x1a;
+    /// The hand a two-handed weapon closes and the legs a robe covers (0x009BD9B0).
+    pub const HAND_CLOSED: u16 = 0x17b;
+    pub const LEGS_COVERED: u16 = 0x17a;
     /// A free slot of the building board and of the unit board; a building plan and a unit plan.
     pub const BUILDING_BOARD_EMPTY: u16 = 0x3a;
     pub const UNIT_BOARD_EMPTY: u16 = 0x3b;
@@ -144,8 +177,12 @@ pub mod window {
     pub const BOOK_EMPTY: u16 = 0x1c;
     /// The race stores of the plans page, in the window's race order.
     pub const PLAN_RACES: [u16; 6] = [0x34, 0x35, 0x36, 0x37, 0x38, 0x39];
+    /// The character buttons: on the character info page, and on the equipment page
+    /// (0x009C2B50).
     pub const SELECT_AVATAR: u16 = 0x8b;
     pub const SELECT_HERO: u16 = 0x8c;
+    pub const INVENTORY_AVATAR: u16 = 0x14;
+    pub const INVENTORY_HERO: u16 = 0x15;
     /// The headings of the sheet: stats, resistances, speed.
     pub const HEAD_STATS: u16 = 0x7a;
     pub const HEAD_RESIST: u16 = 0x7b;
@@ -215,8 +252,37 @@ pub mod window {
 
 /// The extended tooltips of the RTS commands.
 pub mod rts {
+    /// The claim of a free monument, and the same place with enemies by the stone (0x00A4E420).
     pub const CLAIM: u16 = 0x172;
+    pub const CLAIM_ENEMIES: u16 = 0x180;
+    /// The Abandon button (0x00A4AEE0).
+    pub const RELEASE: u16 = 0x173;
+    /// The bindstone's two buttons, both out of the avatar's reach, and its detail view.
+    pub const BIND: u16 = 0x17d;
+    pub const TRAVEL: u16 = 0x17c;
+    pub const BIND_TOO_FAR: u16 = 0x114;
+    pub const BINDSTONE: u16 = 0x116;
+    /// The monument window: the production in progress, a waiting one, the progress bar, the
+    /// workers and the units against their caps, the rune power.
+    pub const QUEUE_HEAD: u16 = 0x9f;
     pub const QUEUE: u16 = 0xa0;
+    pub const QUEUE_BAR: u16 = 0xa1;
+    pub const WORKERS: u16 = 0x170;
+    pub const UNITS: u16 = 0x171;
+    pub const RUNE_POWER: u16 = 0x164;
+    /// The army-level button: "%i units ... %i food" (0x00A46AC0).
+    pub const ARMY_LEVEL: u16 = 0x119;
+}
+
+/// The extended tooltips of the merchant window (0x00C01D4E, 0x00C01D6C).
+pub mod trade {
+    /// The merchant's goods by tab: equipment, spells, runes, plans, quest items and valuables.
+    pub const GOODS: [u16; 5] = [0x16b, 0x16c, 0x16d, 0x16e, 0x16f];
+    pub const GOODS_PAGER: u16 = 0x166;
+    pub const OWN_PAGER: u16 = 0x167;
+    /// The purse's gold, silver and copper: a short hint each over one text.
+    pub const COINS: [u16; 3] = [0x1afd, 0x1afe, 0x1aff];
+    pub const PURSE: u16 = 0x168;
 }
 
 /// The description of a unit (chunk 2024 id), from the executable's table.

@@ -32,18 +32,23 @@ const PAD: i32 = 5;
 /// Offset of the box from the pointer, canvas pixels.
 const OFFSET: (i32, i32) = (14, 18);
 
-const TITLE_COLOUR: [u8; 3] = [255, 222, 130];
+// The text styles' colours are the engine's style table (`0x00A19670`, tables `0x00C0A468` /
+// `0x00C0A0F8`; UI-01-135 round 7): gold 0x116/0x124, grey 0x117, white 0x118, red 0x119/0x128,
+// green 0x11A/0x127.
+const TITLE_COLOUR: [u8; 3] = [255, 203, 77];
 const BODY_COLOUR: [u8; 3] = [240, 236, 220];
 const FILL: [u8; 4] = [22, 17, 10, 238];
 const BORDER: [u8; 4] = [176, 154, 96, 255];
 
-const BETTER_COLOUR: [u8; 3] = [96, 224, 96];
-const WORSE_COLOUR: [u8; 3] = [236, 84, 72];
+/// A met requirement / a better value (style 0x127).
+const BETTER_COLOUR: [u8; 3] = [26, 232, 137];
+/// A negative value / an unmet requirement (styles 0x119, 0x128).
+const WORSE_COLOUR: [u8; 3] = [255, 77, 77];
 const VALUE_COLOUR: [u8; 3] = [255, 255, 255];
 /// The grey of a label that only informs (Casting Time, the original's style 0x117).
-const GREY_COLOUR: [u8; 3] = [170, 170, 170];
-/// The green of the general text under a facts tooltip (the screenshot of the original).
-const GENERAL_COLOUR: [u8; 3] = [0, 222, 140];
+const GREY_COLOUR: [u8; 3] = [190, 190, 190];
+/// The green of the general text under a facts tooltip (style 0x11A).
+const GENERAL_COLOUR: [u8; 3] = [26, 232, 137];
 /// The widest the lines of a facts tooltip get, canvas pixels (ours: the original wraps wider).
 const FACT_WIDTH: i32 = 340;
 /// Gap between the columns of the stat table, canvas pixels.
@@ -70,6 +75,19 @@ pub struct StatRow {
     /// The difference text (`+3`, `-1.5`); empty when none is shown.
     pub delta: String,
     pub tone: Tone,
+    /// A line over the table's whole width instead of the three columns (the original's
+    /// Conditions, Effect and set lines, which stand between the stat lines; UI-01-135).
+    pub line: Option<Fact>,
+}
+
+impl StatRow {
+    /// A full-width line between the table's rows.
+    pub fn flow(fact: Fact) -> StatRow {
+        StatRow {
+            line: Some(fact),
+            ..StatRow::default()
+        }
+    }
 }
 
 /// One line of the item and unit tooltip the original builds (UI-01-135): a label in the hint
@@ -79,6 +97,41 @@ pub struct Fact {
     pub label: String,
     pub value: String,
     pub grey: bool,
+    /// The value is drawn in the warning colour: a requirement that is not met, or a cost
+    /// amount the player lacks (the original's red, style 0x119/0x128).
+    pub red: bool,
+    /// `(text, red)` runs of the value when one line mixes colours (a cost list whose lacking
+    /// amounts are red each): drawn instead of [`Fact::value`] when non-empty, the plain text
+    /// staying in `value` for readers.
+    pub runs: Vec<(String, bool)>,
+}
+
+impl Fact {
+    /// A gold label over a white value.
+    pub fn gold(label: impl Into<String>, value: impl Into<String>) -> Fact {
+        Fact {
+            label: label.into(),
+            value: value.into(),
+            ..Fact::default()
+        }
+    }
+
+    /// A grey label over a white value (the original's style 0x117).
+    pub fn grey(label: impl Into<String>, value: impl Into<String>) -> Fact {
+        Fact {
+            grey: true,
+            ..Fact::gold(label, value)
+        }
+    }
+
+    /// A grey label over a value of `(text, red)` runs.
+    pub fn grey_runs(label: impl Into<String>, runs: Vec<(String, bool)>) -> Fact {
+        let value: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+        Fact {
+            runs,
+            ..Fact::grey(label, value)
+        }
+    }
 }
 
 /// What a tooltip says: a header line, an optional body, the missing requirements marked red
@@ -96,6 +149,8 @@ pub struct Tip {
     /// original's item requirement rows work this way: the missing thing is marked, ITEM-01-5).
     pub alerts: Vec<String>,
     pub rows: Vec<StatRow>,
+    /// Surface pixels the box stays off: the name over what the pointer marks (UI-01-343).
+    pub keep_clear: Option<Rect>,
 }
 
 impl Tip {
@@ -107,6 +162,7 @@ impl Tip {
             body: body.into(),
             alerts: Vec::new(),
             rows: Vec::new(),
+            keep_clear: None,
         }
     }
 
@@ -163,6 +219,40 @@ pub fn wrap(text: &str, max: u32, width: &dyn Fn(&str) -> u32) -> Vec<String> {
     lines
 }
 
+/// The corner of a box of `size` pixels, wanted at `corner`, that stays off `clear`: moved the
+/// shortest way past one of its sides, within the surface and off the pointer. A box that fits
+/// nowhere stays where it was wanted.
+fn beside(
+    corner: (i32, i32),
+    size: (i32, i32),
+    clear: Rect,
+    pointer: (i32, i32),
+    surface: (i32, i32),
+) -> (i32, i32) {
+    let far = |at: i32, len: u32| at.saturating_add(i32::try_from(len).unwrap_or(i32::MAX));
+    let (right, bottom) = (far(clear.x, clear.w), far(clear.y, clear.h));
+    let free = |(x, y): (i32, i32)| {
+        x >= right || y >= bottom || x + size.0 <= clear.x || y + size.1 <= clear.y
+    };
+    if free(corner) {
+        return corner;
+    }
+    [
+        (right, corner.1),
+        (clear.x - size.0, corner.1),
+        (corner.0, bottom),
+        (corner.0, clear.y - size.1),
+    ]
+    .into_iter()
+    .filter(|&(x, y)| x >= 0 && y >= 0 && x + size.0 <= surface.0 && y + size.1 <= surface.1)
+    .filter(|&(x, y)| {
+        let inside = |at: i32, from: i32, len: i32| at >= from && at < from + len;
+        !(inside(pointer.0, x, size.0) && inside(pointer.1, y, size.1))
+    })
+    .min_by_key(|&(x, y)| (x - corner.0).abs() + (y - corner.1).abs())
+    .unwrap_or(corner)
+}
+
 /// Draw `tip` for a pointer at canvas position `at` onto a surface the canvas is stretched over by
 /// `scale`. Sizes and the box are in surface pixels (the faces are the window's, UI-01-36).
 /// Returns the box (everything the tooltip paints lies inside it), or `None` when nothing is drawn.
@@ -179,46 +269,61 @@ pub fn draw(
     let (Some(title_face), Some(body_face)) = (fonts.get(TITLE_FONT), fonts.get(BODY_FONT)) else {
         return None;
     };
-    let max = u32::try_from(scale.x(if tip.facts.is_empty() {
-        MAX_TEXT_WIDTH
-    } else {
-        FACT_WIDTH
-    }))
+    let max = u32::try_from(scale.x(
+        if tip.facts.is_empty() && tip.rows.iter().all(|r| r.line.is_none()) {
+            MAX_TEXT_WIDTH
+        } else {
+            FACT_WIDTH
+        },
+    ))
     .unwrap_or(0)
     .max(40);
     // The fact lines: runs of (word, colour), wrapped greedily; the empty words keep the original's
     // double spaces.
-    let fact_lines: Vec<Vec<(String, [u8; 3])>> = tip
-        .facts
-        .iter()
-        .flat_map(|f| {
-            let label = if f.grey { GREY_COLOUR } else { TITLE_COLOUR };
-            let words = f
-                .label
-                .split(' ')
-                .map(|w| (w, label))
-                .chain(f.value.split(' ').map(|w| (w, VALUE_COLOUR)));
-            let mut lines: Vec<Vec<(String, [u8; 3])>> = vec![Vec::new()];
-            let mut line = String::new();
-            for (word, colour) in words {
-                let candidate = if line.is_empty() {
-                    word.to_string()
-                } else {
-                    format!("{line} {word}")
-                };
-                if !line.is_empty() && body_face.text_width(&candidate) > max {
-                    lines.push(Vec::new());
-                    line = word.to_string();
-                } else {
-                    line = candidate;
-                }
-                if let Some(last) = lines.last_mut() {
-                    last.push((word.to_string(), colour));
-                }
+    type Flow = Vec<Vec<(String, [u8; 3])>>;
+    let flow = |f: &Fact| -> Flow {
+        let label = if f.grey { GREY_COLOUR } else { TITLE_COLOUR };
+        let value = if f.red { WORSE_COLOUR } else { VALUE_COLOUR };
+        // The runs join as they stand; a run that starts with a space starts a new word.
+        let mut value_words: Vec<(String, [u8; 3])> = Vec::new();
+        if f.runs.is_empty() {
+            value_words.extend(f.value.split(' ').map(|w| (w.to_string(), value)));
+        } else {
+            for (text, red) in &f.runs {
+                let colour = if *red { WORSE_COLOUR } else { VALUE_COLOUR };
+                let text = text.strip_prefix(' ').unwrap_or(text);
+                let text = text.strip_suffix(' ').unwrap_or(text);
+                value_words.extend(text.split(' ').map(|w| (w.to_string(), colour)));
             }
-            lines
-        })
-        .collect();
+        }
+        let words = f
+            .label
+            .split(' ')
+            .filter(|_| !f.label.is_empty())
+            .map(|w| (w.to_string(), label))
+            .chain(value_words);
+        let mut lines: Flow = vec![Vec::new()];
+        let mut line = String::new();
+        for (word, colour) in words {
+            let candidate = if line.is_empty() {
+                word.clone()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && body_face.text_width(&candidate) > max {
+                lines.push(Vec::new());
+                line = word.clone();
+            } else {
+                line = candidate;
+            }
+            if let Some(last) = lines.last_mut() {
+                last.push((word, colour));
+            }
+        }
+        lines
+    };
+    let fact_lines: Flow = tip.facts.iter().flat_map(&flow).collect();
+    let row_flows: Vec<Option<Flow>> = tip.rows.iter().map(|r| r.line.as_ref().map(flow)).collect();
     let fact_w = |l: &[(String, [u8; 3])]| {
         let text: Vec<&str> = l.iter().map(|(w, _)| w.as_str()).collect();
         body_face.text_width(&text.join(" "))
@@ -264,7 +369,13 @@ pub fn draw(
     } else {
         label_w + gap_x + value_w + if delta_w > 0 { gap_x + delta_w } else { 0 }
     };
-    let rows_n = i32::try_from(tip.rows.len()).unwrap_or(0);
+    let rows_n: i32 = row_flows
+        .iter()
+        .map(|f| {
+            f.as_ref()
+                .map_or(1, |l| i32::try_from(l.len()).unwrap_or(0))
+        })
+        .sum();
     let text_w = title_lines
         .iter()
         .take(title_n)
@@ -277,6 +388,7 @@ pub fn draw(
         )
         .chain(alert_lines.iter().map(|l| body_face.text_width(l)))
         .chain(fact_lines.iter().map(|l| fact_w(l)))
+        .chain(row_flows.iter().flatten().flatten().map(|l| fact_w(l)))
         .chain(std::iter::once(head_w))
         .max()
         .unwrap_or(0)
@@ -311,6 +423,9 @@ pub fn draw(
     if y + h > sh {
         y = (py - scale.y(OFFSET.1) - h).max(0);
     }
+    if let Some(clear) = tip.keep_clear {
+        (x, y) = beside((x, y), (w, h), clear, (px, py), (sw, sh));
+    }
     let rect = |x: i32, y: i32, w: i32, h: i32| {
         Rect::new(
             x,
@@ -339,12 +454,15 @@ pub fn draw(
     let space = i32::try_from(body_face.text_width(" "))
         .unwrap_or(0)
         .max(scale.x(3));
-    for l in &fact_lines {
+    let draw_flow = |surface: &mut Surface, l: &[(String, [u8; 3])], ty: i32| {
         let mut cx = x + pad_x;
         for (word, colour) in l {
             body_face.draw_text_tinted(surface, cx, ty, word, *colour);
             cx += i32::try_from(body_face.text_width(word)).unwrap_or(0) + space;
         }
+    };
+    for l in &fact_lines {
+        draw_flow(surface, l, ty);
         ty += body_lh;
     }
     if fact_n > 0 && (body_n > 0 || alert_n > 0 || rows_n > 0) {
@@ -370,7 +488,14 @@ pub fn draw(
         ty += gap;
     }
     let value_right = x + pad_x + label_w + gap_x + value_w;
-    for r in &tip.rows {
+    for (r, lines) in tip.rows.iter().zip(&row_flows) {
+        if let Some(lines) = lines {
+            for l in lines {
+                draw_flow(surface, l, ty);
+                ty += body_lh;
+            }
+            continue;
+        }
         body_face.draw_text_tinted(surface, x + pad_x, ty, &r.label, BODY_COLOUR);
         let vw = i32::try_from(body_face.text_width(&r.value)).unwrap_or(0);
         body_face.draw_text_tinted(surface, value_right - vw, ty, &r.value, VALUE_COLOUR);
@@ -397,6 +522,37 @@ mod tests {
         let lines = wrap("aaa bbb ccc\nddd", 7, &w);
         assert_eq!(lines, vec!["aaa bbb", "ccc", "ddd"]);
         assert_eq!(wrap("toolongword x", 3, &w), vec!["toolongword", "x"]);
+    }
+
+    /// The box leaves the name over the pointed thing readable: at the screen's top the name
+    /// stands under the pointer, near the bottom the box opens upwards into it (UI-01-343).
+    #[test]
+    fn the_box_stays_off_the_name() {
+        let screen = (1920, 1080);
+        let size = (300, 120);
+        let hits = |(x, y): (i32, i32), c: Rect| {
+            x < c.x + c.w as i32 && c.x < x + size.0 && y < c.y + c.h as i32 && c.y < y + size.1
+        };
+        // Nothing in the way: the box stays.
+        let far = Rect::new(500, 300, 100, 20);
+        assert_eq!(
+            beside((800, 600), size, far, (780, 575), screen),
+            (800, 600)
+        );
+        // The name pushed down to the top margin, the pointer above it.
+        let top = Rect::new(900, 108, 120, 20);
+        let at = beside((974, 118), size, top, (954, 93), screen);
+        assert!(!hits(at, top), "{at:?}");
+        assert_eq!(at, (974, 128));
+        // The box opened upwards near the bottom.
+        let low = Rect::new(900, 900, 120, 20);
+        let at = beside((974, 830), size, low, (954, 975), screen);
+        assert!(!hits(at, low), "{at:?}");
+        assert_eq!(at, (1020, 830));
+        // At the right edge there is no room beside it.
+        let edge = Rect::new(1700, 900, 198, 20);
+        let at = beside((1550, 830), size, edge, (1870, 975), screen);
+        assert!(!hits(at, edge), "{at:?}");
     }
 
     #[test]
@@ -477,6 +633,40 @@ mod tests {
         (lines, rect)
     }
 
+    /// A fact marked red draws its value in the warning colour - an unmet requirement - and a
+    /// fact with runs colours each run (a cost list, the lacking amounts red): the original's
+    /// styles 0x119/0x128.
+    #[test]
+    fn a_red_fact_draws_its_value_in_the_warning_colour() {
+        let tip = Tip::new("Name", "").with_facts(
+            "",
+            vec![
+                Fact {
+                    label: "Requires:".into(),
+                    value: "Tower".into(),
+                    grey: true,
+                    red: true,
+                    runs: Vec::new(),
+                },
+                Fact {
+                    label: "Resources:".into(),
+                    value: "Wood 10, Stone 5".into(),
+                    grey: true,
+                    red: false,
+                    runs: vec![("Wood 10,".into(), false), ("Stone 5".into(), true)],
+                },
+            ],
+        );
+        let (lines, _) = drawn_lines(&tip);
+        assert_eq!(lines[0].0, vec![TITLE_COLOUR], "the title alone");
+        assert_eq!(lines[1].0, vec![GREY_COLOUR, WORSE_COLOUR]);
+        assert_eq!(
+            lines[2].0,
+            vec![GREY_COLOUR, VALUE_COLOUR, WORSE_COLOUR],
+            "one line, each run its own colour"
+        );
+    }
+
     /// The rune tooltip of the original (UI-01-135, owner's screenshot): the name line with its
     /// white level, the grey time label, gold labels over white values, the green general text -
     /// in that order, the long lines wrapping inside the box.
@@ -486,6 +676,8 @@ mod tests {
             label: l.to_string(),
             value: v.to_string(),
             grey,
+            red: false,
+            runs: Vec::new(),
         };
         let tip = Tip::new(
             "Priesterin Thalia Stufe:",

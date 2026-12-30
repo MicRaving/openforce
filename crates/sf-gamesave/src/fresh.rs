@@ -103,6 +103,10 @@ pub struct Overrides {
     /// [`crate::camera::CameraSave::encode`]. None keeps the default block (the retail start
     /// save's view), which a writer without a camera — a test or a headless tool — writes.
     pub camera: Option<Vec<u8>>,
+    /// The player's selection and six control groups as the engine's own chunks carry them
+    /// (`0x1388` v2 slot 0, `0x1389` v1 slots 1..=7; SAVE-01-T61). None keeps the empty lists of
+    /// the start save.
+    pub ui: Option<crate::retailselect::UiChunks>,
 }
 
 fn zlib(data: &[u8]) -> Result<Vec<u8>, SaveGameError> {
@@ -755,6 +759,10 @@ fn carry_world_objects(
             } else {
                 row.flags & !8
             };
+        }
+        // A chest the world has rolled carries the world's loot mark (LOOT-01-10).
+        if world.loot.chest_items(row.id).is_some() {
+            row.flags = crate::objsave::loot_mark(row.flags, world.loot.chest_marked(row.id));
         }
         kept.push(row);
     }
@@ -1527,7 +1535,10 @@ pub fn dump_chunks(i: &FreshInputs<'_>) -> Result<Vec<ChunkOut>, SaveGameError> 
         empty(0x30, 1),
         empty(0x32, 3),
         figures_chunk,
-        empty(0x27, 1),
+        // The delayed-event queue (0x006E0120's vector, chunk `0x27` v1): the live world's
+        // records, as the engine's save writer writes them (loader 0x006EF990); an empty
+        // queue writes the empty chunk a new game's save carries.
+        ChunkOut::new(0x27, 1, savegame::write_delayed(i.world)),
         empty(0x2D, 1),
         empty(0x36, 1),
         chunk_clock(i.world)?,
@@ -1687,14 +1698,12 @@ fn merchant_chunks(db: Option<&Database>, world: &World) -> (Vec<u8>, Vec<u8>) {
 /// so a free game's chests were written under 63 and read under 6666 - none matched.
 fn store_map_id(i: &FreshInputs<'_>) -> u32 {
     // The engine's fallback platform for a map table 2052 does not list is `0x1A0A` = 6666
-    // (0x0066CE80, FREEGAME-01-02); `sf_game::ai::computers::FREE_GAME_PLATFORM` holds the same
-    // number but is not re-exported (the AI module is another lane's file).
-    const FREE_GAME_PLATFORM: u32 = 6666;
+    // (0x0066CE80, FREEGAME-01-02).
     if i.world.platform != 0 {
         return i.world.platform;
     }
     if i.world.is_free_game() {
-        return FREE_GAME_PLATFORM;
+        return sf_game::ai::FREE_GAME_PLATFORM;
     }
     campaign_map_id(i)
 }
@@ -1787,8 +1796,8 @@ fn kit_pages(i: &FreshInputs<'_>) -> std::collections::BTreeMap<u8, Vec<(u16, u1
 }
 
 /// The live hero block of the player database (`DB 0x7D0`): the starter hero with the purse the
-/// world's hero holds, the avatar's cell as the current position (`+0x55`) and the map's first
-/// start point as the start position (`+0x5D`). The T-001 start save holds the avatar's cell
+/// world's hero holds, the avatar's cell as the current position (`+0x55`) and the active bind
+/// point (`+0x5D`), which a new game sets to the map's first start point. The T-001 start save holds the avatar's cell
 /// (69,265) in the first triplet and the start point (62,249) in the second.
 fn db_hero_block(i: &FreshInputs<'_>) -> Vec<u8> {
     // The start position the engine writes into the block's second triplet (`+0x5D`): the
@@ -1803,6 +1812,18 @@ fn db_hero_block(i: &FreshInputs<'_>) -> Vec<u8> {
         .or_else(|| i.doc.views.start_points.first().map(|p| (p.w0, p.w1)))
         .unwrap_or((0, 0));
     let mut hero = starter_hero_block(&i.spec.player, Some(start));
+    // Once the player has an active bind point, that is what the triplet holds (0x00650710,
+    // CAMPAIGN-01-13), with the number of the map it lies on.
+    if let Some(point) = i.world.active_bind_point() {
+        lootsave::apply_active_bind(&mut hero, point);
+    }
+    // The avatar-type word (`+0xD2`, SAVE-01-63/-81): 3/4/7 for the campaign slots, 7 for an
+    // imported hero, the starter's 3 in a free game; the 0x817 page is keyed by it.
+    if let Some(dst) =
+        hero.get_mut(lootsave::AVATAR_TYPE_OFFSET..lootsave::AVATAR_TYPE_OFFSET.saturating_add(2))
+    {
+        dst.copy_from_slice(&i.world.avatar_type.to_le_bytes());
+    }
     // The avatar's head (`+0x9F`): the word the creation screen chose or the loaded save holds,
     // carried into the figure record's head (`+180`) by `figrecord` (SAVE-01-17).
     if i.world.avatar_head != 0 {
@@ -2120,6 +2141,16 @@ pub fn build_save_with_dumps(
             )),
         }
     }
+    // The engine's own selection and control-group chunks (0x1388 v2 slot 0, 0x1389 v1 slots
+    // 1..=7; SAVE-01-T61): the live lists replace the empty default lists of the start save.
+    if let Some(ui) = &overrides.ui {
+        for (base, slot, version, payload) in ui.chunks() {
+            match table.iter_mut().find(|c| c.id == base && c.slot == slot) {
+                Some(c) => c.payload = payload,
+                None => table.push(ChunkOut::slotted(base, slot, version, payload)),
+            }
+        }
+    }
     let dump = container(&table, true)?;
     let db = container(&overlay(db_chunks(i), &overrides.db), true)?;
     let mut files = vec![(dump_name.clone(), dump), ("DB.sav".to_string(), db)];
@@ -2158,7 +2189,7 @@ pub fn build_save_with_dumps(
                 overrides.prologue.as_deref().unwrap_or(&[]),
                 overrides.seats.as_deref().unwrap_or(&[]),
                 overrides.groups.as_deref().unwrap_or(&[]),
-                false,
+                crate::extras::Skip::default(),
             ),
         )?,
     ));
@@ -2558,7 +2589,7 @@ mod tests {
         world.weather.roulette = vec![0, 0, 0, 70, 30];
         world.tick = 1338;
         world.weather_roll = 71;
-        assert!(world.weather.step(1338, world.weather_roll));
+        assert!(world.weather.step(1338, world.weather_roll).is_some());
         let out = chunk_stamps(&world);
         let (scheduler, roll) = savegame::read_weather(&out.payload).unwrap();
         assert_eq!(scheduler.last_roll_step, 1338);
@@ -2577,11 +2608,45 @@ mod tests {
             seats: None,
             groups: None,
             camera: None,
+            ui: None,
         };
         let file = bare_save(&over);
         let dump = file.dump("000_Greyfell.sav").unwrap();
         assert_eq!(dump.chunk(0x1770, 0).unwrap().payload, vec![9; 12]);
         let db = file.dump("DB.sav").unwrap();
         assert_eq!(db.chunk(0x7F5, 0).unwrap().payload, vec![8; 6]);
+    }
+
+    /// SAVE-01-T61: a fresh save's overrides put the live selection and groups into the engine's
+    /// own chunks 0x1388 v2 slot 0 and 0x1389 v1 slots 1..=7.
+    #[test]
+    fn a_fresh_save_writes_the_selection_and_groups_chunks() {
+        use crate::retailselect::{list_payload, selection_payload, UiChunks};
+        let ui = UiChunks {
+            selection: crate::Selected::Building(3),
+            groups: vec![vec![1, 2]],
+        };
+        let over = Overrides {
+            ui: Some(ui),
+            ..Overrides::default()
+        };
+        let file = bare_save(&over);
+        let dump = file.dump("000_Greyfell.sav").unwrap();
+        let sel = dump.chunk(0x1388, 0).unwrap();
+        assert_eq!(sel.version, 2);
+        assert_eq!(
+            sel.payload,
+            selection_payload(&crate::Selected::Building(3))
+        );
+        for (slot, want) in [
+            (1u16, list_payload(&[])),
+            (2, list_payload(&[1, 2])),
+            (3, list_payload(&[])),
+            (7, list_payload(&[])),
+        ] {
+            let c = dump.chunk(0x1389, slot).unwrap();
+            assert_eq!(c.version, 1);
+            assert_eq!(c.payload, want, "slot {slot}");
+        }
     }
 }

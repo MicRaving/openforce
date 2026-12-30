@@ -38,6 +38,22 @@ pub fn canvas_to_window(at: (f32, f32), viewport: (u32, u32)) -> (f32, f32) {
     )
 }
 
+/// The stagger's words (SPELL-01-35): per kind of damage the rolls, the throws and the throws the
+/// formula expects, and what the thrown figures were doing.
+fn stagger_probe(log: &sf_game::handlers::StaggerLog) -> Value {
+    let kind = |c: &sf_game::handlers::StaggerCount| json!({"rolls": c.rolls, "thrown": c.thrown, "expected": (c.expected + 50) / 101});
+    let [blade, arrow, spell, lasting] = &log.by_damage;
+    json!({
+        "blade": kind(blade),
+        "arrow": kind(arrow),
+        "spell": kind(spell),
+        "lasting": kind(lasting),
+        "aims": log.aims,
+        "casts": log.casts,
+        "others": log.others,
+    })
+}
+
 fn cell_json(c: Cell) -> Value {
     json!([c.x, c.y])
 }
@@ -104,7 +120,10 @@ fn centre_miss(slot: u16, cap: f32, distance: Option<f32>, limit: f32) -> String
 /// A **standing** figure is clicked where it is drawn: the body's own centre
 /// ([`Game::screen_of`]). A centre that names **no body at all** fails the step - a hit volume
 /// that no longer covers the drawn body has to fail a scenario, not be papered over by a
-/// neighbouring pixel (INPUT-01-36; the hole the old 40-px spiral hid, TST-14). A centre covered
+/// neighbouring pixel (INPUT-01-36; the hole the old 40-px spiral hid, TST-14). Where the ray
+/// through the centre meets nothing of the drawn mesh, the centre is the air inside the body's
+/// box, no part of it: the pixel asked is then the drawn surface's own next to it
+/// ([`Game::body_surface_point`], INPUT-01-36c), and it fails the same way. A centre covered
 /// by a **nearer body** (a formation's front row over the row behind it) is no defect: the click
 /// takes the nearer body, as the rule says, so the harness aims at the part of the figure's posed
 /// body the screen shows.
@@ -128,7 +147,22 @@ fn aim_at_figure(game: &Game, slot: u16, viewport: (u32, u32)) -> Result<(f32, f
         .is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::DEAD));
     if !corpse && !game.pixel_over_ui(centre, viewport) && !game.picks_a_body(centre, viewport) {
         let (cap, distance) = game.pick_reach(slot, centre, viewport);
-        return Err(centre_miss(slot, cap, distance, game.pick_limit()));
+        // The ray misses the drawn body altogether: the middle of its box is in the air. The body
+        // itself is asked then, at its surface next to that middle.
+        let surface = match distance {
+            None => game.body_surface_point(slot, viewport),
+            Some(_) => None,
+        };
+        let Some(at) = surface else {
+            return Err(centre_miss(slot, cap, distance, game.pick_limit()));
+        };
+        if picks(at) {
+            return Ok(at);
+        }
+        if !game.pixel_over_ui(at, viewport) && !game.picks_a_body(at, viewport) {
+            let (cap, distance) = game.pick_reach(slot, at, viewport);
+            return Err(centre_miss(slot, cap, distance, game.pick_limit()));
+        }
     }
     let (w, h) = (viewport.0 as f32, viewport.1 as f32);
     // The drawn body's own screen rectangle first (a lying corpse): a grid inside it, nearest
@@ -340,9 +374,13 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         "owner": f.owner,
         "unit": f.unit_id,
         "cell": cell_json(f.cell),
+        "level": f.level,
+        "armor": f.stats.armor.max(),
         "life": f.stats.life.current(),
         "life_max": f.stats.life.max(),
         "dead": f.has_flag(figure_flags::DEAD),
+        // Inside a monument, in no cell: a production, or the avatar in its bindstone.
+        "waiting": f.has_flag(figure_flags::RESERVED_ONLY),
         "has_loot": f.has_flag(figure_flags::HAS_LOOT),
         // Whether the hero's player may loot the figure now (no enemy near, LOOT-01).
         "loot_ok": crate::looting::check(world, game.hero(), slot).is_ok(),
@@ -360,6 +398,10 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         "hand": f.equipment.get(1).copied().unwrap_or(0),
         "ranged": f.equipment.get(3).copied().unwrap_or(0),
         "job": f.job.id.0,
+        // The action the job record runs (0x006B30A0): 10000 the right-hand blow, 0x2711 the
+        // left-hand blow, 0x2712 the shot; figure flag 0x4000000 is the left-next hand bit.
+        "action_type": f.job.action_type,
+        "left_next": f.has_flag(figure_flags::HIT_LEFT_HAND_NEXT),
         // The current job's flags word (job record +4; SFSF `CGdFigureJobFlags`: 0x20 RUN, 0x40
         // WAR, 0x80 CHECK_BATTLE). The WAR bit draws the war idle (`idlewar`, 0x007DB5F0),
         // lights21.
@@ -423,6 +465,13 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         // The drawn pose: the clip, whether a crossfade is running, the eased heading.
         "clip": game.pose_of(slot).map(|p| format!("{:?}", p.0)),
         "clip_time": game.pose_time(slot),
+        // Which variant of the clip (a second death, a talk gesture) and the figure's own size and
+        // shade (FIG-JOB-60, RENDER-06-VAR; 0 with the variety of figures off).
+        "clip_variant": game.pose_variant(slot),
+        "look": game.look_of(slot).map(|(bits, grow)| json!({
+            "bits": bits,
+            "grow": (f64::from(grow) * 10000.0).round() / 10000.0,
+        })),
         // Whether the clip's library plays it looped (RACE-01-39): the elf's sawmill `Work(5)` is
         // looped, the human's stretched; a scenario tells the two races apart by it.
         "clip_loops": game.pose_clip_looped(slot),
@@ -633,6 +682,87 @@ fn ground_light_json() -> Value {
     })
 }
 
+/// The PNG count and the newest file's age in seconds of the screenshot folder.
+fn screenshots_json(dir: Option<std::path::PathBuf>) -> Value {
+    let ages: Vec<u64> = dir
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+        .filter_map(|e| e.metadata().ok()?.modified().ok()?.elapsed().ok())
+        .map(|d| d.as_secs())
+        .collect();
+    json!({"count": ages.len(), "newest_age_s": ages.iter().min()})
+}
+
+/// The avatar's probe tree alone (the `hero.*` paths): a `watch` of hero values every tick must
+/// not build the whole world snapshot (`root_json`), which made avatarjump20's watch steps 170
+/// of its 186 s (flaky29/avatarjump-scn).
+fn hero_tree(shell: &Shell, viewport: (u32, u32)) -> Option<Value> {
+    let game = shell.game()?;
+    let world = game.world_ref();
+    let hero = game.hero();
+    let mut tree = figure_json(game, hero);
+    tree["slot"] = json!(hero);
+    // The name the HUD, the dialog speaker and the save window show for the avatar.
+    tree["name"] = json!(game.ui().map(|u| u.hero_name()).unwrap_or(""));
+    // Where the hero's feet are on the window (for reading the captures).
+    tree["screen"] = json!(game.screen_of(hero, viewport).map(|(x, y)| [x, y]));
+    tree["mana"] = json!(world.figure(hero).map_or(0, |f| f.stats.mana.current()));
+    // How far the drawn hero is from the line its close-up walk was ordered along (cells, -1
+    // when no guided walk is under way): the walk follows the camera when this is 0.
+    tree["off_line"] = json!(game.walk_off_line().unwrap_or(-1.0));
+    // The cell the frame's walk line aims at (CAM-01-14): the timeline's leg aim, null when no
+    // guided walk is under way.
+    tree["walk_goal"] = json!(game.walk_goal().map(|c| [c.x, c.y]));
+    // The line the frame draws the hero on (origin, direction, goal) and whether the game still
+    // holds one; `drawn_step` is the drawn body's step since the previous tick (cells), with
+    // `drawn_step_max` and `drawn_jumps` over the whole run: the close-up walk's jump probe.
+    tree["walk_line"] = json!(game
+        .walk_line()
+        .map(|(origin, dir, goal)| json!({"origin": origin, "dir": dir, "goal": goal})));
+    tree["walk_line_stored"] = json!(game.walk_line_stored());
+    let steps = game.hero_steps();
+    tree["drawn_step"] = json!(steps.step);
+    tree["drawn_step_max"] = json!(steps.max);
+    tree["drawn_jumps"] = json!(steps.jumps);
+    // How far off its motion curve the avatar is drawn: about 0 after a walk that ended by
+    // itself; a released walk stands with what it had.
+    tree["pull"] = json!(game.hero_pull());
+    tree["mana_max"] = json!(world.figure(hero).map_or(0, |f| f.stats.mana.max()));
+    tree["level"] = json!(world.figure(hero).map_or(0, |f| f.level));
+    // The hero's experience total (the respawn penalty's subject, CAMPAIGN-01-16).
+    tree["xp"] = json!(world
+        .figure(hero)
+        .and_then(|f| world.xp.hero(f.owner))
+        .map(|p| p.xp));
+    tree["copper"] = json!(world.figure(hero).map_or(0, |f| world.loot.copper(f.owner)));
+    tree["set_bonus"] = json!(world.figure(hero).map_or(0, |f| f.set_bonus));
+    tree["charisma"] = json!(world
+        .figure(hero)
+        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Charisma).base));
+    // The quickstart's stats (Intelligence and Wisdom, 15 each) and the ability slots
+    // `[school, spec, level]` of the hero's hero record (Black Magic is school 7, Death spec 1).
+    tree["intelligence"] = json!(world
+        .figure(hero)
+        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Intelligence).base));
+    tree["wisdom"] = json!(world
+        .figure(hero)
+        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Wisdom).base));
+    tree["abilities"] = json!(world
+        .figure(hero)
+        .and_then(|f| world.xp.abilities(f.owner))
+        .map(|slots| {
+            slots
+                .iter()
+                .filter(|s| s[0] != 0)
+                .map(|s| json!([s[0], s[1], s[2]]))
+                .collect::<Vec<_>>()
+        }));
+    Some(tree)
+}
+
 fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     let mut root = json!({
         "phase": shell.phase().name(),
@@ -645,21 +775,19 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "tag": shell.pending_tag().unwrap_or_default(),
         "banner": shell.pending_banner().unwrap_or_default(),
     });
+    // The save-failed message of a session's end, shown over the menu until a click
+    // (PLAY-01-12): empty when there is none.
+    root["menu_notice"] = json!(shell.menu_notice_text().unwrap_or_default());
+    // The debug screenshot chords' folder (`screenshots` next to the run's settings file): how many
+    // PNGs it holds and how old the newest is (a reused run folder keeps older ones).
+    root["screenshots"] = screenshots_json(shell.screenshot_dir());
     // The free-game lobby's choices (UI-01-66): the drop-downs and the table the Start button
     // would hand over.
     root["lobby"] = match shell.free_game_panel() {
         Some(p) => json!({
             "stage": p.is_stage(),
-            // The hero-choice page (cntChooseChar, r48) and the template it picked; the imported
-            // characters beside the predefined heroes (NET-04) and the one the stage joins with.
-            "hero_page": p.is_hero_choice(),
+            // The ready-made hero picked for the free game (UI-01-327: no hero-choice page).
             "hero_template": p.template().unwrap_or_default(),
-            "heroes": p
-                .imported_all()
-                .iter()
-                .map(|h| h.name.clone())
-                .collect::<Vec<_>>(),
-            "hero_imported": p.imported().map(|h| h.name.clone()).unwrap_or_default(),
             "map": p.maps().get(p.selected()).map_or("", |m| m.stem.as_str()),
             "maps": p.map_count(),
             "difficulty": p.difficulty(),
@@ -667,6 +795,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "open": format!("{:?}", p.open_combo()),
             "human_seat": p.human_seat(),
             "slots": p.slots().iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
+            // The Race column (FACTION-02-4): whether it shows and each seat's race.
+            "races_offered": p.races_offered(),
+            "races": (0..p.slots().len()).map(|i| p.seat_race(i)).collect::<Vec<_>>(),
         }),
         None => Value::Null,
     };
@@ -674,13 +805,39 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     root["settings"] = settings_json(shell.settings());
     // The running cutscene movie (video-r50): how many pictures it has put on screen. A first
     // play converts the AV1 + Opus pair before the first picture, so a scenario waits for this.
-    root["video"] = shell
-        .video_shown()
-        .map_or(Value::Null, |shown| json!({ "shown": shown })); // The custom campaign being played (MOD-02-21..23): its kit source, intro and save folder.
+    // `av_*` is the picture-to-audio offset of the pacing (video21: the drift probe, in ms); it
+    // stays readable after the movie ended.
+    let av = shell.video_av_offset();
+    let audio = shell.video_audio_probe().map_or(
+        Value::Null,
+        |(state, ms)| json!({ "state": state, "ms": ms }),
+    );
+    root["video"] = match (shell.video_shown(), av) {
+        (Some(shown), Some((mean, mean_abs, max_abs, samples))) => json!({
+            "shown": shown,
+            "av_offset_ms": mean,
+            "av_mean_abs_ms": mean_abs,
+            "av_max_abs_ms": max_abs,
+            "av_samples": samples,
+            "audio": audio,
+        }),
+        (None, Some((mean, mean_abs, max_abs, samples))) => json!({
+            "shown": Value::Null,
+            "av_offset_ms": mean,
+            "av_mean_abs_ms": mean_abs,
+            "av_max_abs_ms": max_abs,
+            "av_samples": samples,
+        }),
+        _ => Value::Null,
+    };
     root["custom"] = shell.custom_probe().unwrap_or(Value::Null);
+    root["statistics"] = shell.statistics_probe();
     // The creation screen's hint bar `<>HintExtPreLoad` (UI-01-21): the extended tooltip of the
     // control under the pointer, empty while nothing is hovered or the screen is not up.
     root["creator"] = json!({ "hint": shell.creator_hint() });
+    // The same for every menu page and the options window, with the text's chunk-2059 ids.
+    let (hint, hint_ids) = shell.hint_probe();
+    root["hint"] = json!({ "text": hint, "ids": hint_ids });
     root["variant"] = shell.variant_probe();
     root["settings_file"] = shell
         .settings_on_disk()
@@ -780,6 +937,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // J6's structural check: a menu screen built on the window thread (0 for a click series
         // once the warmer has run).
         "window_builds": shell.menu_window_builds(),
+        // Whether the boot warm-up (the worker's screens and save rows) has finished (J6): the
+        // scenario waits for this instead of a fixed number of seconds under load.
+        "warm": shell.menu_warm_done(),
         // The latest mouse release: the phase it led to and the ms to enter it and to draw its
         // first frame (menuperf-r59), and the longest frame in the 1.5 s after it.
         "click_phase": shell.click_probe().entered.as_ref().map(|e| e.0.clone()),
@@ -829,6 +989,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "opus_loads": sources.iter().filter(|s| s.ends_with(":opus")).count(),
         "mp3_loads": sources.iter().filter(|s| s.ends_with(":mp3")).count(),
         "steps": shell.steps_played(),
+        // How often each footstep cue was asked for (SOUND-01-47): `of_step_normal_snow` ...
+        "step_cues": shell.step_cues(),
         "missing": shell.sound_notes(),
         "voice_cap": shell.sound_voice_cap(),
         "flat_voice_cap": shell.sound_flat_voice_cap(),
@@ -936,6 +1098,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "track": shell.music_track(),
         "fight": shell.fight_music(),
         "fight_track": shell.fight_music_track(),
+        // The location region the avatar stands in (`[OpenerId, LoopId]` or null):
+        // `SndSetAvatarPosition`/`SndGetLocationTrack` (SOUND-01-28). Null without a mixer.
+        "region": shell.music_region(),
     });
     // The folders the save, load and import lists read (harness-r68, WP-11): the run's own save
     // root and what lies beside it. A scenario states `expect saves.machine == false`: its lists
@@ -1012,10 +1177,50 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "rows": rows,
         "list": list,
         "import": shell.pregame_import_open(),
+        // The panel's picked row (none until the player picks one), whether the Accept takes it,
+        // and the items the 3-D figure beside the list wears.
+        "import_row": shell.pregame_import_row().map(|r| r.0),
+        "import_accept": shell.pregame_import_row().is_some_and(|r| r.1),
+        "figure_worn": shell.shown_hero_equipment(),
+        "figure_head": shell.shown_hero_look().map(|l| l.head),
+        "figure_female": shell.shown_hero_look().map(|l| l.female),
     });
     // The Custom Campaigns list is open (`click button CustomCampaigns` builds it on the warmer;
     // the screen is up when this is true).
     root["custom_list"] = json!(shell.custom_screen().is_some());
+    root["custom_rows"] = match shell.custom_screen() {
+        Some(c) => json!(c.rows().iter().map(|r| r.name.clone()).collect::<Vec<_>>()),
+        None => json!([]),
+    };
+    // The legacy (unconverted) entries of the list and their banner (MOD-02-55).
+    root["custom_legacy"] = match shell.custom_screen() {
+        Some(c) => json!(c
+            .rows()
+            .iter()
+            .filter(|r| r.legacy)
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()),
+        None => json!([]),
+    };
+    // The selected row's detail texts (the badge is its author line, the banner its description).
+    root["custom_detail"] = match shell
+        .custom_screen()
+        .and_then(|c| c.selected().and_then(|i| c.rows().get(i)))
+    {
+        Some(row) => json!({
+            "name": row.name,
+            // What the detail panel's author label shows: the badge for a legacy entry.
+            "author": if row.legacy {
+                sf_ui::own_text::tr(sf_ui::custom::NOT_CONVERTED)
+            } else {
+                row.author.clone()
+            },
+            "description": row.description,
+            "legacy": row.legacy,
+        }),
+        None => Value::Null,
+    };
+    root["mods_runtime"] = shell.mods_runtime_probe();
     let Some(game) = shell.game() else {
         return root;
     };
@@ -1095,11 +1300,60 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                                 .world_ref()
                                 .avatar_of(seat.setup.owner)
                                 .map(|slot| figure_json(game, slot)),
+                            // The seat's board: the building and unit plans its race reads
+                            // (`World::building_plans`, `World::unit_plans`).
+                            "plans": game
+                                .world_ref()
+                                .building_plans(seat.setup.owner, seat.setup.race),
+                            "unit_plans": game
+                                .world_ref()
+                                .unit_plans(seat.setup.owner, seat.setup.race),
+                            // The seat's own diagnostic notes (the last 40).
+                            "notes": seat
+                                .brain
+                                .notes
+                                .iter()
+                                .rev()
+                                .take(40)
+                                .rev()
+                                .map(|(tick, note)| json!([tick, note]))
+                                .collect::<Vec<_>>(),
                             "workers": st.workers,
                             "soldiers": st.soldiers,
                             "buildings": st.buildings,
                             "monuments": st.monuments,
                             "defeated": st.defeated,
+                            // The seat's live army unit ids (what kinds it has trained/fielded).
+                            "units": game
+                                .world_ref()
+                                .figures()
+                                .filter(|(_, f)| {
+                                    f.owner == seat.setup.owner
+                                        && f.unit_id != 0
+                                        && game.world_ref().is_army_figure(f)
+                                        && !f.has_flag(
+                                            sf_game::figure::figure_flags::DEAD
+                                                | sf_game::figure::figure_flags::RESERVED_ONLY,
+                                        )
+                                })
+                                .map(|(_, f)| f.unit_id)
+                                .collect::<Vec<u16>>(),
+                            // How many different unit kinds that is.
+                            "unit_kinds": game
+                                .world_ref()
+                                .figures()
+                                .filter(|(_, f)| {
+                                    f.owner == seat.setup.owner
+                                        && f.unit_id != 0
+                                        && game.world_ref().is_army_figure(f)
+                                        && !f.has_flag(
+                                            sf_game::figure::figure_flags::DEAD
+                                                | sf_game::figure::figure_flags::RESERVED_ONLY,
+                                        )
+                                })
+                                .map(|(_, f)| f.unit_id)
+                                .collect::<std::collections::BTreeSet<u16>>()
+                                .len(),
                         })
                     })
                     .collect()
@@ -1150,8 +1404,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                                 "members": g.members.iter().copied().collect::<Vec<u16>>(),
                                 "activity": activity_name(&g.activity),
                                 "activity_target": match &g.activity {
-                                    sf_game::ai::Activity::Attack { target, .. } => {
-                                        Some([target.x, target.y])
+                                    sf_game::ai::Activity::Attack { preset, .. } => {
+                                        Some([preset.x, preset.y])
                                     }
                                     _ => None,
                                 },
@@ -1176,6 +1430,15 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     );
     let hero = game.hero();
     let player = world.figure(hero).map_or(1, |f| f.owner);
+    // Each clan's goal by its number in the scripts (`ChangeGoal{Clan, Goal}`, AI-01-15).
+    root["ai_goal"] = Value::Object(
+        world
+            .ai
+            .clans
+            .iter()
+            .map(|(id, clan)| (id.to_string(), json!(clan.goal.kind.number())))
+            .collect(),
+    );
     // The pool leader's alarm per clan (AI-01-10): the campaign wave arm's own gate, for the
     // review scenarios that wait for a camp to come awake.
     root["ai_alarm"] = Value::Object(
@@ -1257,7 +1520,14 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         .rts
         .monuments
         .values()
-        .filter(|m| m.owner == player)
+        .filter(|m| m.owner == player && !m.is_bindstone())
+        .count();
+    // The bindstones apart: the start stone is the player's from the game's start (CAMPAIGN-01-15).
+    let bindstones = world
+        .rts
+        .monuments
+        .values()
+        .filter(|m| m.owner == player && m.is_bindstone())
         .count();
     // Cells on which two or more of the player's live figures stand (PATH-01-T5: none).
     let overlaps = {
@@ -1298,6 +1568,13 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     root["sim_hash"] = json!(format!("{:016x}", game.world_ref().state_hash()));
     // The weather's own line (RENDER-09, `print weather`): the renderer's live frame.
     root["weather"] = json!(sf_render::live_window::weather_probe());
+    // The world's own scheduler (WORLD-01-03), whether or not the run draws it.
+    let tick = world.tick as u32;
+    root["sim_weather"] = json!({
+        "kind": world.weather.slot,
+        "blend": world.weather.ramp(tick),
+        "next_in": world.weather.next_roll_step.saturating_sub(tick),
+    });
     let mut object_rows: Vec<String> = world
         .map_objects
         .iter()
@@ -1338,7 +1615,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                 .is_some_and(|id| growing.contains(id))
         });
     // The map the game runs and the campaign state of it (CAMPAIGN-01): the platform the map's
-    // scripts run as, the portal objects and the player's bind points (last = active).
+    // scripts run as, the portal objects and the player's bind points and the active one.
     root["map"] = json!({
         "stem": game
             .map_path()
@@ -1418,6 +1695,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                 "cell": [r.x, r.y],
                 "label": r.label,
                 "active": r.active,
+                "quest": r.quest,
             })).collect::<Vec<_>>(),
         }),
         None => json!({"open": false, "count": 0, "selected": null, "rows": []}),
@@ -1551,6 +1829,18 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         })
         .collect::<Vec<_>>();
     root["companion_count"] = json!(companions.len());
+    // The figures in the middle of a blow (job 40) and how many of them the pose pass draws in
+    // their idle, which only a library without any strike does (FIG-JOB-T4a).
+    let blows: Vec<(u16, String)> = world
+        .figures()
+        .filter(|(_, f)| !f.is_free() && f.job.id.0 == 40)
+        .filter_map(|(i, f)| Some((f.unit_id, format!("{:?}", game.pose_of(i)?.0))))
+        .collect();
+    root["blows"] = json!({
+        "count": blows.len(),
+        "idle": blows.iter().filter(|(_, clip)| clip == "Idle").count(),
+        "drawn": blows.iter().map(|(unit, clip)| format!("{unit} {clip}")).collect::<Vec<_>>(),
+    });
     root["companions"] = json!(companions);
     // The player's summoned creatures (a spell's pets, SPELL-01-27): what the spells_r62
     // scenario reads to prove a summon follows its caster and cannot be selected.
@@ -1625,63 +1915,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     // The in-game menu (Escape's window): a dialog's Escape must never open it.
     root["game_menu"] = json!(game.menu_open());
     root["cutscene"] = json!(game.in_cutscene());
-    root["hero"] = figure_json(game, hero);
-    root["hero"]["slot"] = json!(hero);
-    // The name the HUD, the dialog speaker and the save window show for the avatar.
-    root["hero"]["name"] = json!(game.ui().map(|u| u.hero_name()).unwrap_or(""));
-    // Where the hero's feet are on the window (for reading the captures).
-    root["hero"]["screen"] = json!(game.screen_of(hero, viewport).map(|(x, y)| [x, y]));
-    root["hero"]["mana"] = json!(world.figure(hero).map_or(0, |f| f.stats.mana.current()));
-    // How far the drawn hero is from the line its close-up walk was ordered along (cells, -1
-    // when no guided walk is under way): the walk follows the camera when this is 0.
-    root["hero"]["off_line"] = json!(game.walk_off_line().unwrap_or(-1.0));
-    // The cell the frame's walk line aims at (CAM-01-14): the timeline's leg aim, null when no
-    // guided walk is under way.
-    root["hero"]["walk_goal"] = json!(game.walk_goal().map(|c| [c.x, c.y]));
-    // The line the frame draws the hero on (origin, direction, goal) and whether the game still
-    // holds one; `drawn_step` is the drawn body's step since the previous tick (cells), with
-    // `drawn_step_max` and `drawn_jumps` over the whole run: the close-up walk's jump probe.
-    root["hero"]["walk_line"] = json!(game
-        .walk_line()
-        .map(|(origin, dir, goal)| json!({"origin": origin, "dir": dir, "goal": goal})));
-    root["hero"]["walk_line_stored"] = json!(game.walk_line_stored());
-    let steps = game.hero_steps();
-    root["hero"]["drawn_step"] = json!(steps.step);
-    root["hero"]["drawn_step_max"] = json!(steps.max);
-    root["hero"]["drawn_jumps"] = json!(steps.jumps);
-    // How far off its motion curve the avatar is drawn: about 0 after a walk that ended by
-    // itself; a released walk stands with what it had.
-    root["hero"]["pull"] = json!(game.hero_pull());
-    root["hero"]["mana_max"] = json!(world.figure(hero).map_or(0, |f| f.stats.mana.max()));
-    root["hero"]["level"] = json!(world.figure(hero).map_or(0, |f| f.level));
-    // The hero's experience total (the respawn penalty's subject, CAMPAIGN-01-16).
-    root["hero"]["xp"] = json!(world
-        .figure(hero)
-        .and_then(|f| world.xp.hero(f.owner))
-        .map(|p| p.xp));
-    root["hero"]["copper"] = json!(world.figure(hero).map_or(0, |f| world.loot.copper(f.owner)));
-    root["hero"]["set_bonus"] = json!(world.figure(hero).map_or(0, |f| f.set_bonus));
-    root["hero"]["charisma"] = json!(world
-        .figure(hero)
-        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Charisma).base));
-    // The quickstart's stats (Intelligence and Wisdom, 15 each) and the ability slots
-    // `[school, spec, level]` of the hero's hero record (Black Magic is school 7, Death spec 1).
-    root["hero"]["intelligence"] = json!(world
-        .figure(hero)
-        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Intelligence).base));
-    root["hero"]["wisdom"] = json!(world
-        .figure(hero)
-        .map_or(0, |f| f.stats.get(sf_game::AttributeId::Wisdom).base));
-    root["hero"]["abilities"] = json!(world
-        .figure(hero)
-        .and_then(|f| world.xp.abilities(f.owner))
-        .map(|slots| {
-            slots
-                .iter()
-                .filter(|s| s[0] != 0)
-                .map(|s| json!([s[0], s[1], s[2]]))
-                .collect::<Vec<_>>()
-        }));
+    // The player's game speed (CORE-01-15): the chosen one and the one the frame ran at.
+    root["game_speed"] = json!({"chosen": game.chosen_speed(), "running": game.running_speed()});
+    root["hero"] = hero_tree(shell, viewport).unwrap_or(Value::Null);
     root["selection"] = json!(game.selection());
     // The figure rings this frame draws (FIG-STAT-T9, 0x00887F30): slot, the drawn select
     // extent in percent of a cell, the radius in thousandths of a world unit (a base titan 900,
@@ -1744,6 +1980,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "eye": game.view_pose().0,
         "forward": game.view_pose().1,
         "scripted": game.cutscene_camera_active(),
+        // The scripted lens `SetViewAngles(fx, fy)` set, radians (CAM-01-08); null without one.
+        "angles": game.view_angles(),
     });
     // The strategy AI's attack groups and whether their members are inside the window (round 25
     // follow-up): a review capture of a wave must show the wave, so the scenario checks this
@@ -1919,6 +2157,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         });
     }
     root["selected"] = json!(game.selected());
+    root["detail"] = json!({
+        "selected": game.selected(),
+        "level_row": game.ui().is_some_and(|u| u.detail_level_row(world, game.hero())),
+    });
     root["hovered"] = json!(game.hovered());
     root["groups"] = json!({
         "count": game.group_count(),
@@ -1978,10 +2220,24 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // Whether the caster sees the first avatar cell's target (the entry test's 0x100000
         // leg, QUICKSPELL-01-02b; null: the cell casts no look).
         "sight": game.ui().and_then(|u| u.quick_sight_first()),
+        // The avatar column's attack cell: how far the target is out of the weapon's reach
+        // (-1: no attack cell).
+        "attack": game
+            .ui()
+            .and_then(|u| u.quick_attack_first())
+            .map_or(-1, |a| i64::from(a.excess)),
     });
     // The tooltip the HUD drew last (the red requirement lines a disabled control carries).
     root["tip"] = match game.ui().and_then(|u| u.shown_tip()) {
-        Some(t) => json!({"title": t.title, "body": t.body, "alerts": t.alerts}),
+        Some(t) => json!({
+            "title": t.title,
+            "body": t.body,
+            "alerts": t.alerts,
+            // The chunk-2059 texts in the title and the body, as `[0xaa]`.
+            "ids": game.ui().map_or_else(String::new, |u| {
+                crate::shell::id_list(&u.ext_ids_in(&format!("{}\n{}", t.title, t.body)))
+            }),
+        }),
         None => serde_json::Value::Null,
     };
     // The spell memory (the bar's items, slot by slot) and the spell book (SPELL-01-25).
@@ -2020,16 +2276,6 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             .and_then(|c| c.item(entry.item))
             .map_or(0, |row| row.page())
     };
-    let bag_key = |entry: &sf_game::loot::InventoryEntry| {
-        let (kind, kind2) = world
-            .loot
-            .catalog
-            .as_ref()
-            .and_then(|c| c.item(entry.item))
-            .map_or((0, 0), |row| (row.kind, row.kind2));
-        let name = ui.map_or_else(String::new, |u| u.item_name(entry.item));
-        (bag_page(entry), kind, kind2, name, entry.item)
-    };
     let mut bag_rows = bag.entries.clone();
     bag_rows.sort_by_key(|entry| (bag_page(entry), entry.slot));
     let bag_order: Vec<Value> = bag_rows
@@ -2044,26 +2290,39 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             json!([bag_page(entry), entry.slot, entry.item, kind, kind2])
         })
         .collect();
-    let mut last_key: Option<(u8, u8, u8, String, u16)> = None;
-    // The page the sort button acts on (UI-01-56); every other page keeps its own order.
+    // The page the sort button acts on (UI-01-56); every other page keeps its own order. The
+    // order is the engine's own per-page sorter (UI-01-372, `sf_ui::itemsort::sort_inventory`):
+    // sorting a copy leaves every entry's slot where it was exactly when the page is sorted.
     let sort_page = ui.and_then(|u| u.sort_page());
-    let bag_sorted = bag_rows
-        .iter()
-        .filter(|e| sort_page == Some(bag_page(e)))
-        .all(|entry| {
-            let key = bag_key(entry);
-            let ok = last_key.as_ref().is_none_or(|last| {
-                // A new page restarts the order.
-                last.0 != key.0 || last <= &key
+    let bag_sorted = match (sort_page, world.loot.catalog.as_ref()) {
+        (Some(shown), Some(catalog)) => {
+            let mut entries = bag.entries.clone();
+            let before: Vec<u16> = entries.iter().map(|e| e.slot).collect();
+            let page_of = |item: u16| catalog.item(item).map_or(0, |row| row.page());
+            let sorted = sf_ui::itemsort::sort_inventory(&mut entries, shown, page_of, |item| {
+                crate::ingame::sort_key(world, item)
             });
-            last_key = Some(key);
-            ok
-        });
+            sorted && entries.iter().map(|e| e.slot).eq(before.iter().copied())
+        }
+        _ => true,
+    };
     let pressed = ui.map_or((None, None), |u| u.pressed_commands());
+    // The cutscene screen's line and speaker portrait (CUTSCENE-01-05b): whether a line shows,
+    // its speaker name and script id, the speaker's figure slot and whether the portrait
+    // picture is rendered for the line's speaker.
+    let cutscene_ui = json!({
+        "line": ui.is_some_and(|u| u.cutscene_has_line()),
+        "speaker": ui.map_or_else(String::new, |u| u.cutscene_speaker().to_string()),
+        "npc": ui.and_then(|u| u.cutscene_line_npc()),
+        "slot": ui.and_then(|u| u.cutscene_line_slot()),
+        "portrait": ui.is_some_and(|u| u.cutscene_portrait_shown()),
+    });
     root["ui"] = json!({
         "dialog": ui.is_some_and(|u| u.dialog_open()),
         "loot": ui.is_some_and(|u| u.loot_open()),
         "inventory": ui.is_some_and(|u| u.inventory_open()),
+        // The top bar's hero button: a hash of the head it shows, null before the first picture.
+        "hero_button_ink": ui.and_then(|u| u.hero_button_ink()),
         // The character the inventory window shows (UI-01-78).
         "inventory_subject": ui.map(|u| u.inventory_subject(world, hero)),
         "char_buttons": ui.map_or(0, |u| u.character_button_count()),
@@ -2159,6 +2418,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         }),
         // The title of the tooltip the last HUD paint drew.
         "tip_drawn": ui.and_then(|u| u.drawn_tip_title()),
+        // All its lines, what it prints red in `[red ...]`.
+        "tip_lines": ui.and_then(|u| u.drawn_tip_lines()),
         "heroes_equipment": world
             .figure(hero)
             .map(|f| f.owner)
@@ -2253,6 +2514,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         }),
         "loot_events": ui.map_or(0, |u| u.loot_log().len()),
         "hud_visible": ui.is_some_and(|u| !u.in_cutscene()),
+        "cutscene": cutscene_ui,
         "world_tip": ui.and_then(|u| u.world_tip_title()),
         "world_tip_body": ui.and_then(|u| u.world_tip_body()),
         "notice": ui.and_then(|u| u.notice_text()).unwrap_or(""),
@@ -2283,6 +2545,11 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                 })
                 .collect::<Vec<_>>()
         }),
+        // How much of each cell's rendered face (percent of its pixels) the figure covers; null
+        // for a cell with a 2-D picture. A whole body in a head's cell covers a few percent.
+        // The character window's doll: its ink's top and bottom and its two sides' brightness.
+        "doll": ui.and_then(|u| u.doll_look()),
+        "cell_ink": ui.map_or_else(Vec::new, |u| u.portrait_cell_ink()),
         // The single detail view's camera-row eye pull for the selected figure (0x00A32A10;
         // 0 without a row or for a hero), null without a selected figure's bust.
         "detail_eye_pull": ui
@@ -2386,6 +2653,27 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // The dialog's script id and whether a figure speaks (an object talk has none).
         "dialog_object": ui.is_some_and(|u| u.dialog_object_cell().is_some()),
     });
+    // The in-game confirm box's question while it is up (`UI-01-370`), null when it is down.
+    // More than twelve selected groups: the overflow arrow imgOverflow shows (0x00A48780).
+    root["ui"]["overflow"] = json!(ui.is_some_and(|u| u.portraits_overflow()));
+    root["ui"]["confirm"] = json!(ui.and_then(|u| u.confirm_text()));
+    // The next-step line of the chosen quest (HINTS-01-04), as the page draws it; set apart from
+    // the object above, which is at the json macro's recursion limit.
+    // Whether the background read of the quest scripts is done: a scenario waits for this.
+    root["ui"]["quest_maps_ready"] = json!(game.quest_maps_ready());
+    root["ui"]["quest_line"] = json!(ui.and_then(|u| {
+        let book = u.questbook();
+        book.maps.as_ref()?.line(book, u.quest_chosen()?)
+    }));
+    // The script's info text in its box, and the tag it goes by (UI-01-361).
+    let info = ui.and_then(|u| u.info());
+    root["ui"]["info_text"] = json!(info.map_or("", |b| b.text.as_str()));
+    root["ui"]["info_tag"] = json!(game.world_ref().info_text.shown.tag);
+    root["ui"]["info_closes"] = json!(info.is_some_and(|b| b.closes));
+    // The amounts of the delivery numbers in the air (UI-01-360).
+    root["ui"]["deliveries"] = json!(game.delivery_numbers());
+    // Whether the box beside the pointer covers the name over the pointed thing (UI-01-343).
+    root["ui"]["world_tip_on_name"] = json!(ui.and_then(|u| u.world_tip_on_name()));
     root["minimap"] = ui.map_or(Value::Null, |u| u.minimap_probe(world, game.hero()));
     // The script host's map state (CAMPAIGN-01-09): the machine table's size, how many machines
     // are active and the quest book's states by quest id (`script.quest.424`).
@@ -2582,6 +2870,14 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     // The shots released and the arrows flying (COMBAT-01-09).
     root["fx"] = json!({
         "shots": world.handlers.shots,
+        // The rolls of weapon hits against a cast, the casts stopped and the mean percentage of
+        // the rolls (FIG-JOB-31).
+        "cast_rolls": world.handlers.cast_breaks.rolls,
+        "casts_stopped": world.handlers.cast_breaks.stopped,
+        "cast_percent_sum": world.handlers.cast_breaks.percent_sum,
+        // The stagger's words by the kind of the damage, how many threw and how many the formula
+        // expects (rounded), and what the figures were thrown out of (SPELL-01-35).
+        "stagger": stagger_probe(&world.handlers.staggers),
         "arrows": world
             .visual_effects
             .iter()
@@ -2593,6 +2889,24 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             .visual_effects
             .iter()
             .map(|(_, r)| json!([r.kind, r.line]))
+            .collect::<Vec<_>>(),
+        // The open records in full: the spell id and the figure or cell each hangs on (a
+        // diagnostic for a cast nobody ordered: WHO made the record and on whom).
+        "open": world
+            .visual_effects
+            .iter()
+            .map(|(key, r)| {
+                json!({
+                    "key": key,
+                    "kind": r.kind,
+                    "line": r.line,
+                    "spell": r.spell,
+                    "slot": r.slot,
+                    "source": format!("{:?}", r.source),
+                    "target": format!("{:?}", r.target),
+                    "length": r.length,
+                })
+            })
             .collect::<Vec<_>>(),
     });
     // The render tiers and the effects one frame drew (qa-reveal-r48's probe): which folder the
@@ -2646,6 +2960,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "longest_us": sf_render::xlight::last_stats().longest_us,
             "near_draws": sf_render::xlight::last_stats().near_draws,
             "point_draws": sf_render::xlight::last_stats().point_draws,
+            "far_draws": sf_render::xlight::last_stats().far_draws,
             "exposure": sf_render::xscreen::last_exposure().0,
             "luminance": sf_render::xscreen::last_exposure().1,
             "night": sf_render::xtune::night(),
@@ -2655,6 +2970,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "post": {
             "ao": sf_render::quality::ao(),
             "bloom": sf_render::quality::bloom(),
+            "aa": format!("{:?}", sf_render::quality::post_aa()),
+            "sharpness": format!("{:?}", sf_render::quality::sharpness()),
             "ao_draws": sf_render::gpu::ao_draw_stats(),
         },
         // The opaque object and figure draws of the last main pass, back faces culled or two-sided
@@ -2668,6 +2985,16 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "ambient": {"slots": sf_render::gpu::ambient_draw_stats().0, "draws": sf_render::gpu::ambient_draw_stats().1,
             "sources": sf_render::gpu::ambient_gather()[0], "trees": sf_render::gpu::ambient_gather()[1],
             "fires": sf_render::gpu::ambient_gather()[2]},
+        // The ground traces (TRACES-01, ours): the switch, the marks held and the frame's draws.
+        "traces": {"enabled": sf_render::ground_marks::enabled(),
+            "scorch": sf_render::ground_marks::last_stats().0[0],
+            "blood": sf_render::ground_marks::last_stats().0[1],
+            "prints": sf_render::ground_marks::last_stats().0[2],
+            "draws": sf_render::ground_marks::last_stats().1},
+        // The cut birds (BIRDS-01, restored content): the switch, the map's flocks and bird nodes,
+        // and how many birds the last drawn frame placed (0 with the switch off).
+        "birds": {"enabled": sf_render::birds::enabled(), "flocks": sf_render::birds::last_stats().flocks,
+            "nodes": sf_render::birds::last_stats().birds, "shown": sf_render::birds::last_stats().shown},
         "hd_textures": sf_render::curated::hd_loads(),
         "converted_textures": sf_render::curated::converted_loads(),
         "ground": ground_json(),
@@ -2699,6 +3026,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "lights": crate::effects_view::last_frame_lights().into_iter().map(|(p, r, c, n)| json!({"pos": p, "range": r, "colour": c, "draws": n})).collect::<Vec<_>>(),
             "light_summary": (crate::effects_view::light_summary_json()),
             "named": crate::effects_view::last_frame_effect_names(),
+            // The model-file lookups the art made so far and how many missed (LOG-MISSES:
+            // counts, not times - the load's probe volume, before/after the clip-candidate
+            // logging came off the expected misses).
+            "art_lookups": sf_render::art::model_lookup_counts(),
             // How each effect instance of the last frame is classed at Lighting Extreme and
             // what light it gives (the plight57 audit; collected only with OPENFORCE_FX_CENSUS).
             "classes": crate::effects_view::classes_json(),
@@ -2790,17 +3121,25 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         .monuments
         .values()
         .find(|m| m.owner == player && !m.is_bindstone());
-    let construction: Vec<Value> = game
-        .construction_state()
-        .into_iter()
-        .map(|(i, fraction, scaffold)| {
-            json!({
-                "building": i,
-                "risen": (fraction * 100.0).round() as u32,
-                "scaffold": scaffold,
+    let parts = game.parts_state();
+    let construction: Vec<Value> =
+        game.construction_state()
+            .into_iter()
+            .map(|(i, fraction, scaffold)| {
+                // Assembled in parts (DESTRUCT-01-BUILDUP): how many have come, of how many, and how
+                // many are on their way; null when the building rises.
+                let parts = parts.iter().find(|p| p.0 == i).map(
+                    |(_, come, all, moving)| json!({"come": come, "all": all, "moving": moving}),
+                );
+                json!({
+                    "parts": parts,
+                "at": game.construction_at(i),
+                    "building": i,
+                    "risen": (fraction * 100.0).round() as u32,
+                    "scaffold": scaffold,
+                })
             })
-        })
-        .collect();
+            .collect();
     let scaffolds = construction
         .iter()
         .filter(|c| c["scaffold"] == json!(true))
@@ -3153,8 +3492,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // (UI-01-R28-monsel-3).
         "building_kind": game.rts_view().building_kind,
         "building_picture": game.building_portrait_probe(),
-        // The first command button's action picture (the unclaimed bindstone's claim art; the
-        // claimed bindstone's bind-point art).
+        // The first command button's action picture (a bindstone's is the bind art, whoever
+        // holds the stone).
         "claim_icon": game
             .rts_view()
             .buttons
@@ -3240,12 +3579,28 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         },
     });
     // Outside the macro: its recursion limit is reached by the object above.
+    // The ground click's dust puffs still playing (EFFECT-02-16, `Cursor`).
+    // Whether each hover ring pulses (UI-01-294 categories 2/6/8/10, ringpulse).
+    // The player's own bindstones (claimed excludes them; the start stone is the player's from
+    // the game's start, CAMPAIGN-01-15).
+    root["rts"]["bindstones"] = json!(bindstones);
+    root["rts"]["hover_ring_pulses"] = json!(game.hover_ring_pulses());
+    root["rts"]["click_dusts"] = json!(game.rts_click_dusts());
+    root["rts"]["click_dust_count"] = json!(game.rts_click_dusts().len());
     root["rts"]["sunk_before_debris"] = json!(game.rts_sunk_before_debris());
     root["rts"]["building_ring"] = json!(game.selected_building_ring());
     // Whether the selected monument's or bindstone's own model is in the detail view
     // (UI-01-R28-monsel-3).
     root["rts"]["monument_picture"] = json!(game.monument_portrait_probe());
-    // The talk object the hover ring belongs to (UI-01-R26-rings29-1).
+    // The name over what the pointer marks (UI-01-339).
+    root["rts"]["hover_label"] = json!(game.hover_label_text());
+    // The percent the rune-power sign shows, null where the view has no sign (UI-01-148).
+    root["ui"]["rune_sign"] = json!(ui.and_then(|u| u.rune_sign(world, game.hero())));
+    // The opacity of the marks that fade under the pointer, as the last frame drew them.
+    let fade = game.highlight_marks();
+    root["rts"]["hover_fade"] =
+        json!({"rings": fade.rings, "bars": fade.bars, "names": fade.names});
+    // The talk object the hover ring belongs to (UI-01-331).
     root["rts"]["hover_object"] = json!(game
         .hovered_map_object()
         .map(|(kind, cell)| json!({"kind": kind, "cell": [cell.x, cell.y]})));
@@ -3270,6 +3625,13 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             })
         })
         .collect::<Vec<_>>());
+    // The seats' monuments re-kinded to their chosen races at load (FACTION-02-4).
+    root["rts"]["rekinds"] = json!(world
+        .rts
+        .rekinds
+        .iter()
+        .map(|r| json!({"x": r.x, "y": r.y, "from": r.from, "to": r.to}))
+        .collect::<Vec<_>>());
     // The race of the player's monument through the faction table (FACTION-01: a copied race's
     // monument kind names its own race), and the engine race whose tables it plays.
     let own_race = own.and_then(|m| world.monument_slot_race(m));
@@ -3283,6 +3645,26 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                 && f.unit_id != 0
                 && world.is_army_figure(f)
                 && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+        })
+        .map(|(_, f)| f.unit_id)
+        .collect::<Vec<u16>>());
+    // The army unit ids whose drawn body is inside the window now (the capture camera's proof
+    // that all kinds are on screen).
+    root["rts"]["army_on_screen"] = json!(world
+        .figures()
+        .filter(|(_, f)| {
+            f.owner == player
+                && f.unit_id != 0
+                && world.is_army_figure(f)
+                && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+        })
+        .filter(|(i, _)| {
+            game.figure_body_rect(*i, viewport)
+                .is_some_and(|(x0, y0, x1, y1)| {
+                    let w = viewport.0 as f32;
+                    let h = viewport.1 as f32;
+                    x1 > 0.0 && y1 > 0.0 && x0 < w && y0 < h
+                })
         })
         .map(|(_, f)| f.unit_id)
         .collect::<Vec<u16>>());
@@ -3490,6 +3872,18 @@ pub fn read_in(
         let y: u16 = parts.next()?.parse().ok()?;
         let game = shell.game()?;
         object_json(game.world_ref(), Cell::new(x, y))
+    } else if first == "chest" {
+        // `chest.X.Y`.`field`: the map chest on a cell, one row of `chests` (null when none).
+        let x: u16 = parts.next()?.parse().ok()?;
+        let y: u16 = parts.next()?.parse().ok()?;
+        let root = tree.get_or_insert_with(|| root_json(shell, frame, viewport));
+        let at = json!([x, y]);
+        root.get("chests")?
+            .as_array()?
+            .iter()
+            .find(|c| c.get("cell") == Some(&at))
+            .cloned()
+            .unwrap_or(Value::Null)
     } else if first == "drawn" {
         // `drawn.X.Y`: what the scene draws on a cell (r64): every object node whose label names
         // the cell, with the kind it carries, the mesh it draws and whether it is shown (a node
@@ -3520,6 +3914,11 @@ pub fn read_in(
             .map(|n| n["kind"].clone())
             .collect();
         json!({"nodes": nodes, "visible": shown})
+    } else if first == "texture_source" {
+        // `texture_source.<stem>`: which source serves a texture the renderer asks for - the
+        // run's mod set or only the install (MOD-02-56, the shell's own probe).
+        let stem = parts.next()?;
+        shell.texture_source_probe(stem)
     } else if first == "savefile" {
         // `savefile.NAME`: what a named save file is on disk (`quick` = the quicksave slot):
         // `exists`, `bytes` and `age_s` (seconds since it was written), so a scenario that
@@ -3544,6 +3943,24 @@ pub fn read_in(
         let world = game.world_ref();
         let steps = sf_game::path::Search::new(&world.grid, |_| None).steps(a, b);
         json!({"open": steps.is_some(), "steps": steps})
+    } else if first == "cell" {
+        // `cell.X.Y`: one map cell's blocking, path bits and walk sector - the FIG-JOB-24 portal
+        // sector test (`0x00726B30`) and the cell a walk reaches or cannot enter.
+        let x: u16 = parts.next()?.parse().ok()?;
+        let y: u16 = parts.next()?.parse().ok()?;
+        let game = shell.game()?;
+        let world = game.world_ref();
+        let cell = Cell::new(x, y);
+        let c = world.grid.cell(cell)?;
+        json!({
+            "x": x,
+            "y": y,
+            "sector": c.sector,
+            "blocked": c.flags & sf_game::map::cell_flags::BLOCKED != 0,
+            "passable": world.grid.passable(cell),
+            "flags": c.flags,
+            "path_bits": c.path_bits,
+        })
     } else if first == "blocked" || first == "blockedcount" {
         // `blocked.X0.Y0.X1.Y1`: the cells of a rectangle (at most 32 by 32) a figure cannot
         // stand on, and the map objects among them; `blockedcount` only counts (`blocked.count`).
@@ -3586,6 +4003,28 @@ pub fn read_in(
             .and_then(|api| api.global_flag(name))
             .unwrap_or(0);
         json!(value)
+    } else if first == "hud"
+        && matches!(
+            path.split('.').nth(1),
+            Some("resources" | "replaces" | "place")
+        )
+    {
+        // The rest of `hud` (`mismatches`, `repaints`, `sweep`) is in the root tree.
+        // `hud.resources`: the player's seven resource amounts as the HUD's bar reads them (the
+        // same `GameUi::resources_of` that fills `HudState.resources`).
+        let game = shell.game()?;
+        let world = game.world_ref();
+        let hero = game.hero();
+        match parts.next()? {
+            "resources" => json!(crate::ingame::GameUi::resources_of(world, hero)),
+            "replaces" => json!(game.mod_ui_replaces()),
+            // `hud.place.<element>`: `[x, y, w, h]` of an element of the mod's HUD document in the
+            // last drawn frame (surface pixels), null while it is hidden.
+            "place" => json!(game
+                .mod_ui_place(parts.next()?)
+                .map(|r| json!([r.x, r.y, r.w, r.h]))),
+            _ => return None,
+        }
     } else if first == "npcs" {
         // `npcs.<ids>`: a count over a list of npc ids (`3120-3143`, or `3120,3132`): how many
         // have a live figure, a dead one (corpse) or none at all, and the live ones' owners.
@@ -3616,6 +4055,8 @@ pub fn read_in(
             }
         }
         json!({"live": live, "dead": dead, "gone": gone, "owners": owners})
+    } else if first == "hero" {
+        hero_tree(shell, viewport)?
     } else {
         tree.get_or_insert_with(|| root_json(shell, frame, viewport))
             .get(first)?
@@ -3703,7 +4144,7 @@ fn hostile(world: &sf_game::World, hero: u16, other: &sf_game::figure::Figure) -
         return false;
     };
     match world.battle.as_ref() {
-        Some(rules) => rules.hostile(me, other, |m| world.master_race(m)),
+        Some(rules) => rules.hostile(me, other, |m| world.master_race(m), |o| world.clan_of(o)),
         None => other.owner == 0 && other.npc_id == 0,
     }
 }
@@ -3814,6 +4255,61 @@ pub fn target_cell(
     match target {
         Target::At(inner, _, _) | Target::Body(inner) => target_cell(shell, inner, vars, viewport),
         Target::Cell(x, y) => Some(Cell::new(*x, *y)),
+        Target::Computer(seat) => {
+            let comp = game.computer()?;
+            let seat = comp.seats.get(*seat)?;
+            let owner = seat.setup.owner;
+            // While a wave marches, centre on the wave's own figures (the brain's `wave`), so a
+            // capture of the attack sees the marching group, not the home crew's midpoint. With
+            // no marching wave, the whole live army (else the seat's home cell).
+            let attacking = matches!(seat.brain.mode, sf_ai::ArmyMode::Attack { .. });
+            let wave: &[u16] = if attacking { &seat.brain.wave } else { &[] };
+            let centroid = |only_wave: bool| {
+                let (mut sx, mut sy, mut n) = (0u64, 0u64, 0u32);
+                for (i, f) in world.figures() {
+                    let dead = f.has_flag(
+                        sf_game::figure::figure_flags::DEAD
+                            | sf_game::figure::figure_flags::RESERVED_ONLY,
+                    );
+                    if f.owner == owner
+                        && f.unit_id != 0
+                        && world.is_army_figure(f)
+                        && !dead
+                        && Some(i) != world.avatar_of(owner)
+                        && (!only_wave || wave.contains(&i))
+                    {
+                        sx += u64::from(f.cell.x);
+                        sy += u64::from(f.cell.y);
+                        n += 1;
+                    }
+                }
+                (n > 0).then(|| Cell::new((sx / u64::from(n)) as u16, (sy / u64::from(n)) as u16))
+            };
+            Some(
+                centroid(!wave.is_empty())
+                    .or_else(|| centroid(false))
+                    .unwrap_or(seat.setup.home),
+            )
+        }
+        Target::Army => {
+            let (mut sx, mut sy, mut n) = (0u64, 0u64, 0u32);
+            for (_, f) in world.figures() {
+                let dead = f.has_flag(
+                    sf_game::figure::figure_flags::DEAD
+                        | sf_game::figure::figure_flags::RESERVED_ONLY,
+                );
+                if f.owner == player && f.unit_id != 0 && world.is_army_figure(f) && !dead {
+                    sx += u64::from(f.cell.x);
+                    sy += u64::from(f.cell.y);
+                    n += 1;
+                }
+            }
+            Some(if n == 0 {
+                hero_cell
+            } else {
+                Cell::new((sx / u64::from(n)) as u16, (sy / u64::from(n)) as u16)
+            })
+        }
         Target::Figure(_)
         | Target::Var(_)
         | Target::Hero
@@ -3958,6 +4454,17 @@ pub fn resolve(
     Ok(at)
 }
 
+/// The angle the placement preview and command use for `kind` while its plan is chosen:
+/// the player's start turn (`Game::placing_angle`, UI-01-98 / 0x00A379B0), else 0 (the
+/// engine's command-row placement, RTS-01-15).
+fn site_angle(game: &Game, kind: u8) -> u16 {
+    if game.rts_placing() == Some(kind) {
+        game.placing_angle()
+    } else {
+        0
+    }
+}
+
 /// The ground within `click site`'s search (5 to 16 cells off the player's monument) nearest
 /// that monument, whether or not the view shows it.
 fn nearest_open_site(game: &Game, kind: u8) -> Option<Cell> {
@@ -3965,6 +4472,7 @@ fn nearest_open_site(game: &Game, kind: u8) -> Option<Cell> {
     let hero = game.hero();
     let from = world.figure(hero).map(|f| f.cell).unwrap_or_default();
     let owner = world.figure(hero).map_or(1, |f| f.owner);
+    let angle = site_angle(game, kind);
     let m = world.rts.monuments.values().min_by_key(|m| {
         (
             m.owner != owner,
@@ -3981,8 +4489,8 @@ fn nearest_open_site(game: &Game, kind: u8) -> Option<Cell> {
         })
         .filter(|&c| {
             sf_game::buildings::engine_distance(c, m.cell) >= 5
-                && world.site_terrain_blocker(kind, c, 0).is_none()
-                && world.site_figure_on(kind, c, 0) != Some(hero)
+                && world.site_terrain_blocker(kind, c, angle).is_none()
+                && world.site_figure_on(kind, c, angle) != Some(hero)
         })
         .min_by_key(|&c| (sf_game::buildings::engine_distance(c, m.cell), c.y, c.x))
 }
@@ -4016,9 +4524,11 @@ fn best_site(
     // A site a shift click queued is taken even though no building stands there yet (the queue
     // starts when workers are free): the next `click site` must not pick it again, or its plan is
     // dropped as blocked (build_menu's two queued towers, r47).
+    let angle = site_angle(game, kind);
     let mut taken: BTreeSet<Cell> = BTreeSet::new();
     for q in game.build_queue() {
-        for (dx, dy, _) in world.building_cells(q.kind, 0) {
+        let q_angle = site_angle(game, q.kind);
+        for (dx, dy, _) in world.building_cells(q.kind, q_angle) {
             let (Ok(x), Ok(y)) = (
                 u16::try_from(i32::from(q.cell.x) + dx),
                 u16::try_from(i32::from(q.cell.y) + dy),
@@ -4039,7 +4549,7 @@ fn best_site(
             };
             let c = Cell::new(x, y);
             let queued = world
-                .building_cells(kind, 0)
+                .building_cells(kind, angle)
                 .into_iter()
                 .any(|(dx, dy, _)| {
                     match (
@@ -4051,10 +4561,10 @@ fn best_site(
                     }
                 });
             let open = if terrain_only {
-                world.site_terrain_blocker(kind, c, 0).is_none()
-                    && world.site_figure_on(kind, c, 0) != Some(hero)
+                world.site_terrain_blocker(kind, c, angle).is_none()
+                    && world.site_figure_on(kind, c, angle) != Some(hero)
             } else {
-                world.site_free(kind, c, 0)
+                world.site_free(kind, c, angle)
             };
             if queued || sf_game::buildings::engine_distance(c, m.cell) < 5 || !open {
                 continue;
@@ -4125,11 +4635,41 @@ pub fn keep_peace(shell: &mut Shell) -> Option<usize> {
     Some(keep_peace_of(game))
 }
 
+/// `setup alone`: every living figure that is not the player's leaves the world.
+fn keep_alone_of(game: &mut Game) -> usize {
+    let hero = game.hero();
+    let world = game.world_for_script();
+    let Some(player) = world.figure(hero).map(|f| f.owner) else {
+        return 0;
+    };
+    let others: Vec<u16> = world
+        .figures()
+        .filter(|(_, f)| f.owner != player && !f.is_free() && !f.has_flag(figure_flags::DEAD))
+        .map(|(slot, _)| slot)
+        .collect();
+    for slot in &others {
+        world.vanish(*slot);
+    }
+    others.len()
+}
+
+/// The per-frame half of `setup alone`.
+pub fn keep_alone(shell: &mut Shell) -> Option<usize> {
+    let game = shell.running_game_mut()?;
+    Some(keep_alone_of(game))
+}
+
 /// Step the figures off the site `click site KIND` will aim at, when any stand on it (the
 /// scripts' walkers are wherever their walk has got to; the fixture must not depend on that).
 /// Returns a note for the log when one was moved.
 pub fn clear_site(shell: &mut Shell, kind: u8, viewport: (u32, u32)) -> Option<String> {
     let game = shell.running_game_mut()?;
+    // In a running session a window may not edit the shared world: moving figures aside here
+    // would be a local change and desync the peers (net26_build, tick 64). The click still
+    // places with the figures left where they are; the preview and placement allow them.
+    if game.mp().is_some() {
+        return None;
+    }
     // A site keeps open ground all round (RTS-01-129), so the view may hold none:
     // the camera then looks at the nearest one the search would take.
     if best_site(game, kind, viewport, true).is_none() {
@@ -4138,9 +4678,10 @@ pub fn clear_site(shell: &mut Shell, kind: u8, viewport: (u32, u32)) -> Option<S
         game.refresh_view();
     }
     let (site, _) = best_site(game, kind, viewport, true)?;
+    let angle = site_angle(game, kind);
     let world = game.world_for_script();
     let cells: Vec<Cell> = world
-        .building_cells(kind, 0)
+        .building_cells(kind, angle)
         .into_iter()
         .filter_map(|(dx, dy, _)| {
             Some(Cell::new(
@@ -4232,6 +4773,10 @@ pub fn locate(
         Target::Cell(x, y) => need_game()?
             .screen_of_cell(Cell::new(*x, *y), viewport)
             .ok_or_else(|| "the cell has no screen position".to_string()),
+        Target::Computer(seat) => Err(format!(
+            "computer {seat} is not a screen target (use pan_to computer {seat})"
+        )),
+        Target::Army => Err("army is not a screen target (use pan_to army)".to_string()),
         Target::Monument => {
             let game = need_game()?;
             let world = game.world_ref();
@@ -4240,14 +4785,17 @@ pub fn locate(
                 .map(|f| f.cell)
                 .unwrap_or_default();
             let player = world.figure(game.hero()).map_or(1, |f| f.owner);
-            // The player's own monument first (a bindstone stands beside it), else the nearest.
+            // The player's own (non-bindstone) monument first, else the nearest to the hero. A
+            // bindstone is no "own monument" here: the start stone belongs to the player since
+            // CAMPAIGN-01-15 and would otherwise win over the monument the view shows (a
+            // bindstone has its own window, not the production command row).
             let m = world
                 .rts
                 .monuments
                 .values()
                 .min_by_key(|m| {
                     (
-                        m.owner != player,
+                        m.owner != player || m.is_bindstone(),
                         sf_game::buildings::engine_distance(m.cell, from),
                     )
                 })
@@ -4426,6 +4974,24 @@ pub fn locate(
             }
             // Blanks do not count (a scenario token has none: `Pick(Seat(2),1)`).
             let want = want.replace(' ', "");
+            // The mods apply banner's buttons (MODREPO-01-122, -123): `click button Later`
+            // and `click button RestartNow` hit the live bottom-band strip's rectangles.
+            if shell.mods_banner().is_some() {
+                let layout = crate::pending::ModsBannerLayout::for_viewport(viewport.0, viewport.1);
+                let rect = match want.as_str() {
+                    "later" => Some((layout.later.0, layout.top, layout.later.1, layout.height)),
+                    "restartnow" => Some((
+                        layout.restart.0,
+                        layout.top,
+                        layout.restart.1,
+                        layout.height,
+                    )),
+                    _ => None,
+                };
+                if let Some((x, y, w, h)) = rect {
+                    return Ok((x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0));
+                }
+            }
             let rect_of = |label: String, rect: sf_render::hud::Rect| {
                 (label
                     .to_ascii_lowercase()
@@ -4439,6 +5005,14 @@ pub fn locate(
             // `Start` names PLAY and not the menu's `StartCampaign`.
             if let Some(custom) = shell.custom_screen() {
                 for b in custom.tree().buttons() {
+                    let action = b.action().map(|a| format!("{a:?}")).unwrap_or_default();
+                    seen.push(action.clone());
+                    found = found.or(rect_of(action, b.canvas_rect()));
+                }
+            }
+            // The LAN mod warning screen (owner 2026-12-20) is modal over everything below it.
+            if let Some(lan) = shell.lanmods_tree() {
+                for b in lan.buttons() {
                     let action = b.action().map(|a| format!("{a:?}")).unwrap_or_default();
                     seen.push(action.clone());
                     found = found.or(rect_of(action, b.canvas_rect()));
@@ -4749,6 +5323,9 @@ pub fn locate(
                     })
                     .ok_or_else(|| format!("no quest page line '{part}'"))?,
                 ["plus", n] => sf_ui::charwin::ability_plus_area(n.parse().map_err(|_| "bad line")?),
+                ["ability", n] => {
+                    sf_ui::charwin::ability_row_area(n.parse().map_err(|_| "bad line")?)
+                }
                 ["newability"] => sf_ui::charwin::new_ability_area(),
                 ["autoset"] => sf_ui::charwin::auto_set_area(),
                 ["train"] => sf_ui::charwin::train_area(),
@@ -4764,6 +5341,12 @@ pub fn locate(
                 ["memory", n] => {
                     sf_ui::charwin::memory_area(n.parse().map_err(|_| "bad memory slot")?)
                 }
+                ["board", "building", n] => {
+                    sf_ui::charwin::plan_board_area(n.parse().map_err(|_| "bad board cell")?, 0)
+                }
+                ["board", "unit", n] => {
+                    sf_ui::charwin::plan_board_area(n.parse().map_err(|_| "bad board cell")?, 1)
+                }
                 ["rune", "hero", n] => sf_ui::charwin::rune_slot_area(
                     sf_game::heroes::BoardSlot::Hero(n.parse().map_err(|_| "bad hero place")?),
                 ),
@@ -4772,7 +5355,7 @@ pub fn locate(
                 ),
                 _ => {
                     return Err(format!(
-                        "charwin '{part}': page NAME, sort, bag N, doll N, book N, memory N, rune hero N or rune worker N"
+                        "charwin '{part}': page NAME, sort, ability N, bag N, doll N, book N, memory N, board building|unit N, rune hero N or rune worker N"
                     ))
                 }
             };
@@ -4872,12 +5455,63 @@ pub fn locate(
 // ----- fixtures --------------------------------------------------------------------------------
 
 /// Apply a fixture; the returned text goes to the log.
+/// `setup spawn` of a unit whose row has no creature (`CreoID` 0, a monument's army unit):
+/// the production's own body ([`sf_game::World::army_unit_preview`], which runs `army_figure` ->
+/// [`sf_game::units::UnitCatalog::dress_army_unit`] around the race's worker-rune creature), the
+/// race read from the unit's plan or the unit its advancement replaces
+/// ([`sf_game::rts::RtsCatalog::army_unit_race`]). The figure is owned by `owner`, stands out on
+/// `spot` idle as `World::spawn_unit`'s figures do, and an error names the unit when the tables
+/// give it no race or the army table no body.
+fn spawn_army_unit(
+    world: &mut sf_game::World,
+    unit: u16,
+    spot: Cell,
+    owner: u16,
+) -> Result<u16, String> {
+    let race = world
+        .rts
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.army_unit_race(unit))
+        .ok_or_else(|| format!("unit {unit} cannot be created"))?;
+    let mut figure = world
+        .army_unit_preview(unit, race)
+        .ok_or_else(|| format!("unit {unit} cannot be created"))?;
+    // The production's figure waits inside its monument (`RESERVED_ONLY`, job 1, cell 0,0):
+    // out here it takes the cell and stands idle (job 42), as a spawned figure does.
+    figure.owner = owner;
+    figure.cell = spot;
+    figure.destination = spot;
+    figure.flags &= !figure_flags::RESERVED_ONLY;
+    let slot = world
+        .free_slot()
+        .ok_or_else(|| format!("unit {unit} cannot be created: no free figure slot"))?;
+    world.insert(slot, figure);
+    world.start_idle(slot);
+    Ok(slot)
+}
+
 pub fn apply_setup(
     shell: &mut Shell,
     setup: &Setup,
     vars: &Vars,
     viewport: (u32, u32),
 ) -> Result<String, String> {
+    if let Setup::ModsHotAdd(path) = setup {
+        return shell.mods_hotadd_fixture(path);
+    }
+    if let Setup::ModsHotAddCleanup(path) = setup {
+        return shell.mods_hotadd_cleanup(path);
+    }
+    if let Setup::LanMismatch(path) = setup {
+        return shell.lan_mismatch_fixture(path);
+    }
+    if let Setup::LanFakeHost(port) = setup {
+        return spawn_fake_lan_host(*port);
+    }
+    if let Setup::LanGames(n) = setup {
+        return shell.lan_games_fixture(*n);
+    }
     if matches!(setup, Setup::HudSweep) {
         let game = shell.running_game_mut().ok_or("no game is running")?;
         let sweep = game.hud_selfcheck(viewport.0, viewport.1);
@@ -4923,7 +5557,9 @@ pub fn apply_setup(
             ),
         };
         let view = match (at, target) {
-            (Some((_, distance, turn)), Some(slot)) => game.face_view(Some(slot), *distance, *turn),
+            (Some((_, distance, turn, drop)), Some(slot)) => game
+                .face_view(Some(slot), *distance, *turn)
+                .map(|[a, up, b, x, head, y]| [a, up - drop, b, x, head - drop, y]),
             _ => None,
         };
         game.set_face_eye(view);
@@ -4966,7 +5602,9 @@ pub fn apply_setup(
         game.face_say_next(slot);
         let line = sf_scriptapi::cutscene::CutLine {
             tick: 0,
-            npc: u32::MAX,
+            // The avatar's lines are in its voice bank, everyone else's in the speech folder;
+            // npc 0 is the avatar (`crate::cutscene::apply_event`).
+            npc: if slot == game.hero() { 0 } else { u32::MAX },
             slot: Some(slot),
             tag: tag.clone(),
             text: String::new(),
@@ -5060,12 +5698,13 @@ pub fn apply_setup(
             .rts
             .records
             .iter()
-            .filter(|(_, r)| r.owner == player && r.kind == *kind && r.is_complete())
-            .map(|(i, _)| *i)
-            .min();
+            .filter(|(_, r)| r.owner == player && r.kind == *kind && r.health > 0)
+            // A finished one first; a site only when nothing of the kind is finished.
+            .min_by_key(|(i, r)| (!r.is_complete(), **i))
+            .map(|(i, _)| *i);
         let Some(index) = index else {
             return Err(format!(
-                "select_building {kind}: no complete building of that kind stands for player {player}"
+                "select_building {kind}: no building of that kind stands for player {player}"
             ));
         };
         game.select_building(Some(index));
@@ -5304,7 +5943,7 @@ pub fn apply_setup(
             inventory.add(*item, 1, stackable);
         }
         world.loot.set_inventory(owner, inventory);
-        world.loot.set_chest_items(chest.handle, Vec::new());
+        world.loot.empty_chest(chest.handle);
         return Ok(format!(
             "chest {} at ({x}, {y}) emptied: {} item(s) to the hero",
             chest.handle,
@@ -5390,7 +6029,8 @@ pub fn apply_setup(
         // As the free game's loader does (`add_free_game_players`): every seat's player is bound
         // to its own start point, so a death with no claimed stone returns its avatar there.
         if world.bind_points_of(*owner).is_empty() {
-            world.add_bind_point_for(*owner, sf_game::BindPoint::at(world.platform, cell));
+            let point = sf_game::BindPoint::at(world.map_number(), cell);
+            world.activate_bind_point_for(*owner, point);
         }
         game.add_computer(sf_ai::SeatSetup {
             owner: *owner,
@@ -5513,8 +6153,8 @@ pub fn apply_setup(
         Setup::Bind(x, y) => {
             let world = game.world_for_script();
             let cell = Cell::new(*x, *y);
-            let point = sf_game::BindPoint::at(world.platform, cell);
-            world.bind_points.push(point);
+            let point = sf_game::BindPoint::at(world.map_number(), cell);
+            world.activate_bind_point_for(crate::play::HERO_OWNER, point);
             Ok(format!(
                 "bind point ({}, {}) on platform {} ({} in the list)",
                 point.x,
@@ -5911,6 +6551,30 @@ pub fn apply_setup(
             }
             Ok(format!("object {object} granted to owner {owner}"))
         }
+        Setup::Release(object, owner) => {
+            let world = game.world_for_script();
+            if !world.release_monument(*owner, *object) {
+                return Err(format!(
+                    "release {object} for owner {owner}: not held by that owner"
+                ));
+            }
+            Ok(format!("object {object} released by owner {owner}"))
+        }
+        Setup::Bindstone(object, owner) => {
+            let world = game.world_for_script();
+            let cell = world
+                .rts
+                .monuments
+                .get(object)
+                .filter(|m| m.is_bindstone())
+                .map(|m| m.cell)
+                .ok_or_else(|| format!("object {object} is no bindstone"))?;
+            world.bind_stone(*owner, cell);
+            Ok(format!(
+                "owner {owner} is bound to bindstone {object} at ({}, {})",
+                cell.x, cell.y
+            ))
+        }
         Setup::MonumentHit(object, amount) => {
             let world = game.world_for_script();
             if !world.rts.monuments.contains_key(object) {
@@ -5988,6 +6652,13 @@ pub fn apply_setup(
                 orders.join(", ")
             ))
         }
+        Setup::MinimapAlert(x, y, kind) => {
+            let colour = crate::play::Game::script_alert_colour(*kind);
+            game.ui_mut()
+                .ok_or("minimap_alert: the game has no HUD")?
+                .add_map_alert_kind(Cell::new(*x, *y), colour, Some(*kind));
+            Ok(format!("minimap alert kind {kind} at ({x}, {y})"))
+        }
         Setup::Reveal(radius) => {
             let at = game
                 .world_for_script()
@@ -5999,6 +6670,15 @@ pub fn apply_setup(
                 "explored {radius} cells around ({}, {}) (0 = all)",
                 at.x, at.y
             ))
+        }
+        Setup::FogOff => {
+            let world = game.world_for_script();
+            let seats: Vec<u16> = world.visibility.seats().collect();
+            for seat in &seats {
+                world.visibility.reveal_all(*seat);
+            }
+            world.visibility.disable();
+            Ok(format!("fog off ({seats:?} revealed)"))
         }
         Setup::ScriptReveal(x, y, range) => {
             // The map scripts' own action (GdsActions.lua `RevealUnExplored{X, Y, Range}` ->
@@ -6055,6 +6735,33 @@ pub fn apply_setup(
             inv.put(*item, 1, page, |_| page);
             world.loot.set_inventory(player, inv);
             Ok(format!("rune {item} given to player {player}"))
+        }
+        Setup::Item(item, count) => {
+            let world = game.world_for_script();
+            let player = world.figure(hero).map_or(1, |f| f.owner);
+            let mut inv = world.loot.inventory(player).cloned().unwrap_or_default();
+            // The page the item table gives it; 0 when no catalog is loaded. A plan item goes
+            // to the plans page (0x19) instead: its board page (0x1A..0x25) is the worker's plan
+            // row, and the inventory shows and hovers plans on 0x19 (charwin `left_page`).
+            let mut page = world
+                .loot
+                .catalog
+                .as_ref()
+                .and_then(|c| c.item(*item))
+                .map_or(0, |i| i.page());
+            if world
+                .rts
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.plans.items.contains_key(item))
+            {
+                page = 0x19;
+            }
+            inv.put(*item, *count, page, |_| page);
+            world.loot.set_inventory(player, inv);
+            Ok(format!(
+                "item {item} x{count} given to player {player} on page {page}"
+            ))
         }
         Setup::HeroLevel(level) => {
             let world = game.world_for_script();
@@ -6156,9 +6863,17 @@ pub fn apply_setup(
                             && world.figures().all(|(_, f)| f.is_free() || f.cell != *c)
                     })
                     .ok_or("no free cell near the spawn point")?;
-                let slot = world
-                    .spawn_unit(&units, *unit, spot, *owner, 0)
-                    .ok_or_else(|| format!("unit {unit} cannot be created"))?;
+                let slot = match world.spawn_unit(&units, *unit, spot, *owner, 0) {
+                    Some(slot) => slot,
+                    // A unit row with CreoID 0 (a monument's army unit) has no creature row to
+                    // spawn from: the production's own body around the race's worker-rune
+                    // creature (`army_unit_preview` -> `army_figure` -> `dress_army_unit`), with
+                    // the race of the unit's plan, or of the unit an upgrade replaces.
+                    None if units.unit(*unit).is_some_and(|def| def.creo_id == 0) => {
+                        spawn_army_unit(world, *unit, spot, *owner)?
+                    }
+                    None => return Err(format!("unit {unit} cannot be created")),
+                };
                 taken.push(spot);
                 slots.push(slot);
             }
@@ -6173,6 +6888,25 @@ pub fn apply_setup(
             }
             Ok(format!("figure {figure} is a scout"))
         }
+        Setup::NoAi(target) => {
+            let figure = figure_of(game, target, vars)?;
+            let world = game.world_for_script();
+            {
+                let f = world
+                    .figure_mut(figure)
+                    .ok_or_else(|| format!("figure {figure} does not exist"))?;
+                // The no-clan byte 100 (AI-01-03: a byte above 27 joins no strategy; its race
+                // arm does not run for it), so the AI spawn pass leaves it alone.
+                f.clan = 100;
+                f.destination = f.cell;
+                f.order_queue.clear();
+                f.next_job = sf_game::JobRecord::default();
+                f.manual = None;
+                f.job.flags &= !sf_game::job::job_flags::MANUAL_HIT_TARGET;
+            }
+            world.start_idle(figure);
+            Ok(format!("figure {figure} takes no strategy clan (AI-01-03)"))
+        }
         Setup::Spell(spell, target) => {
             let figure = figure_of(game, target, vars)?;
             let world = game.world_for_script();
@@ -6184,6 +6918,63 @@ pub fn apply_setup(
                 )
                 .ok_or_else(|| format!("spell {spell} cannot be applied to figure {figure}"))?;
             Ok(format!("spell {spell} on figure {figure}"))
+        }
+        Setup::SelectArmy => {
+            let world = game.world_ref();
+            let owner = world.figure(hero).ok_or("the hero is gone")?.owner;
+            let slots: Vec<u16> = world
+                .figures()
+                .filter(|(i, f)| {
+                    *i != hero
+                        && f.owner == owner
+                        && f.unit_id != 0
+                        && world.is_army_figure(f)
+                        && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let count = slots.len();
+            game.select_many(slots);
+            Ok(format!("selected the player's {count} army figure(s)"))
+        }
+        Setup::SelectUnit(unit) => {
+            let world = game.world_ref();
+            let owner = world.figure(hero).ok_or("the hero is gone")?.owner;
+            let slot = world
+                .figures()
+                .filter(|(i, f)| {
+                    *i != hero
+                        && f.owner == owner
+                        && f.unit_id == *unit
+                        && world.is_army_figure(f)
+                        && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+                })
+                .map(|(i, _)| i)
+                .min()
+                .ok_or_else(|| format!("no live army figure of unit {unit}"))?;
+            game.select_many(vec![slot]);
+            Ok(format!("selected army figure {slot} of unit {unit}"))
+        }
+        Setup::SelectUnits(unit) => {
+            let world = game.world_ref();
+            let owner = world.figure(hero).ok_or("the hero is gone")?.owner;
+            let slots: Vec<u16> = world
+                .figures()
+                .filter(|(i, f)| {
+                    *i != hero
+                        && f.owner == owner
+                        && f.unit_id == *unit
+                        && world.is_army_figure(f)
+                        && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let count = slots.len();
+            if count == 0 {
+                return Err(format!("no live army figure of unit {unit}"));
+            }
+            game.select_many(slots);
+            Ok(format!("selected {count} army figure(s) of unit {unit}"))
         }
         Setup::SelectOwn => {
             let world = game.world_ref();
@@ -6292,6 +7083,19 @@ pub fn apply_setup(
             let owner = world.figure(hero).ok_or("the hero is gone")?.owner;
             world.award_xp(owner, *n);
             Ok(format!("hero awarded {n} experience"))
+        }
+        Setup::ScriptEvent(path) => {
+            let source = std::fs::read(path)
+                .map_err(|e| format!("script_event: {}: {e}", path.display()))?;
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            game.script_mut()
+                .ok_or("script_event: the map runs without a script host")?
+                .run_event_script(&name, &source)?;
+            Ok(format!(
+                "event script {name} joined the platform's machines"
+            ))
         }
         // r68 script-r68: n3358.lua's chain jumps to `Tutorial#N`. The world the skipped states
         // leave for the stretch after N (the harness's list, from n3358.lua): from 40 on, state 37's undead are dead, the
@@ -6410,6 +7214,27 @@ pub fn apply_setup(
             }
             Ok(format!("{n} building(s) of kind {kind} marked as worked"))
         }
+        Setup::Fell(kind) => {
+            let world = game.world_for_script();
+            let standing: Vec<(u16, u16)> = world
+                .rts
+                .records
+                .iter()
+                .filter(|(_, r)| r.kind == *kind && r.health > 0)
+                .map(|(i, r)| (*i, r.owner))
+                .collect();
+            for (building, player) in &standing {
+                sf_game::Command::DestroyBuilding {
+                    player: *player,
+                    building: *building,
+                }
+                .apply(world);
+            }
+            Ok(format!(
+                "{} building(s) of kind {kind} torn down",
+                standing.len()
+            ))
+        }
         Setup::BuildingDamage(kind, percent) => {
             let world = game.world_for_script();
             let mut n = 0;
@@ -6458,6 +7283,33 @@ pub fn apply_setup(
                 .ok_or("no free cell or figure slot for the worker")?;
             Ok(format!(
                 "worker {slot} of owner {owner}, race {race}, near ({x}, {y})"
+            ))
+        }
+        Setup::Alone => {
+            let n = keep_alone_of(game);
+            Ok(format!(
+                "{n} figure(s) of others removed (script vanish; kept on for figures that appear later)"
+            ))
+        }
+        Setup::ClearWorkers => {
+            let world = game.world_for_script();
+            let own = |i: u16, f: &sf_game::Figure| {
+                f.owner == world.figure(hero).map_or(1, |h| h.owner)
+                    && !f.is_free()
+                    && !f.has_flag(figure_flags::DEAD)
+                    && world.is_worker(i)
+            };
+            let gone: Vec<u16> = world
+                .figures()
+                .filter(|(i, f)| own(*i, f))
+                .map(|(i, _)| i)
+                .collect();
+            for slot in &gone {
+                world.vanish(*slot);
+            }
+            Ok(format!(
+                "{} own workers removed (script vanish)",
+                gone.len()
             ))
         }
         Setup::Clear(target) => {
@@ -6546,6 +7398,140 @@ pub fn apply_setup(
             let m = world.figure_mut(slot).ok_or("no such figure")?;
             m.stats.life.used = m.stats.life.base.saturating_sub(1);
             Ok(format!("figure {slot} left with 1 life"))
+        }
+        Setup::Slay(unit) => {
+            let world = game.world_for_script();
+            let doomed: Vec<(u16, u16)> = world
+                .figures()
+                .filter(|(i, f)| {
+                    *i != hero
+                        && !f.is_free()
+                        && f.unit_id == *unit
+                        && !f.has_flag(figure_flags::DEAD)
+                })
+                .map(|(i, f)| (i, u16::try_from(f.stats.life.current()).unwrap_or(u16::MAX)))
+                .collect();
+            for (slot, life) in &doomed {
+                world.deal_damage(hero, *slot, *life);
+            }
+            Ok(format!(
+                "{} figure(s) of unit {unit} struck down",
+                doomed.len()
+            ))
+        }
+        Setup::Spar(one, other) => {
+            let world = game.world_for_script();
+            let of = |world: &sf_game::World, unit: u16| -> Vec<(u16, Cell)> {
+                world
+                    .figures()
+                    .filter(|(i, f)| {
+                        *i != hero
+                            && !f.is_free()
+                            && f.unit_id == unit
+                            && !f.has_flag(figure_flags::DEAD)
+                    })
+                    .map(|(i, f)| (i, f.cell))
+                    .collect()
+            };
+            let (a, b) = (of(world, *one), of(world, *other));
+            if a.is_empty() || b.is_empty() {
+                return Err(format!("no living pair of units {one} and {other}"));
+            }
+            for (slot, _) in a.iter().chain(&b) {
+                if let Some(f) = world.figure_mut(*slot) {
+                    // 30_000, not 60_000: `Attribute::max` reads the base as an i16, so 60_000
+                    // wrapped negative and the maximum was 0 - the first hit killed the figure.
+                    f.stats.life.base = 30_000;
+                    f.stats.life.used = 0;
+                }
+            }
+            for (side, against) in [(&a, &b), (&b, &a)] {
+                for (slot, cell) in side {
+                    let nearest = against
+                        .iter()
+                        .filter(|(other, _)| other != slot)
+                        .min_by_key(|(_, at)| crate::looting::octile(*cell, *at));
+                    if let Some((target, _)) = nearest {
+                        world.order_attack(*slot, *target);
+                    }
+                }
+            }
+            Ok(format!("{} against {}", a.len(), b.len()))
+        }
+        Setup::Act(unit, job, ticks, good) => {
+            let world = game.world_for_script();
+            let actors: Vec<u16> = world
+                .figures()
+                .filter(|(_, f)| {
+                    !f.is_free() && f.unit_id == *unit && !f.has_flag(figure_flags::DEAD)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for slot in &actors {
+                if let Some(f) = world.figure_mut(*slot) {
+                    f.good = *good;
+                    f.job.id = sf_game::JobId(*job);
+                    f.countdown = *ticks;
+                    f.anim_length = *ticks;
+                    f.countdown_carry = 0;
+                    f.anim_carry = 0;
+                }
+            }
+            Ok(format!(
+                "{} figure(s) of unit {unit} in job {job} for {ticks} ticks, good {good}",
+                actors.len()
+            ))
+        }
+        Setup::Vanish(unit) => {
+            let world = game.world_for_script();
+            let doomed: Vec<u16> = world
+                .figures()
+                .filter(|(i, f)| {
+                    *i != hero
+                        && !f.is_free()
+                        && f.unit_id == *unit
+                        && !f.has_flag(figure_flags::DEAD)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let n = doomed.len();
+            for slot in &doomed {
+                world.vanish(*slot);
+            }
+            Ok(format!(
+                "{n} figure(s) of unit {unit} vanished (script vanish)"
+            ))
+        }
+        Setup::Talking(unit, on) => {
+            let world = game.world_for_script();
+            let speakers: Vec<u16> = world
+                .figures()
+                .filter(|(_, f)| {
+                    !f.is_free() && f.unit_id == *unit && !f.has_flag(figure_flags::DEAD)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            for slot in &speakers {
+                if let Some(f) = world.figure_mut(*slot) {
+                    if *on {
+                        f.flags |= figure_flags::IS_TALKING;
+                    } else {
+                        f.flags &= !figure_flags::IS_TALKING;
+                    }
+                }
+            }
+            Ok(format!(
+                "{} figure(s) of unit {unit} talking: {on}",
+                speakers.len()
+            ))
+        }
+        Setup::Variety(on) => {
+            game.set_figure_variety(*on);
+            Ok(format!("varied figures {on} (IMPROVE-C2)"))
+        }
+        Setup::Ragdolls(on) => {
+            game.set_ragdolls(*on);
+            Ok(format!("ragdolls {on} (H9)"))
         }
         Setup::CorpseLoot(target, items) => {
             let slot = figure_of(game, target, vars)?;
@@ -6682,7 +7668,123 @@ pub fn apply_setup(
         Setup::PendingAutomatic(_) => {
             Err("pending_automatic is handled before the game".to_string())
         }
+        Setup::ModsHotAdd(_) => Err("mods_hotadd is handled before the game".to_string()),
+        Setup::ModsHotAddCleanup(_) => {
+            Err("mods_hotadd_cleanup is handled before the game".to_string())
+        }
+        Setup::LanMismatch(_) => Err("lan_mismatch is handled before the game".to_string()),
+        Setup::LanFakeHost(_) => Err("lan_fake_host is handled before the game".to_string()),
+        Setup::LanGames(_) => Err("lan_games is handled before the game".to_string()),
     }
+}
+
+/// The fake LAN host of `join_lan_arg` (MODREPO-01-149): binds `127.0.0.1:<port>` and answers a
+/// joiner's `Discover` with `Announce` and its `Hello` with `Welcome` + `Lobby` (the sf-net
+/// message shapes), on a detached thread that ends with the process.
+fn spawn_fake_lan_host(port: u16) -> Result<String, String> {
+    use sf_net::lobby::{LobbyPlayer, Setup};
+    use sf_net::proto::{encode_message, Message, SeatByte, MAGIC, PROTOCOL_VERSION};
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", port))
+        .map_err(|e| format!("lan_fake_host: bind 127.0.0.1:{port}: {e}"))?;
+    let _ = socket.set_read_timeout(Some(std::time::Duration::from_millis(100)));
+    let local = socket
+        .local_addr()
+        .map_err(|e| format!("lan_fake_host: {e}"))?;
+    std::thread::Builder::new()
+        .name("fake-lan-host".to_string())
+        .spawn(move || {
+            let seats = vec![
+                SeatByte {
+                    kind: 0,
+                    owner: 1,
+                    race: 1,
+                    team: 0,
+                },
+                SeatByte {
+                    kind: 0,
+                    owner: 2,
+                    race: 1,
+                    team: 0,
+                },
+            ];
+            let setup = Setup {
+                levels: vec![1, 1],
+                map_stem: "The_Pit".into(),
+                slots: seats.clone(),
+                difficulty: 1,
+                team_limit: 2,
+                template: String::new(),
+                players: vec![
+                    LobbyPlayer {
+                        player: 1,
+                        name: "Fake Host".into(),
+                        ready: true,
+                        hero_crc: 0,
+                        hero_len: 0,
+                    },
+                    LobbyPlayer {
+                        player: 2,
+                        name: "joiner".into(),
+                        ready: false,
+                        hero_crc: 0,
+                        hero_len: 0,
+                    },
+                ],
+                password: false,
+                order_stagger: false,
+                formation_fight: false,
+            };
+            let setup_bytes = setup.encode().unwrap_or_default();
+            let mut buf = [0u8; 4096];
+            loop {
+                let Ok((len, from)) = socket.recv_from(&mut buf) else {
+                    continue;
+                };
+                let Ok(message) = sf_net::proto::decode(&buf[..len]) else {
+                    continue;
+                };
+                let replies: Vec<Message> = match message {
+                    Message::Discover { magic, version, .. }
+                        if magic == MAGIC && version == PROTOCOL_VERSION =>
+                    {
+                        vec![Message::Announce {
+                            magic: MAGIC,
+                            version: PROTOCOL_VERSION,
+                            name: "Fake Host".into(),
+                            map_stem: "The_Pit".into(),
+                            seats_used: 1,
+                            seats_total: 2,
+                            players: vec!["Fake Host".into()],
+                            password: false,
+                            difficulty: 1,
+                        }]
+                    }
+                    Message::Hello { .. } => vec![
+                        Message::Welcome {
+                            player: 2,
+                            seats: seats.clone(),
+                            difficulty: 1,
+                            seed: 7,
+                            start_tick: 0,
+                            session: 1,
+                        },
+                        Message::Lobby {
+                            version: 1,
+                            setup: setup_bytes.clone(),
+                        },
+                    ],
+                    Message::Ping { nonce } => vec![Message::Pong { nonce }],
+                    _ => Vec::new(),
+                };
+                for reply in replies {
+                    if let Ok(frame) = encode_message(&reply) {
+                        let _ = socket.send_to(&frame, from);
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("lan_fake_host: thread: {e}"))?;
+    Ok(format!("fake LAN host on {local}"))
 }
 
 /// The rune board and the summoned heroes of `player` (HERO-01): `board` (the hero places'
@@ -6906,5 +8008,112 @@ mod tests {
         assert!(vip(&world), "the setup sets flag 0x10000000");
         assert!(set_vip(&mut world, 3, false).contains("fights again"));
         assert!(!vip(&world), "`off` clears it again");
+    }
+
+    /// SETUP-SPAWN-ARMY: `setup spawn` of a unit whose row has no creature (`CreoID` 0, a
+    /// monument's army unit) takes the production's path (`army_unit_preview` -> `army_figure`
+    /// -> `UnitCatalog::dress_army_unit` around the race's worker-rune creature), with the race
+    /// its unit plan, or its base unit for an upgraded unit, names: it stands out owned and
+    /// idle, with that race, its own equipment and life above 0. A unit the tables cannot
+    /// create stays an error that names the unit.
+    #[test]
+    fn a_creatureless_army_unit_stands_in_the_productions_body() {
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.join("data").join("GameData.cff").is_file())
+        else {
+            eprintln!("skip: no SPELLFORCE_INSTALL");
+            return;
+        };
+        let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+        let mut world = sf_game::World::new(
+            sf_game::MapGrid::flat(16),
+            sf_game::JobTable::from_millis(&[]),
+        );
+        world.set_battle_rules(sf_game::BattleRules::from_database(&db));
+        let units = std::sync::Arc::new(sf_game::units::UnitCatalog::from_database(&db));
+        let catalog = std::sync::Arc::new(sf_game::rts::RtsCatalog::from_database(&db));
+        world.units = Some(units.clone());
+        world.rts.catalog = Some(catalog.clone());
+        let spot = Cell::new(5, 5);
+
+        let mut ids: Vec<u16> = catalog
+            .plans
+            .items
+            .values()
+            .filter_map(|p| match p.target {
+                sf_game::rts::plans::PlanTarget::Unit(u) => Some(u),
+                _ => None,
+            })
+            .chain(
+                sf_game::rts::upgrades::UNIT_UPGRADES
+                    .iter()
+                    .map(|&(_, _, to)| to),
+            )
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut tested = 0;
+        for unit in ids {
+            if !units.unit(unit).is_some_and(|def| def.creo_id == 0)
+                || !catalog.army.contains_key(&unit)
+            {
+                continue;
+            }
+            let race = catalog
+                .army_unit_race(unit)
+                .unwrap_or_else(|| panic!("unit {unit}: its plan or base unit gives a race"));
+            let slot = spawn_army_unit(&mut world, unit, spot, 6)
+                .unwrap_or_else(|err| panic!("unit {unit}: {err}"));
+            let figure = world.figure(slot).unwrap();
+            let mut dressed = sf_game::Figure::default();
+            assert!(
+                units.dress_army_unit(&mut dressed, unit),
+                "unit {unit} dresses a body"
+            );
+            assert_eq!(
+                figure.race, race,
+                "unit {unit}: the race of its plan or base"
+            );
+            assert_eq!(figure.owner, 6, "unit {unit}");
+            assert_eq!(figure.unit_id, unit, "unit {unit}");
+            assert_eq!(
+                figure.equipment, dressed.equipment,
+                "unit {unit}: the army table's equipment"
+            );
+            assert!(
+                figure.equipment.iter().any(|item| *item != 0),
+                "unit {unit} wears its own equipment"
+            );
+            assert!(
+                figure.stats.life.max() > 0,
+                "unit {unit}: life above 0, got {}",
+                figure.stats.life.max()
+            );
+            assert_eq!(
+                figure.job.id,
+                sf_game::job::JobId::WARRIOR_NOTHING,
+                "unit {unit} stands idle"
+            );
+            assert!(
+                !figure.has_flag(figure_flags::RESERVED_ONLY),
+                "unit {unit} stands outside its monument"
+            );
+            assert_eq!((figure.cell, figure.destination), (spot, spot));
+            tested += 1;
+        }
+        assert!(
+            tested > 10,
+            "the CreoID 0 army units of the plans and upgrades were tested: {tested}"
+        );
+
+        let missing = (1u16..=40)
+            .find(|u| catalog.army_unit_race(*u).is_none())
+            .expect("a unit id no plan or upgrade names");
+        let err = spawn_army_unit(&mut world, missing, spot, 6).unwrap_err();
+        assert!(
+            err.contains(&format!("unit {missing}")) && err.contains("cannot be created"),
+            "an unspawnable unit stays an error that names the unit: {err}"
+        );
     }
 }

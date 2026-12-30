@@ -20,11 +20,10 @@ use crate::widget::{Screen, Widget};
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 fn data() -> StatData {
-    let row = |name: &str, team: u8, slot: u8, k: u32| StatRow {
+    let row = |name: &str, team_byte: u8, k: u32| StatRow {
         name: name.into(),
-        team,
-        slot,
-        efficiency: 40 + k * 7,
+        team_byte,
+        efficiency: 40.0 + k as f32 * 7.5,
         score: 1200 + k * 345,
         units: [10 + k, 3 * k, 5 + k, k, 20 + 2 * k],
         resources: [100 * k, 90 * k, 80 * k, 70 * k, 60 * k, 50 * k, 40 * k],
@@ -33,10 +32,10 @@ fn data() -> StatData {
         seconds: 3725,
         winner: Some("Rohen".into()),
         rows: vec![
-            row("Rohen", 1, 0, 1),
-            row("Lyrian", 1, 1, 2),
-            row("Orc chief", 2, 2, 3),
-            row("Troll", 2, 3, 4),
+            row("Rohen", 0, 1),
+            row("Lyrian", 1, 2),
+            row("Orc chief", 2, 3),
+            row("Troll", 3, 4),
         ],
     }
 }

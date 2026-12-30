@@ -8,6 +8,7 @@
 # Run REAL TIME: copy target\release\openforce.exe to a unique name and
 #   <copy> run --scenario anim19_review --realtime
 # OPENFORCE_ANIM_PROBE=<file.csv> additionally writes one line per frame (clock, positions, pose frame).
+# owner-review: every motion moves on each presented frame (walk, idle, wind, water, fire), no stepping
 set covers render
 set windowmode borderless
 set wallclock on
@@ -52,4 +53,6 @@ setup work 75
 wait 4s
 setup building_damage 75 60
 wait 24s
+# expect: no burning building on screen in state 5; source: header state 5 (building 75)
+expect building_kinds.75 >= 1
 hour off

@@ -38,7 +38,7 @@ pub struct ClientState {
     pub selected_monument: Option<(u16, u16)>,
     /// The type of the selected building.
     pub selected_building: Option<u32>,
-    /// An info text box (`CGdsInfoText`) is still on screen.
+    /// The last info text (`CGdsInfoText`) is one that stays, or none was shown yet (0x00A51A90).
     pub info_text_active: bool,
     /// The spell lines of the abilities running on the avatar (`CGdsIsMeleeAbilityActive`; the
     /// tutorial asks line 152, `melee_berserk`, and n0.lua turns that into the Berserk flag).

@@ -2,6 +2,7 @@
 # cell 260,129) draws its leaves as the registered `ElfGateClose` effect, which carries
 # `shadow=1` (RENDER-01-79): a solid effect mesh in the shadow map. Evening sun.
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: no expects; both captures pending not-deterministic with no PNG, prints cannot fail
 set map map/campaign2/P101_Mirraw_Thur.map
 set window 1920 1080
 set autostart on

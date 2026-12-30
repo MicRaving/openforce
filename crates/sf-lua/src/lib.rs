@@ -26,6 +26,7 @@ pub mod bc50;
 pub mod bcexec;
 pub mod bcexec50;
 pub mod bytecode;
+pub mod compile;
 pub mod error;
 pub mod interp;
 pub mod interp55;
@@ -44,6 +45,7 @@ pub mod vm;
 pub use bc50::{undump50, Proto50};
 pub use bcexec::BcClosure;
 pub use bytecode::{undump, BcProto};
+pub use compile::{compile, compile_chunk};
 pub use error::{Frame, LuaError, LuaErrorKind, R};
 pub use interp::{call_value, run_chunk, LuaClosure};
 pub use lex::{lex, Lexed, Token};
@@ -53,6 +55,7 @@ pub use parse::parse;
 pub use parse55::{parse50, parse55};
 pub use stdlib::install;
 pub use stdlib50::{set_file_reader, set_io_enabled};
+pub use stdlib55::{set_module_loader, LoadedModule};
 pub use value::{lstr, Event, LuaFn, LuaString, Table, Tag, UserData, Value};
 pub use vm::State;
 
@@ -79,6 +82,18 @@ pub fn run_bytecode(st: &mut State, chunk_name: &str, bytes: &[u8]) -> R<Vec<Val
     let proto = undump(chunk_name, bytes)?;
     let closure = bytecode::chunk_value(proto);
     call_value(st, &closure, Vec::new())
+}
+
+/// Run a compiled `BcProto` through the bytecode executor.
+pub fn run_proto(st: &mut State, _chunk_name: &str, proto: BcProto) -> R<Vec<Value>> {
+    let closure = bytecode::chunk_value(proto);
+    call_value(st, &closure, Vec::new())
+}
+
+/// Compile a Lua 4.0 source and run the result through the bytecode executor.
+pub fn compile_and_run(st: &mut State, chunk_name: &str, src: &[u8]) -> R<Vec<Value>> {
+    let proto = compile::compile(chunk_name, src)?;
+    run_proto(st, chunk_name, proto)
 }
 
 /// Parse a chunk without running it - the form the corpus parse gate uses.

@@ -10,6 +10,8 @@ pub struct QuestMeta {
     pub main: bool,
     pub title: String,
     pub text: String,
+    /// The table's sort order, by which a quest's steps are listed.
+    pub sort: u32,
 }
 
 /// What the UI remembers of a quest of the script's book.
@@ -84,6 +86,23 @@ impl GameUi {
     /// The quest changes the UI saw, oldest first.
     pub fn quest_log(&self) -> &[QuestEvent] {
         &self.quest_log
+    }
+
+    /// Whether the quest page is on screen.
+    pub fn quest_book_shown(&self) -> bool {
+        self.inventory_open && self.quest_page() == Some(Page::Questbook)
+    }
+
+    /// Where each open quest's next step is (ours, HINTS-01-04); `None` shows no line.
+    pub(crate) fn set_quest_maps(
+        &mut self,
+        maps: Option<std::sync::Arc<sf_ui::quest_maps::QuestMaps>>,
+    ) {
+        if self.quest_maps != maps {
+            self.quest_maps = maps.clone();
+            self.quest_data.maps = maps;
+            self.touch_windows();
+        }
     }
 
     /// The quest book as the page shows it.
@@ -192,6 +211,19 @@ impl GameUi {
         self.window.as_ref().map(|w| w.plan_page())
     }
 
+    /// The first sync of the quest book, run in the load before the HUD's warm paint
+    /// (PERF-01-R27-perf240-1): the same read of the script's rows the first tick makes, whose
+    /// baseline (the states the book starts with, no notice, no log entry) normally falls on that
+    /// tick. Only for a running game (`tick > 20`): a fresh start's first ticks keep their own
+    /// notices. The first real sync is as silent as the original baseline was.
+    pub fn warm_quests(&mut self, script: &Option<ScriptApi>, tick: u64) {
+        if tick <= 20 {
+            return;
+        }
+        self.sync_quests(script, tick);
+        self.quest_warmed = true;
+    }
+
     /// Read the script's quest book: keep the page's data current, log what changed and show the
     /// "questbook updated" notice (message 0x1FC3 -> `0x009EDBA0`: the line is shown when the last
     /// one is at least 5 s old). The first look of a game that starts past its first ticks (a
@@ -204,8 +236,9 @@ impl GameUi {
             return;
         }
         let rows = script.quest_rows();
-        let silent = !self.quest_baseline && tick > 20;
+        let silent = self.quest_warmed || (!self.quest_baseline && tick > 20);
         self.quest_baseline = true;
+        self.quest_warmed = false;
         // A quest new to the UI takes the next free place in the order it was first seen (the
         // script layer numbers rows by quest id); a loaded book keeps the order of its rows.
         let mut fresh: Vec<_> = rows
@@ -272,6 +305,8 @@ impl GameUi {
         {
             self.quest_notice_tick = Some(tick);
             let text = self.quest_notice_text.clone();
+            // A mod UI's tracker shows this notice as its own update (`UI-MOD-22`).
+            self.hud.set_mod_quest_notice(text.clone());
             self.play_sound(sf_sound::UiCue::Interjection);
             self.set_notice(text);
         }
@@ -306,6 +341,7 @@ impl GameUi {
                     state: seen.state,
                     solved: seen.solved,
                     order: seen.order,
+                    sort: meta.sort,
                 }
             })
             .collect();
@@ -321,13 +357,28 @@ impl GameUi {
                     state: 0,
                     solved: 0,
                     order: u32::MAX,
+                    sort: meta.sort,
                 });
             }
         }
         self.quest_data = QuestbookData::new(entries, self.quest_texts.clone());
+        self.quest_data.maps = self.quest_maps.clone();
         for id in &self.quest_deleted {
             self.quest_data.delete(*id);
         }
+        // The active quests for a mod UI's quest tracker (`sf_ui::mod_ui`, source `quest.N`):
+        // the open ones in the book's order, the first three.
+        let open: Vec<String> = self
+            .quest_data
+            .quests
+            .values()
+            .filter(|quest| (1..=3).contains(&quest.state))
+            .take(3)
+            .map(|quest| quest.title.clone())
+            .collect();
+        self.hud.set_mod_quests(open);
+        self.hud
+            .set_mod_quest_notice(self.quest_notice_text.clone());
         self.touch_windows();
     }
 
@@ -377,6 +428,7 @@ pub fn quest_meta(db: &sf_data::Database, language: u8) -> BTreeMap<u32, QuestMe
                     main: r.u8("bMainQuestFlag").unwrap_or(0) != 0,
                     title: text("TitleStringID"),
                     text: text("DetailStringID"),
+                    sort: r.u32("SortOrder").unwrap_or(0),
                 },
             ))
         })

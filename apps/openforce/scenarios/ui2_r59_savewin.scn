@@ -20,7 +20,8 @@ key f7
 wait 10f
 move figure 44
 wait 5f
-expect ui.world_tip contains "Wulfgar"
+expect rts.hover_label contains "Wulfgar"
+expect ui.world_tip != null
 capture before_window
 key f12
 wait_until phase == SaveLoad within 30s

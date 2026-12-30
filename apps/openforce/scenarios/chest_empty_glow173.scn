@@ -1,0 +1,42 @@
+# chest_empty_glow173: a chest whose roll gave nothing keeps its LootTreasure shimmer, as in the
+# original (LOOT-01-10): the glow is the object row's loot mark, set where the chest is placed
+# and taken off by the take that leaves nothing in it. Chest 2 at (154,161) reads as rolled empty:
+# it glows and its lid is shut. Chest 6 at (452,209) is emptied by the player: the glow is gone.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+wait 2s
+setup reveal all
+setup hero_at 154 164
+wait_until cutscene == false within 120s
+wait 2s
+setup cold_empty_chest 154 161
+wait 3s
+expect chests.2.open == true
+expect chests.2.glow == true
+expect chests.2.lid == false
+view 216,27,221,216,24.3,225.4
+wait 2s
+expect render.effects.named contains LootTreasure
+capture 01_rolled_empty_glows
+view off
+
+setup hero_at 452 212
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.6.glow == true
+key space
+wait 2s
+capture 02_full_glows
+setup empty_chest 452 209
+wait 3s
+expect chests.6.glow == false
+capture 03_looted_no_glow

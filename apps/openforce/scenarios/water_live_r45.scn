@@ -2,6 +2,7 @@
 # at a still camera, the reflection must hold at the frame's edges. Borderless fullscreen, the
 # water's clock running in real time, each view held 25 s. RPG-like = eye height over the water
 # looking at the horizon / along the shore; RTS = the surveillance height.
+# owner-review: calm distant ocean at a still camera, reflections holding at the frame edges
 set covers render
 set windowmode borderless
 set daylight on
@@ -24,6 +25,8 @@ wait 1s
 view 700,4.5,608,780,3.6,690
 wait 25s
 capture live_rpg_far_ocean
+# expect: no sea is drawn in the open-sea view; source: header, step 1 (RENDER-01-23)
+expect render.water.sea >= 1
 
 # 2. RTS height, the open sea.
 view 700,45,608,780,3,700
@@ -47,4 +50,6 @@ capture live_rts_shore
 view 460.6,28.6,352.0,461.0,27.0,306.0
 wait 25s
 capture live_rpg_lake
+# expect: no lake is drawn in the lake view; source: step 5 comment (RENDER-01-23)
+expect render.water.first >= 1
 wait 5s

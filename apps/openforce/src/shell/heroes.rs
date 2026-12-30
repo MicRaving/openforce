@@ -103,9 +103,9 @@ impl Heroes {
         true
     }
 
-    /// The hero as the creation screen's preview dresses it: the saves name no head or sex, so
-    /// the default look with the hero's name and newest level; the preview wears the save's
-    /// equipment (`shown_hero_equipment`).
+    /// The hero as the creation screen's preview dresses it, by name and newest level; the shown
+    /// save's own head and sex come from `shown_hero_look`, its items from
+    /// `shown_hero_equipment`.
     pub(super) fn choice(&self) -> Option<AvatarChoice> {
         let name = self.current()?.to_string();
         let level = self
@@ -277,17 +277,39 @@ impl Shell {
     /// rebuilds the figure from the selected record, UI-01-90), else the hero's newest save's,
     /// else none (the default look). An empty array dresses the default body, so an all-empty
     /// array is no equipment either.
-    pub(super) fn shown_hero_equipment(&self) -> Option<[u16; 16]> {
-        let slots = |row: &sf_ui::SaveRow| -> Option<[u16; 16]> {
-            let mut worn = [0u16; 16];
-            if row.equipment.len() != worn.len() || row.equipment.iter().all(|s| *s == 0) {
-                return None;
-            }
-            worn.copy_from_slice(&row.equipment);
-            Some(worn)
+    pub(crate) fn shown_hero_equipment(&self) -> Option<[u16; 16]> {
+        let worn = |items: &[u16]| -> Option<[u16; 16]> {
+            let worn: [u16; 16] = items.try_into().ok()?;
+            worn.iter().any(|item| *item != 0).then_some(worn)
         };
-        let selected = self
-            .saveload
+        // The import panel's picked avatar (0x00A0A470 -> 0x00A04280); before a pick the figure
+        // stays the load panel's.
+        if let Some(avatar) = self.import_highlighted() {
+            return worn(&avatar.equipment);
+        }
+        let slots = |row: &sf_ui::SaveRow| worn(&row.equipment);
+        self.selected_save()
+            .and_then(slots)
+            .or_else(|| self.pregame_heroes.current_rows().first().and_then(slots))
+    }
+
+    /// The shown figure's sex and head, from the same save as its items: 0x00A04280 hands the
+    /// picked save's whole figure record to the display (0x00A338E0), look and items alike.
+    pub(crate) fn shown_hero_look(&self) -> Option<sf_ui::SaveLook> {
+        if let Some(avatar) = self.import_highlighted() {
+            return avatar.look;
+        }
+        self.selected_save().and_then(|row| row.look).or_else(|| {
+            self.pregame_heroes
+                .current_rows()
+                .iter()
+                .find_map(|r| r.look)
+        })
+    }
+
+    /// The load panel's selected row.
+    fn selected_save(&self) -> Option<&sf_ui::SaveRow> {
+        self.saveload
             .as_ref()
             .and_then(|w| w.window.selected())
             .and_then(|i| {
@@ -295,8 +317,11 @@ impl Shell {
                     .as_ref()
                     .and_then(|w| w.window.entries().get(i))
             })
-            .and_then(slots);
-        selected.or_else(|| self.pregame_heroes.current_rows().first().and_then(slots))
+    }
+
+    /// The import panel's picked avatar, while the panel is open and a row is picked.
+    fn import_highlighted(&self) -> Option<&sf_ui::ImportEntry> {
+        self.pregame.as_ref()?.screen.import_highlighted()
     }
 
     /// The shown hero's 3-D figure over the left panel as a patch of `base` (see
@@ -314,7 +339,15 @@ impl Shell {
         {
             return None;
         }
-        let choice = self.pregame_heroes.choice()?;
+        // A picked avatar is shown whether or not this campaign has a hero of its own.
+        let mut choice = self
+            .pregame_heroes
+            .choice()
+            .or_else(|| self.import_highlighted().map(|_| Default::default()))?;
+        if let Some(look) = self.shown_hero_look() {
+            choice.female = look.female;
+            choice.head = look.head;
+        }
         let equipment = self.shown_hero_equipment();
         let mut preview = self.make_preview()?;
         let shown = match self.boot.as_ref() {
@@ -352,6 +385,7 @@ mod tests {
             player: player.to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),

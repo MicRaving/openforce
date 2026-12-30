@@ -87,6 +87,10 @@ pub enum ClipKind {
     /// `kGdJobBuilderBuild` -> `build`, `kGdJobWoodCutterCutTree` -> `cuttreeworker`, ...);
     /// see [`WORK_CLIPS`].
     Work(u16),
+    /// One row of the figure's own library ([`crate::movie_library`]): a blow, a shot's half, the
+    /// melee ability, a stoop or the standing with a load. The model says which
+    /// ([`crate::FigureModel::blow_kind`] and its neighbours).
+    Movie(crate::movie_library::MovieKey),
 }
 
 /// Every economy job of `object_figure_init.lua` and the **union** of the movie names its rows
@@ -754,6 +758,22 @@ impl ClipKind {
         ClipKind::Talk,
     ];
 
+    /// Whether the figure's library answers the kind alone, so that no clip is looked up for it by
+    /// name: the hurt, the cast and its two releases, which are one row each, and the blow and the
+    /// two halves of a shot, whose row follows the hands ([`crate::FigureModel::blow_kind`]).
+    pub fn by_library(self) -> bool {
+        matches!(
+            self,
+            ClipKind::Hit
+                | ClipKind::Cast
+                | ClipKind::Resolve
+                | ClipKind::ResolveSelf
+                | ClipKind::Attack
+                | ClipKind::Aim
+                | ClipKind::Shoot
+        )
+    }
+
     /// Whether the clip loops (idle and the walk cycles) or plays once over the job: the
     /// **library-free** answer. An economy movie's mode is its library's (the elf's sawmill loops,
     /// the human's stretches; RACE-01-39), so a caller that knows the figure's library asks
@@ -940,6 +960,8 @@ impl ClipKind {
             ClipKind::TalkIdle => &["idle"],
             ClipKind::Talk => &[],
             ClipKind::Work(job) => work_clip(job).map_or(&[], |(_, names, _)| names),
+            // The library's row names the files itself.
+            ClipKind::Movie(_) => &[],
         }
     }
 
@@ -1432,8 +1454,8 @@ pub struct Grip {
 }
 
 /// Weapon types 16 and 17: bow and crossbow.
-const BOW: u16 = 16;
-const CROSSBOW: u16 = 17;
+pub(crate) const BOW: u16 = 16;
+pub(crate) const CROSSBOW: u16 = 17;
 
 impl Grip {
     /// The attack clip names to try, best first, as bare names (`attack<name>` before `<name>`,
@@ -1576,9 +1598,9 @@ pub fn clip_for_cast(job: u16, flags: u16, at_self: bool) -> ClipKind {
 /// movie looped, or the plain idle when it has none. The hash is the engine's
 /// `(0x00BC614E + (id + step) * 0xC1C64E6D) >> 16 & 0x7FFF` (resolved r44 kb2-figjob: the
 /// draw object's seed at +0x18C, the step the draw object last saw, is hashed as `id + step`,
-/// `0x007D8B00`). The pick runs when the engine applies a movie, so a looped special is **not**
-/// re-picked while it plays — a caller keeps the drawn value (the app's pose state) and
-/// re-picks when the figure re-enters the idle.
+/// `0x007D8B00`). The pick runs when the engine applies a movie; while the job and its flags
+/// stand, the applied movie is kept until its length has run out (`0x007DC050`,
+/// [`IdlePick::holds`]), and the pick then runs again at the step of that moment.
 pub fn idle_variant(slot: u16, step: u32) -> ClipKind {
     let hash =
         0x00BC_614Eu32.wrapping_add(u32::from(slot).wrapping_add(step).wrapping_mul(0xC1C6_4E6D));
@@ -1589,9 +1611,10 @@ pub fn idle_variant(slot: u16, step: u32) -> ClipKind {
 /// The movie a figure in the engine's "nothing" job (1) draws, in the engine's own order
 /// (`0x007DB5F0`, FIG-JOB-T4 rule 6): the talking movie while it speaks (IS_TALKING), the
 /// talking idle while a dialog is open on it (CUR_ACTIVE_DIALOG), the war idle while its job's
-/// WAR flag is set, else the per-figure `Special1..6` from [`idle_variant`]. Only the nothing
-/// job reads these flags; every other idle job (42 included) keeps the plain idle, so a caller
-/// uses this for a figure it counts as one.
+/// WAR flag is set, else the per-figure `Special1..6` from [`idle_variant`]. Every job in the
+/// engine's idle list (`0x006E3940`; job 1, 42 and the rest) is drawn as draw job 1
+/// (`0x007DAB80`), so the original reads these flags for all of them; our caller applies this to
+/// every figure whose job is in the idle class (`sf_game::job::is_idle_class`).
 pub fn nothing_clip(job_flags: u16, figure_flags: u32, slot: u16, step: u32) -> ClipKind {
     if figure_flags & sf_game::figure::figure_flags::IS_TALKING != 0 {
         ClipKind::Talk
@@ -1601,6 +1624,39 @@ pub fn nothing_clip(job_flags: u16, figure_flags: u32, slot: u16, step: u32) -> 
         ClipKind::IdleWar
     } else {
         idle_variant(slot, step)
+    }
+}
+
+/// The idle movie a figure stands in, chosen by [`nothing_clip`] at a step, with the state it
+/// was chosen in and the length of the movie the library resolved (`0x007DC050`,
+/// FIG-JOB-T4 rule 6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdlePick {
+    /// The sim job the pick was made for.
+    pub job: sf_game::JobId,
+    /// The job's flags then (war, run, the battle check...).
+    pub job_flags: u16,
+    /// The figure's flags then (IS_TALKING, CUR_ACTIVE_DIALOG...).
+    pub flags: u32,
+    /// The clip the pick named, before the library resolves it.
+    pub kind: ClipKind,
+    /// The pose clock (`seconds`) at which the engine applied the movie.
+    pub since: f32,
+    /// The applied movie's length in seconds; 0 until the first pose resolved it.
+    pub length: f32,
+}
+
+impl IdlePick {
+    /// Whether the picked movie still stands at `seconds` for a figure whose job, job flags and
+    /// figure flags are these. `0x007DC050` for a job in the idle list (`0x006E3940`) with a
+    /// movie applied: it returns while the IS_TALKING bit is unchanged and
+    /// `now - max(start, end) <= 0x0086AEF0()` (the applied movie's length); once the movie has
+    /// run out it stamps start and end again and runs `0x007DBE10` -> `0x007DB5F0`, which hashes
+    /// the step of that moment. A job, job-flag or figure-flag change re-picks too, and a movie
+    /// of no length never runs out.
+    pub fn holds(&self, job: sf_game::JobId, job_flags: u16, flags: u32, seconds: f32) -> bool {
+        (self.job, self.job_flags, self.flags) == (job, job_flags, flags)
+            && !(self.length > 0.0 && seconds - self.since > self.length)
     }
 }
 
@@ -1803,17 +1859,6 @@ pub fn smith_work_sound(base: &str) -> bool {
     )
 }
 
-/// Whether a figure stands in the "nothing" job (id 1) rather than the warrior's idle (42): the
-/// engine starts a figure created with task 2 (a civilian) in job 1 and every other in 42
-/// (0x0070002E). The sim keeps no creation task, so a map-placed unit-table figure that belongs
-/// to no clan (merchants, quest NPCs, scripted creatures, cattle; the hostile camps carry a clan
-/// byte) counts as one (draft).
-pub fn is_civilian(figure: &sf_game::Figure) -> bool {
-    figure.job.task == 2
-        || figure.job.id == sf_game::JobId::NOTHING
-        || (figure.owner == 0 && figure.clan == 0 && figure.unit_id != 0)
-}
-
 /// What the renderer knows about a figure's moment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClipClock {
@@ -1853,6 +1898,9 @@ pub struct ClipClock {
     /// sawmill loops where the human's stretches). The caller asks its model
     /// ([`crate::figure_model::FigureModel::clip_looped`]).
     pub work_looped: bool,
+    /// Whether the library's row for this movie has no play mode, so it runs at its own speed from
+    /// the job's start and holds its last frame ([`crate::FigureModel::clip_clamped`]).
+    pub clamped: bool,
 }
 
 /// A walking figure's animation rate as a ratio to the authored one (clip seconds per second): one
@@ -1890,7 +1938,11 @@ pub fn clip_time(kind: ClipKind, duration: f32, clock: &ClipClock) -> f32 {
         | ClipKind::IdleWar
         | ClipKind::TalkIdle
         | ClipKind::Talk => wrap(clock.seconds + clock.offset),
-        ClipKind::Work(_) if clock.work_looped => wrap(clock.seconds + clock.offset),
+        ClipKind::Work(_) | ClipKind::Movie(_) | ClipKind::Cast | ClipKind::Hit
+            if clock.work_looped =>
+        {
+            wrap(clock.seconds + clock.offset)
+        }
         ClipKind::Walk
         | ClipKind::Run
         | ClipKind::War
@@ -1942,9 +1994,14 @@ pub fn clip_time(kind: ClipKind, duration: f32, clock: &ClipClock) -> f32 {
         | ClipKind::Cast
         | ClipKind::Hit
         | ClipKind::Die
-        | ClipKind::Work(_) => {
+        | ClipKind::Work(_)
+        | ClipKind::Movie(_) => {
             let length = f32::from(clock.anim_length.max(1));
             let left = (f32::from(clock.countdown) - clock.alpha).max(0.0);
+            if clock.clamped {
+                let into = (length - left) * crate::figure_motion::TICK_SECONDS;
+                return into.clamp(0.0, duration);
+            }
             let progress = (1.0 - left / length).clamp(0.0, 1.0);
             progress * duration
         }
@@ -1994,6 +2051,7 @@ enum BlendJob {
 }
 
 fn blend_job(kind: ClipKind) -> BlendJob {
+    use crate::movie_library::job;
     match kind {
         ClipKind::Idle
         | ClipKind::Special(_)
@@ -2009,6 +2067,11 @@ fn blend_job(kind: ClipKind) -> BlendJob {
         | ClipKind::CarryMagic
         | ClipKind::CarryFish => BlendJob::Walk,
         ClipKind::Attack => BlendJob::HitTarget,
+        ClipKind::Movie(key) => match key.job {
+            job::STRIKE | job::STAB | job::PUNCH => BlendJob::HitTarget,
+            job::NOTHING => BlendJob::Idle,
+            _ => BlendJob::Other,
+        },
         // The shots and the economy jobs have no row of their own in the table.
         ClipKind::Aim | ClipKind::Shoot | ClipKind::Work(_) => BlendJob::Other,
         ClipKind::Cast => BlendJob::Cast,
@@ -2237,6 +2300,7 @@ mod tests {
             offset: 0.0,
             resolve_seconds: None,
             work_looped: false,
+            clamped: false,
         }
     }
 
@@ -2967,6 +3031,61 @@ mod tests {
         assert!((of("figure_npc_gargoyle_normal", War) - 2.5).abs() < 1e-6);
         // A set named nowhere keeps the human's 2.7 (the plain run's).
         assert!((of("figure_scene_rig_unlisted", War) - 2.7).abs() < 1e-6);
+    }
+
+    /// 0x007DC050: an idle movie is kept while its job and flags stand and
+    /// `now - applied <= its length`, and the pick runs again (0x007DB5F0 hashes the step it is
+    /// picked at, so the special can change) once the movie has run out.
+    #[test]
+    fn an_idle_pick_holds_until_its_movie_runs_out() {
+        use sf_game::JobId;
+        let pick = IdlePick {
+            job: JobId(42),
+            job_flags: 0,
+            flags: 0,
+            kind: idle_variant(7, 0),
+            since: 10.0,
+            length: 2.5,
+        };
+        assert!(pick.holds(JobId(42), 0, 0, 10.0));
+        assert!(
+            pick.holds(JobId(42), 0, 0, 12.5),
+            "still the applied movie at its length"
+        );
+        assert!(
+            !pick.holds(JobId(42), 0, 0, 12.51),
+            "run out: the pick runs anew"
+        );
+        assert!(
+            !pick.holds(JobId(42), WAR_MODE, 0, 11.0),
+            "the job's war flag changed"
+        );
+        assert!(!pick.holds(JobId(1), 0, 0, 11.0), "the job changed");
+        assert!(
+            !pick.holds(
+                JobId(42),
+                0,
+                sf_game::figure::figure_flags::IS_TALKING,
+                11.0
+            ),
+            "the figure started talking"
+        );
+        let unapplied = IdlePick {
+            length: 0.0,
+            ..pick
+        };
+        assert!(
+            unapplied.holds(JobId(42), 0, 0, 1000.0),
+            "no length known yet: kept"
+        );
+        // A movie 25 ticks (2.5 s) long re-picks at a later step: the hash moves the special.
+        let changed = (0..200u16)
+            .filter(|&slot| idle_variant(slot, 25) != idle_variant(slot, 0))
+            .count();
+        assert!(
+            changed > 150,
+            "only {changed} of 200 figures change at the next pick"
+        );
     }
 
     /// The "nothing" job's movie (`0x007DB5F0`): the engine reads the figure's IS_TALKING and

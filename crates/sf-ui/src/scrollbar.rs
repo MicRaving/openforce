@@ -19,19 +19,27 @@
 //! * The bar reports its position as a percentage of the track (`0x0092BB10`, UI-01-212): the
 //!   thumb's offset over the room it has, so the last page reaches the end.
 //!
+//! * The thumb's length is the visible share of the groove (`groove * shown / rows`) at
+//!   `groove * first / rows`; below the 30-px floor it is the floor, placed over the room to the
+//!   down arrow (`0x00931A00`, the listbox refresh `0x009234F0`; UI-01-321 round 2).
+//! * A bar for a height of our own takes the engine picture nearest that height
+//!   ([`Variant::nearest`]); the engine names one fixed picture per window.
+//!
 //! # What is ours
 //!
-//! * The thumb's *length* is the visible share of the list (`track * page / total`), at least
-//!   12 px so a grip stays grabbable; the engine's own sizing was not read.
-//! * The page step of a track click (the list's visible rows) and the wheel's one row per notch.
+//! * The string-grid lists (save/load, quest book) use the listbox's sizing too: the engine's
+//!   grids never resize their thumb and what it then draws is unread.
+//! * The page step of a track click (the list's visible rows; a string grid steps one row) and
+//!   the wheel's one row per notch.
 
 use crate::assets::AssetLoader;
 use crate::hud::Area;
 use crate::paint::Paint;
 use crate::skin::Skin;
 
-/// The shortest thumb, so a list with thousands of rows keeps a grabbable grip (ours).
-pub const MIN_THUMB: i32 = 12;
+/// The shortest thumb: 30 px, what every list window's Init sets (`+0x371`, `0x00932890`; the
+/// constructor's 9 is never left in a list bar).
+pub const MIN_THUMB: i32 = 30;
 
 /// A bar's pictures (UI-01-196: a `CMnuScrollbar` owns the bar's own picture and three button
 /// faces: the up arrow, the down arrow and the thumb).
@@ -81,6 +89,98 @@ impl ScrollBarArt {
             "ui_oth_scrollbar_border_04.msb",
             "ui_oth_scrollbar_bar_small.msb",
         )
+    }
+
+    /// The art of a bar of a height of our own (the Mods tab's list): the engine's border
+    /// variant nearest that height ([`Variant::nearest`]) with its own thumb picture.
+    pub fn of_height(loader: &mut AssetLoader, h: u32) -> ScrollBarArt {
+        let variant = Variant::nearest(h);
+        Self::load(loader, variant.border, variant.thumb)
+    }
+}
+
+/// One of the engine's scroll bar pictures and the part offsets its windows' Inits pass
+/// (UI-01-321 round 2: every Init names one fixed picture; nothing picks a variant by height).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Variant {
+    /// The bar's own picture.
+    pub border: &'static str,
+    /// The thumb's picture.
+    pub thumb: &'static str,
+    /// The bar's height the picture is drawn at by the engine.
+    pub height: u32,
+    /// The up arrow's top inside the bar.
+    pub up_y: i32,
+    /// The down arrow's top, measured from the bar's bottom edge.
+    pub down_from_bottom: i32,
+    /// The groove's left edge inside the bar.
+    pub groove_x: i32,
+    /// The groove's top inside the bar.
+    pub groove_y: i32,
+    /// From the groove's end to the bar's bottom edge.
+    pub groove_foot: i32,
+}
+
+/// The four pictures the engine's windows use, by height: `_05` (the LAN stage list,
+/// `0x00981070`), `_04` (the travel list, `0x00A53ED0`), the base picture (save/load
+/// `0x00A21870`, the quest book `0x009B87A0`) and `_03` (the LAN/internet client and host lists,
+/// `0x00981070`). `_02` ships but no window names it, so it is not offered.
+pub const VARIANTS: [Variant; 4] = [
+    Variant {
+        border: "ui_oth_scrollbar_border_05.msb",
+        thumb: "ui_oth_scrollbar_bar.msb",
+        height: 172,
+        up_y: 4,
+        down_from_bottom: 34,
+        groove_x: 15,
+        groove_y: 36,
+        groove_foot: 39,
+    },
+    Variant {
+        border: "ui_oth_scrollbar_border_04.msb",
+        thumb: "ui_oth_scrollbar_bar_small.msb",
+        height: 208,
+        up_y: 4,
+        down_from_bottom: 34,
+        groove_x: 14,
+        groove_y: 37,
+        groove_foot: 38,
+    },
+    Variant {
+        border: "ui_oth_scrollbar_border.msb",
+        thumb: "ui_oth_scrollbar_bar.msb",
+        height: 267,
+        up_y: 3,
+        down_from_bottom: 33,
+        groove_x: 15,
+        groove_y: 36,
+        groove_foot: 39,
+    },
+    Variant {
+        border: "ui_oth_scrollbar_border_03.msb",
+        thumb: "ui_oth_scrollbar_bar.msb",
+        height: 352,
+        up_y: 4,
+        down_from_bottom: 33,
+        groove_x: 15,
+        groove_y: 37,
+        groove_foot: 37,
+    },
+];
+
+impl Variant {
+    /// The picture for a bar of height `h` the engine has no window for (ours, the Mods tab):
+    /// the variant whose own height is nearest, so the picture is stretched the least (the
+    /// engine itself stretches only once, the base picture to the import list's 352 px,
+    /// `0x009FAE50`). A tie takes the taller picture.
+    pub fn nearest(h: u32) -> Variant {
+        let mut best = VARIANTS[0];
+        for v in VARIANTS {
+            if v.height.abs_diff(h) <= best.height.abs_diff(h) {
+                best = v;
+            }
+        }
+        best
     }
 }
 
@@ -132,21 +232,23 @@ impl ScrollBarParts {
         }
     }
 
-    /// A bar of a height of our own (the Mods tab's list): the 267-px bar's offsets, its groove
-    /// stretched to leave the two 27-px arrows their places. Ours.
+    /// A bar of a height of our own (the Mods tab's list): the offsets of the engine's picture
+    /// nearest that height ([`Variant::nearest`]), the up arrow and the groove's head from the
+    /// top, the down arrow and the groove's foot from the bottom, so the stretched picture's
+    /// arrow heads keep their places. Ours.
     pub fn of_height(x: i32, y: i32, h: u32) -> ScrollBarParts {
         let h = h.max(96);
-        let head = 36;
-        let foot = 39;
+        let v = Variant::nearest(h);
+        let hi = i32::try_from(h).unwrap_or(0);
         ScrollBarParts {
             bar: (x, y, 40, h),
-            up: (x + 3, y + 3, 32, 27),
-            down: (x + 3, y + i32::try_from(h).unwrap_or(0) - 33, 32, 27),
+            up: (x + 3, y + v.up_y, 32, 27),
+            down: (x + 3, y + hi - v.down_from_bottom, 32, 27),
             track: (
-                x + 15,
-                y + head,
+                x + v.groove_x,
+                y + v.groove_y,
                 10,
-                h.saturating_sub(head as u32 + foot as u32),
+                u32::try_from(hi - v.groove_y - v.groove_foot).unwrap_or(0),
             ),
         }
     }
@@ -191,19 +293,37 @@ pub fn thumb(parts: &ScrollBarParts, top: usize, total: usize, page: usize) -> (
         // The whole list shows: the thumb fills the groove (the engine draws no shorter grip).
         return (parts.track.1, track);
     }
-    let len =
-        i64::from(track) * i64::try_from(page).unwrap_or(1) / i64::try_from(total).unwrap_or(1);
-    let len = i32::try_from(len)
-        .unwrap_or(track)
-        .clamp(MIN_THUMB.min(track), track);
-    let room = track - len;
     let max_top = total - page;
-    let offset = if max_top == 0 {
-        0
-    } else {
-        i64::from(room) * i64::try_from(top).unwrap_or(0) / i64::try_from(max_top).unwrap_or(1)
-    };
-    (parts.track.1 + i32::try_from(offset).unwrap_or(0), len)
+    let top = top.min(max_top);
+    let (g, shown, first, rows) = (
+        i64::from(track),
+        i64::try_from(page).unwrap_or(1),
+        i64::try_from(top).unwrap_or(0),
+        i64::try_from(total).unwrap_or(1),
+    );
+    let len = g * shown / rows;
+    let min = i64::from(MIN_THUMB.min(track));
+    if len >= min {
+        // The share: `groove * shown / rows` long at `groove * first / rows` (0x00931A00).
+        let len = i32::try_from(len).unwrap_or(track);
+        let offset = i32::try_from(g * first / rows).unwrap_or(0);
+        return (parts.track.1 + offset, len);
+    }
+    // Below the floor: the floor's length, placed over the room from the groove's head to the
+    // down arrow (not the groove's end), by the share of the scrolled rows.
+    let room = i64::from(floor_room(parts));
+    let offset = room * first / i64::try_from(max_top).unwrap_or(1).max(1);
+    (
+        parts.track.1 + i32::try_from(offset).unwrap_or(0),
+        i32::try_from(min).unwrap_or(track),
+    )
+}
+
+/// The room a floor-length thumb travels: from the groove's head to the down arrow's near edge,
+/// less the floor (`0x00931A00`; 234 - 36 - 30 = 168 in the 267-px bars). Never negative.
+fn floor_room(parts: &ScrollBarParts) -> i32 {
+    let track = i32::try_from(parts.track.3).unwrap_or(0);
+    (parts.down.1 - parts.track.1 - MIN_THUMB.min(track)).max(0)
 }
 
 /// The hit of a canvas position inside (or outside) a bar.
@@ -260,6 +380,18 @@ pub fn step(hit: ScrollHit, top: usize, total: usize, page: usize) -> usize {
     (i64::try_from(top).unwrap_or(0) + delta).clamp(0, i64::try_from(max_top).unwrap_or(0)) as usize
 }
 
+/// The first row shown after a click on `hit` in a **string grid's** bar (the save/load list,
+/// the quest book's lists): the engine's grid handler `0x009275F0` steps one row for a click in
+/// the groove as for an arrow (events 1/5 up, 2/6 down), it does not page.
+pub fn step_grid(hit: ScrollHit, top: usize, total: usize, page: usize) -> usize {
+    let as_arrow = match hit {
+        ScrollHit::PageUp => ScrollHit::Up,
+        ScrollHit::PageDown => ScrollHit::Down,
+        other => other,
+    };
+    step(as_arrow, top, total, page)
+}
+
 /// The first row shown while the thumb is dragged to canvas `y`, from the grab point
 /// `(grab_y, top0)`: the thumb follows the pointer over the groove (UI-01-212's percentage,
 /// inverted).
@@ -278,7 +410,14 @@ pub fn drag(
         return 0;
     }
     let (_, thumb_h) = thumb(parts, top0, total, page);
-    let room = (track - thumb_h).max(1);
+    let share =
+        i64::from(track) * i64::try_from(page).unwrap_or(1) / i64::try_from(total).unwrap_or(1);
+    let room = if share < i64::from(MIN_THUMB.min(track)) {
+        floor_room(parts)
+    } else {
+        track - thumb_h
+    }
+    .max(1);
     let max_top = total - page;
     let moved = i64::from(y - grab_y) * i64::try_from(max_top).unwrap_or(0) / i64::from(room);
     (i64::try_from(top0).unwrap_or(0) + moved).clamp(0, i64::try_from(max_top).unwrap_or(0))
@@ -354,9 +493,76 @@ mod tests {
         // 40 rows in a 14-row page: 192 * 14 / 40 = 67 px, at the groove's top.
         let (y, h) = thumb(&parts, 0, 40, 14);
         assert_eq!((y, h), (36, 67));
-        // The last row puts its bottom edge on the groove's end.
+        // The place is `groove * first / rows` (0x00931A00): the last page puts the thumb at
+        // 192 * 26 / 40 = 124, its end one pixel short of the groove's by the division.
         let (y, _) = thumb(&parts, 26, 40, 14);
-        assert_eq!(y + h, 36 + 192);
+        assert_eq!(y, 36 + 124);
+        assert!(y + h <= 36 + 192);
+    }
+
+    /// UI-01-321 round 2: below the 30-px floor the thumb is 30 long and travels the room from
+    /// the groove's head to the down arrow (234 - 36 - 30 = 168 in the 267-px bars).
+    #[test]
+    fn a_long_list_gets_the_floor_thumb_over_the_room_to_the_down_arrow() {
+        let parts = ScrollBarParts::tall(0, 0);
+        // 200 rows in a 14-row page: 192 * 14 / 200 = 13 < 30.
+        assert_eq!(thumb(&parts, 0, 200, 14), (36, 30));
+        let (y, h) = thumb(&parts, 186, 200, 14);
+        assert_eq!(
+            (y, h),
+            (36 + 168, 30),
+            "the last page reaches the down arrow"
+        );
+        // Half way: 93 of 186 scrolled rows is 84 of the 168.
+        assert_eq!(thumb(&parts, 93, 200, 14).0, 36 + 84);
+        // The drag inverts the same room.
+        assert_eq!(drag(&parts, 0, 200, 14, 40, 40 + 168), 186);
+        assert_eq!(drag(&parts, 0, 200, 14, 40, 40 + 84), 93);
+    }
+
+    /// scroll-mods-art: a bar of a height of our own takes the nearest engine picture and its
+    /// part offsets; the engine's own bars keep theirs.
+    #[test]
+    fn a_bar_of_our_height_takes_the_nearest_engine_picture() {
+        assert_eq!(
+            Variant::nearest(392).border,
+            "ui_oth_scrollbar_border_03.msb"
+        );
+        assert_eq!(Variant::nearest(267).border, "ui_oth_scrollbar_border.msb");
+        assert_eq!(
+            Variant::nearest(200).border,
+            "ui_oth_scrollbar_border_04.msb"
+        );
+        assert_eq!(
+            Variant::nearest(150).border,
+            "ui_oth_scrollbar_border_05.msb"
+        );
+        // Each variant at its own height gives the offsets its window's Init passes.
+        assert_eq!(
+            ScrollBarParts::of_height(0, 0, 267),
+            ScrollBarParts::tall(0, 0)
+        );
+        let travel = ScrollBarParts::of_height(354, 54, 208);
+        let small = ScrollBarParts::small(354, 54);
+        assert_eq!(
+            (travel.up, travel.down, travel.track),
+            (small.up, small.down, small.track)
+        );
+        // The Mods tab's 392-px bar: `_03`'s arrows (3, 4) and 33 px above the foot, its groove
+        // from 37 to 37 above the foot.
+        let mods = ScrollBarParts::of_height(818, 118, 392);
+        assert_eq!(mods.up, (821, 122, 32, 27));
+        assert_eq!(mods.down, (821, 118 + 392 - 33, 32, 27));
+        assert_eq!(mods.track, (833, 155, 10, 392 - 74));
+    }
+
+    /// A string grid's groove click steps one row (0x009275F0), a listbox's pages.
+    #[test]
+    fn a_string_grid_steps_a_row_for_a_groove_click() {
+        assert_eq!(step_grid(ScrollHit::PageDown, 0, 40, 14), 1);
+        assert_eq!(step_grid(ScrollHit::PageUp, 5, 40, 14), 4);
+        assert_eq!(step_grid(ScrollHit::Down, 0, 40, 14), 1);
+        assert_eq!(step(ScrollHit::PageDown, 0, 40, 14), 14);
     }
 
     #[test]

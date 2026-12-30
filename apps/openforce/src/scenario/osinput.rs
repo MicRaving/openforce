@@ -240,6 +240,9 @@ mod imp {
             LiveKey::Numpad(7) => (0x47, false),
             LiveKey::Numpad(8) => (0x48, false),
             LiveKey::Numpad(_) => (0x49, false),
+            LiveKey::NumpadPlus => (0x4E, false),
+            LiveKey::NumpadMinus => (0x4A, false),
+            LiveKey::NumpadStar => (0x37, false),
         }
     }
 

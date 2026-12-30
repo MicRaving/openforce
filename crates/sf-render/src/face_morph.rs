@@ -79,6 +79,9 @@ pub struct FaceMorph {
     overlay: Option<FaceOverlay>,
     /// A head asset's teeth and mouth vertices (`start..end`), darkened as the jaw closes.
     interior: Option<(u32, u32)>,
+    /// How much light they keep with the jaw shut ([`INTERIOR_SHUT`] behind closed lips, 1 where
+    /// the head bares its teeth at rest).
+    interior_shut: f32,
     /// A head asset's parts in the model: `(head, hidden host copies)`; the compute pass shows
     /// the first and collapses the second while this morph is set (`crate::face_head`).
     head_parts: Option<(u32, u32)>,
@@ -146,6 +149,7 @@ impl FaceMorph {
             face_vertices: (0, 0),
             overlay: None,
             interior: None,
+            interior_shut: INTERIOR_SHUT,
             head_parts: None,
         }
     }
@@ -174,6 +178,20 @@ impl FaceMorph {
     pub fn with_interior(mut self, range: Option<(u32, u32)>) -> FaceMorph {
         self.interior = range.filter(|(a, b)| b > a);
         self
+    }
+
+    /// The light the teeth and mouth keep with the jaw shut, for a head whose teeth show that
+    /// much at rest (`0..1`, lane face166): an orc's painted snarl is bright, teeth behind closed
+    /// lips lie in shadow.
+    pub fn with_bared_teeth(mut self, bared: f32) -> FaceMorph {
+        self.interior_shut = INTERIOR_SHUT + (1.0 - INTERIOR_SHUT) * bared.clamp(0.0, 1.0);
+        self
+    }
+
+    /// The light of the head asset's teeth and mouth at a jaw opening (the shader's rule).
+    pub fn interior_light(&self, mouth_open: f32) -> f32 {
+        let t = (mouth_open / INTERIOR_OPEN).clamp(0.0, 1.0);
+        self.interior_shut + (1.0 - self.interior_shut) * t * t * (3.0 - 2.0 * t)
     }
 
     pub fn id(&self) -> u64 {
@@ -342,7 +360,7 @@ struct SlotUniform {
     eye_right: [f32; 4],
     lid: [f32; 4],
     lip: [f32; 4],
-    /// A head asset's interior vertices `[start, end)`, the jaw's opening.
+    /// A head asset's interior vertices `[start, end)`, the jaw's opening, the light with the jaw shut.
     head: [f32; 4],
 }
 
@@ -431,7 +449,12 @@ impl FaceSlots {
                 overlay.lip_colour[2],
                 0.0,
             ],
-            head: [0.0, 0.0, face.mouth_open.clamp(0.0, 1.0), 0.0],
+            head: [
+                0.0,
+                0.0,
+                face.mouth_open.clamp(0.0, 1.0),
+                face.morph.interior_shut,
+            ],
         };
         if let Some(u) = self.uniforms.get_mut(index) {
             *u = uniform;
@@ -493,7 +516,7 @@ struct FaceSlot {
     eye_right: vec4<f32>,
     lid: vec4<f32>,
     lip: vec4<f32>,
-    // z: the jaw's opening (a head asset's interior light).
+    // z: the jaw's opening, w: the light with the jaw shut (a head asset's interior).
     head: vec4<f32>,
 };
 @group(2) @binding(6) var<uniform> faces: array<FaceSlot, 8>;
@@ -546,8 +569,8 @@ fn face_lid(f: FaceSlot, eye: vec4<f32>, blink: f32, uv: vec2<f32>, rgb: vec3<f3
 fn face_paint(code: u32, uv: vec2<f32>, tex: vec4<f32>) -> vec4<f32> {
     if (code > 16u) {
         let h = faces[(code - 17u) & 7u].head;
-        // INTERIOR_SHUT and INTERIOR_OPEN (the test pins them to the Rust constants).
-        let k = mix(0.30, 1.0, smoothstep(0.0, 0.6, h.z));
+        // INTERIOR_OPEN (the test pins it to the Rust constant).
+        let k = mix(h.w, 1.0, smoothstep(0.0, 0.6, h.z));
         return vec4<f32>(tex.rgb * k, tex.a);
     }
     let f = faces[code - 1u];
@@ -672,12 +695,25 @@ mod tests {
         assert_eq!(slots.slot_of(3), 1);
     }
 
+    /// Lane face166: bared teeth stay lit with the jaw shut, teeth behind closed lips do not.
+    #[test]
+    fn bared_teeth_keep_their_light() {
+        let m = || FaceMorph::from_vertices(0, &[Vec::new()], 59).with_interior(Some((4, 9)));
+        let shut = m();
+        assert!((shut.interior_light(0.0) - INTERIOR_SHUT).abs() < 1e-6);
+        assert!((shut.interior_light(1.0) - 1.0).abs() < 1e-6);
+        let bared = m().with_bared_teeth(1.0);
+        assert!((bared.interior_light(0.0) - 1.0).abs() < 1e-6);
+        let half = m().with_bared_teeth(0.5);
+        assert!((half.interior_light(0.0) - 0.65).abs() < 1e-6);
+    }
+
     #[test]
     fn face_wgsl_parses() {
         let source = FACE_WGSL;
         assert!(source.contains("fn face_paint"));
         assert!(source.contains(&format!(
-            "mix({INTERIOR_SHUT:.2}, 1.0, smoothstep(0.0, {INTERIOR_OPEN:.1}, h.z))"
+            "mix(h.w, 1.0, smoothstep(0.0, {INTERIOR_OPEN:.1}, h.z))"
         )));
         assert_eq!(
             std::mem::size_of::<SlotUniform>(),

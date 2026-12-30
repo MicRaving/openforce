@@ -115,7 +115,14 @@ print saveload.scroll
 expect saveload.scroll > 0
 capture bar_wheel
 
-# A click in the groove above the thumb pages the list back to its start.
+# A click in the groove above the thumb steps one row up: `sgGames` is a string grid, whose
+# handler (0x009275F0) steps a row for a groove click as for an arrow (ui157). Three clicks bring
+# the three wheel rows back to the start.
+click canvas 690 240
+wait 5f
+print saveload.scroll
+click canvas 690 240
+wait 5f
 click canvas 690 240
 wait 5f
 print saveload.scroll

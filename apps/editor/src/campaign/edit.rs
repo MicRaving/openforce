@@ -833,8 +833,9 @@ impl QuestRemoval {
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(format!(
-                "quest {} has step(s) {list}; move or remove them first",
-                self.id
+                "quest {} has step{} {list}; move or remove them first",
+                self.id,
+                crate::ui::widgets::plural_suffix(self.id)
             ));
         }
         Ok(())

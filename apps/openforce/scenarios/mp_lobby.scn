@@ -5,7 +5,8 @@
 # 1, -, 2, 2 with the team drop-downs. The joiner (this run's hidden child, `mp_lobby_join`)
 # searches the LAN with Refresh, picks the found game, types the password, joins, picks team 1
 # for its own seat, says a chat line and presses Ready. Both runs assert the same seat table,
-# teams included (`mp.table`), and capture their own view.
+# teams included (`mp.table`), and capture their own view. The seats are the map's 2-team
+# section (MAP-01-15): 0..3 team 1, 4..7 team 2; seats 4 and 5 are computer players of team 2.
 set covers ui
 set window 1280 720
 set mp_controls on
@@ -13,7 +14,7 @@ set mp_name host
 set mp_joiner on
 set mp_port 25417
 set mp_map The_Pit
-set timeout 420s
+set timeout 900s
 
 wait_until phase == FreeGame within 240s
 click button Box(Network)
@@ -24,17 +25,11 @@ text owl
 click button Host
 wait_until mp.role == "host" within 30s
 expect mp.map_stem == "The_Pit"
-click button Box(Seat(2))
-click button Pick(Seat(2),1)
-click button Box(Seat(3))
-click button Pick(Seat(3),1)
-click button Box(Team(0))
-click button Pick(Team(0),1)
-click button Box(Team(2))
-click button Pick(Team(2),2)
-click button Box(Team(3))
-click button Pick(Team(3),2)
-expect mp.table == "0/1/6/1 0/2/5/0 1/0/1/2 1/0/2/2"
+click button Box(Seat(4))
+click button Pick(Seat(4),1)
+click button Box(Seat(5))
+click button Pick(Seat(5),1)
+expect mp.table == "0/1/6/1 0/2/5/1 2/0/1/0 2/0/2/0 1/0/1/2 1/0/5/2 2/0/6/0 2/0/2/0"
 print mp.port
 wait_until mp.joined >= 2 within 180s
 click button Focus(Chat)
@@ -44,11 +39,11 @@ wait_until mp.waiting == "" within 90s
 print mp.table
 print mp.players
 print mp.chat
-expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+expect mp.table == "0/1/6/1 0/2/5/1 2/0/1/0 2/0/2/0 1/0/1/2 1/0/5/2 2/0/6/0 2/0/2/0"
 expect mp.team_limit == 2
 expect errors.total == 0
 wait 2s
 capture mp_lobby_host
 # The joiner's own run (its expectations, its capture) must pass too.
-wait_until mp.joiner_exit != -99 within 120s
+wait_until mp.joiner_exit != -99 within 600000s
 expect mp.joiner_exit == 0

@@ -66,6 +66,56 @@ pub const ENGINE_WINDOW: f32 = 0.0;
 /// [`ENGINE_WINDOW`], never a fraction, so a caller cannot mix it up with a height fraction.
 pub const ENGINE_WINDOW_GRID: f32 = -1.0;
 
+/// The `view` that asks for the character window's doll (0x00A33120 in every mode but 1,
+/// UI-01-298): the whole figure in the window from [`DOLL_WINDOW_BOTTOM`] up, seen from its left
+/// front. Pass the page's canvas size through [`Bust::with_view`]; the picture is
+/// [`DOLL_HEADROOM`] canvas pixels taller than that. A sentinel like [`ENGINE_WINDOW`].
+pub const ENGINE_DOLL: f32 = -0.5;
+
+/// The bottom of the doll's window (0x00A33120: the window's box is extended to the point
+/// (0, 0, -0.3)).
+const DOLL_WINDOW_BOTTOM: f32 = -0.3;
+
+/// The horizontal look the doll is seen from (0x00A33120 passes 0.35 as the eye's x, 0x00B07A50
+/// normalizes (0.35, -1, 0) and scales it by the distance): x to the screen's right, the figure's
+/// front toward the eye. The front then points a little to the screen's left.
+const DOLL_LOOK: [f32; 2] = [0.35, 1.0];
+
+/// How far the doll stands below its window's place, in canvas pixels (0x00A33120): 17 in a view
+/// taller than 240, else 8.
+fn doll_drop(canvas_h: f32) -> f32 {
+    if canvas_h > 240.0 {
+        17.0
+    } else {
+        8.0
+    }
+}
+
+/// The canvas rows a doll's picture holds above its view. The engine's clip rectangle for the
+/// doll reaches half a screen past the view (0x00A33120 moves its lower edge by 2 and its upper by
+/// 1 in clip space), so a plume or a raised blade is not cut at the view's top.
+pub const DOLL_HEADROOM: u32 = 48;
+
+/// The light every portrait is drawn in (UI-01-337): starting a portrait's pass sets the lighting
+/// object's override (0x007B5040 -> 0x0087A7C0), and both light selectors then answer the block at
+/// +0xC50, which its constructor fills (0x0087AF10): one white directional light over an ambient
+/// of 0.6, turned -20 degrees about the vertical and -15 down. Toward the light, in the bust's
+/// space (x to the right, y up, z to the eye).
+const PORTRAIT_LIGHT: [f32; 3] = [-0.330_366, 0.258_819, 0.907_673];
+
+/// The ambient part of [`PORTRAIT_LIGHT`]'s block.
+const PORTRAIT_AMBIENT: f32 = 0.6;
+
+/// What a portrait's texel is multiplied by where its surface points along `n`: the ambient plus
+/// the light, 0.6 to 1.6. The original's own picture of the start robe divided by its texture
+/// fits 0.59 + 1.18 times the facing from this direction (UI-01-337).
+fn portrait_gain(n: [f32; 3]) -> f32 {
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+    let facing =
+        (n[0] * PORTRAIT_LIGHT[0] + n[1] * PORTRAIT_LIGHT[1] + n[2] * PORTRAIT_LIGHT[2]) / length;
+    facing.max(0.0) + PORTRAIT_AMBIENT
+}
+
 /// The `view` that asks for the quick-select portrait camera (0x007DF350, UI-01-117): the 2-D
 /// faces of the avatar and hero buttons, the group buttons and a hero's selection cell, which the
 /// engine renders into a 4 x 4 portrait atlas. A sentinel like [`ENGINE_WINDOW`].
@@ -103,6 +153,8 @@ pub fn window_bounds(view: f32) -> Option<(f32, f32)> {
         Some((c - PORTRAIT_WINDOW * 0.5, c + PORTRAIT_WINDOW * 0.5))
     } else if view <= ENGINE_WINDOW_GRID {
         Some((GRID_WINDOW_BOTTOM, GRID_WINDOW_TOP))
+    } else if view <= ENGINE_DOLL {
+        Some((DOLL_WINDOW_BOTTOM, 2.135 - 0.099))
     } else if view <= ENGINE_WINDOW {
         Some((DETAIL_WINDOW_BOTTOM, DETAIL_WINDOW_TOP))
     } else {
@@ -187,16 +239,15 @@ pub fn window_for(view: f32, class: FigureClass) -> Option<(f32, f32)> {
         return None;
     }
     // The main single view (mode 1) lowers the top by 0.1, every other mode by 0.099.
-    let lower = if view <= ENGINE_WINDOW_GRID {
-        0.099
-    } else {
-        0.1
-    };
+    let lower = if view <= ENGINE_DOLL { 0.099 } else { 0.1 };
     let (bottom, top) = if class.female {
         (GRID_WINDOW_BOTTOM, 1.97)
     } else {
         (DETAIL_WINDOW_BOTTOM, 2.135)
     };
+    if view > ENGINE_WINDOW_GRID && view <= ENGINE_DOLL {
+        return Some((DOLL_WINDOW_BOTTOM, top - lower));
+    }
     Some((bottom, top - lower))
 }
 
@@ -208,6 +259,19 @@ fn crown_of(vertices: &[Vertex]) -> f32 {
     }
     ys.sort_by(|a, b| a.total_cmp(b));
     ys.get(ys.len() * 98 / 100).copied().unwrap_or(0.0)
+}
+
+/// The `view` of a head crop (ours, UI-01-192): the top quarter ([`HEAD_CROP`]) of a figure of a
+/// man's height or more; a smaller upright one (a goblin) shows as many model units as a man's
+/// crop does, so its head fills the cell instead of the whole body standing in it as a speck. A
+/// body longer than it is high (a spider, a wolf) has no head on top and is shown whole.
+fn head_crop_view(min: [f32; 3], max: [f32; 3], aspect: f32) -> f32 {
+    let height = (max[1] - min[1]).max(1e-3);
+    let depth = (max[2] - min[2]).max(0.0);
+    if depth > height {
+        return framing_in(min, max, aspect, HEAD_CROP, FigureClass::HERO);
+    }
+    (HEAD_CROP * MAN_HEIGHT / height).clamp(HEAD_CROP, HEAD_CROP_MOST)
 }
 
 fn framing_in(min: [f32; 3], max: [f32; 3], aspect: f32, close: f32, class: FigureClass) -> f32 {
@@ -252,6 +316,8 @@ type Texels = (u32, u32, Vec<u8>);
 struct LazyTex {
     data: Option<sf_render::scene::TextureData>,
     texels: std::sync::OnceLock<Option<Texels>>,
+    /// The smaller levels, each half the one before, made when a doll first needs them.
+    mips: std::sync::OnceLock<Vec<Texels>>,
 }
 
 impl LazyTex {
@@ -264,7 +330,100 @@ impl LazyTex {
             })
             .as_ref()
     }
+
+    /// The texture's level for a picture that steps over `2^lod` texels a pixel.
+    fn level(&self, lod: f32) -> Option<&Texels> {
+        let full = self.get()?;
+        let wanted = lod.round().clamp(0.0, MIP_LEVELS as f32) as usize;
+        if wanted == 0 {
+            return Some(full);
+        }
+        let mips = self.mips.get_or_init(|| {
+            let mut levels: Vec<Texels> = Vec::new();
+            while levels.len() < MIP_LEVELS {
+                let from = levels.last().unwrap_or(full);
+                if from.0 < 2 || from.1 < 2 {
+                    break;
+                }
+                let next = halved(from);
+                levels.push(next);
+            }
+            levels
+        });
+        Some(
+            mips.get(wanted.min(mips.len()).wrapping_sub(1))
+                .unwrap_or(full),
+        )
+    }
 }
+
+/// The most smaller levels a doll's texture gets: a 2048 texture down to 64.
+const MIP_LEVELS: usize = 5;
+
+/// The mean of some texels, the colour weighted by the coverage so that a cut-out's hidden colour
+/// does not reach its edge.
+fn mean_texel(parts: impl Iterator<Item = ([u8; 4], f32)>) -> [u8; 4] {
+    let (mut rgb, mut alpha, mut all) = ([0.0f32; 3], 0.0f32, 0.0f32);
+    for (p, share) in parts {
+        let a = f32::from(p[3]) * share;
+        for (sum, c) in rgb.iter_mut().zip(p) {
+            *sum += f32::from(c) * a;
+        }
+        alpha += a;
+        all += share;
+    }
+    if alpha <= 0.0 || all <= 0.0 {
+        return [0; 4];
+    }
+    let [r, g, b] = rgb.map(|c| (c / alpha).round() as u8);
+    [r, g, b, (alpha / all).round() as u8]
+}
+
+fn texel_at((w, _, px): &Texels, x: u32, y: u32) -> [u8; 4] {
+    let at = (y as usize * *w as usize + x as usize) * 4;
+    px.get(at..at + 4)
+        .map_or([255; 4], |p| [p[0], p[1], p[2], p[3]])
+}
+
+/// The next smaller level: each texel the mean of four.
+fn halved(from: &Texels) -> Texels {
+    let (w, h) = (from.0 / 2, from.1 / 2);
+    let mut px = Vec::with_capacity(w as usize * h as usize * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)];
+            px.extend(mean_texel(
+                four.into_iter()
+                    .map(|(dx, dy)| (texel_at(from, x * 2 + dx, y * 2 + dy), 1.0)),
+            ));
+        }
+    }
+    (w, h, px)
+}
+
+/// The texture at `(u, v)`, blended between its four nearest texels.
+fn smooth_texel(tex: &Texels, u: f32, v: f32) -> [u8; 4] {
+    let (w, h) = (tex.0.max(1), tex.1.max(1));
+    let axis = |t: f32, size: u32| {
+        let at = (t - t.floor()) * size as f32 - 0.5;
+        let low = (at.floor() as i64).rem_euclid(i64::from(size)) as u32;
+        (low, (low + 1) % size, at - at.floor())
+    };
+    let ((x0, x1, fx), (y0, y1, fy)) = (axis(u, w), axis(v, h));
+    mean_texel(
+        [
+            (texel_at(tex, x0, y0), (1.0 - fx) * (1.0 - fy)),
+            (texel_at(tex, x1, y0), fx * (1.0 - fy)),
+            (texel_at(tex, x0, y1), (1.0 - fx) * fy),
+            (texel_at(tex, x1, y1), fx * fy),
+        ]
+        .into_iter(),
+    )
+}
+
+/// The largest doll that is drawn at twice its size and scaled down, pixels: one at the 2160-line
+/// window's scale.
+const DOLL_SMOOTH_MAX: u32 = 500_000;
 
 thread_local! {
     /// The textures by name: a model seen before shares the same texture, so its
@@ -326,11 +485,54 @@ impl Perspective {
         let sy = (0.5 - dot(d, self.up) / half_h * 0.5) * sh;
         (sx, sy, depth)
     }
+}
 
-    /// How squarely a surface normal faces the eye, 0 edge-on to 1 straight on (negative: away).
-    fn facing(&self, n: [f32; 3]) -> f32 {
-        -(n[0] * self.forward[0] + n[1] * self.forward[1] + n[2] * self.forward[2])
+impl Perspective {
+    /// The camera looking at the target with its eye and target moved `lift` model units along
+    /// the camera's own up axis: a pure vertical pan of the picture (same depths, same angle).
+    fn new_lifted(
+        cam: crate::modelcam::ModelCamera,
+        aspect: f32,
+        tan_half: f32,
+        lift: f32,
+    ) -> Option<Perspective> {
+        let p = Perspective::new(cam, aspect, tan_half)?;
+        if lift == 0.0 || !lift.is_finite() {
+            return Some(p);
+        }
+        let by = |v: [f32; 3], k: f32| [v[0] + p.up[0] * k, v[1] + p.up[1] * k, v[2] + p.up[2] * k];
+        Perspective::new(
+            crate::modelcam::ModelCamera {
+                eye: by(cam.eye, lift),
+                target: by(cam.target, lift),
+            },
+            aspect,
+            tan_half,
+        )
     }
+}
+
+/// A skeleton bone point (mesh space, z up, scaled) in the bust's space: the same turn and
+/// swap the model's pose applies, then the bust's x mirror. `FigureModel::bone_points` returns
+/// the unscaled-by-pose turn point, so the face measurement needs this conversion.
+fn bone_in_bust_space(p: [f32; 3], yaw: f32) -> [f32; 3] {
+    let facing = sf_render::figure_model::MESH_FORWARD_YAW;
+    let (sin, cos) = (yaw - facing).sin_cos();
+    let x = p[0] * cos - p[1] * sin;
+    let y = p[0] * sin + p[1] * cos;
+    [-x, p[2], y]
+}
+
+/// Posed vertices as the bust's space has them: x to the screen's right, y up, z to the eye. The
+/// pose answers in the renderer's space, which is left-handed ([`sf_render::to_render`] is a
+/// reflection), so its x runs to the screen's **left** for an eye on the figure's front. Taken as
+/// it was, every picture stood mirrored: the weapon hand on the wrong side (UI-01-338).
+fn in_bust_space(mut vertices: Vec<Vertex>) -> Vec<Vertex> {
+    for v in &mut vertices {
+        v.position[0] = -v.position[0];
+        v.normal[0] = -v.normal[0];
+    }
+    vertices
 }
 
 /// A posed model ready to be drawn at any size. The triangles and textures are shared between
@@ -370,16 +572,29 @@ pub struct Bust {
     /// How far the per-model camera's eye is pulled back for the view this bust is drawn in
     /// ([`crate::modelcam::eye_pull_for`]; 0 until [`Bust::with_view`] says otherwise).
     eye_pull: f32,
+    /// The unit's own scale the camera row has grown by. The engine draws the figure at scale 1
+    /// under the row as written (0x00A32A10 sets the skin's scale to 1 for the draw, UI-01-143),
+    /// so its eye pull is in the unscaled model's units and grows with the row here.
+    camera_scale: f32,
     /// The view's size in UI canvas pixels ([`Bust::with_view`]); `None`: the detail view's.
     view_canvas: Option<(u32, u32)>,
     /// The bust is a head crop ([`Bust::as_head_crop`]): a selection cell or group button of a
     /// unit the UiTypes table lacks, framed by [`HEAD_CROP`] and no camera row.
     head_crop: bool,
+    /// How far the camera is lifted along its own up axis, in model units: the cutscene
+    /// portrait's headroom fit ([`Bust::with_cutscene_headroom`], CUTSCENE-01-05b). 0 everywhere else.
+    lift: f32,
 }
 
 /// The `view` of a head crop: the top quarter of the model (ours; the stand-in picture of a unit
 /// the engine's UiTypes table has no 2-D picture for, UI-01-110).
 pub const HEAD_CROP: f32 = 0.25;
+
+/// Ours: the height of a man's model in model units, the measure of [`HEAD_CROP`]'s cut-out.
+const MAN_HEIGHT: f32 = 1.9;
+
+/// Ours: the largest share of a small figure its head crop shows.
+const HEAD_CROP_MOST: f32 = 0.6;
 
 /// Ours: the view size a bust takes when it is not told its own: the single detail view (166 x 166
 /// canvas pixels, [`crate::hud::DETAIL_WINDOW`]).
@@ -388,6 +603,39 @@ const DEFAULT_VIEW_CANVAS: (u32, u32) = (166, 166);
 /// Ours: the screen a bust takes when its view's canvas size is not known (16:9; the angle the
 /// formula of 0x00A31F30 gives barely changes between 4:3 and 16:9).
 const DEFAULT_SCREEN: (u32, u32) = (1920, 1080);
+
+/// The sampling step of the cutscene portrait's headroom fit (CUTSCENE-01-05b): ten poses a
+/// second over the speaker's talk clips and idle, the bust animator's own step rate.
+const HEAD_FIT_STEP: f32 = 0.1;
+
+/// The lowest picture row a cutscene speaker's face point may reach (CUTSCENE-01-05b, ours):
+/// the accepted Soulforger portrait's face point reaches row 92.1868 at its accepted lift
+/// 0.804951 in the 113-row view. The lift is capped at that row; the original has no lift and
+/// cuts the top instead.
+const CUTSCENE_FACE_LIMIT_ROWS: f32 = 92.1868;
+
+/// The picture height [`CUTSCENE_FACE_LIMIT_ROWS`] was measured in (the 141 x 113 portrait).
+const CUTSCENE_FIT_ROWS: f32 = 113.0;
+
+/// What [`Bust::measure_headroom`] reads from a figure's talk clips and idle: the top row any
+/// head vertex reaches, the extra lift that would bring it to the requested margin, and the
+/// lowest row the face point reaches (with the lift still allowed before it reaches the
+/// accepted Soulforger limit). Rows are canvas pixels of the view's height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Headroom {
+    /// The lowest (largest) picture row the posed head reaches at this bust's current lift.
+    pub top_row: f32,
+    /// Extra camera lift (model units) that brings `top_row` to the requested margin; 0 when
+    /// the top is already at or below the margin.
+    pub wanted_lift: f32,
+    /// The lowest (largest) picture row the face point reaches over the clip, at the current
+    /// lift: `None` when the model has neither a `Jaw` nor a `Head` bone.
+    pub face_row: Option<f32>,
+    /// Extra camera lift (model units) allowed before the face point would stand below
+    /// [`CUTSCENE_FACE_LIMIT_ROWS`]: `None` when there is no face point; may be negative when
+    /// the face point is already below the limit.
+    pub face_cap: Option<f32>,
+}
 
 /// The camera of a fixed model-unit window (0x00B07A50): the eye straight in front of the
 /// window's centre at the distance the engine sets, and the tangent of half the vertical angle
@@ -412,6 +660,9 @@ pub struct BustCamera {
     pub target: [f32; 3],
     pub tan_half: f32,
     pub shown: (f32, f32),
+    /// How far below its place the picture stands, as a share of the view's height (the doll's
+    /// 8 or 17 canvas pixels; 0 for every other view).
+    pub drop: f32,
 }
 
 /// The camera of a fixed engine window for a figure whose top is `head_top` (UI-01-117): the
@@ -442,6 +693,24 @@ pub fn window_bust_camera(
     // and never looks at its height): headgear above it is cut by the picture's top edge, as
     // the original cuts Warrior Ishtar's plume (UI-01-120). Only the detail view keeps our
     // r62 lift of a figure taller than its window.
+    if view > ENGINE_WINDOW_GRID && view <= ENGINE_DOLL {
+        // The eye is the look times the distance, aimed at the window's centre: 0x00B07A50 puts
+        // the window's centre at the origin and builds the look-at from there (0x00AF7E70).
+        let length = DOLL_LOOK[0].hypot(DOLL_LOOK[1]);
+        let drop = doll_drop(canvas_h) / canvas_h.max(1.0);
+        let rise = 2.0 * half * drop;
+        return Some(BustCamera {
+            eye: [
+                distance * DOLL_LOOK[0] / length,
+                centre,
+                distance * DOLL_LOOK[1] / length,
+            ],
+            target: [0.0, centre, 0.0],
+            tan_half,
+            shown: (centre - half + rise, centre + half + rise),
+            drop,
+        });
+    }
     let shown = if view <= ENGINE_PORTRAIT {
         (centre - half, centre + half)
     } else {
@@ -453,6 +722,7 @@ pub fn window_bust_camera(
         target: [0.0, centre, 0.0],
         tan_half,
         shown,
+        drop: 0.0,
     })
 }
 
@@ -502,6 +772,7 @@ pub fn bust_camera_from_bounds(
         target: centre,
         tan_half,
         shown: (centre[1] - shown_h * 0.5, centre[1] + shown_h * 0.5),
+        drop: 0.0,
     })
 }
 
@@ -517,6 +788,19 @@ pub fn take_face_cost() -> (u32, f64, u32, f64) {
         *c = (0, 0, 0, 0);
         out
     })
+}
+
+/// Our cutscene lift decision from the wanted lift and the face-point cap (CUTSCENE-01-05b):
+/// apply at most the face cap; when that leaves less than half the wanted lift, keep the
+/// original framing (0). A missing face point acts as a zero cap.
+fn capped_headroom_lift(wanted: f32, face_cap: Option<f32>) -> f32 {
+    let allowed = face_cap.unwrap_or(0.0).max(0.0);
+    let applied = wanted.min(allowed);
+    if applied * 2.0 < wanted {
+        0.0
+    } else {
+        applied
+    }
 }
 
 impl Bust {
@@ -551,7 +835,7 @@ impl Bust {
         seconds: f32,
         yaw: f32,
     ) -> Bust {
-        let vertices = model.pose(kind, seconds, yaw);
+        let vertices = in_bust_space(model.pose(kind, seconds, yaw));
         let mut tris = Vec::new();
         for sub in &model.mesh.submeshes {
             // A face head's cornea is a clear shell over the eye (FACE-02-20): the GPU blends it,
@@ -614,6 +898,7 @@ impl Bust {
                 let entry = std::sync::Arc::new(LazyTex {
                     data,
                     texels: std::sync::OnceLock::new(),
+                    mips: std::sync::OnceLock::new(),
                 });
                 // A shape-only texture is never remembered: a later bust with the art reads
                 // the file instead.
@@ -653,8 +938,10 @@ impl Bust {
             // The row frames the unscaled model; the posed mesh carries the unit's own scale.
             camera: crate::modelcam::lookup(&model.name).map(|c| c.scaled(model.scale())),
             eye_pull: 0.0,
+            camera_scale: model.scale(),
             view_canvas: None,
             head_crop: false,
+            lift: 0.0,
         }
     }
 
@@ -672,7 +959,8 @@ impl Bust {
     /// on the whole model: a building has no head.
     pub fn from_object_model(model: &FigureModel, yaw: f32) -> Bust {
         let mut bust = Self::from_pose(model, None, 0.0, 0.0);
-        let (s, c) = yaw.sin_cos();
+        // The pose came in the bust's space, its x turned round: so turns the angle.
+        let (s, c) = (-yaw).sin_cos();
         for v in std::sync::Arc::make_mut(&mut bust.vertices).iter_mut() {
             let [mut x, mut y, z] = v.position;
             // The turn about the mesh's vertical, before the lift.
@@ -792,6 +1080,7 @@ impl Bust {
                 std::sync::Arc::new(LazyTex {
                     data: Some(data),
                     texels: std::sync::OnceLock::new(),
+                    mips: std::sync::OnceLock::new(),
                 })
             })
             .collect();
@@ -812,6 +1101,7 @@ impl Bust {
                 }
             })
             .collect();
+        let vertices = in_bust_space(vertices);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for v in &vertices {
@@ -834,8 +1124,10 @@ impl Bust {
             hero_body: false,
             camera: None,
             eye_pull: 0.0,
+            camera_scale: 1.0,
             view_canvas: None,
             head_crop: false,
+            lift: 0.0,
         })
     }
 
@@ -887,7 +1179,7 @@ impl Bust {
             ),
         };
         Bust {
-            vertices: std::sync::Arc::new(vertices),
+            vertices: std::sync::Arc::new(in_bust_space(vertices)),
             tris: self.tris.clone(),
             textures: self.textures.clone(),
             min: self.min,
@@ -900,8 +1192,10 @@ impl Bust {
             hero_body: self.hero_body,
             camera: self.camera,
             eye_pull: self.eye_pull,
+            camera_scale: self.camera_scale,
             view_canvas: self.view_canvas,
             head_crop: self.head_crop,
+            lift: self.lift,
         }
     }
 
@@ -944,6 +1238,9 @@ impl Bust {
         if self.shows_nothing(close) {
             // The view keeps its mode: [`Bust::render`] then draws nothing (0x00A32A10).
             return close;
+        }
+        if self.head_crop {
+            return head_crop_view(self.min, self.max, aspect);
         }
         framing_in(self.min, self.max, aspect, close, self.window_class())
     }
@@ -1019,8 +1316,236 @@ impl Bust {
     /// height is its share of the screen-wide projection it cuts out (0x00B078F0,
     /// [`crate::modelcam::view_tan_half`]).
     pub fn with_view(mut self, canvas_width: u32, canvas_height: u32) -> Bust {
-        self.eye_pull = crate::modelcam::eye_pull_for(canvas_width);
+        self.eye_pull = crate::modelcam::eye_pull_for(canvas_width) * self.camera_scale;
         self.view_canvas = Some((canvas_width.max(1), canvas_height.max(1)));
+        self
+    }
+
+    /// The camera lift [`Bust::with_cutscene_headroom`] gave this bust (0 when the head was already inside).
+    pub fn lift(&self) -> f32 {
+        self.lift
+    }
+
+    /// Measure this bust's posed head and face point over its talk clips and idle: the lowest
+    /// picture row the head vertices reach, the extra lift that brings that row to `margin_px`,
+    /// the lowest row the face point reaches and the largest lift allowed before the face point
+    /// stands below [`CUTSCENE_FACE_LIMIT_ROWS`]. `None` when there is no geometry or the bust
+    /// has no camera.
+    ///
+    /// The head geometry is the vertices at or above the skeleton's `Head` bone (minus 5 % of
+    /// the bind height, including helmets, horns, hair and hats); a model without that bone
+    /// measures all vertices. The face point is the skeleton's `Jaw` bone where the rig carries
+    /// one (the lower face joint) and its `Head` bone otherwise (the head joint every headed
+    /// rig has); the measurement takes the lowest row it reaches over the same ten-poses-a-
+    /// second samples.
+    pub fn measure_headroom(
+        &self,
+        model: &FigureModel,
+        yaw: f32,
+        view: f32,
+        aspect: f32,
+        canvas: (u32, u32),
+        margin_px: f32,
+    ) -> Option<Headroom> {
+        if self.object || self.head_crop {
+            return None;
+        }
+        let (w, h) = (canvas.0.max(1), canvas.1.max(1));
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            w as f32 / h as f32
+        };
+        let screen = (1024u32, 768u32);
+        let rows = h as f32;
+        enum Proj {
+            Persp(Perspective),
+            Ortho { top: f32, view_h: f32 },
+        }
+        let proj = if let Some(c) =
+            window_bust_camera(self.crown, view, self.window_class(), rows, screen)
+        {
+            let cam = crate::modelcam::ModelCamera {
+                eye: c.eye,
+                target: c.target,
+            };
+            Proj::Persp(Perspective::new_lifted(cam, aspect, c.tan_half, self.lift)?)
+        } else if self.window_class().hero {
+            let view_h = (self.height() * view).max(1e-3);
+            Proj::Ortho {
+                top: self.max[1] + view_h * 0.04 + self.lift,
+                view_h,
+            }
+        } else {
+            let tan_half = crate::modelcam::view_tan_half(rows, screen.0, screen.1);
+            let pull = crate::modelcam::eye_pull_for(w) * self.camera_scale;
+            let cam = self.camera?.pulled(pull);
+            Proj::Persp(Perspective::new_lifted(cam, aspect, tan_half, self.lift)?)
+        };
+        let bind = model.pose(None, 0.0, yaw);
+        if bind.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for v in &bind {
+            lo = lo.min(v.position[1]);
+            hi = hi.max(v.position[1]);
+        }
+        let height = (hi - lo).max(1e-3);
+        let head = model.bone_points(None, 0.0, &[sf_render::BoneLookup::Name("Head")]);
+        let cut = head.first().and_then(|p| *p).map(|p| p[2] - 0.05 * height);
+        let mut indices: Vec<usize> = (0..bind.len())
+            .filter(|&i| cut.is_none_or(|c| bind.get(i).is_some_and(|v| v.position[1] >= c)))
+            .collect();
+        if indices.is_empty() {
+            indices = (0..bind.len()).collect();
+        }
+        let project = |p: [f32; 3]| -> Option<(f32, f32)> {
+            match &proj {
+                Proj::Persp(ps) => {
+                    let d = [p[0] - ps.eye[0], p[1] - ps.eye[1], p[2] - ps.eye[2]];
+                    let depth = d[0] * ps.forward[0] + d[1] * ps.forward[1] + d[2] * ps.forward[2];
+                    if depth <= 1e-3 {
+                        return None;
+                    }
+                    let up = d[0] * ps.up[0] + d[1] * ps.up[1] + d[2] * ps.up[2];
+                    let half_h = depth * ps.tan_half;
+                    let sy = (0.5 - up / half_h * 0.5) * rows;
+                    Some((sy, 0.5 * rows / half_h))
+                }
+                Proj::Ortho { top, view_h } => {
+                    Some((((top - p[1]) / view_h) * rows, rows / view_h))
+                }
+            }
+        };
+        let limit_row = CUTSCENE_FACE_LIMIT_ROWS / CUTSCENE_FIT_ROWS * rows;
+        let face_bones = [
+            sf_render::BoneLookup::Name("Jaw"),
+            sf_render::BoneLookup::Name("Head"),
+        ];
+        let (mut min_top, mut need) = (f32::INFINITY, 0.0f32);
+        let mut face_row: Option<f32> = None;
+        let mut face_cap: Option<f32> = None;
+        let mut sample = |kind: ClipKind, variant: u8, duration: f32| {
+            if !(duration.is_finite() && duration > 0.0) {
+                return;
+            }
+            let steps = ((duration / HEAD_FIT_STEP).ceil() as usize).max(1);
+            for i in 0..=steps {
+                let t = duration * i as f32 / steps as f32;
+                let verts = model.pose_variant_carry_rest(
+                    Some((kind, variant, t)),
+                    None,
+                    yaw,
+                    None,
+                    sf_render::RestPose::default(),
+                );
+                for &index in &indices {
+                    let Some(v) = verts.get(index) else {
+                        continue;
+                    };
+                    // Posed vertices are in renderer space; the bust mirrors x (in_bust_space).
+                    let p = [-v.position[0], v.position[1], v.position[2]];
+                    let Some((sy, k)) = project(p) else {
+                        continue;
+                    };
+                    if sy < min_top {
+                        min_top = sy;
+                    }
+                    if sy < margin_px && k > 1e-6 {
+                        need = need.max((margin_px - sy) / k);
+                    }
+                }
+                let face_points = model.bone_points_variant(Some((kind, variant)), t, &face_bones);
+                if let Some(p) = face_points.iter().flatten().next().copied() {
+                    if let Some((sy, k)) = project(bone_in_bust_space(p, yaw)) {
+                        face_row = Some(face_row.map_or(sy, |v| v.max(sy)));
+                        if k > 1e-6 {
+                            let allowed = (limit_row - sy) / k;
+                            face_cap = Some(face_cap.map_or(allowed, |v| v.min(allowed)));
+                        }
+                    }
+                }
+            }
+        };
+        if model.clip_duration(ClipKind::Talk).is_some() {
+            let variants = model.variant_count(ClipKind::Talk).max(1);
+            for v in 0..variants {
+                let variant = u8::try_from(v).unwrap_or(u8::MAX);
+                let duration = model.variant_duration(ClipKind::Talk, variant);
+                sample(ClipKind::Talk, variant, duration);
+            }
+        }
+        if model.clip_duration(ClipKind::Idle).is_some() {
+            let variants = model.variant_count(ClipKind::Idle).max(1);
+            for v in 0..variants {
+                let variant = u8::try_from(v).unwrap_or(u8::MAX);
+                let duration = model.variant_duration(ClipKind::Idle, variant);
+                sample(ClipKind::Idle, variant, duration);
+            }
+        }
+        if !min_top.is_finite() {
+            return None;
+        }
+        Some(Headroom {
+            top_row: min_top,
+            wanted_lift: need.max(0.0),
+            face_row,
+            face_cap,
+        })
+    }
+
+    /// The lowest picture row the posed head reaches over the speaker's talk clip and idle,
+    /// in canvas pixels of a `canvas.1`-row portrait (negative: cut by the top edge).
+    pub fn head_margin(
+        &self,
+        model: &FigureModel,
+        yaw: f32,
+        view: f32,
+        aspect: f32,
+        canvas: (u32, u32),
+    ) -> Option<f32> {
+        self.measure_headroom(model, yaw, view, aspect, canvas, 0.0)
+            .map(|h| h.top_row)
+    }
+
+    /// Our cutscene portrait's headroom lift (CUTSCENE-01-05b): measure the posed head and face
+    /// point over the whole talk clip and the idle, and lift the camera up along its own up axis
+    /// just enough that the head's top keeps `margin_px` canvas pixels inside the picture, with
+    /// two conditions:
+    /// * the face point stays at least as high as it stands on the accepted Soulforger picture
+    ///   (`CUTSCENE_FACE_LIMIT_ROWS` / [`CUTSCENE_FIT_ROWS`] of the picture height);
+    /// * a cap that leaves less than half of the wanted lift applies no lift at all.
+    ///
+    /// A head already inside the picture (top row at or below 0) keeps lift 0 and is drawn
+    /// pixel-equal to the engine's own framing, and a speaker whose face cap stops the top from
+    /// entering keeps the cut top as the original does. The original has no pose height lift;
+    /// this is ours, for the cutscene portrait only, and never names a figure or a mesh.
+    pub fn with_cutscene_headroom(
+        mut self,
+        model: &FigureModel,
+        yaw: f32,
+        view: f32,
+        aspect: f32,
+        canvas: (u32, u32),
+        margin_px: f32,
+    ) -> Bust {
+        if self.shows_nothing(view) {
+            return self;
+        }
+        if let Some(headroom) = self.measure_headroom(model, yaw, view, aspect, canvas, margin_px) {
+            // Only a head that would leave the box moves the camera; a figure whose head is
+            // inside the frame (however close to its top) stays pixel-equal to the engine.
+            if headroom.top_row < 0.0
+                && headroom.wanted_lift > 0.0
+                && headroom.wanted_lift.is_finite()
+            {
+                let lift = capped_headroom_lift(headroom.wanted_lift, headroom.face_cap);
+                if lift.is_finite() && lift > 0.0 {
+                    self.lift += lift;
+                }
+            }
+        }
         self
     }
 
@@ -1090,7 +1615,12 @@ impl Bust {
         // supersampling (a quarter of the pixels); a still bust keeps it.
         // A large picture (a dialog portrait at a high UI scale) has the pixels already: the
         // supersampling would quadruple a cost of 50-200 ms a picture (r51 measurement).
-        let ss = if self.face_moving() || w * h > 40_000 {
+        // The doll of the character window is the exception: it is a whole figure in a large
+        // picture, whose edges and cloth show every step without it (UI-01-341).
+        let doll = view > ENGINE_WINDOW_GRID && view <= ENGINE_DOLL;
+        let ss = if doll && w * h <= DOLL_SMOOTH_MAX {
+            2u32
+        } else if self.face_moving() || w * h > 40_000 {
             1u32
         } else {
             2u32
@@ -1102,12 +1632,21 @@ impl Bust {
         // grid mode (the multi-selection's cells, the control-group buttons) uses its own, lower
         // window.
         let sign = if flip_z { -1.0 } else { 1.0 };
-        let aspect = w as f32 / h as f32;
-        let ((canvas_w, canvas_h), (screen_w, screen_h)) = self.screen_for(w, h);
+        // A doll's picture holds rows above its view ([`DOLL_HEADROOM`]): the camera is the view's.
+        let head_rows = if doll {
+            let canvas = self.view_canvas.unwrap_or(DEFAULT_VIEW_CANVAS).1;
+            h * DOLL_HEADROOM / (canvas + DOLL_HEADROOM)
+        } else {
+            0
+        };
+        let view_rows = (h - head_rows).max(1);
+        let aspect = w as f32 / view_rows as f32;
+        let ((canvas_w, canvas_h), (screen_w, screen_h)) = self.screen_for(w, view_rows);
         // A fixed window is a perspective look from straight in front of its centre
         // (0x00A33120 -> 0x00B07A50; the portrait atlas 0x007DF350 the same with its own camera).
         // A figure taller than what the picture shows is lifted so its head stays inside (ours,
         // the owner's round-62 portrait_height finding).
+        let mut drop = 0.0;
         let window_view = if self.object {
             None
         } else {
@@ -1120,12 +1659,13 @@ impl Bust {
             )
         }
         .map(|c| {
+            drop = c.drop;
             let cam = crate::modelcam::ModelCamera {
                 eye: [c.eye[0], c.eye[1], c.eye[2] * sign],
                 target: c.target,
             };
             (
-                Perspective::new(cam, aspect, c.tan_half),
+                Perspective::new_lifted(cam, aspect, c.tan_half, self.lift),
                 c.shown.0,
                 c.shown.1,
             )
@@ -1159,8 +1699,8 @@ impl Bust {
             }
         };
         let top = match window {
-            Some((_, top)) => top,
-            None => self.max[1] + view_h * 0.04,
+            Some((_, top)) => top + self.lift,
+            None => self.max[1] + view_h * 0.04 + self.lift,
         };
         // A figure that is not hero-class is framed by its model's own camera row when the install's
         // table has one (0x00A33050 -> 0x00A32A10): a perspective look from the eye at the target,
@@ -1175,12 +1715,15 @@ impl Bust {
             // view's cut-out of the screen's projection.
             let tan_half =
                 self.row_tan_half((canvas_w, canvas_h), (screen_w.max(1), screen_h.max(1)));
-            self.camera
-                .and_then(|c| Perspective::new(c.pulled(self.eye_pull), aspect, tan_half))
+            self.camera.and_then(|c| {
+                Perspective::new_lifted(c.pulled(self.eye_pull), aspect, tan_half, self.lift)
+            })
         };
         let project = |v: &Vertex| -> (f32, f32, f32) {
             if let Some(p) = &perspective {
-                return p.project(v.position, sw as f32, sh as f32);
+                let rows = (view_rows * ss) as f32;
+                let (sx, sy, z) = p.project(v.position, sw as f32, rows);
+                return (sx, sy + drop * rows + (head_rows * ss) as f32, z);
             }
             let sx = ((v.position[0] * sign - cx * sign) / view_w + 0.5) * sw as f32;
             let sy = ((top - v.position[1]) / view_h) * sh as f32;
@@ -1206,10 +1749,17 @@ impl Bust {
             if min_x > max_x || min_y > max_y {
                 continue;
             }
-            let tex = tri
-                .texture
-                .and_then(|i| self.textures.get(i))
-                .and_then(|t| t.get());
+            let lazy = tri.texture.and_then(|i| self.textures.get(i));
+            let tex = lazy.and_then(|t| t.get());
+            // The doll reads its cloth smoothly, from the level that fits its size.
+            let smooth = tex.filter(|_| doll).and_then(|(tw, th, _)| {
+                let [ua, ub, uc] = [a.uv, b.uv, c.uv];
+                let texels =
+                    ((ub[0] - ua[0]) * (uc[1] - ua[1]) - (ub[1] - ua[1]) * (uc[0] - ua[0])).abs()
+                        * (*tw as f32)
+                        * (*th as f32);
+                lazy?.level(0.5 * (texels / area.abs()).max(1.0).log2())
+            });
             for y in min_y..=max_y {
                 for x in min_x..=max_x {
                     let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -1227,7 +1777,9 @@ impl Bust {
                     let u = w0 * a.uv[0] + w1 * b.uv[0] + w2 * c.uv[0];
                     let v = w0 * a.uv[1] + w1 * b.uv[1] + w2 * c.uv[1];
                     let mut texel = [255u8; 4];
-                    if let Some((tw, th, px)) = tex {
+                    if let Some(level) = smooth {
+                        texel = smooth_texel(level, u, v);
+                    } else if let Some((tw, th, px)) = tex {
                         let tx = ((u - u.floor()) * *tw as f32) as u32 % (*tw).max(1);
                         let ty = ((v - v.floor()) * *th as f32) as u32 % (*th).max(1);
                         let o = ((ty * *tw + tx) * 4) as usize;
@@ -1238,15 +1790,11 @@ impl Bust {
                     if texel[3] < 128 {
                         continue;
                     }
-                    let nz = match &perspective {
-                        Some(p) => p.facing([
-                            w0 * a.normal[0] + w1 * b.normal[0] + w2 * c.normal[0],
-                            w0 * a.normal[1] + w1 * b.normal[1] + w2 * c.normal[1],
-                            w0 * a.normal[2] + w1 * b.normal[2] + w2 * c.normal[2],
-                        ]),
-                        None => (w0 * a.normal[2] + w1 * b.normal[2] + w2 * c.normal[2]) * -sign,
+                    let along = |i: usize, turn: f32| {
+                        (w0 * a.normal[i] + w1 * b.normal[i] + w2 * c.normal[i]) * turn
                     };
-                    let light = 0.62 + 0.38 * nz.abs().min(1.0);
+                    // The light keeps its side of the picture whichever way the eye looks.
+                    let light = portrait_gain([along(0, sign), along(1, 1.0), along(2, sign)]);
                     let rgb = [0, 1, 2].map(|i| {
                         (f32::from(texel[i]) * tri.colour[i].clamp(0.0, 1.0) * light).min(255.0)
                             as u8
@@ -1317,6 +1865,50 @@ mod tests {
 
     use super::*;
 
+    /// The cutscene headroom cap (CUTSCENE-01-05b): a tall ornament on the Head bone raises
+    /// the top geometry far above the face point; the face cap stops the lift and, when it
+    /// leaves less than half the wanted lift, the original framing (lift 0) stays, so the face
+    /// point does not leave the picture.
+    #[test]
+    fn a_tall_head_bone_ornament_does_not_push_the_face_out() {
+        // A head whose face point stands at row 40 of 113 with 60 px per model unit, while its
+        // tall ornament needs 2.1138 units of lift to bring the top inside the picture.
+        let face_row = 40.0_f32;
+        let px_per_unit = 60.0_f32;
+        // Lowest face row across two sampled poses: the cap is the tightest allowed lift.
+        let samples = [(face_row, px_per_unit), (face_row + 1.0, px_per_unit)];
+        let cap = samples
+            .iter()
+            .map(|(row, k)| (CUTSCENE_FACE_LIMIT_ROWS - row) / k)
+            .fold(f32::INFINITY, f32::min);
+        let wanted = 2.1138_f32;
+        assert!(
+            cap < wanted * 0.5,
+            "cap {cap} is less than half of {wanted}"
+        );
+        let lift = capped_headroom_lift(wanted, Some(cap));
+        assert_eq!(
+            lift, 0.0,
+            "less than half the wanted lift keeps the original"
+        );
+        let face_after = samples
+            .iter()
+            .map(|(row, k)| row + k * lift)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((face_after - (face_row + 1.0)).abs() < 1e-6);
+        assert!(face_after <= CUTSCENE_FACE_LIMIT_ROWS);
+        assert!(face_after < CUTSCENE_FIT_ROWS * 0.75);
+        // A cap that leaves at least half applies just the cap, keeping the face at the limit.
+        let half = capped_headroom_lift(0.5, Some(0.25));
+        assert!((half - 0.25).abs() < 1e-6);
+        let capped = capped_headroom_lift(0.5, Some(0.3));
+        assert!((capped - 0.3).abs() < 1e-6);
+        let full = capped_headroom_lift(0.5, Some(0.6));
+        assert!((full - 0.5).abs() < 1e-6);
+        // A missing face point allows no lift.
+        assert_eq!(capped_headroom_lift(0.5, None), 0.0);
+    }
+
     /// A bust with no geometry and a camera row, for the camera-choice rules.
     fn test_bust() -> Bust {
         Bust {
@@ -1336,8 +1928,10 @@ mod tests {
                 target: [0.0, 1.6, 0.0],
             }),
             eye_pull: 0.0,
+            camera_scale: 1.0,
             view_canvas: None,
             head_crop: false,
+            lift: 0.0,
         }
     }
 
@@ -1542,6 +2136,63 @@ mod tests {
         }
     }
 
+    /// 0x00A33120 in the character window's mode (UI-01-298): the window runs from -0.3 to the
+    /// crown's 2.036, the eye stands to the screen's right of the figure's front, and the picture
+    /// stands 8 canvas pixels low in the 200 x 200 view and 17 in the 245 high one.
+    #[test]
+    fn the_doll_is_seen_whole_from_its_left_front() {
+        for (canvas, low) in [(200.0, 8.0), (245.0, 17.0)] {
+            let c = window_bust_camera(1.8, ENGINE_DOLL, FigureClass::HERO, canvas, (1920, 1080))
+                .unwrap();
+            assert!((c.target[1] - (2.036 - 0.3) * 0.5).abs() < 1e-5);
+            assert!((c.eye[0] / c.eye[2] - 0.35).abs() < 1e-5, "{:?}", c.eye);
+            assert_eq!(c.eye[1], c.target[1], "level");
+            assert!((c.drop * canvas - low).abs() < 1e-3);
+            assert!((c.shown.1 - c.shown.0 - 0.9 * 2.336).abs() < 6e-3);
+        }
+    }
+
+    /// The doll's edges are smoothed at the size a 1080-line window gives it (UI-01-341); base:
+    /// only pictures of up to 40000 pixels were.
+    #[test]
+    fn a_large_dolls_edge_is_smooth() {
+        let mut bust = posed_top(1.9).with_view(200, 200);
+        bust.hero_body = true;
+        let pic = bust.render(281, 349, ENGINE_DOLL, false).unwrap();
+        let soft = pic
+            .rgba8()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0 && p[3] < 255)
+            .count();
+        assert!(soft > 10, "{soft} half-covered pixels");
+    }
+
+    /// Between two texels the doll's cloth is the mix of both, a far one the mean of four, and a
+    /// cut-out's hidden colour stays out of both.
+    #[test]
+    fn a_dolls_texture_is_read_smoothly() {
+        let two: Texels = (2, 1, vec![0, 0, 0, 255, 200, 200, 200, 255]);
+        assert_eq!(smooth_texel(&two, 0.25, 0.5), [0, 0, 0, 255]);
+        assert_eq!(smooth_texel(&two, 0.5, 0.5), [100, 100, 100, 255]);
+        let mut four: Texels = (2, 2, [80, 40, 20, 255].repeat(4));
+        assert_eq!(halved(&four), (1, 1, vec![80, 40, 20, 255]));
+        four.2[..4].copy_from_slice(&[255, 0, 255, 0]);
+        assert_eq!(halved(&four), (1, 1, vec![80, 40, 20, 191]));
+    }
+
+    /// The portraits' light block (0x0087AF10): the ambient alone where the light does not reach,
+    /// brighter on the screen's left than on its right (`Screenshots/characterinfo_original.png`).
+    #[test]
+    fn a_portrait_is_lit_from_the_viewers_left() {
+        assert!((portrait_gain([0.0, 0.0, 1.0]) - 1.507_673).abs() < 1e-5);
+        assert!((portrait_gain([0.0, 0.0, -1.0]) - 0.6).abs() < 1e-6);
+        assert!((portrait_gain([1.0, 0.0, 0.0]) - 0.6).abs() < 1e-6);
+        assert!((portrait_gain([-1.0, 0.0, 0.0]) - 0.930_366).abs() < 1e-5);
+        assert!((portrait_gain(PORTRAIT_LIGHT) - 1.6).abs() < 1e-4);
+    }
+
     /// 0x007DF350 never looks at the figure's height: a figure whose headgear reaches above the
     /// portrait's window (Warrior Ishtar's plume) keeps the window 1.39..1.99, the top cut by the
     /// picture's edge as the original cuts it; the detail view keeps our r62 lift. Base (r69): the
@@ -1559,6 +2210,21 @@ mod tests {
             "the detail view still lifts: {:?}",
             detail.shown
         );
+    }
+
+    /// 0x00A32A10 draws the figure at scale 1: the pull is 1.2 of the unscaled model's units, so
+    /// it grows with the unit's scale as the row does.
+    #[test]
+    fn the_eye_pull_grows_with_the_units_scale() {
+        let mut bust = test_bust();
+        bust.camera_scale = 0.9;
+        let detail = bust.with_view(166, 166);
+        assert!(
+            (detail.eye_pull - 1.2 * 0.9).abs() < 1e-5,
+            "{}",
+            detail.eye_pull
+        );
+        assert_eq!(detail.with_view(174, 174).eye_pull, 0.0);
     }
 
     /// 0x00B078F0: a camera row is drawn through the view's cut-out of the screen's projection -

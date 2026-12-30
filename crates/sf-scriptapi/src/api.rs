@@ -564,7 +564,7 @@ pub const SURFACE: &[Entry] = &[
         0x008C_5820,
         0x008D_4140,
         Exact,
-        "0x1FAA, the shell's box (SCRIPT-02-06, SCRIPT-02-05); sync.rs an_info_text_without_a_clear_stays_on_the_row",
+        "0x1FAA, the shell's box (SCRIPT-02-06, SCRIPT-02-05); play/infotext.rs a_text_has_six_seconds_and_the_last_one_stays",
     ),
     e(
         "CGdsLogString",

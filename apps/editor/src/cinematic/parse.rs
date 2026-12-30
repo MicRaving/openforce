@@ -229,6 +229,8 @@ pub struct Cutscene {
     pub name: String,
     /// The whole `CreateCutScene{…}` call.
     pub span: Span,
+    /// The `Name` string literal inside the table (a copy splices its new name here).
+    pub name_span: Option<Span>,
     pub begin_conditions: Vec<Item>,
     pub begin_actions: Vec<Item>,
     pub steps: Vec<Step>,
@@ -826,6 +828,7 @@ pub fn cutscenes(src: &[u8]) -> Vec<Cutscene> {
             end: close.start,
         };
         let mut name = String::new();
+        let mut name_span = None;
         let mut begin_conditions = Vec::new();
         let mut begin_actions = Vec::new();
         let mut steps = Vec::new();
@@ -854,6 +857,10 @@ pub fn cutscenes(src: &[u8]) -> Vec<Cutscene> {
                 "name" => {
                     if let Some(text) = value_at(src, &tokens, value_index).text() {
                         name = text.to_string();
+                        name_span = tokens.get(value_index).map(|token| Span {
+                            start: token.start,
+                            end: token.end,
+                        });
                     } else {
                         notes.push(format!(
                             "line {}: `Name` is not a string literal",
@@ -913,6 +920,7 @@ pub fn cutscenes(src: &[u8]) -> Vec<Cutscene> {
         out.push(Cutscene {
             name,
             span,
+            name_span,
             begin_conditions,
             begin_actions,
             steps,
@@ -958,9 +966,10 @@ fn flights_in(src: &[u8], inner: Span) -> (Vec<Flight>, Vec<String>) {
                 .collect();
         if args.len() < 4 {
             notes.push(format!(
-                "ScriptAddSpline at byte {} has {} argument(s), not 4",
+                "ScriptAddSpline at byte {} has {} argument{}, not 4",
                 inner.start + open,
-                args.len()
+                args.len(),
+                crate::ui::widgets::plural_suffix(args.len())
             ));
             at = close + 1;
             continue;
@@ -1588,10 +1597,11 @@ CreateCutScene
         }
         println!(
             "cutscene scripts {} ({} cutscenes), {steps} steps, {actions} actions, {lines} lines, \
-             {programs_total} programs, {flights} flights, {odd_programs} program(s) without \
+             {programs_total} programs, {flights} flights, {odd_programs} program{} without \
              exactly one flight",
             files.len(),
-            cutscene_total
+            cutscene_total,
+            crate::ui::widgets::plural_suffix(odd_programs)
         );
         assert!(files.len() >= 120, "found {} scripts", files.len());
         assert!(cutscene_total >= 130, "found {cutscene_total} cutscenes");
@@ -1635,13 +1645,18 @@ CreateCutScene
             if !found.is_empty() {
                 hidden += found.len();
                 println!(
-                    "outside the listed set: {} ({} scene(s))",
+                    "outside the listed set: {} ({} scene{})",
                     path.display(),
-                    found.len()
+                    found.len(),
+                    crate::ui::widgets::plural_suffix(found.len())
                 );
             }
         }
-        println!("{mentioned} script(s) mention CreateCutScene, {hidden} hidden scene(s)");
+        println!(
+            "{mentioned} script{} mention CreateCutScene, {hidden} hidden scene{}",
+            crate::ui::widgets::plural_suffix(mentioned),
+            crate::ui::widgets::plural_suffix(hidden)
+        );
         assert_eq!(hidden, 0, "a cutscene lives outside the listed scripts");
     }
 

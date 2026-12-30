@@ -18,7 +18,7 @@
 //! group by owner rather than by the engine's local-player flag words; an `Attack` group whose
 //! clan names the player's clan counts as a wave launched at the player (AI-01-13).
 
-use crate::figure::{figure_flags, Cell, Figure};
+use crate::figure::{figure_flags, Figure};
 use crate::heroes::KIND_HERO;
 use crate::world::World;
 
@@ -131,19 +131,6 @@ impl CombatStatus {
     }
 }
 
-/// Where a fight against the player is, and which figure holds the contact.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FightContact {
-    /// The enemy the player fights (0 for a wave not yet in contact).
-    pub figure: u16,
-    /// The player figure it fights (0 for a wave).
-    pub target: u16,
-    /// The cell to mark on the minimap: the enemy's, or the wave's target.
-    pub cell: Cell,
-    /// The contact is an AI `Attack` group launched at the player, not a hit yet.
-    pub wave: bool,
-}
-
 fn alive(f: &Figure) -> bool {
     !f.is_free() && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
 }
@@ -240,95 +227,6 @@ impl World {
         }
         status
     }
-
-    /// The first actual fight against `player`: an enemy's hate table holds a player figure above
-    /// the engaged aggro, or a player figure holds a hostile one. Sightings alone carry no hate,
-    /// so they are not contacts.
-    pub fn fight_contact(&self, player: u16) -> Option<FightContact> {
-        // An enemy attacking the player first: the red mark belongs on the enemy.
-        for (index, enemy) in self.figures() {
-            if enemy.owner == player || !alive(enemy) || enemy.flags & NOT_TARGETABLE != 0 {
-                continue;
-            }
-            for entry in enemy
-                .hate
-                .iter()
-                .filter(|e| e.figure != 0 && e.aggro >= self.rules.engaged_aggro && e.hate != 0)
-            {
-                let Some(target) = self.figure(entry.figure).filter(|t| alive(t)) else {
-                    continue;
-                };
-                if target.owner != player {
-                    continue;
-                }
-                return Some(FightContact {
-                    figure: index,
-                    target: entry.figure,
-                    cell: enemy.cell,
-                    wave: false,
-                });
-            }
-        }
-        // A player figure that hit or shot an enemy: the enemy is the contact.
-        for (index, figure) in self.figures() {
-            if figure.owner != player || !alive(figure) || figure.flags & NOT_TARGETABLE != 0 {
-                continue;
-            }
-            for entry in figure
-                .hate
-                .iter()
-                .filter(|e| e.figure != 0 && e.aggro >= self.rules.engaged_aggro && e.hate != 0)
-            {
-                let Some(target) = self.figure(entry.figure).filter(|t| alive(t)) else {
-                    continue;
-                };
-                if self.enemies(figure, target) {
-                    return Some(FightContact {
-                        figure: entry.figure,
-                        target: index,
-                        cell: target.cell,
-                        wave: false,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// An AI `Attack` group of a clan whose enemy is the player's clan: the wave is on its way,
-    /// before its first member has hit. The mark is the wave's target, else its leader's cell.
-    pub fn enemy_attack_wave(&self, _player: u16) -> Option<FightContact> {
-        for clan in self.ai.clans.values() {
-            if clan.enemy != crate::ai::PLAYER_CLAN {
-                continue;
-            }
-            for group in clan.goal.groups.values() {
-                let crate::ai::Activity::Attack { target, .. } = &group.activity else {
-                    continue;
-                };
-                let Some(&member) = group.members.iter().next() else {
-                    continue;
-                };
-                let cell = if *target != Cell::default() {
-                    *target
-                } else if group.leader != 0 {
-                    group.leader_cell
-                } else {
-                    let Some(f) = self.figure(member) else {
-                        continue;
-                    };
-                    f.cell
-                };
-                return Some(FightContact {
-                    figure: member,
-                    target: 0,
-                    cell,
-                    wave: true,
-                });
-            }
-        }
-        None
-    }
 }
 
 #[cfg(test)]
@@ -340,13 +238,10 @@ impl World {
 )]
 mod tests {
     use super::*;
-    use crate::ai::{Activity, Area, Clan, Goal, GoalDetail, GoalKind, Group, HomePoint};
     use crate::battle::{BattleRules, RaceBattle};
-    use crate::figure::HateEntry;
+    use crate::figure::{Cell, HateEntry};
     use crate::job::JobTable;
     use crate::map::MapGrid;
-    use std::collections::BTreeMap;
-    use std::collections::BTreeSet;
 
     const PLAYER: u8 = 1;
     const BEAST: u8 = 2;
@@ -537,74 +432,5 @@ mod tests {
         avatar.level = 5;
         w.insert(1, avatar);
         assert!(w.combat_status(1).music(None).is_some());
-    }
-
-    #[test]
-    fn a_sighting_has_no_hate_and_the_first_hit_makes_the_contact() {
-        let mut w = world();
-        let avatar = figure(1, PLAYER, 1, 20, 20);
-        w.insert(1, avatar);
-        let mut monster = figure(0, BEAST, 1, 22, 20);
-        // Sight aggro only: no hate word, no contact.
-        monster.hate[0] = hate(1, 900, 0);
-        w.insert(20, monster);
-        assert_eq!(w.fight_contact(1), None);
-        // The first hit engages.
-        w.figure_mut(20).unwrap().hate[0] =
-            hate(1, crate::rules::Rules::default().engaged_aggro, 100);
-        let contact = w.fight_contact(1).unwrap();
-        assert_eq!(
-            (contact.figure, contact.target, contact.cell),
-            (20, 1, Cell::new(22, 20))
-        );
-        // The player's blow sets the player's own table too.
-        w.figure_mut(20).unwrap().hate[0] = hate(1, 0, 0);
-        w.figure_mut(1).unwrap().hate[0] =
-            hate(20, crate::rules::Rules::default().engaged_aggro, 100);
-        assert_eq!(w.fight_contact(1).unwrap().figure, 20);
-    }
-
-    #[test]
-    fn an_attack_group_of_the_player_own_clan_is_a_wave() {
-        let mut w = world();
-        w.insert(20, figure(0, BEAST, 1, 5, 5));
-        let mut goal = Goal {
-            kind: GoalKind::Agressive,
-            pool: 0,
-            groups: BTreeMap::new(),
-            group_size: 4,
-            initialized: true,
-            joins: 0,
-            detail: GoalDetail::Plain,
-        };
-        goal.groups.insert(
-            1,
-            Group {
-                kind: 8,
-                size: 1,
-                members: BTreeSet::from([20]),
-                leader: 20,
-                leader_cell: Cell::new(7, 7),
-                leader_speed: 100,
-                status: 0,
-                result: 0,
-                alarmed: false,
-                activity: Activity::attack(28, Area::default()),
-                formation: 0,
-            },
-        );
-        w.ai.clans.insert(
-            26,
-            Clan {
-                race: BEAST,
-                members: BTreeSet::from([20]),
-                home: HomePoint::default(),
-                enemy: 28,
-                goal,
-            },
-        );
-        let wave = w.enemy_attack_wave(1).unwrap();
-        assert!(wave.wave);
-        assert_eq!(wave.cell, Cell::new(7, 7));
     }
 }

@@ -36,8 +36,10 @@ pub const TILE: usize = 16;
 /// the new HUD and water views); 40 MB left headroom until round 68 (39.85 MB after the save
 /// scenarios' own-save references, harness-r68); round 70's golden pass started references for the 88
 /// scenarios that had none (they had never been approved), taking the set to 61.9 MB, so the budget
-/// is 128 MB: the reviewed baseline of 0.2.1 (golden26) gives most captures a reference.
-pub const BUDGET_BYTES: u64 = 128 * 1024 * 1024;
+/// was 128 MB: the reviewed baseline of 0.2.1 (golden26) gives most captures a reference. Round 26's
+/// triage (goldtriage72) filled it to 134.17 MB with 23 reviewed, correct references still left out
+/// (relief, texture-swap and face scenarios), so the budget is 160 MB.
+pub const BUDGET_BYTES: u64 = 160 * 1024 * 1024;
 
 /// An 8-bit RGB picture.
 #[derive(Clone, Debug, PartialEq, Eq)]

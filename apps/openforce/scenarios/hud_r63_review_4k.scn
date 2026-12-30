@@ -28,7 +28,7 @@ click hud Inventory
 wait 10f
 click charwin page runeboard
 wait 10f
-click charwin bag 0
+click right charwin bag 0
 wait 10f
 expect heroes.board.0 == 836
 click hud Inventory

@@ -1,0 +1,2 @@
+# OpenForce settings (scenario fixture, pointerbox177): the game's text in German.
+Language.Text = 0

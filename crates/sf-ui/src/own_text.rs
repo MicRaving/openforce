@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! OpenForce's own texts in the languages the game ships (UI-01-R26-lang28, owner 2026-12-02).
+//! OpenForce's own texts in the languages the game ships (UI-01-324, owner 2026-12-02).
 //!
 //! The original's text table (chunk 2016) has no row for the labels OpenForce adds: the General and
 //! Graphics tabs, the Mods page, the extra options, the Controls page, CUSTOM CAMPAIGNS and
@@ -176,11 +176,40 @@ mod tests {
                 crate::main_menu::CUSTOM_CAMPAIGNS_LABEL,
                 crate::main_menu::QUICKLOAD_LABEL,
                 crate::custom::PLAY_LABEL,
+                crate::custom::GET_MORE_LABEL,
                 crate::custom::UNKNOWN_AUTHOR,
                 crate::custom::BY_AUTHOR,
                 crate::custom::NOT_REGISTERED,
                 crate::custom::AND_MORE,
+                crate::custom::NOT_CONVERTED,
+                crate::custom::LEGACY_BANNER,
+                crate::custom::LEGACY_BANNER_HINT,
+                crate::custom::SHADOWED_LEGACY,
+                crate::custom::SHADOWED_OTHER,
                 crate::modspage::EMPTY_TEXT,
+                crate::lanmods::FIX_LABEL,
+                crate::lanmods::JOIN_ANYWAY_LABEL,
+                crate::lanmods::BACK_LABEL,
+                crate::lanmods::OPTIONS_DIFFER,
+                crate::lanmods::OPTION_UNKNOWN,
+                crate::lanmods::OPTIONS_HINT,
+                // MODREPO L5: the browser buttons, the apply banner and the LAN mod warning.
+                "Get more mods",
+                "Mod changes are ready",
+                "Restart now",
+                "Later",
+                "New campaign available: {}",
+                "The host plays with other mods",
+                "The game may go out of sync.",
+                "Missing",
+                "Other version",
+                "Extra (will be switched off)",
+                "Order differs",
+                "Not available: ask the host for it",
+                "Your mods already match the host's.",
+                "OpenForce Setup was not found",
+                // FORMATION-01-10: the formation button's tooltip line.
+                "Right click: dissolve the formation.",
                 crate::options::PRESS_A_KEY,
                 crate::options::NO_KEY,
                 crate::options_levels::LOADING_TEXTURES,
@@ -188,7 +217,11 @@ mod tests {
             .map(str::to_string),
         );
         labels.extend(crate::netbox::TEXTS.map(str::to_string));
+        labels.extend(crate::extra_hints::TEXTS.map(str::to_string));
+        labels.push(crate::options_sound::TIP.to_string());
+        labels.push(crate::options_variety::TIP.to_string());
         labels.extend(crate::freegame::OWN_TEXTS.map(str::to_string));
+        labels.extend([crate::game_speed::LABEL, crate::game_speed::NETWORK].map(str::to_string));
         labels
     }
 
@@ -267,6 +300,74 @@ mod tests {
             bad.is_empty(),
             "characters the font has no cell for: {bad:?}"
         );
+    }
+
+    /// The Russian sheets have a cell for the letter io (U+0451, U+0401) in their code page and
+    /// nothing drawn in it, so a word with it showed a gap. Russian is as usually written with ie.
+    #[test]
+    fn a_russian_text_is_written_without_the_letter_the_sheets_leave_empty() {
+        let io = |c: char| matches!(c, '\u{451}' | '\u{401}');
+        let bad: Vec<&str> = keys()
+            .filter(|key| built_in_text(key, 5).is_some_and(|t| t.contains(io)))
+            .collect();
+        assert!(bad.is_empty(), "written with io: {bad:?}");
+    }
+
+    #[test]
+    fn every_character_of_a_text_is_drawn_in_every_sheet_of_its_language() {
+        // Corpus test: skips without the unpacked game. A cell can carry an advance and no ink
+        // (the Russian io): the code page alone does not say that a sheet draws a character.
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS") else {
+            println!("skip: SPELLFORCE_CORPUS is not set");
+            return;
+        };
+        let dir = std::path::Path::new(&corpus).join("texture");
+        let mut bad = std::collections::BTreeSet::new();
+        let mut sheets = 0;
+        for language in LANGUAGES {
+            let texts = keys().filter_map(|key| {
+                if language.index == ENGLISH {
+                    Some(key)
+                } else {
+                    built_in_text(key, language.index)
+                }
+            });
+            let used: std::collections::BTreeSet<char> = texts
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            // The heights of the size steps, a plain face and a `_neg` one.
+            for (height, level) in [
+                (480, 8),
+                (600, 8),
+                (768, 9),
+                (1024, 9),
+                (1200, 9),
+                (1440, 10),
+                (2160, 10),
+            ] {
+                for face in [6, 7] {
+                    let stem = crate::text::face_stem_in(face, height, language.index)
+                        .expect("a measured face");
+                    let Ok(bytes) = std::fs::read(dir.join(format!("{stem}_l{level}.tga"))) else {
+                        println!("skip: {stem}");
+                        continue;
+                    };
+                    let sheet = sf_render::FontTable::from_tga(&bytes).expect("a font table");
+                    sheets += 1;
+                    for &c in &used {
+                        let drawn = sf_data::language::font_code_in(c, language.index)
+                            .and_then(|code| sheet.glyph(code))
+                            .is_some_and(|glyph| glyph.ink.is_some());
+                        if !drawn {
+                            bad.insert(format!("{stem}: {c:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(sheets > 0, "no font sheet under {}", dir.display());
+        assert!(bad.is_empty(), "characters no sheet draws: {bad:?}");
     }
 
     #[test]

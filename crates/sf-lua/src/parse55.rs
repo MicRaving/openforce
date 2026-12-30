@@ -20,6 +20,50 @@ struct Local {
     is_const: bool,
 }
 
+/// One label of a block, with how many locals were active where it was written.
+struct Label {
+    name: String,
+    nactvar: usize,
+    line: usize,
+}
+
+/// A `goto` (or `break`) waiting for its label, with the locals active at it.
+struct PendingGoto {
+    name: String,
+    nactvar: usize,
+    line: usize,
+}
+
+/// The `goto` bookkeeping of one block (Lua's `BlockCnt` label/goto lists, simplified):
+/// labels are visible in their block and the blocks inside it; a pending goto moves out
+/// to the enclosing block when its block ends, and the last block of a function errors
+/// for whatever is left.
+#[derive(Default)]
+struct GotoBlock {
+    labels: Vec<Label>,
+    gotos: Vec<PendingGoto>,
+    /// How many locals were active when the block opened: a label at the block's end is
+    /// outside its locals (§3.3.4), so it is matched and run at this level.
+    base: usize,
+}
+
+/// A block's explicit `global` declarations (Lua 5.5 §3.3.7): the names it declares
+/// (read-only or not), and `global *` / `global<const> *` when written.
+#[derive(Default)]
+struct GlobalBlock {
+    names: Vec<(String, bool)>,
+    star: Option<bool>,
+}
+
+/// What a global name may do where it is written.
+enum GlobalMode {
+    ReadWrite,
+    ReadOnly,
+    /// Strict mode is on (some explicit `global` declaration is in scope) and the name
+    /// is declared nowhere.
+    Undeclared,
+}
+
 #[derive(Default)]
 struct FuncState {
     scopes: Vec<Vec<Local>>,
@@ -27,6 +71,13 @@ struct FuncState {
     vararg: bool,
     frozen: Vec<Frozen>,
     uses_arg: bool,
+    /// The goto bookkeeping, one entry per open block (parallel to `scopes`).
+    blocks: Vec<GotoBlock>,
+    /// Active locals of this function, in declaration order (`scopes` flattened).
+    active: Vec<String>,
+    /// How many loops enclose the point being parsed (a `break` outside all of them is
+    /// a syntax error).
+    loops: usize,
 }
 
 struct P {
@@ -37,6 +88,9 @@ struct P {
     funcs: Vec<FuncState>,
     assigned: Vec<bool>,
     depth: usize,
+    /// The `global` declaration stack, one entry per open block (it spans functions:
+    /// a declaration covers the functions defined inside its block).
+    globals: Vec<GlobalBlock>,
     /// Stands in if the function stack were ever empty (it never is while parsing).
     spare: FuncState,
 }
@@ -52,10 +106,12 @@ pub fn parse55(chunk_name: &str, src: &[u8], dialect: Dialect) -> R<Chunk> {
         funcs: Vec::new(),
         assigned: Vec::new(),
         depth: 0,
+        globals: vec![GlobalBlock::default()],
         spare: FuncState::default(),
     };
     p.funcs.push(FuncState {
         scopes: vec![Vec::new()],
+        blocks: vec![GotoBlock::default()],
         vararg: true,
         ..FuncState::default()
     });
@@ -63,6 +119,7 @@ pub fn parse55(chunk_name: &str, src: &[u8], dialect: Dialect) -> R<Chunk> {
     if *p.peek() != Token::Eof {
         return p.err("'<eof>' expected");
     }
+    p.pop_scope()?;
     let fs = p.funcs.pop().unwrap_or_default();
     let main = Func {
         name: "main".into(),
@@ -174,10 +231,172 @@ impl P {
         }
     }
     fn push_scope(&mut self) {
-        self.fs().scopes.push(Vec::new());
+        let fs = self.fs();
+        fs.scopes.push(Vec::new());
+        let base = fs.active.len();
+        fs.blocks.push(GotoBlock {
+            base,
+            ..GotoBlock::default()
+        });
+        self.globals.push(GlobalBlock::default());
     }
-    fn pop_scope(&mut self) {
-        self.fs().scopes.pop();
+    /// Close the innermost block: its pending gotos match its labels (a goto that would
+    /// enter the scope of a local is an error), and what is left moves out to the
+    /// enclosing block. At the function's outermost block anything left is unresolved.
+    fn pop_scope(&mut self) -> R<()> {
+        self.globals.pop();
+        let fs = self.fs();
+        let blk = fs.blocks.pop().unwrap_or_default();
+        let mut left: Vec<PendingGoto> = Vec::new();
+        for g in blk.gotos {
+            match blk.labels.iter().find(|l| l.name == g.name) {
+                Some(l) if g.nactvar < l.nactvar => {
+                    let local = fs
+                        .active
+                        .get(g.nactvar)
+                        .cloned()
+                        .unwrap_or_else(|| "?".to_string());
+                    return Err(LuaError::syntax(format!(
+                        "goto {} jumps into the scope of local '{}' at line {}",
+                        g.name, local, g.line
+                    )));
+                }
+                Some(_) => {}
+                None => left.push(g),
+            }
+        }
+        let popped = fs.scopes.pop().unwrap_or_default();
+        fs.active
+            .truncate(fs.active.len().saturating_sub(popped.len()));
+        // Lua's movegotosout: a goto that leaves the block re-enters the enclosing one
+        // at that block's level.
+        let base = fs.active.len();
+        for g in &mut left {
+            g.nactvar = g.nactvar.min(base);
+        }
+        match fs.blocks.last_mut() {
+            Some(parent) => parent.gotos.extend(left),
+            None => {
+                if let Some(g) = left.first() {
+                    return Err(LuaError::syntax(format!(
+                        "no visible label '{}' for <goto> at line {}",
+                        g.name, g.line
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// `::name::`: a label cannot repeat one that is visible here.
+    fn define_label(&mut self, name: &str, line: usize) -> R<()> {
+        let fs = self.fs();
+        for b in fs.blocks.iter().rev() {
+            if let Some(l) = b.labels.iter().find(|l| l.name == name) {
+                return Err(LuaError::syntax(format!(
+                    "label '{}' already defined on line {}",
+                    name, l.line
+                )));
+            }
+        }
+        // A label followed only by void statements (other labels, `;`) to the block's end
+        // counts as outside the block's locals (§3.3.4). `until` does not end a block:
+        // a `repeat` body's locals are still in scope for its condition.
+        let at_end = self.label_ends_block();
+        let fs = self.fs();
+        let mut nactvar = fs.active.len();
+        if at_end {
+            nactvar = fs.blocks.last().map_or(0, |b| b.base);
+        }
+        if let Some(b) = fs.blocks.last_mut() {
+            b.labels.push(Label {
+                name: name.to_string(),
+                nactvar,
+                line,
+            });
+        }
+        Ok(())
+    }
+    /// Whether only void statements (labels, `;`) stand between here and the block's end.
+    fn label_ends_block(&self) -> bool {
+        let mut k = 0usize;
+        loop {
+            match self.peek_at(k) {
+                Token::Semi => k += 1,
+                Token::ColonColon => k += 3,
+                t => return matches!(t, Token::End | Token::Else | Token::Elseif | Token::Eof),
+            }
+        }
+    }
+    /// A `goto` waits for its label: in this block, or in an enclosing one.
+    fn define_goto(&mut self, name: &str, line: usize) {
+        let fs = self.fs();
+        let nactvar = fs.active.len();
+        if let Some(b) = fs.blocks.last_mut() {
+            b.gotos.push(PendingGoto {
+                name: name.to_string(),
+                nactvar,
+                line,
+            });
+        }
+    }
+    /// The visible declaration state of a global name (§3.3.7): the innermost
+    /// declaration of the name or star decides; with no star and no declaration,
+    /// strict mode leaves it undeclared.
+    fn global_mode(&self, name: &str) -> GlobalMode {
+        for b in self.globals.iter().rev() {
+            if let Some((_, ro)) = b.names.iter().rev().find(|(n, _)| n == name) {
+                return if *ro {
+                    GlobalMode::ReadOnly
+                } else {
+                    GlobalMode::ReadWrite
+                };
+            }
+            if let Some(ro) = b.star {
+                return if ro {
+                    GlobalMode::ReadOnly
+                } else {
+                    GlobalMode::ReadWrite
+                };
+            }
+        }
+        if self
+            .globals
+            .iter()
+            .any(|b| !b.names.is_empty() || b.star.is_some())
+        {
+            GlobalMode::Undeclared
+        } else {
+            // The implicit `global *` every chunk starts with.
+            GlobalMode::ReadWrite
+        }
+    }
+    fn check_global_read(&mut self, name: &str) -> R<()> {
+        if self.d55() && matches!(self.global_mode(name), GlobalMode::Undeclared) {
+            return self.err(&format!("variable '{name}' not declared"));
+        }
+        Ok(())
+    }
+    fn check_global_write(&mut self, name: &str) -> R<()> {
+        if !self.d55() {
+            return Ok(());
+        }
+        match self.global_mode(name) {
+            GlobalMode::ReadOnly => {
+                self.err(&format!("attempt to assign to const variable '{name}'"))
+            }
+            GlobalMode::Undeclared => self.err(&format!("variable '{name}' not declared")),
+            GlobalMode::ReadWrite => Ok(()),
+        }
+    }
+    fn declare_global(&mut self, name: &str, ro: bool) {
+        if let Some(b) = self.globals.last_mut() {
+            b.names.push((name.to_string(), ro));
+        }
+    }
+    fn declare_star(&mut self, ro: bool) {
+        if let Some(b) = self.globals.last_mut() {
+            b.star = Some(ro);
+        }
     }
     fn declare(&mut self, name: &str, is_const: bool) {
         let id = self.assigned.len();
@@ -189,6 +408,7 @@ impl P {
         if fs.scopes.is_empty() {
             fs.scopes.push(Vec::new());
         }
+        fs.active.push(name.to_string());
         if let Some(s) = fs.scopes.last_mut() {
             s.push(Local {
                 name: name.to_string(),
@@ -243,8 +463,10 @@ impl P {
     fn scoped(&mut self) -> R<Block> {
         self.push_scope();
         let b = self.stats();
-        self.pop_scope();
-        b
+        let closed = self.pop_scope();
+        let b = b?;
+        closed?;
+        Ok(b)
     }
 
     fn statement(&mut self) -> R<Option<Stat>> {
@@ -287,7 +509,9 @@ impl P {
                 self.bump();
                 let c = self.expr()?;
                 self.expect(Token::Do)?;
+                self.fs().loops += 1;
                 let b = self.scoped()?;
+                self.fs().loops -= 1;
                 self.expect(Token::End)?;
                 Stat::While(c, b)
             }
@@ -304,21 +528,25 @@ impl P {
             Token::Repeat => {
                 self.bump();
                 self.push_scope();
+                self.fs().loops += 1;
                 let b = self.stats();
                 let b = match b {
                     Ok(b) => b,
                     Err(e) => {
-                        self.pop_scope();
+                        let _ = self.pop_scope();
                         return Err(e);
                     }
                 };
                 if let Err(e) = self.expect(Token::Until) {
-                    self.pop_scope();
+                    let _ = self.pop_scope();
                     return Err(e);
                 }
                 let c = self.expr();
-                self.pop_scope();
-                Stat::Repeat(b, c?)
+                let closed = self.pop_scope();
+                self.fs().loops -= 1;
+                let c = c?;
+                closed?;
+                Stat::Repeat(b, c)
             }
             Token::Function => {
                 self.bump();
@@ -385,7 +613,8 @@ impl P {
                 self.bump();
                 let n = self.name()?;
                 self.expect(Token::ColonColon)?;
-                Stat::Label(n)
+                self.define_label(&n, line)?;
+                Stat::Label(n, self.fs().active.len())
             }
             Token::Return => {
                 self.bump();
@@ -399,45 +628,66 @@ impl P {
             }
             Token::Break => {
                 self.bump();
+                if self.d55() && self.fs().loops == 0 {
+                    return self.err("break outside a loop");
+                }
                 Stat::Break
             }
             Token::Goto => {
                 self.bump();
-                Stat::Goto(self.name()?)
+                let n = self.name()?;
+                if self.d55() {
+                    self.define_goto(&n, line);
+                }
+                Stat::Goto(n)
             }
             Token::Global => {
                 self.bump();
+                let mut prefix_const = false;
+                if self.d55() && *self.peek() == Token::Lt {
+                    self.bump();
+                    let a = self.name()?;
+                    prefix_const = a == "const";
+                    self.expect(Token::Gt)?;
+                }
                 if self.accept(&Token::Function) {
                     let n = self.name()?;
+                    // `global function f` is `global f; global f = function ... end`:
+                    // declared first (so the body may call itself), then initialised.
+                    self.declare_global(&n, prefix_const);
                     let f = self.func_body(n.clone(), line, false)?;
-                    Stat::Assign(vec![Expr::Name(n)], vec![Expr::Function(f)])
+                    Stat::GlobalDecl(vec![n], vec![Expr::Function(f)])
+                } else if self.accept(&Token::Star) {
+                    // `global *` re-opens every name; `global<const> *` makes the
+                    // undeclared ones read-only.
+                    self.declare_star(prefix_const);
+                    return Ok(Some(Stat::GlobalDecl(Vec::new(), Vec::new())));
                 } else {
-                    if self.d55() && *self.peek() == Token::Lt {
-                        // `global <const> *` and friends: the attribute is read and ignored.
-                        self.bump();
-                        self.name()?;
-                        self.expect(Token::Gt)?;
-                    }
-                    if self.accept(&Token::Star) {
-                        return Ok(Some(Stat::GlobalDecl(Vec::new(), Vec::new())));
-                    }
-                    let mut names = Vec::new();
+                    let mut names: Vec<(String, bool)> = Vec::new();
                     loop {
-                        names.push(self.name()?);
+                        let n = self.name()?;
+                        let mut ro = prefix_const;
                         if self.d55() && self.accept(&Token::Lt) {
-                            self.name()?;
+                            let a = self.name()?;
+                            ro = a == "const";
                             self.expect(Token::Gt)?;
                         }
+                        names.push((n, ro));
                         if !self.accept(&Token::Comma) {
                             break;
                         }
                     }
+                    // The initialisers read the names as they were before the
+                    // declaration (`global x = x` sees the old x).
                     let exprs = if self.accept(&Token::Eq) {
                         self.expr_list()?
                     } else {
                         Vec::new()
                     };
-                    Stat::GlobalDecl(names, exprs)
+                    for (n, ro) in &names {
+                        self.declare_global(n, *ro);
+                    }
+                    Stat::GlobalDecl(names.into_iter().map(|(n, _)| n).collect(), exprs)
                 }
             }
             _ => {
@@ -466,6 +716,9 @@ impl P {
     fn note_assign(&mut self, target: &Expr) -> R<()> {
         match target {
             Expr::Name(n) => {
+                if self.resolve(n, false).is_none() {
+                    return self.check_global_write(n);
+                }
                 if let Some((_, id, is_const)) = self.resolve(n, !self.d5x()) {
                     if is_const && self.d55() {
                         return self.err(&format!("attempt to assign to const variable '{n}'"));
@@ -498,11 +751,14 @@ impl P {
             };
             self.expect(Token::Do)?;
             self.push_scope();
+            self.fs().loops += 1;
             let id = self.assigned.len();
             self.declare(&first, ro);
             let body = self.stats();
-            self.pop_scope();
+            self.fs().loops -= 1;
+            let closed = self.pop_scope();
             let mut body = body?;
+            closed?;
             self.expect(Token::End)?;
             let mut first = first;
             if !self.d5x() && self.assigned.get(id).copied().unwrap_or(false) {
@@ -525,13 +781,16 @@ impl P {
         let exprs = self.expr_list()?;
         self.expect(Token::Do)?;
         self.push_scope();
+        self.fs().loops += 1;
         let first_id = self.assigned.len();
         for n in &names {
             self.declare(n, ro);
         }
         let body = self.stats();
-        self.pop_scope();
+        self.fs().loops -= 1;
+        let closed = self.pop_scope();
         let mut body = body?;
+        closed?;
         self.expect(Token::End)?;
         if !self.d5x() {
             // 4.0 loop variables may be assigned; copy those (see the numeric `for`). The
@@ -561,8 +820,10 @@ impl P {
         }
         self.funcs.push(FuncState {
             scopes: vec![Vec::new()],
+            blocks: vec![GotoBlock::default()],
             ..FuncState::default()
         });
+        self.globals.push(GlobalBlock::default());
         let r = self.func_body_inner(name, line, method);
         let fs = self.funcs.pop().unwrap_or_default();
         self.depth -= 1;
@@ -612,6 +873,7 @@ impl P {
         self.fs().vararg = vararg;
         let body = self.stats()?;
         self.expect(Token::End)?;
+        self.pop_scope()?;
         Ok(Func {
             name,
             line,
@@ -788,6 +1050,9 @@ impl P {
                     if fs.vararg {
                         fs.uses_arg = true;
                     }
+                }
+                if self.resolve(&n, false).is_none() {
+                    self.check_global_read(&n)?;
                 }
                 Ok(Expr::Name(n))
             }

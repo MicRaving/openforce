@@ -18,8 +18,8 @@
 //! `EDITOR-FACTION-4` (`faction.names`, `faction.icons`), `EDITOR-DATA-2`/`-8` (text rows per
 //! language), `EDITOR-UX-1` (race colour tokens).
 
-use super::model::{Faction, ITEM_UI, TEXT};
-use super::rules::named_texts;
+use super::model::{Faction, BUILDINGS, DESCRIPTIONS, ITEM_UI, TEXT, UPGRADES};
+use super::rules::{building_name_role, int_field, named_texts, NamedText};
 use super::view::as_step;
 use crate::dbedit::model::TableDoc;
 use crate::ui::icons::Icon;
@@ -675,9 +675,13 @@ fn names(
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(format!(
-                "{} named row(s) · {} language(s) in the database",
-                named_texts(faction, doc).len(),
-                languages.len()
+                "{} · {} in the database",
+                crate::ui::widgets::plural(
+                    named_texts(faction, doc).len(),
+                    "named row",
+                    "named rows"
+                ),
+                crate::ui::widgets::plural(languages.len(), "language", "languages")
             ))
             .small()
             .color(theme.mute),
@@ -686,15 +690,83 @@ fn names(
             badge(
                 ui,
                 BadgeTone::Warn,
-                &format!("{missing_total} missing translation(s)"),
+                &format!(
+                    "{missing_total} missing translation{}",
+                    crate::ui::widgets::plural_suffix(missing_total)
+                ),
             );
-        } else {
-            badge(ui, BadgeTone::Ok, "every language");
+        }
+        let copies = super::rules::leftover_copy_texts(faction, doc);
+        if !copies.is_empty() {
+            badge(
+                ui,
+                BadgeTone::Warn,
+                &format!(
+                    "{} '(copy)' name{}",
+                    copies.len(),
+                    crate::ui::widgets::plural_suffix(copies.len())
+                ),
+            );
+        }
+        if missing_total == 0 && copies.is_empty() {
+            badge(ui, BadgeTone::Ok, "every language, no copy suffix");
         }
     });
     ui.add_space(style::SPACE_1);
-    // The faction's own name leads the list: it is the one a modder came to change.
-    let mut texts = named_texts(faction, doc);
+    // Descriptions by role (the faction-editor gaps): one card per building and per research
+    // with its name, header and description texts together, instead of the same texts scattered
+    // through the flat list by text id.
+    let mut consumed: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    ui.label(
+        egui::RichText::new("Descriptions by building and research")
+            .strong()
+            .color(theme.text),
+    );
+    ui.add_space(style::SPACE_1);
+    for building in &faction.buildings {
+        let heading = building_name_role(building);
+        let mut members: Vec<(u16, &'static str)> = Vec::new();
+        if let Some(id) = int_field(doc, BUILDINGS, i64::from(building.id), "StringID") {
+            members.push((id, "name"));
+        }
+        if let Some(id) = int_field(doc, BUILDINGS, i64::from(building.id), "UIExtTTId") {
+            members.extend(description_pairs(doc, id));
+        }
+        consumed.extend(members.iter().map(|(id, _)| *id));
+        let group = TextGroup {
+            heading,
+            members,
+            languages: languages.as_slice(),
+        };
+        edited |= text_group_card(ui, doc, faction, state, &group, notice);
+        ui.add_space(style::SPACE_2);
+    }
+    for upgrade in faction
+        .buildings
+        .iter()
+        .flat_map(|building| building.upgrades.iter())
+    {
+        let mut members: Vec<(u16, &'static str)> = Vec::new();
+        if let Some(id) = int_field(doc, UPGRADES, i64::from(*upgrade), "StringID") {
+            members.push((id, "name"));
+        }
+        if let Some(id) = int_field(doc, UPGRADES, i64::from(*upgrade), "UIExtTTId") {
+            members.extend(description_pairs(doc, id));
+        }
+        consumed.extend(members.iter().map(|(id, _)| *id));
+        let group = TextGroup {
+            heading: format!("Research #{upgrade}"),
+            members,
+            languages: languages.as_slice(),
+        };
+        edited |= text_group_card(ui, doc, faction, state, &group, notice);
+        ui.add_space(style::SPACE_2);
+    }
+    // The faction's own name leads the rest: it is the one a modder came to change.
+    let mut texts: Vec<NamedText> = named_texts(faction, doc)
+        .into_iter()
+        .filter(|text| !consumed.contains(&text.id))
+        .collect();
     texts.sort_by_key(|text| text.id != faction.name_text);
     let focus = state.focus.take().and_then(|focus| match focus {
         Focus::Text(id) => Some(id),
@@ -857,8 +929,9 @@ pub fn rename_faction(
     set_name(doc, &faction.name, &spec)
 }
 
-/// A scripted step's `name=TEXTID,LANG,WORDS` (EDITOR-FACTION-9): set one language of
-/// one text row as one History step. Returns the step's words.
+/// A scripted step's `name=TEXTID,LANG|*,WORDS` (EDITOR-FACTION-9): set one language - or every
+/// language the code pages can store (`*`) - of one text row as one History step. Returns the
+/// step's words.
 pub fn set_name(doc: &mut TableDoc, faction_name: &str, spec: &str) -> Result<String, String> {
     let mut parts = spec.splitn(3, ',');
     let id: u16 = parts
@@ -867,13 +940,17 @@ pub fn set_name(doc: &mut TableDoc, faction_name: &str, spec: &str) -> Result<St
         .trim()
         .parse()
         .map_err(|_| "faction:name needs TEXTID,LANG,WORDS".to_string())?;
-    let language: u8 = parts
-        .next()
-        .unwrap_or_default()
-        .trim()
+    let language = parts.next().unwrap_or_default().trim();
+    let words = parts.next().unwrap_or_default().to_string();
+    if language == "*" {
+        let step = format!("{faction_name}: every language = {words}");
+        as_step(doc, step.clone(), |doc| doc.set_text_all(id, &words))
+            .map_err(|e| e.to_string())?;
+        return Ok(step);
+    }
+    let language: u8 = language
         .parse()
         .map_err(|_| "faction:name needs TEXTID,LANG,WORDS".to_string())?;
-    let words = parts.next().unwrap_or_default().to_string();
     let step = format!(
         "{faction_name}: {} (language {language}) = {words}",
         crate::ui::language_name(usize::from(language))
@@ -883,6 +960,44 @@ pub fn set_name(doc: &mut TableDoc, faction_name: &str, spec: &str) -> Result<St
     })
     .map_err(|e| e.to_string())?;
     Ok(step)
+}
+
+/// Rename one table row's name text (`StringID`) in every language in one History step: the
+/// `faction:rename-building=`, `rename-unit=`, `rename-upgrade=`, `rename-item=` and
+/// `rename-object=` scripted steps. Returns the step's words.
+pub fn rename_row_text(
+    doc: &mut TableDoc,
+    chunk: u16,
+    key: u16,
+    words: &str,
+) -> Result<String, String> {
+    let text = doc
+        .value_of(chunk, i64::from(key), "StringID")
+        .and_then(|v| v.as_i64())
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|id| *id != 0)
+        .ok_or_else(|| format!("table {chunk} row {key} has no name text"))?;
+    let old = doc.display_name(chunk, i64::from(key));
+    let old = old.trim();
+    let step = if old.is_empty() {
+        format!("{} #{key}: every language = {words}", table_word(chunk))
+    } else {
+        format!("{}: every language = {words}", old)
+    };
+    as_step(doc, step.clone(), |doc| doc.set_text_all(text, words)).map_err(|e| e.to_string())?;
+    Ok(step)
+}
+
+fn table_word(chunk: u16) -> &'static str {
+    match chunk {
+        super::model::BUILDINGS => "building",
+        super::model::UNITS => "unit",
+        super::model::UPGRADES => "upgrade",
+        super::model::ITEMS => "item",
+        super::model::OBJECTS => "object",
+        super::model::RACES => "race",
+        _ => "row",
+    }
 }
 
 /// Fill every missing language of every name the faction references from English, one History
@@ -933,8 +1048,9 @@ fn fill_missing(
         .unwrap_or_default();
     if english.is_empty() {
         return Err(format!(
-            "text {id} has no words to fill the {} missing language(s) from",
-            missing.len()
+            "text {id} has no words to fill the {} missing language{} from",
+            missing.len(),
+            crate::ui::widgets::plural_suffix(missing.len())
         ));
     }
     let missing: Vec<u8> = missing
@@ -950,9 +1066,10 @@ fn fill_missing(
     as_step(
         doc,
         format!(
-            "{}: '{}' filled into language(s) {}",
+            "{}: '{}' filled into language{} {}",
             faction.name,
             english,
+            crate::ui::widgets::plural_suffix(missing.len()),
             missing
                 .iter()
                 .map(|l| l.to_string())
@@ -994,31 +1111,26 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
         ui,
         "Plan icons",
         &format!(
-            "{} / {} plan(s) with an icon or model fallback",
+            "{} / {} plan{} with a resolvable icon",
             faction
                 .plans
                 .iter()
-                .filter(|plan| plan.icon.is_some()
-                    || plan.building.is_some()
-                    || plan.unit.is_some())
+                .filter(|plan| super::rules::plan_icon_resolvable(plan))
                 .count(),
-            faction.plans.len()
+            faction.plans.len(),
+            crate::ui::widgets::plural_suffix(faction.plans.len())
         ),
         &PropertyState::new("", None),
         None,
-        "faction.icons: every plan needs an item icon or a building/unit model to draw",
+        "faction.icons: every plan needs a real 2012 picture (not empty or ui_oth_dummy)",
     );
     ui.horizontal_wrapped(|ui| {
         for plan in &faction.plans {
-            let has_icon = plan.icon.is_some();
+            let has_icon = super::rules::plan_icon_resolvable(plan);
             let label = format!(
                 "plan #{} · {}",
                 plan.item,
-                if has_icon {
-                    plan.icon.clone().unwrap_or_default()
-                } else {
-                    "no icon".to_string()
-                }
+                plan.icon.clone().unwrap_or_else(|| "no icon".to_string())
             );
             if ui
                 .add(
@@ -1054,8 +1166,9 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
             ui,
             BadgeTone::Ok,
             &format!(
-                "{} portrait(s) from equipment or a head",
-                faction.roster_units().len()
+                "{} portrait{} from equipment or a head",
+                faction.roster_units().len(),
+                crate::ui::widgets::plural_suffix(faction.roster_units().len())
             ),
         );
     } else {
@@ -1063,7 +1176,11 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
             badge(
                 ui,
                 BadgeTone::Warn,
-                &format!("{} unit(s) without a portrait source", no_portrait.len()),
+                &format!(
+                    "{} unit{} without a portrait source",
+                    no_portrait.len(),
+                    crate::ui::widgets::plural_suffix(no_portrait.len())
+                ),
             );
             for unit in &no_portrait {
                 if ui
@@ -1079,6 +1196,193 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
                 {
                     state.open_row = Some((super::model::UNITS, i64::from(unit.id)));
                     edited = true;
+                }
+            }
+        });
+    }
+    edited
+}
+
+/// A 2059 description row set's texts, with what each one is in the pair (`header`,
+/// `description`; the faction-editor gaps).
+fn description_pairs(doc: &TableDoc, description: u16) -> Vec<(u16, &'static str)> {
+    let mut out = Vec::new();
+    for row in doc.child_rows(DESCRIPTIONS, i64::from(description)) {
+        for (name, what) in [
+            ("HeaderStringId", "header"),
+            ("TextStringId", "description"),
+        ] {
+            if let Some(id) = row
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .and_then(|field| field.value.as_i64())
+                .and_then(|id| u16::try_from(id).ok())
+                .filter(|id| *id != 0)
+            {
+                out.push((id, what));
+            }
+        }
+    }
+    out
+}
+
+/// One building's or research's text card: the role heading, then every member text's language
+/// rows under a small `what` label (the same edit commit the flat list's cards use).
+struct TextGroup<'a> {
+    heading: String,
+    members: Vec<(u16, &'static str)>,
+    languages: &'a [u8],
+}
+
+fn text_group_card(
+    ui: &mut egui::Ui,
+    doc: &mut TableDoc,
+    faction: &Faction,
+    state: &mut LookState,
+    group: &TextGroup<'_>,
+    notice: &mut Option<(bool, String)>,
+) -> bool {
+    if group.members.is_empty() {
+        return false;
+    }
+    let theme = style::theme(ui.ctx());
+    let missing_total: usize = group
+        .members
+        .iter()
+        .map(|(id, _)| {
+            let present: Vec<u8> = doc
+                .text_languages(*id)
+                .into_iter()
+                .map(|(language, _)| language)
+                .collect();
+            group
+                .languages
+                .iter()
+                .filter(|language| !present.contains(language))
+                .count()
+        })
+        .sum();
+    let mut edited = false;
+    egui::Frame::new()
+        .fill(theme.bg2)
+        .stroke(egui::Stroke::new(1.0, theme.line))
+        .corner_radius(6.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(&group.heading)
+                        .strong()
+                        .color(theme.text),
+                );
+                for (id, what) in &group.members {
+                    badge(ui, BadgeTone::Neutral, &format!("{what} {}", id));
+                }
+                if missing_total > 0 {
+                    badge(
+                        ui,
+                        BadgeTone::Warn,
+                        &format!(
+                            "{missing_total} missing translation{}",
+                            crate::ui::widgets::plural_suffix(missing_total)
+                        ),
+                    );
+                }
+            });
+            for (id, what) in &group.members {
+                ui.label(
+                    egui::RichText::new(what.to_string())
+                        .small()
+                        .strong()
+                        .color(theme.dim),
+                );
+                edited |= language_rows(ui, doc, faction, state, *id, group.languages, notice);
+            }
+        });
+    edited
+}
+
+/// One text's language rows and their edit commits (the flat list's card edit half, shared with
+/// the role-group cards).
+fn language_rows(
+    ui: &mut egui::Ui,
+    doc: &mut TableDoc,
+    faction: &Faction,
+    state: &mut LookState,
+    text_id: u16,
+    languages: &[u8],
+    notice: &mut Option<(bool, String)>,
+) -> bool {
+    let theme = style::theme(ui.ctx());
+    let rows = doc.text_languages(text_id);
+    let present: Vec<u8> = rows.iter().map(|(language, _)| *language).collect();
+    let filled: Vec<u8> = state
+        .filled
+        .get(&text_id)
+        .map(|filled| {
+            filled
+                .iter()
+                .copied()
+                .filter(|language| present.contains(language))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut edited = false;
+    for language in languages {
+        let words = rows
+            .iter()
+            .find(|(l, _)| l == language)
+            .map_or_else(String::new, |(_, words)| words.clone());
+        let key = (text_id, *language);
+        let mut buffer = state
+            .drafts
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| words.clone());
+        ui.horizontal(|ui| {
+            let name = crate::ui::language_name(usize::from(*language));
+            let (label, colour) = if filled.contains(language) {
+                (format!("{name} (filled)"), theme.ok)
+            } else if words.is_empty() {
+                (format!("{name} (missing)"), theme.warn)
+            } else {
+                (name.to_string(), theme.dim)
+            };
+            ui.add_sized(
+                egui::vec2(110.0, 24.0),
+                egui::Label::new(egui::RichText::new(label).small().color(colour)),
+            );
+            let response = ui.add(widgets::line_edit(&mut buffer).desired_width(f32::INFINITY));
+            let changed = buffer != words;
+            if response.changed() {
+                state.drafts.insert(key, buffer.clone());
+            }
+            let commit = response.lost_focus()
+                || (changed
+                    && response.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if commit {
+                if !changed {
+                    state.drafts.remove(&key);
+                } else {
+                    let step = format!(
+                        "{}: {} (language {}) = {}",
+                        faction.name,
+                        crate::ui::language_name(usize::from(*language)),
+                        language,
+                        buffer
+                    );
+                    let result = as_step(doc, step, |doc| {
+                        doc.set_text_in(text_id, *language, &buffer)
+                    });
+                    match result {
+                        Ok(()) => {
+                            state.drafts.remove(&key);
+                            edited = true;
+                        }
+                        Err(e) => *notice = Some((true, e.to_string())),
+                    }
                 }
             }
         });
@@ -1241,6 +1545,7 @@ mod tests {
             ai: None,
             ai_error: None,
             rune_race: 0,
+            worker_body: None,
             headquarters: None,
             monument: None,
             buildings: Vec::new(),

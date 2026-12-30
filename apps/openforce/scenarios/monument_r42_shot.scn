@@ -1,5 +1,7 @@
 # monument_r42_shot: one cutscene shot that frames the hero monument (40 s into Greyfell's opening),
 # borderless at the monitor's resolution, then the same monument in normal play (hero beside it).
+# owner-review: how the hero monument looks in the cutscene shot and in normal play
+# no check: composition of one cutscene shot; no probe states what the camera frames.
 set covers render
 set windowmode borderless
 set autostart on

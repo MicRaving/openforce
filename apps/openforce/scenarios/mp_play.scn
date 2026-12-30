@@ -25,19 +25,13 @@ click button Focus(Password)
 text owl
 click button Host
 wait_until mp.role == "host" within 30s
-click button Box(Seat(2))
-click button Pick(Seat(2),1)
-click button Box(Seat(3))
-click button Pick(Seat(3),1)
-click button Box(Team(0))
-click button Pick(Team(0),1)
-click button Box(Team(2))
-click button Pick(Team(2),2)
-click button Box(Team(3))
-click button Pick(Team(3),2)
+click button Box(Seat(4))
+click button Pick(Seat(4),1)
+click button Box(Seat(5))
+click button Pick(Seat(5),1)
 wait_until mp.joined >= 2 within 180s
 wait_until mp.waiting == "" within 90s
-expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+expect mp.table == "0/1/6/1 0/2/5/1 2/0/1/0 2/0/2/0 1/0/1/2 1/0/5/2 2/0/6/0 2/0/2/0"
 # Enter on the stage page is Start Game (`click button Start` names the menu's StartCampaign,
 # which lies under this screen and comes first in the button walk).
 key enter

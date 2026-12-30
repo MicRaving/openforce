@@ -1,0 +1,45 @@
+# clickdust131: the ground click's dust puff (EFFECT-02-16). The move tool (0x00A3F780) sends
+# the goto order and then spawns the cell marker at the clicked cell (0x007A58F0): client
+# effect 2001 `Cursor` (a dust cloud, seven thrown stones and a dark disc,
+# object_effect_init.lua "cursor", registered 2001 in object_effect_register.lua) with group
+# 0x14 and a 1.0 s window, no source figure. It plays at every lighting tier, like the
+# original; the scenario runs the default tier.
+set covers render,rts
+set window 1280 720
+set hour 10
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 180 295
+wheel 1
+wheel 1
+wheel 1
+wait 1s
+expect rts.click_dust_count == 0
+# A right click on plain ground (the centred cell, open meadow west of the hero, outside the
+# monument stone's radius) with the hero selected: the walk order and the dust puff.
+rclick cell 180 295
+wait 1f
+expect rts.click_dusts.0.0 == 180
+expect rts.click_dusts.0.1 == 295
+capture dust_early
+wait 0.3s
+capture dust_mid
+wait 0.3s
+capture dust_late
+wait 1.5s
+# The 1.0 s window is over: the puff is gone.
+expect rts.click_dust_count == 0
+capture after

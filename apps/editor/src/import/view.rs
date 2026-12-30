@@ -224,6 +224,72 @@ impl Default for ImportState {
 }
 
 impl ImportState {
+    /// The import check as Problems-dock rows (EDAUD-33): an unreadable `imports.json`, a queued
+    /// file still missing its licence or author, a failed import and an import's warnings. An
+    /// adapter only - the rules stay in [`crate::import`] and the manifest.
+    pub fn problems(&self) -> Vec<crate::ui::problems::Problem> {
+        use crate::ui::problems::{Jump, Problem, Severity, Source};
+        let jump = || Jump::Asset {
+            name: None,
+            import: true,
+        };
+        let mut rows = Vec::new();
+        if let Some(error) = &self.finished_error {
+            rows.push(
+                Problem::new(
+                    Severity::Error,
+                    Source::Asset,
+                    "imports.json",
+                    error.as_str(),
+                )
+                .going_to(jump()),
+            );
+        }
+        for item in &self.queue {
+            if item.provenance.licence.trim().is_empty() || item.provenance.author.trim().is_empty()
+            {
+                rows.push(
+                    Problem::new(
+                        Severity::Warning,
+                        Source::Asset,
+                        item.name.clone(),
+                        "needs a licence and an author before it can be imported",
+                    )
+                    .going_to(jump()),
+                );
+            }
+        }
+        for line in &self.results {
+            match &line.outcome {
+                Ok(report) => {
+                    for warning in &report.warnings {
+                        rows.push(
+                            Problem::new(
+                                Severity::Warning,
+                                Source::Asset,
+                                report.target.clone(),
+                                warning.as_str(),
+                            )
+                            .going_to(jump()),
+                        );
+                    }
+                }
+                Err(why) => {
+                    rows.push(
+                        Problem::new(
+                            Severity::Error,
+                            Source::Asset,
+                            line.name.clone(),
+                            why.as_str(),
+                        )
+                        .going_to(jump()),
+                    );
+                }
+            }
+        }
+        rows
+    }
+
     /// A state importing into `mod_dir`.
     pub fn for_mod(mod_dir: PathBuf) -> Self {
         Self {
@@ -256,7 +322,7 @@ impl ImportState {
     }
 
     /// Forget the finished list, so the next frame reads it again.
-    fn invalidate_finished(&mut self) {
+    pub fn invalidate_finished(&mut self) {
         self.finished_for = None;
     }
 
@@ -330,9 +396,16 @@ impl ImportState {
             }
         }
         self.message = if problems.is_empty() {
-            format!("{added} file(s) added")
+            format!(
+                "{added} file{} added",
+                crate::ui::widgets::plural_suffix(added)
+            )
         } else {
-            format!("{added} file(s) added; {}", problems.join("; "))
+            format!(
+                "{added} file{} added; {}",
+                crate::ui::widgets::plural_suffix(added),
+                problems.join("; ")
+            )
         };
     }
 
@@ -717,7 +790,7 @@ pub fn mesh_name_panel(ui: &mut egui::Ui, state: &mut ImportState, error: egui::
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(if state.install.trim().is_empty() {
-                "No game folder yet: choose it in Settings (rail, bottom)".to_string()
+                crate::ui::style::NO_GAME_FOLDER.to_string()
             } else {
                 format!("Game folder: {}", state.install)
             })
@@ -923,7 +996,7 @@ mod tests {
         state.add_paths(&png.display().to_string());
         state.add_paths(&dir.join("missing.png").display().to_string());
         assert_eq!(state.queue.len(), 2);
-        assert!(state.message.contains("0 file(s) added"));
+        assert!(state.message.contains("0 files added"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

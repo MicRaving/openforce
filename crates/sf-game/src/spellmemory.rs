@@ -16,6 +16,11 @@ use crate::World;
 /// The memory slots of a character: the kits' memorised lists hold at most ten spells (the
 /// comment of every `sk_*.des`), the spell book's row and the HUD's command row show ten.
 pub const MEMORY_SLOTS: usize = 10;
+/// The tutorial's platform, where a memorised spell is ready after [`TUTORIAL_READY`] ticks
+/// whatever its own recast is (0x0062AB90: `0x4E`, `+ 0x1E`).
+pub const TUTORIAL_PLATFORM: u32 = 0x4E;
+/// Three seconds, in ticks.
+pub const TUTORIAL_READY: u64 = 0x1E;
 /// The inventory page of the scrolls (`ItemType1` 4) and the spell book (`ItemType1` 5).
 pub const SCROLL_PAGE: u8 = 0x08;
 pub const BOOK_PAGE: u8 = 0x09;
@@ -232,6 +237,22 @@ impl World {
             *cell = item;
         }
         self.set_spell_memory(owner, character, Some(figure), memory);
+        // The slot's ready time starts with the memorising (0x0062AB90 case 10): now plus the
+        // spell's recast, or [`TUTORIAL_READY`] in the tutorial. The bar's cell is disabled until
+        // then (0x009E2BA0, 0x009F0DD0 through 0x009E6F20), as after a cast.
+        if let Some(spell) = self.handlers.spells.spell_of_item(item) {
+            let wait = if self.platform == TUTORIAL_PLATFORM {
+                TUTORIAL_READY
+            } else {
+                self.handlers
+                    .spells
+                    .row(spell)
+                    .map_or(0, |row| row.recast_ticks())
+            };
+            let until = self.tick + wait;
+            let stamps = self.handlers.recasts.entry(figure).or_default();
+            stamps.spells.insert(spell, until);
+        }
         Ok(target)
     }
 

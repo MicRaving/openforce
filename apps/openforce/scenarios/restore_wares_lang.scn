@@ -1,0 +1,37 @@
+# restore_wares_lang: a German config smoke run (Language.Text = 0, RESTORE-02-35) of the
+# restored-wares option. It checks the mods list and that the scroll can be learned (known.len ==
+# 2); the German name and tooltip are not asserted and both captures have no golden directory.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set config apps/openforce/scenarios/fixtures/restore27_wares_de.cfg.txt
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect tuning.mods.0 == "restored-content"
+expect tuning.mods.1 == "restored-content (option restored-wares)"
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+setup scroll 30146
+wait 10f
+move charwin bag 0
+wait 10f
+wait 10f
+capture wares_scroll_in_bag_de
+drag charwin bag 0 to charwin book 1
+wait 10f
+expect known.len == 2
+move charwin book 1
+wait 10f
+capture wares_learned_de
+key i
+wait 10f

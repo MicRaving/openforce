@@ -1,0 +1,37 @@
+# apps/editor/scenarios/editor169_paste.scn - the placement clipboard's paste, in the window
+# (EDAUD-48; the review round asked for a capture that shows one).
+#
+# The Quest template seeds a sample map with one shipped unit (at 32,32). The unit is
+# selected, copied (`place:copy`, Ctrl+C) and pasted at another cell (`place:paste:X,Y`,
+# Ctrl+V): the copy stands at the pasted cell with every field of the source but its cell, the
+# paste is selected, and the status line names the paste.
+#   paste_source - the map with the template's unit at 32,32 selected before the copy.
+#   paste_done   - the map after the paste: the pasted copy at 34,34 beside the source, and
+#                  still the selection.
+#
+# Run: cargo xtask editor-scenarios --only editor169_paste --profile dev --no-golden
+# Reference: golden/editor169_paste/ (PENDING: the lead approves the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edpaste Clipboard,@work/project,quest
+wait 5s
+saveproject
+map:@work/project/maps/edpaste-clipboard_sample.map
+wait 8s
+tab:Maps
+wait 2s
+place:selectfirst:units
+wait 1s
+capture paste_source
+probe place.selection
+expect tab == Maps
+
+place:copy
+place:paste:34,34
+wait 1s
+capture paste_done
+probe place.selection
+probe status
+expect tab == Maps

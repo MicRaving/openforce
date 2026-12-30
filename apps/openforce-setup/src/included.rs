@@ -15,7 +15,7 @@
 //!
 //! * **The install stage** ([`install_default`], every run, the window and `--run`) adds it to an
 //!   install that has never been offered it: the package is written and the mod is listed in
-//!   `mods.json` **switched on**. All of its ten options stay off (their manifest defaults), so
+//!   `mods.json` **switched on**. All of its options stay off (their manifest defaults), so
 //!   enabling it changes nothing in play until the player switches a part on in Options > Mods.
 //! * An entry the install already has is the player's choice and is kept as it is - switched on
 //!   or off, in its place in the load order - and is never re-enabled. A newer embedded version
@@ -293,7 +293,7 @@ mod tests {
         let ids: Vec<&str> = found.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["restored-content"]);
         assert_eq!(found[0].name, "Restored original content");
-        assert!(found[0].description.contains("ten separate options"));
+        assert!(found[0].description.contains("twelve separate options"));
         assert!(!found[0].version.is_empty());
         assert!(FILES.iter().any(|(r, _)| *r == "data/wares/2003.json"));
     }

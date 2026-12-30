@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# leave220 (CAMPAIGN-01-24): leaving a map takes the player off it before the map is dumped
+# (0x007270C0, the 0xFC7 removal pass). Build a small base on Greyfell - the claimed human
+# monument, a produced worker, a placed building and stock - then leave through Greyfell's portal
+# 1117 to Liannon and come back through Liannon's portal 1048.
+#
+# On the revisit Greyfell's dump holds what the removal pass left: the monument is free again
+# (rts.claimed 0), the worker is gone (rts.workers 0), the building fell
+# and its ruin is torn down on this visit (rts.placed.len 0), the stock is reset (rts.stock.wood
+# 0). The player still arrives with the avatar; the map's own state (script machines, the opening
+# quest) is what it was before the map was left.
+set covers campaign,ui,sim
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+
+expect map.platform == 63
+expect dumps.count == 0
+
+# The small base. The human monument at (194, 293): claim it, queue a worker, let it walk out.
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+expect figure.$w.exists == true
+expect figure.$w.owner == 1
+# A building of the player's (kind 13, the fixture takes the nearest free ground around 180,280).
+setup building 13 180 280 complete
+wait 1s
+expect rts.placed.13 == 1
+# The base's stock.
+setup stock wood 250
+setup stock stone 40
+wait 1s
+expect rts.stock.wood == 250
+expect rts.stock.stone == 40
+capture leave220_before
+
+# Leave Greyfell through portal 1117 (470, 340) to Liannon (platform 1).
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114, 23]
+expect dumps.count == 1
+expect dumps.stems.0 == "000_Greyfell"
+# Liannon is a first visit: its own stock is 0, nothing of Greyfell's crossed.
+expect rts.stock.wood == 0
+expect rts.stock.stone == 0
+
+# Back to Greyfell through Liannon's portal 1048 (112, 23) -> (470, 338).
+setup hero_at 112 22
+wait 1s
+key space
+pan_to cell 112 23
+rclick cell 112 23
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.platform == 63
+expect map.stem == "000_Greyfell"
+expect hero.cell == [470, 338]
+expect hero.exists == true
+
+# The removal pass (0x007270C0) ran before Greyfell was dumped:
+# - the claimed monument is free again;
+expect rts.claimed == 0
+# - the worker produced at it is gone;
+expect rts.workers == 0
+# - the player's building fell and the ruin is torn down on this visit (60 ticks);
+print rts.fallen.len
+wait 12s
+expect rts.fallen.len == 0
+expect rts.placed.len == 0
+# - the slot is reset: stock 0, rune power full.
+expect rts.stock.wood == 0
+expect rts.stock.stone == 0
+# The map's own state is kept and the player's bind points crossed with the carry.
+expect script.machines > 0
+expect bind.count >= 1
+capture leave220_return

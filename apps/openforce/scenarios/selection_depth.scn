@@ -47,7 +47,7 @@ wait 20f
 # removed (UI-01-R28-monsel-1, owner 2026-12-06): the click selects nothing, and the spec says the
 # deposit's hover ring stays. The two captures keep their names and now show that hover ring
 # against the trunk. (The original rings a deposit only with a worker selected; ours rings it
-# under any selection, listed as read and not built in UI-01-R26-rings29-1.)
+# under any selection, listed as read and not built in UI-01-331.)
 setup hero_at 205 285
 key space
 wait 1s

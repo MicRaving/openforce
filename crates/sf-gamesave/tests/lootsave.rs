@@ -450,6 +450,15 @@ fn the_chests_of_a_save_load_as_the_store_has_them() {
     };
     // The start save holds chest 887 with its four items; the levelup save has it emptied.
     let (world, _) = env.load(&start);
+    // The avatar-type word (SAVE-01-63, rules174) is read from the hero block's +0xD2.
+    let parsed = sf_save::SaveFile::parse(&start).unwrap();
+    let db = parsed.dump("DB.sav").unwrap();
+    let block = &db.chunk(lootsave::HERO_CHUNK, 0).unwrap().payload;
+    let word = i16::from_le_bytes([
+        block[lootsave::AVATAR_TYPE_OFFSET],
+        block[lootsave::AVATAR_TYPE_OFFSET + 1],
+    ]);
+    assert_eq!(world.avatar_type, word, "the loaded world carries +0xD2");
     let chest = store_of(&start)
         .into_iter()
         .find(|e| e.kind == lootsave::KIND_OBJECT && e.target == 887)
@@ -461,6 +470,18 @@ fn the_chests_of_a_save_load_as_the_store_has_them() {
     );
     let (levelup_world, _) = env.load(&levelup);
     assert_eq!(levelup_world.loot.chest_items(887), Some(&[][..]));
+    // LOOT-01-10: the original's own rows - every placed chest carries the loot mark, a looted
+    // one lost it.
+    let marks = |w: &World| -> Vec<u16> {
+        w.loot
+            .chests()
+            .map(|(h, _)| h)
+            .filter(|h| w.loot.chest_marked(*h))
+            .collect()
+    };
+    assert_eq!(marks(&world).len(), 7);
+    // The level-up save has two looted chests, 887 and 1615, and exactly those are unmarked.
+    assert_eq!(marks(&levelup_world), [1565, 1566, 1618, 1713, 1714]);
     // Every chest of the store is rolled; a handle the store does not hold is not.
     assert_eq!(world.loot.chest_items(0), None);
     assert_eq!(chests_of(&world).len(), 7);
@@ -477,7 +498,7 @@ fn chest_state_saves_and_reloads_equal() {
     // An unchanged load resaves to the same file.
     assert_eq!(session.save(&world).unwrap(), start);
     // Emptying chest 887 keeps its entry, with no items.
-    world.loot.set_chest_items(887, Vec::new());
+    world.loot.empty_chest(887);
     let emptied = session.save(&world).unwrap();
     let entry = store_of(&emptied)
         .into_iter()
@@ -493,6 +514,7 @@ fn chest_state_saves_and_reloads_equal() {
         }
     }
     assert_eq!(chests_of(&again), expected);
+    assert!(!again.loot.chest_marked(887), "the mark went with the loot");
     assert_eq!(session2.save(&again).unwrap(), emptied);
 }
 
@@ -744,7 +766,7 @@ fn the_character_save_holds_the_hero_as_he_stands() {
         let Some(c) = db.chunk(0x07E3, slot) else {
             continue;
         };
-        let kind = 0x10 + u8::try_from(slot).unwrap();
+        let kind = sf_gamesave::herosave::board_page(slot).unwrap();
         let held: Vec<u16> = of_kind(kind).into_iter().map(|(_, item, _)| item).collect();
         for row in lootsave::decode_rows(&c.payload).unwrap() {
             if row.player != sf_gamesave::dbpages::HUMAN_PLAYER || row.item == 0 {

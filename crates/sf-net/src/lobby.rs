@@ -68,6 +68,9 @@ pub struct Setup {
     /// PERF-01-STAGGER-18; owner 11-24): every peer builds its world with the host's value, so a
     /// joiner's own row never desyncs a session. Version 5 of the protocol.
     pub order_stagger: bool,
+    /// Whether the host plays "Formations fight on the way" (`Game.FormationFight`, ours,
+    /// FORMATION-01-11): every peer builds its world with the host's value. Version 17.
+    pub formation_fight: bool,
 }
 
 impl Setup {
@@ -116,6 +119,7 @@ impl Setup {
         // The host's order-stagger switch (version 5, PERF-01-STAGGER-18): every peer builds its
         // world with this value.
         out.push(u8::from(self.order_stagger));
+        out.push(u8::from(self.formation_fight));
         Ok(out)
     }
 
@@ -171,6 +175,7 @@ impl Setup {
         let password = cur.flag()?;
         // The host's order-stagger switch (version 5, PERF-01-STAGGER-18).
         let order_stagger = cur.flag()?;
+        let formation_fight = cur.flag()?;
         if cur.pos != bytes.len() {
             return Err(bad("trailing bytes"));
         }
@@ -184,6 +189,7 @@ impl Setup {
             players,
             password,
             order_stagger,
+            formation_fight,
         })
     }
 }
@@ -295,6 +301,19 @@ pub struct Identity {
     pub gamedata: u64,
     /// The install's `data/jobdata.des`, hashed whole.
     pub jobdata: u64,
+    /// The mod-set identity: `ModSet::hash()`'s 16 lower-case hex digits parsed as a big-endian
+    /// u64, 0 for the plain game (MODREPO-01-138). Compared after the three file checks and
+    /// before the password: a mismatch refuses with [`Refusal::Mods`].
+    pub mods: u64,
+}
+
+/// Fold a `ModSet::hash()` spelling (16 lower-case hex digits, or empty for the empty set) to
+/// the u64 the handshake and `ModList` carry (MODREPO-01-138, -139). A bad spelling folds to 0.
+pub fn fold_mod_hash(hash: &str) -> u64 {
+    if hash.is_empty() || hash.len() > 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return 0;
+    }
+    u64::from_str_radix(hash, 16).unwrap_or(0)
 }
 
 /// Which of the identity's files a refusal names, in the engine's check order (NET-01-14).
@@ -342,6 +361,18 @@ impl FileCheck {
     }
 }
 
+/// One start of a map's versus section (MAP-01-15): the lobby team of its start group (1-based,
+/// the section's team) and the start's own race (the map's marker). A host stores the map's
+/// three sections so a team-limit change can rebuild the seat table from the section of the
+/// new limit (`Host::set_team_limit`, `0x0098FD20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartSeat {
+    /// The section group's team, 1-based (the engine's alliance byte + 1).
+    pub team: u8,
+    /// The start's own race (engine race 1..=6, or a mod race; 0 = unknown).
+    pub race: u8,
+}
+
 /// The host's lobby: the setup, the joined players, the chat. `handle` answers one message
 /// and returns the datagrams to send (all already framed), including the `Lobby` broadcast
 /// after a change.
@@ -366,8 +397,30 @@ pub struct Host {
     /// Start as soon as every seat's player is ready (the P2 behaviour); the app's lobby
     /// turns it off and starts with [`Host::start`] when the host presses Start.
     pub auto_start: bool,
+    /// The host's mod list sent with a `Mods` refusal and on request (MODREPO-01-139). `None`
+    /// sends only the refusal.
+    pub mod_list: Option<crate::proto::ModListData>,
+    /// Each start's own race (its label's), in seat order: what a seat plays whose race nobody
+    /// chose (FACTION-02-6).
+    own_races: Vec<u8>,
+    /// Which seats' races were chosen: a chosen race goes with its player to another start, an
+    /// unchosen one is the start's.
+    race_chosen: Vec<bool>,
     /// The player the last `Hello` admitted (the app maps the sender's address to it).
     pub admitted: Option<u8>,
+    /// A versus map's team per start (MAP-01-15): `seat_teams[i]` is the team (1-based) of the
+    /// start at seat `i`; empty for a free game map, where teams are chosen freely. The app sets
+    /// it right after creation from the map's `0x35` section; it is never on the wire (every
+    /// peer reads the same map file).
+    seat_teams: Vec<u8>,
+    /// The map's versus sections by team limit 2, 3, 4 (MAP-01-15), each in seat order (team
+    /// after team). Empty when the map has no versus section (a free game map). Never on the
+    /// wire.
+    seat_sections: [Vec<StartSeat>; 3],
+    /// The host page's player limit (`0x19C1`, 2..=8), a cap on joined players: the host
+    /// refuses a further joiner with `Refusal::Full` once the players reach it. `None` keeps
+    /// only the open-seat cap. Never on the wire (the joiner only sees the refusal).
+    player_limit: Option<u8>,
 }
 
 impl Host {
@@ -389,7 +442,10 @@ impl Host {
             levels,
             ..setup
         };
+        let own_races: Vec<u8> = setup.slots.iter().map(|s| s.race).collect();
         let mut host = Host {
+            race_chosen: vec![false; own_races.len()],
+            own_races,
             players: vec![PlayerEntry {
                 name: clip_name(&name),
                 player: 1,
@@ -408,10 +464,117 @@ impl Host {
             chat: Vec::new(),
             started: false,
             auto_start: true,
+            mod_list: None,
             admitted: None,
+            seat_teams: Vec::new(),
+            seat_sections: Default::default(),
+            player_limit: None,
         };
         host.publish();
         host
+    }
+
+    /// Seat the lobby by the map's versus section (MAP-01-15): `teams[i]` is the team (1-based,
+    /// the group of the section) of start `i`. Every playing seat takes its start's team, a
+    /// closed seat none; picking a team then moves the occupant to a free start of that team
+    /// (`set_team`). Empty or another length: the map has no teams per start.
+    pub fn set_seat_teams(&mut self, teams: Vec<u8>) {
+        if teams.len() != self.setup.slots.len() {
+            self.seat_teams.clear();
+            return;
+        }
+        self.seat_teams = teams;
+        self.apply_seat_teams();
+        self.version += 1;
+        self.publish();
+    }
+
+    /// Whether this lobby seats its players by the map's section teams.
+    pub fn has_seat_teams(&self) -> bool {
+        self.seat_teams.len() == self.setup.slots.len() && !self.seat_teams.is_empty()
+    }
+
+    /// The map's versus sections by team limit 2, 3, 4 (MAP-01-15, `0x0098FD20`), each in
+    /// seat order. The app sets them right after creation from the map's `0x35` sections; a
+    /// team-limit change (`set_team_limit`) rebuilds the seat table from the section of the
+    /// new limit.
+    pub fn set_seat_sections(&mut self, sections: [Vec<StartSeat>; 3]) {
+        self.seat_sections = sections;
+    }
+
+    /// The host page's player limit (2..=8, `0x19C1`): the most players who may join. `None`
+    /// removes the cap (the open seats alone bound the lobby).
+    pub fn set_player_limit(&mut self, limit: Option<u8>) {
+        self.player_limit = limit.map(|l| l.max(1));
+    }
+
+    /// The player limit that applies, if one was set.
+    pub fn player_limit(&self) -> Option<u8> {
+        self.player_limit
+    }
+
+    /// Give every playing seat its start's team (a closed seat none).
+    fn apply_seat_teams(&mut self) {
+        if !self.has_seat_teams() {
+            return;
+        }
+        for (slot, team) in self.setup.slots.iter_mut().zip(&self.seat_teams) {
+            slot.team = if slot.kind == 2 { 0 } else { *team };
+        }
+    }
+
+    /// The first start of `team` an occupant of `besides` can take: not `besides` itself, and not
+    /// held by another joined player.
+    fn team_free_start(&self, team: u8, besides: usize) -> Option<usize> {
+        self.seat_teams
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| **t == team && *i != besides)
+            .map(|(i, _)| i)
+            .find(|i| {
+                self.setup.slots.get(*i).is_some_and(|s| {
+                    !(s.kind == 0 && self.players.iter().any(|p| p.player == s.owner))
+                })
+            })
+    }
+
+    /// Each start's own race, in seat order (FACTION-02-6): a seat of the setup that plays another
+    /// one had it chosen on the host's stage. Without this call the setup's races are the starts'.
+    pub fn set_own_races(&mut self, own: &[u8]) {
+        for (i, slot) in self.setup.slots.iter().enumerate() {
+            let (Some(mine), Some(chosen), Some(race)) = (
+                self.own_races.get_mut(i),
+                self.race_chosen.get_mut(i),
+                own.get(i),
+            ) else {
+                continue;
+            };
+            *mine = *race;
+            *chosen = slot.race != *race;
+        }
+    }
+
+    /// Set the host's mod list the `Mods` refusal and a request carry (MODREPO-01-139).
+    pub fn set_mod_list(&mut self, list: Option<crate::proto::ModListData>) {
+        self.mod_list = list;
+    }
+
+    /// Whether a joiner's gameplay mod set differs from this host's (MODREPO-01-138, -160).
+    fn mods_differ_from(&self, theirs: u64) -> bool {
+        self.identity.mods != theirs
+    }
+
+    /// Send the stored mod list to `to` (as one frame or its chunks, MODREPO-01-140).
+    fn send_mod_list(&self, to: PeerId, out: &mut Vec<(PeerId, Vec<u8>)>) {
+        let Some(list) = self.mod_list.as_ref() else {
+            return;
+        };
+        let Ok(frames) = crate::proto::encode_modlist_frames(list) else {
+            return;
+        };
+        for frame in frames {
+            out.push((to, frame));
+        }
     }
 
     /// Ask joiners for a password (an empty one opens the lobby again).
@@ -519,11 +682,39 @@ impl Host {
     }
 
     /// Set a seat's team (the host's own seat, or a computer seat; `seat` is the seat index).
-    /// A team over the limit is refused.
+    /// A team over the limit is refused. On a versus map seated by its section (MAP-01-15) the
+    /// team is the one of the seat's start: another team moves the occupant to the first free
+    /// start of that team (the original refills the start list with the team's starts,
+    /// `0x0098FD20`); team 0 keeps the seat's own team.
     pub fn set_team(&mut self, seat: usize, team: u8) -> Vec<(PeerId, Vec<u8>)> {
         let mut out = Vec::new();
-        if team > self.setup.team_limit {
+        if self.started || team > self.setup.team_limit {
             return out;
+        }
+        if self.has_seat_teams() {
+            let want = if team == 0 {
+                self.seat_teams.get(seat).copied().unwrap_or(0)
+            } else {
+                team
+            };
+            if want == 0 || want > self.setup.team_limit {
+                return out;
+            }
+            if self.seat_teams.get(seat) == Some(&want) {
+                if let Some(slot) = self.setup.slots.get_mut(seat) {
+                    if slot.team != want {
+                        slot.team = want;
+                        self.version += 1;
+                        self.publish();
+                        self.broadcast(&mut out);
+                    }
+                }
+                return out;
+            }
+            let Some(to) = self.team_free_start(want, seat) else {
+                return out;
+            };
+            return self.move_seat(seat, to).unwrap_or(out);
         }
         if let Some(slot) = self.setup.slots.get_mut(seat) {
             slot.team = team;
@@ -551,10 +742,106 @@ impl Host {
         out
     }
 
+    /// Set a seat's race (FACTION-02-4, ours; the host's pick, or a joiner's `Race` for its own
+    /// seat): a shipped race or a mod race the
+    /// peers' identical mod set holds. Every peer re-kinds that seat's monument from the setup's
+    /// race byte at load. Race 0 is refused (the byte names a race).
+    pub fn set_seat_race(&mut self, seat: usize, race: u8) -> Vec<(PeerId, Vec<u8>)> {
+        let mut out = Vec::new();
+        if race == 0 {
+            return out;
+        }
+        if let Some(chosen) = self.race_chosen.get_mut(seat) {
+            *chosen = true;
+        }
+        if let Some(slot) = self.setup.slots.get_mut(seat) {
+            if slot.race != race {
+                slot.race = race;
+                self.version += 1;
+                self.publish();
+                self.broadcast(&mut out);
+            }
+        }
+        out
+    }
+
+    /// The host's pick of a start (FACTION-02-6): its own seat's or a computer seat's.
+    pub fn set_seat_start(
+        &mut self,
+        seat: usize,
+        to: usize,
+    ) -> Result<Vec<(PeerId, Vec<u8>)>, String> {
+        match self.setup.slots.get(seat) {
+            Some(s) if s.kind == 1 || (s.kind == 0 && s.owner == self.me) => {}
+            Some(_) => return Err("a player picks its own start".to_string()),
+            None => return Err(format!("no seat {seat}")),
+        }
+        self.move_seat(seat, to)
+    }
+
+    /// Player `player` takes start `to` (FACTION-02-6): the seat is found by the owner number.
+    fn take_start(&mut self, player: u8, to: usize) -> Result<Vec<(PeerId, Vec<u8>)>, String> {
+        let seat = self
+            .setup
+            .slots
+            .iter()
+            .position(|s| s.kind == 0 && s.owner == player)
+            .ok_or("the player has no seat")?;
+        self.move_seat(seat, to)
+    }
+
+    /// Seat `from`'s occupant moves to start `to` and whoever was there - a computer, a closed
+    /// seat, an open one nobody took - takes the start it leaves (FACTION-02-6). The owner
+    /// number, the kind, the team, the computer difficulty and a chosen race go along; a race
+    /// nobody chose is the start's own. A start another joined player holds is refused, and
+    /// nothing moves after Start (every peer loads the map from this table).
+    fn move_seat(&mut self, from: usize, to: usize) -> Result<Vec<(PeerId, Vec<u8>)>, String> {
+        if self.started {
+            return Err("the game has already started".to_string());
+        }
+        let Some(target) = self.setup.slots.get(to) else {
+            return Err(format!("no start {to}"));
+        };
+        if from == to {
+            return Ok(Vec::new());
+        }
+        if target.kind == 0 && self.players.iter().any(|p| p.player == target.owner) {
+            return Err("another player holds that start".to_string());
+        }
+        let fill = self.setup.difficulty.min(3);
+        self.setup.levels.resize(self.setup.slots.len(), fill);
+        self.setup.slots.swap(from, to);
+        self.setup.levels.swap(from, to);
+        self.race_chosen.swap(from, to);
+        for seat in [from, to] {
+            if self.race_chosen.get(seat) == Some(&false) {
+                if let (Some(slot), Some(own)) =
+                    (self.setup.slots.get_mut(seat), self.own_races.get(seat))
+                {
+                    slot.race = *own;
+                }
+            }
+        }
+        // A versus map's team is the team of the start the occupant now sits at (MAP-01-15).
+        if self.has_seat_teams() {
+            for i in [from, to] {
+                let team = self.seat_teams.get(i).copied().unwrap_or(0);
+                if let Some(slot) = self.setup.slots.get_mut(i) {
+                    slot.team = if slot.kind == 2 { 0 } else { team };
+                }
+            }
+        }
+        self.version += 1;
+        self.publish();
+        let mut out = Vec::new();
+        self.broadcast(&mut out);
+        Ok(out)
+    }
+
     /// The host changes a seat's kind on its screen (0 open for a player, 1 computer, 2
     /// closed; MP-01-19). Allowed only while the host is alone: the owners are the open
-    /// seats' order (brief section 4), so a change after a join would move a joined player's
-    /// number. The host's own seat stays the first open one.
+    /// seats' order after the host's 1 (brief section 4), so a change after a join would move a
+    /// joined player's number.
     pub fn set_seat_kind(
         &mut self,
         seat: usize,
@@ -575,14 +862,28 @@ impl Host {
         if seat == own {
             return Err("the host's own seat stays the host's".to_string());
         }
-        if seat < own && kind == 0 {
-            return Err("a player seat goes after the host's own seat".to_string());
-        }
+        let teamed = self.has_seat_teams();
+        let team = self.seat_teams.get(seat).copied().unwrap_or(0);
         let Some(slot) = self.setup.slots.get_mut(seat) else {
             return Err(format!("no seat {seat}"));
         };
         slot.kind = kind;
-        assign_owners(&mut self.setup.slots);
+        if teamed {
+            slot.team = if kind == 2 { 0 } else { team };
+        }
+        // The host keeps its number wherever its start is (FACTION-02-6); the other open seats
+        // take the next ones in seat order.
+        let mut owner = self.me;
+        for (i, slot) in self.setup.slots.iter_mut().enumerate() {
+            if i == own {
+                slot.owner = self.me;
+            } else if slot.kind == 0 {
+                owner = owner.saturating_add(1);
+                slot.owner = owner;
+            } else {
+                slot.owner = 0;
+            }
+        }
         self.version += 1;
         self.publish();
         let mut out = Vec::new();
@@ -590,19 +891,202 @@ impl Host {
         Ok(out)
     }
 
-    /// Change the team limit (`2..=MAX_TEAMS`; teams over a lowered limit fall back to none).
+    /// Change the team limit (`2..=MAX_TEAMS`, MAP-01-15, `0x00994120` case 1).
+    ///
+    /// On a **free game map** (no versus sections) the teams are free choices and the old
+    /// rule holds: the limit is capped at four and teams over a lowered limit fall back to
+    /// none.
+    ///
+    /// On a **versus map** (seated by its sections, `0x0098FD20`) the seat table is rebuilt
+    /// from the map's section for the new limit, as the original's readers switch to the
+    /// other section:
+    /// - Every seated player (host, joined players) and every computer stays where it is in
+    ///   the lobby: same owner number, kind, chosen race and computer difficulty, in old seat
+    ///   order. A player's ready mark lives on the player, not the seat, and is untouched.
+    /// - Each occupant takes a start of its **own team** when the new section has a free one
+    ///   (the original keeps the player's alliance byte and re-resolves its start against the
+    ///   new section's group of that team, `0x00991220`), else the first free start. A race
+    ///   nobody chose becomes the new start's own race; a chosen race goes with the occupant.
+    /// - New starts nobody takes become open seats with fresh owner numbers; a closed seat is
+    ///   not an occupant and is not carried over.
+    /// - A limit the map has no section for, or whose section has fewer starts than the
+    ///   seated players and computers, is refused: nothing changes and nothing is sent (the
+    ///   original drops the map from the host page's list for a missing section - see the
+    ///   filter `0x0099D3E0` - and refuses Start; no player record is ever dropped).
+    ///
+    /// Returns the datagrams to send (the `Lobby` broadcast), empty when nothing changed.
     pub fn set_team_limit(&mut self, limit: u8) -> Vec<(PeerId, Vec<u8>)> {
         let mut out = Vec::new();
-        self.setup.team_limit = limit.min(MAX_TEAMS);
-        for slot in self.setup.slots.iter_mut() {
-            if slot.team > self.setup.team_limit {
-                slot.team = 0;
+        let limit = limit.min(MAX_TEAMS);
+        let sectioned = self.seat_sections.iter().any(|s| !s.is_empty());
+        if !sectioned {
+            self.setup.team_limit = limit;
+            for slot in self.setup.slots.iter_mut() {
+                if slot.team > self.setup.team_limit {
+                    slot.team = 0;
+                }
             }
+            self.version += 1;
+            self.publish();
+            self.broadcast(&mut out);
+            return out;
         }
-        self.version += 1;
-        self.publish();
+        if !(2..=MAX_TEAMS).contains(&limit) {
+            return out;
+        }
+        if self.setup.team_limit == limit && self.has_seat_teams() {
+            return out;
+        }
+        let Some(section) = self
+            .seat_sections
+            .get(usize::from(limit - 2))
+            .filter(|s| !s.is_empty())
+            .cloned()
+        else {
+            return out;
+        };
+        if !self.rebuild_seats_for_section(&section, limit) {
+            return out;
+        }
         self.broadcast(&mut out);
         out
+    }
+
+    /// Rebuild the seat table from `section` (seat order, team after team) for `limit`
+    /// (`set_team_limit`'s rule). `false`: the section cannot seat every player and computer
+    /// now in the lobby; nothing is changed.
+    fn rebuild_seats_for_section(&mut self, section: &[StartSeat], limit: u8) -> bool {
+        #[derive(Clone, Copy)]
+        struct Occ {
+            kind: u8,
+            owner: u8,
+            race: u8,
+            chosen: bool,
+            level: u8,
+            team: u8,
+        }
+        let joined: Vec<u8> = self.players.iter().map(|p| p.player).collect();
+        let mut occs: Vec<Occ> = Vec::new();
+        for (i, slot) in self.setup.slots.iter().enumerate() {
+            let human = slot.kind == 0 && slot.owner != 0 && joined.contains(&slot.owner);
+            let computer = slot.kind == 1;
+            if human || computer {
+                occs.push(Occ {
+                    kind: slot.kind,
+                    owner: slot.owner,
+                    race: slot.race,
+                    chosen: self.race_chosen.get(i).copied().unwrap_or(false),
+                    level: self
+                        .setup
+                        .levels
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| self.setup.difficulty.min(3)),
+                    team: slot.team,
+                });
+            }
+        }
+        if occs.len() > section.len() {
+            return false;
+        }
+        let n = section.len();
+        let mut slots: Vec<SeatByte> = section
+            .iter()
+            .map(|s| SeatByte {
+                kind: 0,
+                owner: 0,
+                race: s.race,
+                team: if s.team > limit { 0 } else { s.team },
+            })
+            .collect();
+        let mut levels = vec![self.setup.difficulty.min(3); n];
+        let mut race_chosen = vec![false; n];
+        let mut taken = vec![false; n];
+        let mut placed = vec![false; occs.len()];
+        let mut put = |occ: &Occ, j: usize, race_chosen: &mut [bool], levels: &mut [u8]| {
+            let chosen = occ.chosen && occ.race != 0;
+            if let (Some(slot), Some(seat)) = (slots.get_mut(j), section.get(j)) {
+                *slot = SeatByte {
+                    kind: occ.kind,
+                    owner: if occ.kind == 0 { occ.owner } else { 0 },
+                    race: if chosen { occ.race } else { seat.race },
+                    team: seat.team,
+                };
+            }
+            if let Some(level) = levels.get_mut(j) {
+                *level = occ.level;
+            }
+            if let Some(flag) = race_chosen.get_mut(j) {
+                *flag = chosen;
+            }
+        };
+        // First pass: keep each occupant in its own team when the new section has a free start
+        // there.
+        for (k, occ) in occs.iter().enumerate() {
+            if occ.team == 0 || occ.team > limit {
+                continue;
+            }
+            if let Some(j) = (0..n).find(|j| {
+                !taken.get(*j).copied().unwrap_or(true)
+                    && section.get(*j).is_some_and(|s| s.team == occ.team)
+            }) {
+                put(occ, j, &mut race_chosen, &mut levels);
+                if let Some(t) = taken.get_mut(j) {
+                    *t = true;
+                }
+                if let Some(p) = placed.get_mut(k) {
+                    *p = true;
+                }
+            }
+        }
+        // Second pass: an occupant whose team is gone or whose starts are full takes the first
+        // free start (its team becomes that start's team).
+        for (k, occ) in occs.iter().enumerate() {
+            if placed.get(k).copied().unwrap_or(true) {
+                continue;
+            }
+            let Some(j) = (0..n).find(|j| !taken.get(*j).copied().unwrap_or(true)) else {
+                return false;
+            };
+            put(occ, j, &mut race_chosen, &mut levels);
+            if let Some(t) = taken.get_mut(j) {
+                *t = true;
+            }
+            if let Some(p) = placed.get_mut(k) {
+                *p = true;
+            }
+        }
+        // The remaining open seats take the owner numbers no player holds, ascending.
+        let mut held = [false; 256];
+        for slot in &slots {
+            if slot.kind == 0 && slot.owner != 0 {
+                if let Some(h) = held.get_mut(usize::from(slot.owner)) {
+                    *h = true;
+                }
+            }
+        }
+        let mut next = 1usize;
+        for slot in slots.iter_mut() {
+            if slot.kind == 0 && slot.owner == 0 {
+                while next < held.len() && held.get(next).copied().unwrap_or(true) {
+                    next += 1;
+                }
+                if next < held.len() {
+                    slot.owner = next as u8;
+                    if let Some(h) = held.get_mut(next) {
+                        *h = true;
+                    }
+                    next += 1;
+                }
+            }
+        }
+        self.setup.slots = slots;
+        self.setup.levels = levels;
+        self.setup.team_limit = limit;
+        self.own_races = section.iter().map(|s| s.race).collect();
+        self.race_chosen = race_chosen;
+        self.seat_teams = section.iter().map(|s| s.team).collect();
+        true
     }
 
     /// The host's own hero blob: kept and relayed to every joined peer (and to later joiners
@@ -625,6 +1109,7 @@ impl Host {
         self.version += 1;
         self.publish();
         self.broadcast(&mut out);
+        self.maybe_auto_start(&mut out);
         out
     }
 
@@ -680,6 +1165,10 @@ impl Host {
                 exe_hash,
                 gamedata_hash,
                 jobdata_hash,
+                sync_check,
+                sync_steps,
+                mods_hash,
+                mods_override,
             } => {
                 // A repeated Hello (the Welcome was lost): the same player, answered again.
                 if *nonce != 0 {
@@ -701,6 +1190,24 @@ impl Host {
                         Refusal::Version,
                         format!(
                             "a different game version (protocol {version}, the host speaks {PROTOCOL_VERSION})"
+                        ),
+                    ));
+                } else if *sync_check != crate::proto::SYNC_CHECK {
+                    // The original's connect compares the sync-check setting and its steps
+                    // (MP-01-15, the strings at 0x00BBAE00).
+                    refused = Some((
+                        Refusal::SyncCheck,
+                        format!(
+                            "a different sync-check setting ({sync_check}, the host's {})",
+                            crate::proto::SYNC_CHECK
+                        ),
+                    ));
+                } else if *sync_steps != crate::proto::SYNC_STEPS {
+                    refused = Some((
+                        Refusal::SyncCheckSteps,
+                        format!(
+                            "a different sync-check interval ({sync_steps} ticks, the host's {})",
+                            crate::proto::SYNC_STEPS
                         ),
                     ));
                 } else if *rules_hash != self.rules_hash {
@@ -738,6 +1245,7 @@ impl Host {
                         exe: *exe_hash,
                         gamedata: *gamedata_hash,
                         jobdata: *jobdata_hash,
+                        mods: *mods_hash,
                     };
                     for check in [FileCheck::Exe, FileCheck::Gamedata, FileCheck::Jobdata] {
                         let (mine, yours) = (check.value(&self.identity), check.value(&theirs));
@@ -761,6 +1269,10 @@ impl Host {
                             break;
                         }
                     }
+                    // MODREPO-01-138 + owner 2026-12-20: the gameplay mod-set identity is
+                    // compared after the original's three file checks (NET-01-14) and before
+                    // the password. A difference is a WARNING the player may override ("Join
+                    // anyway"), not a hard refusal; it is raised once every hard check passed.
                     if refused.is_none() && self.password.is_some_and(|p| p != *password) {
                         refused = Some((
                             Refusal::Password,
@@ -795,11 +1307,36 @@ impl Host {
                         "the lobby is full: all human seats are taken".to_string(),
                     ));
                 }
+                if refused.is_none()
+                    && self
+                        .player_limit
+                        .is_some_and(|p| self.players.len() >= usize::from(p))
+                {
+                    refused = Some((
+                        Refusal::Full,
+                        format!(
+                            "the lobby is full: the player limit is {}",
+                            self.player_limit.unwrap_or_default()
+                        ),
+                    ));
+                }
+                if refused.is_none() && self.mods_differ_from(*mods_hash) && !*mods_override {
+                    refused = Some((
+                        Refusal::Mods,
+                        format!(
+                            "the host plays with other mods (the host's mod set is {:016x}, yours is {:016x}); the game may go out of sync",
+                            self.identity.mods, mods_hash
+                        ),
+                    ));
+                }
                 match (refused, free) {
                     (Some((reason, text)), _) => {
                         let message = Message::Refused { reason, text };
                         if let Ok(frame) = crate::proto::encode_message(&message) {
                             out.push((from, frame));
+                        }
+                        if reason == Refusal::Mods {
+                            self.send_mod_list(from, &mut out);
                         }
                     }
                     (None, Some(player)) => {
@@ -829,6 +1366,9 @@ impl Host {
                     }
                     (None, None) => {}
                 }
+            }
+            Message::ModListRequest => {
+                self.send_mod_list(from, &mut out);
             }
             Message::Chat { text, .. } => {
                 // The host relays chat to everyone (the sender sees it again: the lobby's
@@ -871,6 +1411,31 @@ impl Host {
                     out.extend(self.set_team(seat, *team));
                 }
             }
+            Message::Race { race, .. } => {
+                let sender = u8::try_from(from.0).unwrap_or(0);
+                // The race byte decides the map every peer loads: nothing changes it after Start.
+                if self.started || !self.is_player(sender) {
+                    return out;
+                }
+                if let Some(seat) = self
+                    .setup
+                    .slots
+                    .iter()
+                    .position(|s| s.kind == 0 && s.owner == sender)
+                {
+                    out.extend(self.set_seat_race(seat, *race));
+                }
+            }
+            Message::StartPoint { start, .. } => {
+                let sender = u8::try_from(from.0).unwrap_or(0);
+                if self.is_player(sender) {
+                    // A refusal needs no answer: the setup every peer holds shows who has it.
+                    out.extend(
+                        self.take_start(sender, usize::from(*start))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
             Message::Hero {
                 index, total, data, ..
             } => {
@@ -904,6 +1469,7 @@ impl Host {
                     self.version += 1;
                     self.publish();
                     self.broadcast(&mut out);
+                    self.maybe_auto_start(&mut out);
                 }
             }
             _ => {}
@@ -942,29 +1508,28 @@ impl Host {
         self.publish();
         let mut out = Vec::new();
         self.broadcast(&mut out);
-        let humans: Vec<u8> = self
-            .setup
-            .slots
-            .iter()
-            .filter(|s| s.kind == 0)
-            .map(|s| s.owner)
-            .collect();
-        let all_ready = humans
-            .iter()
-            .all(|owner| self.players.iter().any(|p| p.player == *owner && p.ready));
-        if self.auto_start && all_ready && !self.started {
-            self.started = true;
-            let start = Message::Start {
-                seed: self.seed,
-                start_tick: 0,
-            };
-            if let Ok(frame) = crate::proto::encode_message(&start) {
-                for player in self.players.iter().skip(1) {
-                    out.push((PeerId(u16::from(player.player)), frame.clone()));
-                }
+        self.maybe_auto_start(&mut out);
+        out
+    }
+
+    /// With [`Host::auto_start`], send `Start` once the lobby can start: every human seat filled
+    /// and every player ready with its hero in (the same condition as [`Host::waiting`] and
+    /// [`Host::start_refusal`]). A joiner may say Ready before its hero has arrived, so this is
+    /// checked again when a hero completes.
+    fn maybe_auto_start(&mut self, out: &mut Vec<(PeerId, Vec<u8>)>) {
+        if !self.auto_start || self.started || self.waiting().is_some() {
+            return;
+        }
+        self.started = true;
+        let start = Message::Start {
+            seed: self.seed,
+            start_tick: 0,
+        };
+        if let Ok(frame) = crate::proto::encode_message(&start) {
+            for player in self.players.iter().skip(1) {
+                out.push((PeerId(u16::from(player.player)), frame.clone()));
             }
         }
-        out
     }
 
     /// The `Lobby` broadcast to every joined player (a change of the setup, a join).
@@ -1022,9 +1587,12 @@ pub struct Client {
     pub chat: Vec<(u8, String)>,
     /// The refusal, when the host sent one.
     pub refusal: Option<(Refusal, String)>,
+    /// The host's mod list, received with a `Mods` refusal or on request (MODREPO-01-139).
+    pub mod_list: Option<crate::proto::ModListData>,
     /// The other players' heroes, whole, by owner.
     pub heroes: BTreeMap<u8, Vec<u8>>,
     assemblies: BTreeMap<u8, Assembly>,
+    modlist: crate::proto::ModListAssembly,
     /// The join request's nonce (a repeated Hello names the same request).
     pub nonce: u64,
 }
@@ -1042,8 +1610,10 @@ impl Client {
             setup: None,
             chat: Vec::new(),
             refusal: None,
+            mod_list: None,
             heroes: BTreeMap::new(),
             assemblies: BTreeMap::new(),
+            modlist: crate::proto::ModListAssembly::new(),
             nonce: 0,
         }
     }
@@ -1061,6 +1631,20 @@ impl Client {
         seat_count: u8,
         name: &str,
         password: &str,
+    ) -> Option<Vec<u8>> {
+        self.hello_with_override(identity, seat_count, name, password, false)
+    }
+
+    /// The `Hello` with the lobby's password and the "Join anyway" choice of the mod warning
+    /// (owner 2026-12-20): `mods_override` tells the host to admit this joiner despite a
+    /// differing gameplay mod set (it then accepts that the game may go out of sync).
+    pub fn hello_with_override(
+        &mut self,
+        identity: Identity,
+        seat_count: u8,
+        name: &str,
+        password: &str,
+        mods_override: bool,
     ) -> Option<Vec<u8>> {
         if !matches!(self.state, ClientState::Joining) {
             self.refusal = None;
@@ -1080,8 +1664,20 @@ impl Client {
             exe_hash: identity.exe,
             gamedata_hash: identity.gamedata,
             jobdata_hash: identity.jobdata,
+            // The session's sync-check setting and interval (MP-01-15).
+            sync_check: crate::proto::SYNC_CHECK,
+            sync_steps: crate::proto::SYNC_STEPS,
+            // The mod-set identity (MODREPO-01-138) and the join-anyway choice.
+            mods_hash: identity.mods,
+            mods_override,
         };
         crate::proto::encode_message(&message).ok()
+    }
+
+    /// Ask the host for its `ModList` (MODREPO-01-139: "on request"); sent when a `Mods`
+    /// refusal arrived without one.
+    pub fn request_mod_list(&mut self) -> Option<Vec<u8>> {
+        crate::proto::encode_message(&Message::ModListRequest).ok()
     }
 
     /// This player's number, once joined.
@@ -1139,6 +1735,11 @@ impl Client {
                         seed: *seed,
                         start_tick: *start_tick,
                     };
+                }
+            }
+            Message::ModList { .. } | Message::ModListChunk { .. } => {
+                if let Ok(Some(list)) = self.modlist.push(message) {
+                    self.mod_list = Some(list);
                 }
             }
             _ => {}

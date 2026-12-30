@@ -1499,6 +1499,73 @@ mod tests {
         );
     }
 
+    /// A HUD's kept small pictures are the plain draw's pixels at every place and under every clip,
+    /// also over what is there already; one grid serves every place; another texture of the same
+    /// name and size (another mod set's, an HD pack's, a language's) is never drawn from it; and
+    /// the cache makes room instead of growing.
+    #[test]
+    fn a_huds_small_pictures_are_the_plain_draws_pixels() {
+        let picture = |seed: u32| {
+            let bytes: Vec<u8> = (0..16 * 16 * 4u32)
+                .map(|i| (i.wrapping_mul(53).wrapping_add(seed * 91) % 256) as u8)
+                .collect();
+            // Two quads, one reaching past the other: the order of the blends counts.
+            let quads = [(0.0, 0.0, 20.0, 24.0), (10.0, 4.0, 32.0, 32.0)]
+                .map(|(x0, y0, x1, y1)| {
+                    let mut q = quad(x0, y0, x1, y1);
+                    q.texture_stem = "ui_same_name".into();
+                    q.texture = Some(Arc::new(Texture::from_rgba(16, 16, bytes.clone()).unwrap()));
+                    q
+                })
+                .to_vec();
+            Skin {
+                name: "t".into(),
+                quads,
+            }
+        };
+        let cache = SkinCache::small_pictures();
+        let (first, second) = (picture(1), picture(2));
+        let clips = [
+            Some(sf_render::hud::Rect::new(33, 30, 5, 60)),
+            Some(sf_render::hud::Rect::new(20, 41, 80, 7)),
+            None,
+        ];
+        for skin in [&first, &second, &first] {
+            for at in [(30, 28), (61, 3), (-9, 90)] {
+                for clip in clips {
+                    let mut plain = Surface::new(120, 120).unwrap();
+                    let mut kept = Surface::new(120, 120).unwrap();
+                    plain.set_clip(clip);
+                    kept.set_clip(clip);
+                    for _ in 0..2 {
+                        let a = skin.draw_into(&mut plain, at.0, at.1, 57, 49);
+                        let b = skin.draw_into_small(&mut kept, (at.0, at.1, 57, 49), &cache);
+                        assert_eq!(a, b, "texels written at {at:?} under {clip:?}");
+                    }
+                    assert_eq!(
+                        plain.into_frame().rgba8,
+                        kept.into_frame().rgba8,
+                        "at {at:?} under {clip:?}"
+                    );
+                }
+            }
+        }
+        // Two quads of two pictures; a quad's rounded size can differ by a pixel, never by place.
+        assert_eq!(cache.held().0, 4, "one grid a quad");
+        cache.clear();
+        assert_eq!(cache.held(), (0, 0));
+        let tight = SkinCache {
+            max_texels: 2_000,
+            ..SkinCache::small_pictures()
+        };
+        let mut surface = Surface::new(120, 120).unwrap();
+        for side in 20..60 {
+            first.draw_into_small(&mut surface, (0, 0, side, side), &tight);
+        }
+        // A picture larger than the whole budget is kept alone.
+        assert!(tight.held().1 <= 60 * 60, "{:?}", tight.held());
+    }
+
     #[test]
     fn the_small_static_cache_paints_the_plain_draws_pixels_under_every_clip() {
         // A 26 x 26 canvas icon (1700 window texels at this scale: under the shared cache's 4096,
@@ -1749,6 +1816,11 @@ pub struct SkinCache {
     /// animation changed reaches the rune icon only in part, and sampling it again each time
     /// was most of that repaint at 1080p).
     keep_partial: bool,
+    /// The most texels kept before room is made ([`SkinCache::keep`]).
+    max_texels: usize,
+    /// A HUD's own small pictures ([`SkinCache::small_pictures`]): a grid is named by the texture
+    /// it was sampled from, not by the texture's name, and by its size, not by its place.
+    own_art: bool,
 }
 
 impl Default for SkinCache {
@@ -1761,9 +1833,18 @@ impl Default for SkinCache {
             evict: false,
             clock: std::sync::atomic::AtomicU64::new(0),
             keep_partial: false,
+            max_texels: SHARED_MAX_TEXELS,
+            own_art: false,
         }
     }
 }
+
+/// The stretched quads the shared cache keeps: from this many texels up.
+const SHARED_MIN_INTO_TEXELS: i64 = 100_000;
+/// The most texels a HUD's small pictures keep: 16 MB. The build menu's 30 plans and the command
+/// row are about 1.2 million at 4K (a quarter of it at 1080p), every page and race of the menu
+/// together stay under three.
+const SMALL_PICTURES_MAX_TEXELS: usize = 4_000_000;
 
 /// The smallest quad [`SkinCache::small_static`] keeps (an 8 x 8 window pixel icon).
 const SMALL_STATIC_MIN_TEXELS: i64 = 64;
@@ -1997,7 +2078,7 @@ impl SkinCache {
             min_texels: SHARED_MIN_TEXELS,
             // Only the big stretched frames: a small icon dragged over the screen would
             // otherwise key a new grid on every frame.
-            min_into_texels: 100_000,
+            min_into_texels: SHARED_MIN_INTO_TEXELS,
             evict: true,
             ..SkinCache::default()
         })
@@ -2014,27 +2095,40 @@ impl SkinCache {
             min_texels: SMALL_STATIC_MIN_TEXELS,
             keep_partial: true,
             evict: true,
+            max_texels: SMALL_STATIC_MAX_TEXELS,
             ..SkinCache::default()
         })
+    }
+
+    /// A cache for one HUD's small stretched pictures, the ones [`SkinCache::shared`] is too
+    /// coarse for ([`Skin::draw_into_small`], PERF-01-R27-perf207-7). It lives and dies with its
+    /// HUD. A grid is named by the very texture it was sampled from (and holds it, so the name
+    /// cannot be given again): another mod set's, language's or HD pack's picture is another
+    /// texture and never drawn from an old grid. The texels of a stretched quad depend on its
+    /// size alone, so one ground serves every button that wears it.
+    pub fn small_pictures() -> SkinCache {
+        SkinCache {
+            min_into_texels: 0,
+            evict: true,
+            max_texels: SMALL_PICTURES_MAX_TEXELS,
+            own_art: true,
+            ..SkinCache::default()
+        }
     }
 
     fn texels(&self) -> usize {
         self.total.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// The most texels this cache keeps before it makes room.
-    fn budget(&self) -> usize {
-        if self.keep_partial {
-            SMALL_STATIC_MAX_TEXELS
-        } else {
-            SHARED_MAX_TEXELS
-        }
+    /// How many pictures are kept and how many texels they hold (tests, the profile line).
+    pub fn held(&self) -> (usize, usize) {
+        (self.grids.lock().map_or(0, |g| g.len()), self.texels())
     }
 
     /// Keep `grid` under `key`; the shared cache starts over when the budget is spent.
     fn keep(&self, key: SkinKey, grid: &Arc<SkinGrid>) {
         if let Ok(mut g) = self.grids.lock() {
-            if self.evict && self.texels() + grid.texels.len() > self.budget() {
+            if self.evict && self.texels() + grid.texels.len() > self.max_texels {
                 // Just enough room for the new grid, the grids drawn longest ago first (the
                 // art of the screen being drawn is the youngest: a clear-out to half the budget
                 // took it too and every paint sampled it again).
@@ -2044,7 +2138,7 @@ impl SkinCache {
                     .collect();
                 order.sort_unstable_by_key(|(used, _)| *used);
                 for (_, key) in order {
-                    if self.texels() + grid.texels.len() <= self.budget() {
+                    if self.texels() + grid.texels.len() <= self.max_texels {
                         break;
                     }
                     if let Some(old) = g.remove(&key) {
@@ -2250,6 +2344,29 @@ impl Skin {
         rect: (i32, i32, i32, i32),
         cache: &SkinCache,
     ) -> u64 {
+        self.draw_into_kept(surface, rect, cache, None)
+    }
+
+    /// [`Skin::draw_into`] of a picture that keeps its size: the quads too small for the shared
+    /// cache are kept in `small` ([`SkinCache::small_pictures`]). The pixels written are the ones
+    /// of [`Skin::draw_into`]. Not for a picture whose size follows a value (a filling bar): every
+    /// width would be a picture of its own.
+    pub fn draw_into_small(
+        &self,
+        surface: &mut Surface,
+        rect: (i32, i32, i32, i32),
+        small: &SkinCache,
+    ) -> u64 {
+        self.draw_into_kept(surface, rect, SkinCache::shared(), Some(small))
+    }
+
+    fn draw_into_kept(
+        &self,
+        surface: &mut Surface,
+        rect: (i32, i32, i32, i32),
+        cache: &SkinCache,
+        small: Option<&SkinCache>,
+    ) -> u64 {
         let (x, y, w, h) = rect;
         let (bw, bh) = self.size();
         if bw == 0 || bh == 0 || w <= 0 || h <= 0 {
@@ -2275,15 +2392,22 @@ impl Skin {
             if row_range.is_empty() || col_range.is_empty() {
                 continue;
             }
+            let cache = small
+                .filter(|_| i64::from(cols) * i64::from(rows) < cache.min_into_texels)
+                .unwrap_or(cache);
             let key = SkinKey {
-                texture: texture_id(q, tex),
+                texture: if cache.own_art {
+                    std::ptr::from_ref(tex) as usize
+                } else {
+                    texture_id(q, tex)
+                },
                 quad: [
                     q.u0.to_bits(),
                     q.u1.to_bits(),
                     q.v0.to_bits(),
                     q.v1.to_bits(),
                 ],
-                at: (cx0, cy0),
+                at: if cache.own_art { (0, 0) } else { (cx0, cy0) },
                 cols,
                 rows,
                 opacity: 255,

@@ -317,19 +317,25 @@ fn the_playtesters_tutorial_save_writes_back_with_its_label() {
 
 /// SAVE-01-T13 (playtest T1/T1c): the tip a script put on the screen and the tips behind it are
 /// part of the save, so the tutorial's chain (every step of `n3358.lua` also asks
-/// `IsInfoTextActive`) goes on after a load. Both writers; a sticky tip (`until` = never).
+/// `IsInfoTextActive`) goes on after a load. Both writers; a tip that stays, one that waits.
 #[test]
 fn the_shown_info_text_survives_both_writers() {
     let Some(env) = env() else { return };
     let Some((mut world, doc, path)) = played(&env, "map/campaign/tutorial.map", 78) else {
         return;
     };
+    let line = |tag: &str, text: &str, colour, timed| sf_game::InfoLine {
+        tag: tag.into(),
+        text: text.into(),
+        colour,
+        timed,
+    };
     world.info_text = sf_game::InfoText {
-        until: u64::MAX,
-        shown: "Destroy the orc camp.".into(),
-        shown_tag: "TutInfo159".into(),
-        queue: vec![("TutInfo160".into(), "Loot the chest.".into())],
+        shown: line("TutInfo159", "Destroy the orc camp.", 30, false),
+        timed: false,
         shown_until: 4242,
+        next_from: 4200,
+        queue: vec![line("TutInfo160", "Loot the chest.", 1, true)],
     };
     let bytes = fresh_bytes(&env, &world, &doc, &path, "Lincoln");
     let (loaded, session) = reload(&env, &bytes, &doc);
@@ -452,10 +458,55 @@ fn the_rts_state_of_three_maps_survives_a_save_and_a_load() {
     }
 }
 
+/// CAMPAIGN-01-13/-15: a player bound to a stone another clan holds. The stone keeps its holder and
+/// stands in both players' monument lists (chunk `0x15` `+0x151`), and the active bind point is the
+/// one bound to last (hero block `+0x5D`), here not the last entry of the list. Both writers.
+#[test]
+fn a_bind_to_another_clans_stone_and_the_active_point_come_back() {
+    let Some(env) = env() else { return };
+    let Some((mut world, doc, path)) = played(&env, "map/campaign/000_Greyfell.map", 63) else {
+        return;
+    };
+    let me = sf_game::avatar::HERO_OWNER;
+    let stones: Vec<(u16, sf_game::Cell)> = world
+        .rts
+        .monuments
+        .iter()
+        .filter(|(_, m)| m.is_bindstone())
+        .map(|(id, m)| (*id, m.cell))
+        .collect();
+    assert!(stones.len() >= 2, "the map has two bindstones");
+    let (own, held) = (stones[0], stones[1]);
+    world.bind_at_start(me, own.1);
+    world.bind_stone(2, held.1);
+    world.bind_stone(me, held.1);
+    world.bind_stone(me, own.1);
+    let view = |w: &World| {
+        (
+            [own.0, held.0].map(|id| w.rts.monuments[&id].owner),
+            w.claimed_monuments
+                .iter()
+                .map(|m| (m.player, m.cell))
+                .collect::<Vec<_>>(),
+            w.bind_points_of(me).to_vec(),
+            w.active_bind_point_for(me),
+        )
+    };
+    let want = view(&world);
+    assert_eq!(want.0, [me, 2]);
+    assert_eq!(want.1.len(), 3, "the held stone stands in both lists");
+    assert_ne!(want.3, want.2.last().copied());
+    let bytes = fresh_bytes(&env, &world, &doc, &path, "Hero");
+    let (loaded, session) = reload(&env, &bytes, &doc);
+    assert_eq!(view(&loaded), want, "fresh writer");
+    let again = session.save_with_state(&loaded, None, &[]).unwrap();
+    let (twice, _) = reload(&env, &again, &doc);
+    assert_eq!(view(&twice), want, "session writer");
+}
+
 /// SAVE-01-T28: the claimed monuments are kept in the slot table's (object-id) order, not in the
-/// order the player claimed them - the engine keeps no such list and its "which monuments do I
-/// hold" queries walk the slot table - so a save comes back with the same `players` part of the
-/// world hash (the list's order is hashed there).
+/// order the player claimed them, so a save comes back with the same `players` part of the world
+/// hash (the list's order is hashed there).
 #[test]
 fn the_claimed_monuments_keep_the_slot_order_and_come_back_equal() {
     let Some(env) = env() else { return };

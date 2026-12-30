@@ -317,7 +317,11 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                 let points: usize = doc.child_rows(2030, id).len();
                 rows.push(SummaryRow {
                     label: "Footprint".to_string(),
-                    value: format!("{outlines} outline(s), {points} point row(s)"),
+                    value: format!(
+                        "{outlines} outline{}, {points} point row{}",
+                        crate::ui::widgets::plural_suffix(outlines),
+                        crate::ui::widgets::plural_suffix(points)
+                    ),
                     source: Some((BUILDINGS, "OutlineCount")),
                     note: Some("the shape a placement occupies".to_string()),
                 });
@@ -326,7 +330,10 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
             let most = number(doc, BUILDINGS, id, "MaxWorkers").unwrap_or(0);
             rows.push(SummaryRow {
                 label: "Workers".to_string(),
-                value: format!("{places} place(s), at most {most}"),
+                value: format!(
+                    "{places} place{}, at most {most}",
+                    crate::ui::widgets::plural_suffix(places)
+                ),
                 source: Some((BUILDINGS, "MaxWorkers")),
                 note: None,
             });
@@ -387,7 +394,10 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
             if let Some(outlines) = number(doc, OBJECTS, id, "OutlineCount").filter(|n| *n != 0) {
                 rows.push(SummaryRow {
                     label: "Footprint".to_string(),
-                    value: format!("{outlines} outline(s)"),
+                    value: format!(
+                        "{outlines} outline{}",
+                        crate::ui::widgets::plural_suffix(outlines)
+                    ),
                     source: Some((OBJECTS, "OutlineCount")),
                     note: None,
                 });
@@ -475,7 +485,10 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                 .count();
             rows.push(SummaryRow {
                 label: "Spell rows".to_string(),
-                value: format!("{levels} level(s) in the spell table"),
+                value: format!(
+                    "{levels} level{} in the spell table",
+                    crate::ui::widgets::plural_suffix(levels)
+                ),
                 source: None,
                 note: Some("the spell rows whose SpellLine is this line".to_string()),
             });
@@ -707,6 +720,8 @@ pub struct DetailScratch {
     pub advanced: bool,
     /// The name being typed in the header: `(chunk, row, text)`.
     rename: Option<(u16, i64, String)>,
+    /// A Rename command asked the header's name field to take the keyboard (EDAUD-29).
+    pub(crate) rename_focus: bool,
     /// Icons of the rows the pickers and the finder list, by `(chunk, key)`.
     row_icons: HashMap<(u16, i64), Option<egui::TextureHandle>>,
     /// Rows whose icon is asked for and not known yet.
@@ -1011,6 +1026,10 @@ fn header_tools(
                     .desired_width(220.0)
                     .hint_text("the name the game shows"),
             );
+            if state.details.rename_focus {
+                response.request_focus();
+                state.details.rename_focus = false;
+            }
             if response.lost_focus() && *buffer != current {
                 apply = Some(buffer.clone());
             }
@@ -1034,7 +1053,7 @@ fn header_tools(
     }
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Duplicate as new")
+            .button("Duplicate")
             .on_hover_text(
                 "copy this entry with its stats, loot, costs and name to a new entry you can \
                  change freely (the original stays as it is)",
@@ -1065,13 +1084,41 @@ fn header_tools(
             doc.reset_row(chunk, id);
             edited = true;
         }
+        // A row the mod added can leave again; the game's own rows are reset, never deleted.
+        let added = !doc.has_baseline_row(chunk, id);
+        if ui
+            .add_enabled(added, egui::Button::new("Delete row"))
+            .on_hover_text(
+                "remove this entry you added from the mod, with its child rows and its new name \
+                 (Ctrl+Z brings it back)",
+            )
+            .on_disabled_hover_text(
+                "this is one of the game's own entries: Reset everything puts its values back",
+            )
+            .clicked()
+        {
+            let step = crate::ui::history::Step::new(
+                crate::ui::history::Owner::GameData,
+                format!("Deleted {} {id}", kind.singular()),
+            );
+            if doc.as_step(step, |doc| doc.delete_added_row(chunk, id)) {
+                edited = true;
+                state.details.rename = None;
+                state.report(
+                    false,
+                    format!("Deleted {} {id} (Ctrl+Z brings it back)", kind.singular()),
+                );
+            }
+        }
     });
     if let Some((true, text)) = state.last_notice() {
         ui.colored_label(crate::ui::style::EMBER_FORGE.error, text.clone());
     }
     if edited {
         state.clear_notice_if_ok();
-        state.recent.touch(chunk, id);
+        if doc.row_exists(chunk, id) {
+            state.recent.touch(chunk, id);
+        }
     }
     edited
 }
@@ -1377,7 +1424,8 @@ fn grid(
     if hidden > 0 && !advanced {
         ui.label(
             egui::RichText::new(format!(
-                "{hidden} more value(s) (ids, flags, raw bytes) are hidden: tick \"Show advanced\""
+                "{hidden} more value{} (ids, flags, raw bytes) are hidden: tick \"Show advanced\"",
+                crate::ui::widgets::plural_suffix(hidden)
             ))
             .weak()
             .small(),
@@ -1623,10 +1671,10 @@ fn picker(
         .width(width)
         .selected_text(label)
         .show_ui(ui, |ui| {
-            ui.add(
-                crate::ui::widgets::line_edit(state.details.pick.entry(slot).or_default())
-                    .desired_width(200.0)
-                    .hint_text("search name or id"),
+            crate::ui::widgets::search_field(
+                ui,
+                state.details.pick.entry(slot).or_default(),
+                "Search name or id",
             );
             let needle = state
                 .details
@@ -1655,7 +1703,8 @@ fn picker(
                         } else {
                             format!("{name} ({key})")
                         };
-                        if !needle.is_empty() && !line.to_lowercase().contains(&needle) {
+                        if !needle.is_empty() && !crate::ui::widgets::search_matches(&needle, &line)
+                        {
                             continue;
                         }
                         shown += 1;
@@ -1832,7 +1881,7 @@ mod tests {
         assert_eq!(value("Hit points"), "600");
         assert!(value("Cost").contains("40"), "{}", value("Cost"));
         assert_eq!(value("Build time"), "10 s");
-        assert_eq!(value("Workers"), "2 place(s), at most 4");
+        assert_eq!(value("Workers"), "2 places, at most 4");
         assert!(value("Race").starts_with("Elves"), "{}", value("Race"));
     }
 

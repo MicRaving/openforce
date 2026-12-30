@@ -8,7 +8,7 @@ set retired a child scenario: the run of mp_lobby starts it and it cannot play a
 set window 1280 720
 set mp_controls on
 set mp_port 25417
-set timeout 420s
+set timeout 900s
 
 wait_until phase == FreeGame within 240s
 click button Box(Network)
@@ -38,7 +38,7 @@ print mp.players
 print mp.chat
 print mp.map_hash
 expect mp.refusal == ""
-expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+expect mp.table == "0/1/6/1 0/2/5/1 2/0/1/0 2/0/2/0 1/0/1/2 1/0/5/2 2/0/6/0 2/0/2/0"
 expect mp.team_limit == 2
 expect errors.total == 0
 wait 2s

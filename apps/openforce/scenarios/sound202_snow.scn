@@ -1,0 +1,29 @@
+# sound202_snow (ours, SOUND-01-47): steps on a snowbound map. Needs the sound pack (assets/audio_extra)
+# in <gamedata>/audio_extra: without it the shipped step plays and the last check fails.
+# requires gamedata:audio_extra :: the recordings of the varied sounds (assets/audio_extra)
+set covers audio
+set map map/campaign/021_southern_godmark.map
+set scripts off
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 600s
+speed 1
+setup peace
+# Clean snow (texture 21): cells 50..59, 352..354.
+setup hero_at 58 353
+setup select_hero
+key space
+wait 1s
+print hero.cell
+rclick cell 51 353
+wait 6s
+rclick cell 58 353
+wait 6s
+print hero.cell
+print sound.step_cues
+print sound.sources
+capture snow_walk
+expect sound.step_cues.of_walk_snow > 0

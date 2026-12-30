@@ -695,18 +695,29 @@ impl OpenMap {
     /// A one-line summary for the status bar: name, side, chunks, height range, unsaved work.
     pub fn summary(&self) -> String {
         let (lo, hi) = self.height_range();
+        // A flat map's range reads "0..=0" — the fact, in the words a map maker uses (looks27):
+        // the map is flat, not a range that happens to hold one value.
+        let heights = if lo == hi {
+            format!("heights flat at {lo}")
+        } else {
+            format!("heights {lo}..={hi}")
+        };
         format!(
-            "{}  ·  {}x{} cells  ·  {} blocks  ·  heights {lo}..={hi}  ·  {} height, {} tile, {} \
-             building(s), {} water level(s), {} placement(s) changed",
+            "{}  ·  {}x{} cells  ·  {} blocks  ·  {}  ·  {} height, {} tile, {} \
+             building{}, {} water level{}, {} placement{} changed",
             self.name(),
             self.side,
             self.side,
             self.doc.chunks.len(),
+            heights,
             self.changed.len(),
             self.changed_tile_cells(),
             if self.buildings_changed() { 1 } else { 0 },
+            crate::ui::widgets::plural_suffix(if self.buildings_changed() { 1 } else { 0 }),
             if self.water_changed() { 1 } else { 0 },
-            self.placement_chunks.len()
+            crate::ui::widgets::plural_suffix(if self.water_changed() { 1 } else { 0 }),
+            self.placement_chunks.len(),
+            crate::ui::widgets::plural_suffix(self.placement_chunks.len())
         )
     }
 
@@ -766,7 +777,10 @@ impl OpenMap {
                 source,
             })?;
         }
-        std::fs::write(path, &bytes).map_err(|source| MapError::Io {
+        // A map is the largest file a mod has and the slowest to rebuild by hand: it is written
+        // to a temporary file and renamed over the old one (EDAUD-04), so a crash or a full disk
+        // during the save leaves the old map whole.
+        write_map(path, &bytes).map_err(|source| MapError::Io {
             path: path.to_path_buf(),
             source,
         })?;
@@ -820,6 +834,35 @@ pub struct SaveReport {
     pub differing_bytes: usize,
     /// The number of chunks the writer re-encoded (or appended).
     pub reencoded: usize,
+}
+
+/// The temporary file a map save writes before renaming it over the destination.
+fn temp_path(path: &Path) -> PathBuf {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().map_or_else(
+        || "map".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    dir.join(format!(".{name}.{}.ofstage", std::process::id()))
+}
+
+/// Write `bytes` to `path` through a temporary file renamed over it: a failed write leaves the
+/// old map whole and removes the temporary file (EDAUD-04; the same write `staged` and the
+/// script buffer use).
+fn write_map(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = temp_path(path);
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Whether two paths name the same file (compared after canonicalising the parent, since the
@@ -1346,6 +1389,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A failed write leaves the old map whole: the save goes through a temporary file that is
+    /// renamed over the destination, so the destination is never partly written (EDAUD-04).
+    #[test]
+    fn a_failed_map_write_leaves_the_old_file_whole() {
+        let dir = temp_dir("openforce-editor-map-atomic");
+        let source = dir.join("tiny.map");
+        std::fs::write(&source, tiny_map(false, None)).expect("write");
+        let mut map = OpenMap::open(&source).expect("the tiny map opens");
+        let out = dir.join("saved.map");
+        map.save_to(&out).expect("the first save");
+        let before = std::fs::read(&out).expect("read back");
+        // An edit whose save must fail: the temporary file's name is taken by a folder.
+        let cell = (1u16, 1u16);
+        let height = map.height(cell.0, cell.1).expect("inside");
+        map.set_height(cell.0, cell.1, height.saturating_add(100));
+        let blocker = temp_path(&out);
+        std::fs::create_dir_all(&blocker).expect("the blocker");
+        assert!(map.save_to(&out).is_err(), "the write cannot start");
+        assert_eq!(
+            std::fs::read(&out).expect("still there"),
+            before,
+            "the old map is untouched by the failed save"
+        );
+        assert!(map.is_dirty(), "the edit still waits");
+        std::fs::remove_dir_all(&blocker).expect("unblock");
+        map.save_to(&out).expect("the save works again");
+        let reread = OpenMap::open(&out).expect("the written map opens");
+        assert_eq!(reread.height(cell.0, cell.1), map.height(cell.0, cell.1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_bad_file_is_an_error_not_a_panic() {
         let dir = std::env::temp_dir().join("openforce-editor-map-bad");
@@ -1355,5 +1429,24 @@ mod tests {
         assert!(OpenMap::open(&path).is_err());
         assert!(OpenMap::open(&dir.join("missing.map")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flat map's summary says the map is flat, not that its heights are a one-value range
+    /// ("heights 0..=0", looks27's editor item).
+    #[test]
+    fn a_flat_maps_summary_says_flat() {
+        let mut map = OpenMap::from_bytes(Path::new("tiny.map"), tiny_map(false, None))
+            .expect("the map opens");
+        for height in map.height_field_mut() {
+            *height = 100;
+        }
+        let summary = map.summary();
+        assert!(summary.contains("heights flat at 100"), "{summary}");
+        assert!(!summary.contains("100..=100"), "{summary}");
+        // A map with a real range keeps the range.
+        let ranged = OpenMap::from_bytes(Path::new("tiny.map"), tiny_map(false, None))
+            .expect("the map opens");
+        let summary = ranged.summary();
+        assert!(summary.contains("heights 100..=103"), "{summary}");
     }
 }

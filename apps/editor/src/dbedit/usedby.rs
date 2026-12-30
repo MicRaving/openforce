@@ -15,9 +15,9 @@
 //!   the creature row would report itself.
 //!
 //! The scan runs on demand (a click or a step selects a row) and the catalogue caches the answer
-//! per document revision. Each table keeps at most [`PER_TABLE`] hits and at most [`TABLES`]
-//! tables are listed, with `more` saying that the table held others - enough for a panel and
-//! never a stall on a table with thousands of rows.
+//! per document revision. The scan is complete (EDAUD-24): every referencing table is walked and
+//! every hit kept. It is the panel that draws at most [`PER_TABLE`] hits per table and names the
+//! true rest.
 
 use super::model::TableDoc;
 use super::refs;
@@ -25,10 +25,8 @@ use super::refs;
 /// The text table (2016): a row's own name lives there, so it is never a *use* of the row.
 const TEXT: u16 = 2016;
 
-/// The most hits one referencing table lists.
+/// The most hits one referencing table's panel draws (the scan keeps them all).
 pub const PER_TABLE: usize = 12;
-/// The most tables a row's panel lists.
-pub const TABLES: usize = 12;
 
 /// One row that names the row on show.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,14 +39,12 @@ pub struct UseHit {
     pub field: &'static str,
 }
 
-/// One referencing table and the rows that name the row on show.
+/// One referencing table and the rows that name the row on show (all of them).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsedByGroup {
     pub chunk: u16,
-    /// The hits, in row order; at most [`PER_TABLE`].
+    /// The hits, in row order; the complete list.
     pub hits: Vec<UseHit>,
-    /// Whether the table holds more hits than the list keeps.
-    pub more: bool,
 }
 
 /// Every table that names a `target` row, with the rows that name `id`.
@@ -68,7 +64,6 @@ pub fn used_by(doc: &TableDoc, target: u16, id: i64) -> Vec<UsedByGroup> {
         }
     }
     tables.sort_unstable();
-    tables.truncate(TABLES);
     let mut out = Vec::new();
     for chunk in tables {
         let fields: Vec<&'static str> = refs::REFERENCES
@@ -79,16 +74,11 @@ pub fn used_by(doc: &TableDoc, target: u16, id: i64) -> Vec<UsedByGroup> {
         let mut group = UsedByGroup {
             chunk,
             hits: Vec::new(),
-            more: false,
         };
-        'rows: for key in doc.keys(chunk) {
+        for key in doc.keys(chunk) {
             for field in &fields {
                 if doc.value_of(chunk, key, field).and_then(|v| v.as_i64()) != Some(id) {
                     continue;
-                }
-                if group.hits.len() >= PER_TABLE {
-                    group.more = true;
-                    break 'rows;
                 }
                 group.hits.push(UseHit { chunk, key, field });
             }
@@ -100,13 +90,10 @@ pub fn used_by(doc: &TableDoc, target: u16, id: i64) -> Vec<UsedByGroup> {
     out
 }
 
-/// The hits the panel lists, plus one for each table that held more: the number its "Used by"
-/// line shows (a lower bound, marked with a `+` where `more` is set).
+/// The true number of uses the groups hold: the scan is complete, so the "Used by" count is
+/// exact, not a lower bound.
 pub fn listed(groups: &[UsedByGroup]) -> usize {
-    groups
-        .iter()
-        .map(|group| group.hits.len() + usize::from(group.more))
-        .sum()
+    groups.iter().map(|group| group.hits.len()).sum()
 }
 
 #[cfg(test)]
@@ -180,7 +167,6 @@ mod tests {
         assert_eq!(spells.hits.len(), 1);
         assert_eq!(spells.hits[0].key, 7);
         assert_eq!(spells.hits[0].field, "UnitID");
-        assert!(!spells.more);
         // The text table is never a use, and neither is a table's own reference.
         assert!(!groups.iter().any(|g| g.chunk == 2016 || g.chunk == 2024));
         // Unit 8 is named by its one spell row only.
@@ -190,7 +176,7 @@ mod tests {
         assert_eq!(groups[0].hits.len(), 1);
     }
 
-    /// The panel's count is the kept hits plus one for each table that held more.
+    /// The panel's count is the true number of uses: the scan is complete.
     #[test]
     fn the_count_says_what_the_panel_lists() {
         let doc = doc();
@@ -229,7 +215,6 @@ mod tests {
             .iter()
             .find(|g| g.chunk == 2026)
             .expect("the unit's spell table names it");
-        assert_eq!(group.hits.len(), expected.min(PER_TABLE));
-        assert_eq!(group.more, expected > PER_TABLE);
+        assert_eq!(group.hits.len(), expected);
     }
 }

@@ -759,3 +759,39 @@ fn the_extended_status_icons_show_more_with_bars_and_off_is_the_original() {
     write(off_plain, "status_off.png");
     write(on, "status_on.png");
 }
+
+/// The loot window's ground is its transparency pass (`ui_cnt_loot_transparency`, placed with
+/// the border by CUiMain 0x009E7550 through the shared layout 0x0090FD30) under the border,
+/// as authored (material mode 6 at opacity 249, texels black): over a white ground the strip
+/// inside the border is near-black (about 6), not white. The slot middles themselves are cut
+/// out for the item pictures.
+#[test]
+fn the_loot_window_draws_its_shade_under_the_border() {
+    use sf_ui::charwin::CharWindow;
+    let Some(env) = env() else {
+        eprintln!("skip: no install/corpus");
+        return;
+    };
+    let db = Database::load(&env.install.join("data").join("GameData.cff")).unwrap();
+    let strings = UiStrings::from_database(&db, LANGUAGE_ENGLISH);
+    let mut loader = AssetLoader::new(DirSource::new(&env.corpus));
+    let win = CharWindow::build(&mut loader, Some(&db), &strings, &[6, 7]).unwrap();
+    let mut s = Surface::new(1024, 768).unwrap();
+    s.fill([255, 255, 255, 255]);
+    win.draw_loot(&mut s, &[]);
+    // (31, 200): inside the border strip below the first slot's cut-out, where the border
+    // art is clear and only the shade pass darkens the ground (near-black over white at the
+    // material's authored opacity 249).
+    let px = s.pixel(31, 200).expect("shade texel");
+    let outside = s.pixel(200, 200).expect("outside texel");
+    eprintln!("loot shade={px:?} outside={outside:?}");
+    assert_eq!(
+        outside,
+        [255, 255, 255, 255],
+        "outside the window keeps the ground"
+    );
+    assert!(
+        px[..3].iter().all(|&c| c < 40),
+        "inside the border reads {px:?}: the transparency pass under the border is missing"
+    );
+}

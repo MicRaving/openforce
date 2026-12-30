@@ -1,0 +1,19 @@
+# ui227_cutscene_worst_soulforger: capture the cutscene portrait of the second worst head-cut speaker (p32 npc 4202 figure_boss_soulforger)
+set covers render,ui
+set window 1920 1080
+set autostart on
+set map map/campaign/027_sharrowdale.map
+set speed 4
+set timeout 900
+set hud_verify on
+wait_until phase == InGame within 240s
+wait_until cutscene == true within 180s
+speed 6
+wait_until ui.cutscene.npc == 4202 within 300s
+wait 5f
+expect ui.cutscene.line == true
+expect ui.cutscene.portrait == true
+expect ui.cutscene.slot != null
+capture soulforger
+print hud.mismatches
+expect hud.mismatches == 0

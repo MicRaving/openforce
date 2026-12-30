@@ -1,0 +1,99 @@
+# hints199 (ours, HINTS-01): the extra hints in the real window. The worker command tells the
+# wait, an own gatherer its delivery place; the Game page switch removes both.
+set covers ui,rts
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+speed 1
+move rts QueueWorker
+wait 20f
+move rts QueueWorker
+wait 20f
+print ui.tip_lines
+expect ui.tip_lines contains A new worker takes 3 s
+expect ui.tip_lines contains Each worker uses rune power, so workers made in a row take longer and longer.
+capture worker_new
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+wait 5f
+move rts QueueWorker
+wait 20f
+move rts QueueWorker
+wait 20f
+print ui.tip_lines
+expect ui.tip_lines.3 contains Next worker ready in
+capture worker_running
+speed 12
+wait_until rts.workers >= 1 within 240s
+speed 3
+wait 4s
+let w = nearest worker
+click figure $w
+expect selection.len == 1
+rclick resource tree
+wait 3s
+speed 1
+move figure $w
+wait 20f
+move figure $w
+wait 20f
+print ui.world_tip_body
+expect ui.world_tip_body contains Carries to
+capture gatherer
+
+# The switch off on the Game page: both lines are gone.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 5f
+expect options.value.Game.ExtraHints == 1
+move options row 16
+wait 20f
+move options row 16
+wait 20f
+capture option_page
+click options row 16
+wait 5f
+expect options.value.Game.ExtraHints == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Game.ExtraHints == 0
+move figure $w
+wait 20f
+move figure $w
+wait 20f
+print ui.world_tip_body
+expect ui.world_tip_body lacks Carries to
+capture gatherer_off
+click monument
+expect rts.monument != null
+move rts QueueWorker
+wait 20f
+move rts QueueWorker
+wait 20f
+print ui.tip_lines
+expect ui.tip_lines lacks Each worker uses rune power, so workers made in a row take longer and longer.
+expect ui.tip_lines lacks A new worker takes 3 s
+capture worker_off
+expect errors.total == 0

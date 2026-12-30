@@ -25,11 +25,13 @@
 //! counts three) beat the stored maximum, stores that sum. So the value is the highest army count
 //! the player ever had at the moment a figure was registered (`World::stat_unit_created`).
 //!
-//! Efficiency and score are not fields of the record and no code of the shipped executable
-//! computes them: `UiStatistics` only displays the fourteen cells it is handed (the debug
-//! builder `0x005A3460`, "stat demo", fills them with 1..14 and 10..140), and the one caller in a
-//! single-player game (`0x00599B80`) hands over a single named row. [`PlayerStats::efficiency`]
-//! and [`PlayerStats::score`] are therefore ours (UI-01-91c).
+//! The Overview's two numbers are the engine's own formulas over these counters (UI-01-91d):
+//! `0x0096902F` copies each world record into the panel's row (`created` +0x18, `defeated` +0x1c
+//! as 16.16 fixed, `lost` +0x20, buildings produced +0x24, destroyed +0x28, lost +0x2c, largest
+//! army +0x30, the seven goods +0x34..+0x4c; the container's game clock for the time label).
+//! `0x009613A0` computes the Efficiency share and `0x00961510` the Score from the row (see
+//! [`PlayerStats::efficiency`] and [`PlayerStats::score`]). The debug builder `0x005A3460`
+//! ("stat demo") only fills test rows; the free game's opener `0x00599B80` fills the real ones.
 //!
 //! The lobby words: a player's record is created by the avatar placement `0x006BA730`, which also
 //! writes the **lobby team** (record `+0x14`) from the player's global id (`0x0074CE10` with
@@ -91,38 +93,73 @@ pub struct PlayerStats {
     pub largest_army: u32,
     /// Record `+0x14` as saved: the lobby's team of the player (kept as read).
     pub lobby_team: u32,
-    /// Record `+0x18` as saved: the lobby's slot of the player (kept as read).
+    /// Record `+0x18` as saved: whose low byte is the team/clan byte the statistics pictogram
+    /// reads (`0x00A1CAE0` through row `+0x24`, `0x0096902F`). The avatar placement
+    /// `0x006BA730` writes it with `0x0074CDE0` from the player slot's `+0x14E` clan byte
+    /// (`0x00678D30`); the constructor `0x0074C230` zeroed the other three bytes.
     pub lobby_slot: u32,
 }
 
 impl PlayerStats {
+    /// The team byte of the statistics pictogram: low byte of record `+0x18`.
+    pub fn team_byte(&self) -> u8 {
+        (self.lobby_slot & 0xFF) as u8
+    }
+
     /// Defeated figures as a whole number (rounded to nearest, as shared credits sum up).
     pub fn defeated_units(&self) -> u32 {
         u32::try_from((self.defeated_credit + CREDIT_ONE / 2) / CREDIT_ONE).unwrap_or(u32::MAX)
     }
 
-    /// The efficiency in percent (draft): what share of the fighting the player won,
-    /// `(defeated + destroyed) / (defeated + destroyed + lost units + lost buildings)`; 0 when
-    /// nothing happened.
-    pub fn efficiency(&self) -> u32 {
-        let won = u64::from(self.defeated_units()) + u64::from(self.buildings_destroyed);
-        let lost = u64::from(self.lost_units) + u64::from(self.buildings_lost);
-        let all = won + lost;
-        won.saturating_mul(100)
-            .checked_div(all)
-            .map_or(0, |share| u32::try_from(share).unwrap_or(100))
+    /// The Overview's Efficiency share in percent (`0x009613A0`), 0 when the denominator is 0:
+    /// `max(0, (defeated + 5 * buildings destroyed - units lost - 5 * buildings lost) * 100 /
+    /// (3 * buildings produced + units created))`, in single precision as the engine does.
+    /// `defeated` is the record's 16.16 fixed-point credit read as `hi + lo / 65535` (the engine's
+    /// own packed conversion, `0x009614B0`), so a shared kill counts fractionally.
+    pub fn efficiency(&self) -> f32 {
+        let (hi, lo) = self.defeated_packed();
+        let defeated = lo as f32 / 65535.0 + hi as f32;
+        let denom = 3.0 * self.buildings_produced as f32 + self.created_units as f32;
+        if denom > 0.0 {
+            let mut num = defeated + 5.0 * self.buildings_destroyed as f32;
+            num -= self.lost_units as f32;
+            num -= 5.0 * self.buildings_lost as f32;
+            (num * 100.0 / denom).max(0.0)
+        } else {
+            0.0
+        }
     }
 
-    /// The score (draft): 10 for each defeated figure, 50 for each destroyed building, 5 for
-    /// each unit created and 20 for each building produced, and 1 for each ten goods delivered.
+    /// The Overview's Score (`0x00961510`), truncated to a whole number as the engine's float
+    /// to int conversion does: `50 * (units created + 2 * (buildings produced + 5 * buildings
+    /// destroyed)) + the seven goods delivered + 250 * defeated` (defeated as the packed 16.16
+    /// value `hi + lo / 65535`). The goods enter undivided, as delivered.
     pub fn score(&self) -> u32 {
-        let goods: u32 = self.resources.iter().sum();
-        self.defeated_units()
-            .saturating_mul(10)
-            .saturating_add(self.buildings_destroyed.saturating_mul(50))
-            .saturating_add(self.created_units.saturating_mul(5))
-            .saturating_add(self.buildings_produced.saturating_mul(20))
-            .saturating_add(goods / 10)
+        let (hi, lo) = self.defeated_packed();
+        let defeated = lo as f32 / 65535.0 + hi as f32;
+        let inner = 5u32
+            .wrapping_mul(self.buildings_destroyed)
+            .wrapping_add(self.buildings_produced);
+        let terms = self.created_units.wrapping_add(2u32.wrapping_mul(inner));
+        let goods = self
+            .resources
+            .iter()
+            .fold(0u32, |sum, g| sum.wrapping_add(*g));
+        let base = 50u32.wrapping_mul(terms).wrapping_add(goods);
+        let value = base as f32 + defeated * 250.0;
+        // _ftol2 truncates toward zero; a value past u32 saturates here (the engine never sees one).
+        if value >= u32::MAX as f32 {
+            u32::MAX
+        } else {
+            value as u32
+        }
+    }
+
+    /// The record's defeated credit as the engine's 16.16 fixed dword: high word of the integer
+    /// part, low word of the fraction (0..65535).
+    fn defeated_packed(&self) -> (u16, u16) {
+        let packed = self.defeated_credit as u32;
+        ((packed >> 16) as u16, packed as u16)
     }
 }
 
@@ -151,6 +188,14 @@ impl PlayerStatsTable {
         self.players.insert(player, stats);
     }
 
+    /// Write the record's `+0x18` low byte (`0x0074CDE0`) when the player already has a record;
+    /// a player without one gets none here.
+    pub(crate) fn set_team_byte(&mut self, player: u16, byte: u8) {
+        if let Some(s) = self.players.get_mut(&player) {
+            s.lobby_slot = (s.lobby_slot & !0xFF) | u32::from(byte);
+        }
+    }
+
     /// Forget every counter (before a load fills the table).
     pub fn clear(&mut self) {
         self.players.clear();
@@ -164,17 +209,20 @@ impl PlayerStatsTable {
 
 impl World {
     /// A player joins the map: the engine's avatar placement (`0x006BA730`) creates the player
-    /// table's statistics record and writes its **lobby team** word from the player's global id
-    /// ([`global_player_id`]; the constructor `0x0074C230` zeroed the record). The counters of a
-    /// record that already exists are kept — a return visit writes the team again and nothing
-    /// else. The lobby slot stays 0 (single player and the free game; a multiplayer lobby writes
-    /// team and slot from its session).
+    /// table's statistics record, writes its **lobby team** word from the player's global id
+    /// (`0x0074CE10`, [`global_player_id`]; the constructor `0x0074C230` zeroed the record) and
+    /// its `+0x18` byte from the player slot's clan byte `+0x14E` (`0x0074CDE0`; `0xFF` when no
+    /// player id names a slot, `0` before any lobby team is set). The counters of a record that
+    /// already exists are kept - a return visit writes both words again and nothing else.
     pub fn start_player_stats(&mut self, player: u16) {
         if player == 0 || player == 0xFFFF {
             return;
         }
         let team = global_player_id(player);
-        self.player_stats.of(player).lobby_team = team;
+        let byte = self.player_clan_byte(player);
+        let s = self.player_stats.of(player);
+        s.lobby_team = team;
+        s.lobby_slot = (s.lobby_slot & !0xFF) | u32::from(byte);
     }
 
     /// Count a delivered load of `good` for `player`.
@@ -348,6 +396,46 @@ mod tests {
         );
     }
 
+    /// UI-01-91h: the avatar placement writes record `+0x18` low byte from the player slot's
+    /// clan byte (`0x006BA730` -> `0x0074CDE0`, `0x00678D30`); a lobby team set for a player
+    /// that has a record updates that low byte, and a record without one stays absent.
+    #[test]
+    fn the_start_and_clan_write_put_the_team_byte_in_the_stats_record() {
+        let mut w = world();
+        w.start_player_stats(1);
+        assert_eq!(w.player_stats.get(1).map(|s| s.team_byte()), Some(0));
+        w.set_free_game(true);
+        w.set_clan(1, 2);
+        w.set_clan(2, 1);
+        assert_eq!(
+            w.player_stats.get(1).map(|s| s.team_byte()),
+            Some(2),
+            "the human's record takes the lobby clan byte"
+        );
+        assert!(
+            w.player_stats.get(2).is_none(),
+            "no record is created by a clan write"
+        );
+        w.start_player_stats(2);
+        assert_eq!(
+            w.player_stats.get(2).map(|s| s.team_byte()),
+            Some(1),
+            "a seat's placement reads its clan byte"
+        );
+        // Only the low byte is written; the rest of the word stays as saved.
+        w.player_stats.set(
+            1,
+            PlayerStats {
+                lobby_slot: 0x1234_5678,
+                ..PlayerStats::default()
+            },
+        );
+        w.start_player_stats(1);
+        let s = w.player_stats.get(1).cloned().unwrap_or_default();
+        assert_eq!(s.lobby_slot, 0x1234_5602);
+        assert_eq!(s.lobby_team, 100);
+    }
+
     fn world() -> World {
         World::new(
             crate::MapGrid::flat(32),
@@ -417,8 +505,11 @@ mod tests {
         assert_eq!(w.player_stats.get(1).map(|s| s.largest_army), Some(0));
     }
 
+    /// UI-01-91d: the Score is the engine's formula of 0x00961510 over the row 0x0096902F fills;
+    /// the old test (10 per defeated unit, 50 per building, 5 per created, 20 per
+    /// produced, 1 per ten goods) was retired with the reading.
     #[test]
-    fn the_score_adds_its_parts() {
+    fn the_score_follows_the_engine_formula() {
         let s = PlayerStats {
             defeated_credit: 2 * CREDIT_ONE,
             buildings_destroyed: 1,
@@ -427,19 +518,55 @@ mod tests {
             resources: [100, 50, 0, 0, 0, 0, 30],
             ..PlayerStats::default()
         };
-        // 2 x 10 + 1 x 50 + 10 x 5 + 2 x 20 + 180 / 10
-        assert_eq!(s.score(), 20 + 50 + 50 + 40 + 18);
+        // 50 * (10 + 2 * (2 + 5 * 1)) + 180 + 250 * 2
+        let want = (50 * (10 + 2 * (2 + 5)) + 180) as f32 + 500.0;
+        assert_eq!(s.score(), want as u32);
+        assert_eq!(s.score(), 50 * 24 + 180 + 500);
         assert_eq!(PlayerStats::default().score(), 0);
-    }
-
-    #[test]
-    fn efficiency_is_the_share_won() {
-        let s = PlayerStats {
-            defeated_credit: 3 * CREDIT_ONE,
-            lost_units: 1,
+        // Truncated, not rounded: the fractional defeated credit adds 250 * (0.5) = 125.
+        let half = PlayerStats {
+            defeated_credit: CREDIT_ONE / 2,
             ..PlayerStats::default()
         };
-        assert_eq!(s.efficiency(), 75);
-        assert_eq!(PlayerStats::default().efficiency(), 0);
+        assert_eq!(
+            half.score(),
+            125,
+            "250 * 32768 / 65535 lies just over 125 and truncates to 125"
+        );
+    }
+
+    /// UI-01-91d: the Efficiency share is 0x009613A0's formula over the same row; the old
+    /// test (share of fights won) was retired with the reading.
+    #[test]
+    fn efficiency_is_the_engine_share() {
+        // (3 + 5 * 1 - 1 - 5 * 0) * 100 / (3 * 2 + 4) = 700 / 10 = 70.
+        let s = PlayerStats {
+            defeated_credit: 3 * CREDIT_ONE,
+            buildings_destroyed: 1,
+            lost_units: 1,
+            buildings_produced: 2,
+            created_units: 4,
+            ..PlayerStats::default()
+        };
+        assert!((s.efficiency() - 70.0).abs() < 1e-4, "{}", s.efficiency());
+        // A negative numerator clamps to 0; no created unit and no produced building gives 0.
+        let beaten = PlayerStats {
+            lost_units: 2,
+            buildings_lost: 1,
+            ..PlayerStats::default()
+        };
+        assert_eq!(beaten.efficiency(), 0.0);
+        assert_eq!(PlayerStats::default().efficiency(), 0.0);
+        // A shared kill counts through the packed 16.16 value: 1.5 defeated alone is 150 %.
+        let shared = PlayerStats {
+            defeated_credit: CREDIT_ONE + CREDIT_ONE / 2,
+            created_units: 1,
+            ..PlayerStats::default()
+        };
+        assert!(
+            (shared.efficiency() - 150.0).abs() < 0.01,
+            "{}",
+            shared.efficiency()
+        );
     }
 }

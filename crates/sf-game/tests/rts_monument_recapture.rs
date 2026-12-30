@@ -7,10 +7,10 @@
 //!   slot's **current power** (0x006B7D70 -> 0x00754CB0);
 //! - every slot heals 2 % of its maximum every 60 ticks (0x006BE750), so a stone whose maximum
 //!   the claim raised above its current power is drained only as fast as the blows beat the heal;
-//! - a stone another player holds is **claimed** from the monument window whatever the owner: the
-//!   claim 0xFC9 (0x006B9D30) runs the validator 0x006B8D60, which tests the avatar's range and
-//!   the enemy guards and never the owner (its same-race refusal runs only for a free slot,
-//!   `0x00755060(...) == 0`).
+//! - a stone another player holds is **not claimed**: the claim 0xFC9 (0x006B9D30) runs the
+//!   validator 0x006B8D60, whose first test is the slot's owner (0x00755060: answer 0, no error
+//!   byte). Blows empty the slot and the reset leaves it nobody's; the free slot is then
+//!   claimed (FACTION-02-R4, corrected 2026-12-22).
 
 #![allow(
     clippy::unwrap_used,
@@ -31,7 +31,6 @@ use sf_game::{AvatarChoice, BattleRules, Cell, StarterKit, World};
 
 /// The playtester's human monument on Coop_08_light (pt-free2: object 1465 at (264, 243)).
 const MONUMENT: u16 = 1465;
-const MONUMENT_CELL: Cell = Cell::new(264, 243);
 
 /// The shipped free-game hero `stem` (`figure_template/predefined/<stem>.des`), as the lobby's
 /// ready-made avatar and a computer seat's avatar are built.
@@ -118,9 +117,8 @@ fn power(world: &World) -> (u16, u16, u16) {
 /// H4/H4b, headless: the free game's hero attacks a stone the computer player holds. The stone's
 /// **maximum** is the headquarters' power scaled by the level table (a L25 claim: 2625, RTS-01-04)
 /// and every slot heals 2 % of its maximum every 60 ticks (0x006BE750), while the ready-made
-/// hero's fake weapon (`FakeAxe`, 10..15 a blow) takes ~0.25 a tick off the current power: the map
-/// slot's 1000 needs ~2700 ticks (four and a half minutes) of **uninterrupted** blows, and a stone
-/// healed back to its 2625 maximum about 7000 - any interruption (the playtest's ranger, a new
+/// hero's fake weapon (`FakeAxe`, 10..15 a blow) takes ~0.25 a tick off the current power: a stone
+/// at its 2625 needs about 7000 ticks of **uninterrupted** blows - any interruption (the playtest's ranger, a new
 /// order) restarts it. The engine's way back is the claim, which the second half proves.
 #[test]
 fn a_held_stone_takes_minutes_of_blows_so_the_claim_is_the_way_back() {
@@ -131,14 +129,22 @@ fn a_held_stone_takes_minutes_of_blows_so_the_claim_is_the_way_back() {
     // The computer seat's avatar claims the human monument, as it does in the playtest (H2).
     world.claim_monument(2, MONUMENT).expect("the AI's claim");
     assert_eq!(power(&world).0, 2, "the stone is the computer player's");
+    assert_eq!(
+        world.claim_monument(1, MONUMENT),
+        Err(sf_game::rts::monument::ClaimError::Held),
+        "a stone another player holds is not claimed (0x006B8D60's owner test)"
+    );
     let (_, start, max) = power(&world);
     assert_eq!(max, 2625, "a level-25 claim's maximum (250 x 1050 / 100)");
-    assert_eq!(start, 1000, "an intact map slot keeps its current power");
+    assert_eq!(
+        start, 2625,
+        "a fresh map slot takes the claim's power whole (0x00755740)"
+    );
     // The computer player's hero leaves the stone (H4b: none of its figures stood near).
     world.figure_mut(ai).expect("the AI's avatar").cell = Cell::new(200, 200);
     assert!(world.order_attack_monument(me, MONUMENT));
     // The blows take the current power off at the hero's rate while the slot heals 2 % of 2625
-    // every 60 ticks: a minute of fighting empties only a quarter of the slot.
+    // every 60 ticks: a minute of fighting empties only a small part of the slot.
     step(&mut world, 600);
     let (owner_after, after_a_minute, _) = power(&world);
     println!("after 600 ticks: owner {owner_after}, power {after_a_minute} of {start}");
@@ -149,7 +155,7 @@ fn a_held_stone_takes_minutes_of_blows_so_the_claim_is_the_way_back() {
     );
     // Emptied at last: the fight runs for minutes, not the seconds a player expects.
     let mut ticks = 600;
-    while power(&world).0 != 0 && ticks < 6000 {
+    while power(&world).0 != 0 && ticks < 20_000 {
         step(&mut world, 1);
         ticks += 1;
     }
@@ -163,10 +169,11 @@ fn a_held_stone_takes_minutes_of_blows_so_the_claim_is_the_way_back() {
         ticks > 1000,
         "the free game's hero needs {ticks} ticks of uninterrupted blows"
     );
-    // The way back is the claim: the hero stands at the stone, no enemy near.
+    // The way back is the claim, and only now: while the computer player held the stone the
+    // claim was refused (0x006B8D60's owner test), and the emptied slot is free to take.
     assert!(
         world.claim_monument(1, MONUMENT).is_ok(),
-        "a stone another player holds is claimed (0x006B8D60 has no owner test)"
+        "the emptied stone is nobody's and is claimed"
     );
     let (owner, current, _) = power(&world);
     assert_eq!(owner, 1, "the player took the stone back");
@@ -176,52 +183,17 @@ fn a_held_stone_takes_minutes_of_blows_so_the_claim_is_the_way_back() {
     );
 }
 
-/// The player's claim takes the computer player's stone (H4's answer), and the computer player's
-/// claim takes the player's in the other direction (H2/H13, which is the same validator).
-#[test]
-fn either_side_claims_a_stone_the_other_holds() {
-    let Some((mut world, me, ai)) = free_game(Cell::new(260, 248), Cell::new(206, 200)) else {
-        println!("skip: install or corpus absent");
-        return;
-    };
-    // The player claims the free stone first (both avatars are in reach of it: the player's is).
-    if let Err(e) = world.claim_monument(1, MONUMENT) {
-        println!(
-            "the player's claim failed: {e:?}; avatar at {:?}",
-            world.figure(me).map(|f| f.cell)
-        );
-        panic!("the player's claim");
-    }
-    assert_eq!(power(&world).0, 1);
-    // The computer player's avatar walks up and claims it: the same command, no owner test.
-    world.figure_mut(ai).expect("the AI's avatar").cell = MONUMENT_CELL;
-    assert!(world.claim_monument(2, MONUMENT).is_ok());
-    assert_eq!(
-        power(&world).0,
-        2,
-        "the computer player took the player's stone"
-    );
-    // And back: the computer player's avatar is the guard now, so it steps away first (the
-    // claim's second test is a guarding enemy, not the owner), then the player claims again.
-    world.figure_mut(ai).expect("the AI's avatar").cell = Cell::new(206, 200);
-    world.figure_mut(me).expect("the player's avatar").cell = MONUMENT_CELL;
-    assert!(world.claim_monument(1, MONUMENT).is_ok());
-    assert_eq!(power(&world).0, 1, "the player took it again");
-}
-
-/// The claim's guard is the engine's, not the owner's: an enemy figure near the stone refuses the
-/// claim (0x006B8D60's second test), whatever the slot's owner.
+/// The claim's guard is the engine's (0x006B8D60's second test): an enemy figure near a free
+/// stone refuses the claim.
 #[test]
 fn a_guard_at_the_stone_refuses_the_claim() {
-    let Some((mut world, _me, ai)) = free_game(Cell::new(260, 248), Cell::new(260, 240)) else {
+    let Some((mut world, _me, _ai)) = free_game(Cell::new(260, 248), Cell::new(260, 240)) else {
         println!("skip: install or corpus absent");
         return;
     };
-    world.claim_monument(2, MONUMENT).expect("the AI's claim");
     assert_eq!(
         world.claim_monument(1, MONUMENT),
         Err(sf_game::rts::monument::ClaimError::EnemiesNear),
-        "the computer player's avatar stands at the stone"
+        "the computer player's avatar stands at the free stone"
     );
-    let _ = ai;
 }

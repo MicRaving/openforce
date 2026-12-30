@@ -583,6 +583,9 @@ pub fn front_view(head: &HeadMesh, texture: Option<&Texture<'_>>) -> Option<Fron
 
 /// Find the landmarks and build a rig. `source_hash` is the mesh file's FNV-1a 64.
 ///
+/// A mesh the built-in overrides reject (a mask, a full helmet, `reject` in `overrides.json`) gets
+/// [`NoRig::NoFace`] here, before either search: every caller honours a reject (FACE-02-72).
+///
 /// First the painted finder of FACE-01-02 (the face looks along `-y`, the nose in the middle
 /// 60 % of the head's height, every landmark on a drawn pixel). When it finds no face, the wide
 /// search (FACE-02-23) runs: every nose ridge of the centre column a candidate, a landmark on the
@@ -594,6 +597,13 @@ pub fn find_rig(
     head: &HeadMesh,
     texture: Option<&Texture<'_>>,
 ) -> Result<FaceRig, NoRig> {
+    if crate::overrides::built_in(stem)
+        .ok()
+        .flatten()
+        .is_some_and(|o| o.rejected())
+    {
+        return Err(NoRig::NoFace);
+    }
     match find_facing(stem, source_hash, head, texture, Search::Painted) {
         Err(NoRig::NoFace) => search_wide(stem, source_hash, head, texture),
         found => found.map(|(_, rig)| rig),
@@ -693,15 +703,6 @@ fn search_wide(
     head: &HeadMesh,
     texture: Option<&Texture<'_>>,
 ) -> Result<FaceRig, NoRig> {
-    // A mesh the built-in overrides reject (a mask, a full helmet) is not searched: the wide
-    // search would read a face into the helmet's pattern.
-    if crate::overrides::built_in(stem)
-        .ok()
-        .flatten()
-        .is_some_and(|o| o.rejected())
-    {
-        return Err(NoRig::NoFace);
-    }
     let (score, mut rig) = find_facing(stem, source_hash, head, texture, Search::Wide)?;
     if score < MIN_WIDE_SCORE {
         return Err(NoRig::NoFace);
@@ -1308,6 +1309,11 @@ mod wide_tests {
     /// searched; a head the painted finder rigs keeps its painted rig. FACE-02-26: the "mouth gap"
     /// that lost the dryad to the painted finder was her jaw cut off the head (`Bone09`); with
     /// the jaw counted the painted finder rigs her, and that rig is the one kept.
+    ///
+    /// RETIRED in part (lane heads200, 2026-12-26, FACE-02-72): that she is rigged under her own
+    /// name. She and her ghost keep the shipped head without a moving mouth (`reject` in
+    /// `overrides.json`, the lead's decision), which both searches honour. What the finder does
+    /// with such a head is still checked, under a name no list knows.
     #[test]
     fn the_wide_search_finds_the_dryad_and_leaves_masks_and_painted_heads_alone() {
         let Some((head, tex)) = load("figure_boss_dryade") else {
@@ -1327,11 +1333,17 @@ mod wide_tests {
             Search::Painted,
         );
         assert!(painted.is_ok(), "the painted finder sees the dryad's jaw");
-        let wide = search_wide("figure_boss_dryade", 0, &head, view.as_ref()).unwrap();
+        assert_eq!(
+            find("figure_boss_dryade", &head, tex.as_ref()).err(),
+            Some(NoRig::NoFace),
+            "she keeps the shipped head"
+        );
+        let unlisted = "figure_no_list_knows";
+        let wide = search_wide(unlisted, 0, &head, view.as_ref()).unwrap();
         assert!(Proportions::of(&wide).plausible());
         assert!(wide.landmarks.eye_left.confidence <= WIDE_CONFIDENCE);
         assert!(v3::dot(wide.frame.forward, [0.0, -1.0, 0.0]) > 0.99);
-        let rig = find("figure_boss_dryade", &head, tex.as_ref()).unwrap();
+        let rig = find(unlisted, &head, tex.as_ref()).unwrap();
         assert!(
             rig.landmarks.eye_left.confidence > WIDE_CONFIDENCE,
             "painted rig kept"

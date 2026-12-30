@@ -178,3 +178,41 @@ fn every_greyfell_placement_matches_the_engines_record() {
         assert_eq!(fields.get(name), Some(&(164 * 17)), "{name}");
     }
 }
+
+/// FIG-JOB-47 on the shipped table (the owner's retail saves and the task's table): unit 2339
+/// (`ACBase` 200, race 1) gives 40, 80, 140, 200, 270, 370, 700 at levels 1, 5, 10, 15, 20,
+/// 30, 50; ranked dwarf unit 1238 at its creation level 7 (saved level 12 with rank 5) 110;
+/// races 7 and above keep `ACBase`.
+#[test]
+fn the_six_races_wear_the_levels_share_of_their_armour() {
+    let Some(catalog) = catalog() else {
+        println!("skip: no install");
+        return;
+    };
+    let f = catalog
+        .build_figure(2339, sf_game::Cell::default(), 0, 0)
+        .unwrap();
+    assert!(f.race < 7);
+    assert_eq!((f.level, f.stats.armor.base), (20, 270));
+    for (level, base) in [
+        (1u8, 40u16),
+        (5, 80),
+        (10, 140),
+        (15, 200),
+        (20, 270),
+        (30, 370),
+        (50, 700),
+    ] {
+        assert_eq!(
+            catalog.placed_armor_base(2339, level, 1),
+            Some(base),
+            "level {level}"
+        );
+    }
+    // Unit 1238 Dwarf Defender Upgrade: ACBase 200, creation level 7 (rank 5 -> saved 12).
+    assert_eq!(catalog.unit(1238).unwrap().armor_base, 200);
+    assert_eq!(catalog.placed_armor_base(1238, 7, 2), Some(110));
+    assert_eq!(catalog.placed_armor_base(1238, 12, 2), Some(160));
+    // Race 7 and above never scales (unit 1002, race 110, ACBase 10).
+    assert_eq!(catalog.placed_armor_base(1002, 30, 110), Some(10));
+}

@@ -1,0 +1,74 @@
+# tips170_sheet (FIG-STAT-T10, UI-01-135 round 9, ITEM-01-5): the character window's ability
+# tooltips in 0x009A95D0's words, an item's tooltip in 0x009D1D30's lines, and a hero whose
+# creature may wear nothing (the Blade Minion, EquipMode 3): every slot of its doll on the red
+# ground (0x009C5350), every item of the bag refused.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+setup hero_level 20
+setup give 2253 1
+setup give 3787 1
+setup give 625 1
+key i
+wait 1s
+click charwin page charinfo
+wait 1s
+# The base values the requirement below is held against.
+move px 1000 60
+wait 1s
+capture base_values
+move charwin ability 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains In order to increase this ability, you must meet the following requirements (base values) Intelligence [red 26] and Wisdom 26
+capture ability_school
+move charwin ability 1
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Black Magic - Death
+expect ui.tip_lines contains You must increase your abilities in Black Magic to be able to train this ability any further
+capture ability_spec
+click charwin page equipment
+wait 1s
+move charwin bag 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Crimson Wrath (2H)
+expect ui.tip_lines contains Damage 12-22 (26-48)
+expect ui.tip_lines contains Effect: Fireburst (7.7%)
+capture item_two_handed
+move charwin bag 1
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Conditions: [red Any Melee Ability 10]
+capture item_set
+click charwin page runeboard
+wait 10f
+setup rune 4111
+wait 10f
+move charwin bag 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Blade Minion Level: 15
+expect ui.tip_lines contains Conditions: Level 17
+expect ui.tip_lines contains Casting Time: 10.0
+capture rune_hero
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 4116
+click charwin page equipment
+wait 1s
+click charwin char 1
+wait 2s
+capture creature_wears_nothing
+expect errors.total == 0

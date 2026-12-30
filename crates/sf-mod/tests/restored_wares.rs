@@ -174,6 +174,163 @@ fn the_restored_wares_mod_adds_complete_scrolls_and_stocks_them() {
     );
 }
 
+/// The names the player sees do not depend on the file form (RESTORE-02-35): the committed
+/// `2016.json` now names the install's text rows (`{"install_text": id, ...}`) instead of
+/// carrying the pre-reference file's literal strings, and every item name and tooltip must come
+/// out the same, in all seven languages. The pre-reference file is the lane's own working copy
+/// under `target/` (never committed): set `RESTORED_WARES_OLD_2016` to its path; without it the
+/// test skips.
+#[test]
+fn the_reference_form_shows_the_same_names_and_tooltips_as_the_literal_rows() {
+    let Some(install) = install() else {
+        println!("skip: install absent");
+        return;
+    };
+    let Some(old_json) = std::env::var_os("RESTORED_WARES_OLD_2016") else {
+        println!(
+            "skip: RESTORED_WARES_OLD_2016 is not set (the pre-reference 2016.json stays \
+                  under target/, never committed)"
+        );
+        return;
+    };
+    let cff = install.join("data/GameData.cff");
+
+    // The mod folder as it is, and a copy whose 2016.json is the pre-reference file.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/mods/restored-content")
+        .canonicalize()
+        .unwrap();
+    let copy = std::env::temp_dir().join(format!("openforce-wares-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    fn walk(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                walk(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+    walk(&folder, &copy);
+    std::fs::copy(&old_json, copy.join("data/wares/2016.json")).unwrap();
+
+    let mount = |dir: &str| {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "openforce-wares-ref-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("mods.json"),
+            format!(r#"{{ "mods": [ {{ "id": "restored-content", "path": "{dir}" }} ] }}"#),
+        )
+        .unwrap();
+        ModSet::resolve_with(&root, None)
+            .with_option("restored-content", "restored-wares", 1)
+            .load_database(&cff)
+            .unwrap()
+    };
+    let new = mount(
+        &folder
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/"),
+    );
+    let old = mount(
+        &copy
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/"),
+    );
+
+    // The name the player sees: the text table's own lookup (`Database::text`, the catalogue
+    // readers' chain: the language, the install's, English, German). Indexed once per database;
+    // a linear scan over the 176k-row table per name would not finish.
+    let text = |db: &Database, id: u32, lang: u8| -> String {
+        db.text(id as u16, lang).unwrap_or_default()
+    };
+
+    // Every item's name (the merged 2003's own and the new ids), and every tooltip's text
+    // (2058), in every language the game ships.
+    let mut names = 0;
+    let mut tooltips = 0;
+    let mut bad = Vec::new();
+    let item_ids: BTreeSet<u32> = column(&new, 2003, "ItemID")
+        .into_iter()
+        .chain(column(&old, 2003, "ItemID"))
+        .collect();
+    let items_new: BTreeMap<u32, u32> = pairs(&new, 2003, "ItemID", "StringID")
+        .into_iter()
+        .map(|(i, s)| (u32::from(i), u32::from(s)))
+        .collect();
+    let items_old: BTreeMap<u32, u32> = pairs(&old, 2003, "ItemID", "StringID")
+        .into_iter()
+        .map(|(i, s)| (u32::from(i), u32::from(s)))
+        .collect();
+    for item in &item_ids {
+        let sid = items_new
+            .get(item)
+            .copied()
+            .or_else(|| items_old.get(item).copied());
+        let Some(sid) = sid else { continue };
+        for lang in 0..7u8 {
+            let (a, b) = (text(&old, sid, lang), text(&new, sid, lang));
+            names += 1;
+            if a != b {
+                bad.push(format!("item {item} language {lang}: {a:?} vs {b:?}"));
+            }
+        }
+    }
+    let tips_new: Vec<(u16, u32)> = new
+        .table(2058)
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r.u16("ID").unwrap_or(0),
+                r.u16("StringID").map(u32::from).unwrap_or(0),
+            )
+        })
+        .collect();
+    let tips_old: BTreeMap<u16, u32> = old
+        .table(2058)
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r.u16("ID").unwrap_or(0),
+                r.u16("StringID").map(u32::from).unwrap_or(0),
+            )
+        })
+        .collect();
+    for (tip, sid) in &tips_new {
+        let Some(old_sid) = tips_old.get(tip) else {
+            continue;
+        };
+        if old_sid != sid {
+            continue; // a different text row: the tooltip conversion itself moved
+        }
+        for lang in 0..7u8 {
+            let (a, b) = (text(&old, *old_sid, lang), text(&new, *sid, lang));
+            tooltips += 1;
+            if a != b {
+                bad.push(format!("tooltip {tip} language {lang}: {a:?} vs {b:?}"));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&copy);
+    assert!(
+        bad.is_empty(),
+        "{} of {names} names, {tooltips} tooltips differ:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
 /// The generator's names step reads the install's texts decoded by language (5 = CP1251,
 /// 6 = CP1250): `RESTORED_TEXT_DUMP=<file> cargo test -p sf-mod --test all write_text_dump -- --ignored`
 /// writes `{ "<text id>": { "<language>": "<text>" } }` for chunk 2016.

@@ -70,6 +70,12 @@ expect rts.build_queue == []
 expect rts.placing == null
 capture menu_no_row_plan
 
+# RTS-01-130 (0x006E3940 counts the search jobs 23, 32 and 112 as idle jobs; the no-find tail
+# is 0x006EF320 / 0x006EE5F0 / 0x006EC2A0): a gatherer that found nothing waits in its search job
+# and is offered as an idle worker, so this owner's save has workers the global menu can start a
+# queued plan with at once. Clear them so this queue section waits with no workers, as intended.
+setup clear_workers
+
 # The menu's own choice and a shift click on the ground: queued, not placed with the selection.
 click buildmenu 13
 wait 10f

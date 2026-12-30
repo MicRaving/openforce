@@ -34,14 +34,15 @@ pub const PLANTED_TREE_SIZE: u8 = 1;
 impl World {
     /// The forester's search (76, 0x006EA3F0, every 5000 ms): while the hut stands, from the
     /// worker's place in the offset table (x-data `0x0F`, 0 when unset) it tries
-    /// [`PLANT_TRIES`] cells around the hut's anchor for one in the hut's sector that is free
+    /// [`PLANT_TRIES`] cells around the hut's anchor for one in the sector the forester stands in (the
+    /// hut's own cells are blocked and keep none that counts, MAP-01-09) that is free
     /// with its eight neighbours (0x0074DD60 ring 1), whose tile's cultivation bit 2 is set
     /// (0x0074F780) and whose cell has no tree-list entry (0x0071DAA0). Found: the cell is
     /// marked (0x100), x-data 3/4 take it and the forester walks to a standing cell of the
-    /// hut's sector beside it (77). Nothing: the search runs again after its time.
+    /// same sector beside it (77). Nothing: the search runs again after its time.
     pub(crate) fn forester_search(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
-        let building = f.building;
+        let (me, building) = (f.cell, f.building);
         let Some(home) = self.rts.records.get(&building).map(|r| r.cell) else {
             self.civilian_idle(index);
             return;
@@ -50,7 +51,7 @@ impl World {
             self.rearm(index);
             return;
         }
-        let sector = self.grid.sector(home);
+        let sector = self.grid.sector(me);
         let start = self.rts.workers.get(&index).map_or(0, |d| d.ring);
         let spiral = crate::spells::spiral();
         let entry = |k: u16| spiral.get(usize::from(k)).copied().unwrap_or((0, 0));
@@ -229,22 +230,14 @@ impl World {
             jobs::FORESTER_WALK => match self.rts_walk(index, planner) {
                 Walked::Stepped => {}
                 Walked::Arrived => self.forester_check(index),
-                Walked::NoWay => {
-                    let cell = self
-                        .rts
-                        .workers
-                        .get(&index)
-                        .map_or_else(|| self.cell_of_public(index), |d| d.area);
-                    self.unmark_work(cell);
-                    self.civilian_idle(index);
-                }
+                Walked::NoWay => self.walk_failed(index),
             },
             jobs::FORESTER_CHECK => self.forester_check(index),
             jobs::FORESTER_PLANT => self.forester_plant(index),
             jobs::FORESTER_WALK_HOME => match self.rts_walk(index, planner) {
                 Walked::Stepped => {}
                 Walked::Arrived => self.enter_search(index, jobs::FORESTER_SEARCH),
-                Walked::NoWay => self.civilian_idle(index),
+                Walked::NoWay => self.walk_failed(index),
             },
             _ => return false,
         }

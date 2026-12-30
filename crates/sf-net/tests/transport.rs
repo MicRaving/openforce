@@ -19,7 +19,9 @@ use sf_game::Command as GameCommand;
 use sf_net::discover::{answer_visitors, Discovery};
 use sf_net::link::{Link, PeerId};
 use sf_net::lobby::{Client, Host, Setup};
-use sf_net::proto::{decode, encode_message, Message, SeatByte, MAGIC, PROTOCOL_VERSION};
+use sf_net::proto::{
+    decode, encode_message, Message, SeatByte, MAGIC, PROTOCOL_VERSION, SYNC_CHECK, SYNC_STEPS,
+};
 use sf_net::testkit::Lossy;
 use sf_net::udp::UdpLink;
 
@@ -89,21 +91,34 @@ fn a_dual_stack_listener_takes_a_v4_and_a_v6_joiner_on_one_port() {
         password: false,
         difficulty: 1,
     };
+    // The probe is asked again until it is answered (a loaded machine may take a while to
+    // schedule either process): a one-shot 500 ms window was the flaky part, the answer is
+    // not. The host's side runs until the probe has its answer.
+    let stop = std::sync::atomic::AtomicBool::new(false);
     let found = std::thread::scope(|scope| {
         scope.spawn(|| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < deadline {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 while host.recv().is_some() {}
                 let _ = answer_visitors(&mut host, &announce);
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
         let Ok(mut probe) = Discovery::new() else {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
             return Vec::new();
         };
-        probe
-            .probe(IpAddr::V6(Ipv6Addr::LOCALHOST), port, 500, "prober")
-            .unwrap_or_default()
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut found = Vec::new();
+        while Instant::now() < deadline {
+            found = probe
+                .probe(IpAddr::V6(Ipv6Addr::LOCALHOST), port, 500, "prober")
+                .unwrap_or_default();
+            if !found.is_empty() {
+                break;
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        found
     });
     assert!(
         found.iter().any(|entry| entry.addr == v6_target),
@@ -131,6 +146,7 @@ fn two_open_seats() -> Host {
             players: Vec::new(),
             password: false,
             order_stagger: false,
+            formation_fight: false,
         },
         "host".into(),
         identity(0xAA, 0xBB),
@@ -147,6 +163,7 @@ fn identity(rules: u64, map: u64) -> sf_net::lobby::Identity {
         exe: 0xE1,
         gamedata: 0xDA7A,
         jobdata: 0x10B,
+        mods: 0,
     }
 }
 
@@ -223,9 +240,17 @@ fn join_one(
     // unregistered address would be a visitor, not the session's datagram.
     link.set_peer(PeerId(1), target);
     link.reply(target, &hello);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    // A loaded machine can take seconds to schedule either side, so the wait is 30 s and the
+    // Hello is repeated (the same nonce: the host answers the same player again, never a new
+    // seat) instead of one datagram racing a 2 s window.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut last_send = Instant::now();
     let mut seen = None;
     while Instant::now() < deadline {
+        if last_send.elapsed() >= Duration::from_millis(250) {
+            last_send = Instant::now();
+            link.reply(target, &hello);
+        }
         while host.recv().is_some() {}
         for (addr, bytes) in host.take_visitors() {
             let Ok(message) = decode(&bytes) else {
@@ -275,6 +300,10 @@ fn two_loopback_sockets_complete_a_handshake() {
         exe_hash: 0xE1,
         gamedata_hash: 0xDA7A,
         jobdata_hash: 0x10B,
+        sync_check: SYNC_CHECK,
+        sync_steps: SYNC_STEPS,
+        mods_hash: 0,
+        mods_override: false,
     };
     a.send(PeerId(2), &encode_message(&hello).expect("encodes"));
     let (from, bytes) = b.recv().expect("b reads the hello");

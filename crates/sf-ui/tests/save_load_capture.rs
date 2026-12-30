@@ -37,6 +37,7 @@ fn rows() -> Vec<SaveRow> {
         player: String::new(),
         frame: None,
         equipment: Vec::new(),
+        look: None,
         damaged: None,
         tuning: None,
         path: String::new(),

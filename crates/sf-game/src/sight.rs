@@ -47,7 +47,7 @@ fn alive(f: &Figure) -> bool {
 /// One figure's look around, before it is applied (`World::look`): the ranges it looked with,
 /// the enemies it perceived with their step distances, its friends, and the player's figures a
 /// scout reports. The default is the answer of a figure that does not look.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Look {
     vis: u32,
     near: u32,
@@ -95,6 +95,11 @@ impl World {
             .filter(|(i, _)| self.hidden_from_enemies(*i))
             .map(|(i, _)| i)
             .collect();
+        // One figure index for the whole pass (audit P2): no cell moves between looks
+        // (the looks are pure reads; `cool_hate` above touches only hate tables), so a
+        // looker enumerates only its vision box instead of the whole figure table. The
+        // box ids come back in index order, as the sweep visited them.
+        let figindex = crate::figure_index::FigureIndex::build(self);
         // The looks themselves are pure reads (no RNG, no writes) that end in a small answer
         // per looker; they are shared out among the cores and applied here in index order
         // (ours, simcore-r46; `crate::parallel`). The answers are those of looking one after
@@ -106,7 +111,13 @@ impl World {
             self.figures()
                 .map(|(i, f)| {
                     if lookers.binary_search(&i).is_ok() {
-                        self.look(i, f, light, &hidden)
+                        self.look(
+                            i,
+                            f,
+                            light,
+                            &hidden,
+                            crate::figure_index::CandidateSource::Indexed(&figindex),
+                        )
                     } else {
                         None
                     }
@@ -116,7 +127,15 @@ impl World {
             crate::parallel::map_figures(
                 self,
                 |slot| lookers.binary_search(&slot).is_ok(),
-                |slot, me| self.look(slot, me, light, &hidden),
+                |slot, me| {
+                    self.look(
+                        slot,
+                        me,
+                        light,
+                        &hidden,
+                        crate::figure_index::CandidateSource::Indexed(&figindex),
+                    )
+                },
             )
         };
         // The answers are the lookers' own, in the lookers' order (the serial form above keeps
@@ -146,7 +165,14 @@ impl World {
     /// What one figure's look around found (step 2 of the pass): the enemies it perceived with
     /// their step distances, the friends it perceived, and the player's figures a scout reports.
     /// `None` when the figure does not look at all. Pure: no RNG draw, no write.
-    fn look(&self, index: u16, me: &Figure, light: u16, hidden: &BTreeSet<u16>) -> Option<Look> {
+    fn look(
+        &self,
+        index: u16,
+        me: &Figure,
+        light: u16,
+        hidden: &BTreeSet<u16>,
+        source: crate::figure_index::CandidateSource<'_>,
+    ) -> Option<Look> {
         let rules = self.battle.as_ref()?;
         if !alive(me) || me.flags & SIGHT_EXCLUDED != 0 {
             return None;
@@ -171,15 +197,32 @@ impl World {
         // not weighed at all, so `hidden_from_enemies` (a spell-table lookup) runs only for the
         // few figures in range instead of for every figure on the map (ours, perf3-r40). The
         // predicate is unchanged, only its order.
-        let others: Vec<(u16, u32)> = self
-            .figures()
-            .filter(|(other, t)| {
-                *other != index
+        // Only the vision box can hold a figure within `vis` (the engine distance is at
+        // least the Chebyshev distance), in the sweep's index order (audit P2); the
+        // predicates below are the sweep's, in the sweep's order.
+        let mut cand: Vec<u16> = Vec::new();
+        source.gather(self, mine, vis, &mut cand);
+        // The engine's look enumerates its vision box with the area iterator (0x007183F0 /
+        // 0x007195D0 / 0x00718F50): 8x8-cell blocks, block row outermost and block column
+        // inside, a block's figures in its list's order (SPELL-01-40). The sim keeps no bucket
+        // lists, so the figure id stands in for that last tie. The lists the look stores
+        // (friends, seen) therefore stand in the engine's last-look order, which the battle
+        // check walks (0x0075E6C3, 0x0075C5C1's head; FIG-JOB-59).
+        cand.sort_by_key(|&other| {
+            self.figure(other).map_or((u16::MAX, u16::MAX, other), |f| {
+                (f.cell.y >> 3, f.cell.x >> 3, other)
+            })
+        });
+        let others: Vec<(u16, u32)> = cand
+            .iter()
+            .filter_map(|&other| {
+                let t = self.figure(other)?;
+                (other != index
                     && alive(t)
                     && t.flags & NOT_TARGETABLE == 0
-                    && !(ignores_players && t.owner != 0)
+                    && !(ignores_players && t.owner != 0))
+                    .then_some((other, heuristic(mine, t.cell)))
             })
-            .map(|(other, t)| (other, heuristic(mine, t.cell)))
             .filter(|(_, d)| *d <= vis)
             // Invisible and feigning figures are not seen (0x0075AECF: 0x56, 0x5D).
             .filter(|(other, _)| !hidden.contains(other))
@@ -405,5 +448,123 @@ mod tests {
         let f = w.figure(16).unwrap();
         assert_eq!(f.job.id, JobId::HUNT_TARGET, "{:?}", f.job);
         assert_eq!(f.job.target.index, 3);
+    }
+
+    // ---- audit P2 differential: the indexed look against the whole-table reference.
+
+    /// A tiny seeded LCG (the test's own, so the worlds are the same everywhere).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as u32
+        }
+
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+
+        fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+            &xs[self.below(xs.len() as u32) as usize]
+        }
+    }
+
+    /// A seeded world of `n` figures on a 96-wide grid: mixed owners and races, edge and
+    /// off-grid cells, dead/reserved/VIP/tower marks, player-ignoring and scout looks,
+    /// tower lookers with a weapon range - the shapes `look` branches on.
+    fn random_sight_world(seed: u64, n: u16) -> World {
+        let jobs = JobTable::from_millis(&[(JobId::WARRIOR_NOTHING, 500)]);
+        let mut w = World::new(MapGrid::flat(96), jobs);
+        w.set_battle_rules(rules());
+        let mut rng = Lcg(seed);
+        for id in 1..=n {
+            let (x, y) = match rng.below(20) {
+                0 => (0, rng.below(96) as u16),
+                1 => (95, rng.below(96) as u16),
+                2 => (rng.below(96) as u16, 0),
+                3 => (rng.below(96) as u16, 95),
+                4 => ((90 + rng.below(25)) as u16, rng.below(96) as u16),
+                _ => (rng.below(96) as u16, rng.below(96) as u16),
+            };
+            let owner = *rng.pick(&[0u16, 1, 2, 1]);
+            let race = *rng.pick(&[PLAYER, BEAST, PLAYER]);
+            let mut f = figure(owner, race, x, y);
+            match rng.below(20) {
+                0 => f.flags |= figure_flags::DEAD,
+                1 => f.flags |= figure_flags::RESERVED_ONLY,
+                2 => f.flags |= figure_flags::VIP,
+                3 => f.flags |= figure_flags::TOWER,
+                4 => f.flags |= 0x0100_0000,
+                5 => f.flags |= 0x0008_0000,
+                _ => {}
+            }
+            if rng.below(5) == 0 {
+                f.flags |= figure_flags::TOWER;
+                f.range_max = 5 + rng.below(26) as u8;
+            }
+            if rng.below(6) == 0 {
+                f.job.task = crate::heroes::KIND_HERO;
+            }
+            if rng.below(7) == 0 {
+                f.activity = 4;
+            }
+            if rng.below(7) == 0 {
+                f.ai_flags = crate::ai::ai_flags::SCOUT;
+            }
+            if rng.below(6) == 0 && id > 1 {
+                f.master = 1 + rng.below(u32::from(id - 1)) as u16;
+            }
+            if rng.below(11) == 0 {
+                f.owner = 0xFFFF;
+            }
+            // A couple of same-cell figures, so buckets hold more than one id.
+            if id > 2 && rng.below(9) == 0 {
+                f.cell = Cell::new(48, 48);
+            }
+            w.insert(id, f);
+        }
+        w
+    }
+
+    /// Every figure's look, at three light levels, indexed against linear: the whole
+    /// answer (vision ranges, seen/friends/reports in order) must be identical.
+    #[test]
+    fn the_indexed_look_matches_the_linear_look_on_random_worlds() {
+        use crate::figure_index::{CandidateSource, FigureIndex};
+        for seed in [3u64, 11, 99, 2024] {
+            let mut w = random_sight_world(seed, 160);
+            let run = |w: &World, ctx: &str| {
+                let idx = FigureIndex::build(w);
+                let hidden: BTreeSet<u16> = w
+                    .figures()
+                    .filter(|(i, _)| w.hidden_from_enemies(*i))
+                    .map(|(i, _)| i)
+                    .collect();
+                let ids: Vec<u16> = w.figures().map(|(i, _)| i).collect();
+                for light in [0u16, 140, 256] {
+                    for &id in &ids {
+                        let me = w.figure(id).unwrap();
+                        let indexed =
+                            w.look(id, me, light, &hidden, CandidateSource::Indexed(&idx));
+                        let linear = w.look(id, me, light, &hidden, CandidateSource::Linear);
+                        assert_eq!(indexed, linear, "{ctx}: looker {id} at light {light}");
+                    }
+                }
+            };
+            run(&w, "fresh");
+            // Move a few figures, then look again with a rebuilt index (the pass
+            // rebuilds per tick, so this is the shape production takes).
+            let ids: Vec<u16> = w.figures().map(|(i, _)| i).collect();
+            for &id in ids.iter().step_by(9) {
+                if let Some(f) = w.figure_mut(id) {
+                    f.cell = Cell::new((id * 5) % 96, (id * 7) % 96);
+                }
+            }
+            run(&w, "mutated");
+        }
     }
 }

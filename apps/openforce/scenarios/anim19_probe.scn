@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # anim19 probe (ANIM-FPS): the hero walks to and fro on Greyfell in real time; run with
 # OPENFORCE_ANIM_PROBE=<csv> and --realtime.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers render
 set window 1280 720
 set wallclock on
@@ -16,10 +17,13 @@ setup peace
 setup reveal all
 setup hero_at 190 297
 key space
-pan_to cell 192 295
-rclick cell 196 291
+pan_to cell 188 297
+keep start hero.cell
+rclick cell 184 297
 wait 12s
+# expect: the hero walks (the probe measures a walking figure); source: header (walks to and fro).
+expect hero.cell != %start
 rclick cell 190 297
 wait 12s
-rclick cell 196 291
+rclick cell 184 297
 wait 12s

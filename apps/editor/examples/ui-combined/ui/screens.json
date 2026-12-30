@@ -1,0 +1,2751 @@
+{
+  "format": 1,
+  "screens": {
+    "hud": {
+      "title": "HUD",
+      "base": "hud",
+      "scale": "ui",
+      "elements": [
+        {
+          "name": "resources",
+          "kind": "panel",
+          "anchor": "top-left",
+          "x": 6,
+          "y": 6,
+          "w": 494,
+          "h": 34,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "res-wood-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.0.icon"
+            },
+            {
+              "name": "res-wood",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 22,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.0"
+            },
+            {
+              "name": "res-stone-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 70,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.1.icon"
+            },
+            {
+              "name": "res-stone",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 92,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.1"
+            },
+            {
+              "name": "res-iron-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 140,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.2.icon"
+            },
+            {
+              "name": "res-iron",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 162,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.2"
+            },
+            {
+              "name": "res-moonsilver-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 210,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.3.icon"
+            },
+            {
+              "name": "res-moonsilver",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 232,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.3"
+            },
+            {
+              "name": "res-aria-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 280,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.4.icon"
+            },
+            {
+              "name": "res-aria",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 302,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.4"
+            },
+            {
+              "name": "res-lenya-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 350,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.5.icon"
+            },
+            {
+              "name": "res-lenya",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 372,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.5"
+            },
+            {
+              "name": "res-food-icon",
+              "kind": "image",
+              "anchor": "top-left",
+              "x": 420,
+              "y": 3,
+              "w": 20,
+              "h": 20,
+              "colour": "#00000000",
+              "source": "resource.6.icon"
+            },
+            {
+              "name": "res-food",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 442,
+              "y": 0,
+              "w": 46,
+              "h": 26,
+              "text": "0",
+              "font": 8,
+              "source": "resource.6"
+            }
+          ]
+        },
+        {
+          "name": "top-right",
+          "kind": "panel",
+          "anchor": "top-right",
+          "x": 6,
+          "y": 6,
+          "w": 290,
+          "h": 34,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "day-dial",
+              "kind": "dial",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 4,
+              "w": 72,
+              "h": 18,
+              "colour": "#0a0806ff",
+              "source": "clock.dial"
+            },
+            {
+              "name": "clock",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 76,
+              "y": 0,
+              "w": 50,
+              "h": 26,
+              "text": "--:--",
+              "font": 8,
+              "source": "clock"
+            },
+            {
+              "name": "build-button",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 130,
+              "y": 0,
+              "w": 26,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_inv_toggle_plans_default",
+              "tooltip": "Build menu (B)\nOpens the plans of every race you have workers of.",
+              "action": "build-menu",
+              "source": "build",
+              "children": [
+                {
+                  "name": "build-open",
+                  "kind": "panel",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 26,
+                  "h": 26,
+                  "colour": "#00000000",
+                  "border": "#ffd76eff",
+                  "border-width": 2,
+                  "source": "build.open"
+                }
+              ]
+            },
+            {
+              "name": "inventory-button",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 160,
+              "y": 0,
+              "w": 26,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_bottom_inventory_default",
+              "tooltip": "Inventory (I)\nThe items, equipment and spells of the selected hero.",
+              "action": "inventory"
+            },
+            {
+              "name": "menu",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 190,
+              "y": 0,
+              "w": 92,
+              "h": 26,
+              "text": "Menu",
+              "font": 8,
+              "ink": "#3a2412ff",
+              "art": "ui_btn_options_default",
+              "action": "options",
+              "tooltip": "Menu (Esc)\nSave, load, settings"
+            },
+            {
+              "name": "build-panel-place",
+              "kind": "panel",
+              "anchor": "top-right",
+              "x": 0,
+              "y": 154,
+              "w": 282,
+              "h": 330,
+              "colour": "#00000000",
+              "source": "build.panel"
+            }
+          ]
+        },
+        {
+          "name": "quest-tracker",
+          "kind": "panel",
+          "anchor": "top-right",
+          "x": 6,
+          "y": 46,
+          "w": 290,
+          "h": 112,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "quests-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 282,
+              "h": 26,
+              "text": "Quests",
+              "font": 8,
+              "colour": "#e8c878ff",
+              "source": "quest.head"
+            },
+            {
+              "name": "quest-0",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 26,
+              "w": 282,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "source": "quest.0"
+            },
+            {
+              "name": "quest-1",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 52,
+              "w": 282,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "source": "quest.1"
+            },
+            {
+              "name": "quest-2",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 78,
+              "w": 282,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "source": "quest.2"
+            }
+          ],
+          "source": "quest.any"
+        },
+        {
+          "name": "hero-column",
+          "kind": "panel",
+          "anchor": "top-left",
+          "x": 6,
+          "y": 46,
+          "w": 48,
+          "h": 276,
+          "colour": "#00000000",
+          "source": "party.any",
+          "children": [
+            {
+              "name": "hero-card-0",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 48,
+              "h": 52,
+              "colour": "#100c08e6",
+              "border": "#9a7c48ff",
+              "padding": 2,
+              "source": "party.0",
+              "children": [
+                {
+                  "name": "hero-face-0",
+                  "kind": "portrait",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 44,
+                  "h": 40,
+                  "colour": "#0a0806ff",
+                  "art": "ui_btn_qs_bg_heroavatar_blue",
+                  "source": "portrait.hero.0",
+                  "children": [
+                    {
+                      "name": "hero-frame-0",
+                      "kind": "image",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 44,
+                      "h": 40,
+                      "colour": "#00000000",
+                      "art": "ui_btn_qs_hero_border"
+                    }
+                  ]
+                },
+                {
+                  "name": "hero-life-0",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#b8322aff",
+                  "source": "party.0.life"
+                },
+                {
+                  "name": "hero-mana-0",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 45,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#3a62c8ff",
+                  "source": "party.0.mana"
+                }
+              ]
+            },
+            {
+              "name": "hero-card-1",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 56,
+              "w": 48,
+              "h": 52,
+              "colour": "#100c08e6",
+              "border": "#9a7c48ff",
+              "padding": 2,
+              "source": "party.1",
+              "children": [
+                {
+                  "name": "hero-face-1",
+                  "kind": "portrait",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 44,
+                  "h": 40,
+                  "colour": "#0a0806ff",
+                  "art": "ui_btn_qs_bg_heroavatar_blue",
+                  "source": "portrait.hero.1",
+                  "children": [
+                    {
+                      "name": "hero-frame-1",
+                      "kind": "image",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 44,
+                      "h": 40,
+                      "colour": "#00000000",
+                      "art": "ui_btn_qs_hero_border"
+                    }
+                  ]
+                },
+                {
+                  "name": "hero-life-1",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#b8322aff",
+                  "source": "party.1.life"
+                },
+                {
+                  "name": "hero-mana-1",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 45,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#3a62c8ff",
+                  "source": "party.1.mana"
+                }
+              ]
+            },
+            {
+              "name": "hero-card-2",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 112,
+              "w": 48,
+              "h": 52,
+              "colour": "#100c08e6",
+              "border": "#9a7c48ff",
+              "padding": 2,
+              "source": "party.2",
+              "children": [
+                {
+                  "name": "hero-face-2",
+                  "kind": "portrait",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 44,
+                  "h": 40,
+                  "colour": "#0a0806ff",
+                  "art": "ui_btn_qs_bg_heroavatar_blue",
+                  "source": "portrait.hero.2",
+                  "children": [
+                    {
+                      "name": "hero-frame-2",
+                      "kind": "image",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 44,
+                      "h": 40,
+                      "colour": "#00000000",
+                      "art": "ui_btn_qs_hero_border"
+                    }
+                  ]
+                },
+                {
+                  "name": "hero-life-2",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#b8322aff",
+                  "source": "party.2.life"
+                },
+                {
+                  "name": "hero-mana-2",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 45,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#3a62c8ff",
+                  "source": "party.2.mana"
+                }
+              ]
+            },
+            {
+              "name": "hero-card-3",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 168,
+              "w": 48,
+              "h": 52,
+              "colour": "#100c08e6",
+              "border": "#9a7c48ff",
+              "padding": 2,
+              "source": "party.3",
+              "children": [
+                {
+                  "name": "hero-face-3",
+                  "kind": "portrait",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 44,
+                  "h": 40,
+                  "colour": "#0a0806ff",
+                  "art": "ui_btn_qs_bg_heroavatar_blue",
+                  "source": "portrait.hero.3",
+                  "children": [
+                    {
+                      "name": "hero-frame-3",
+                      "kind": "image",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 44,
+                      "h": 40,
+                      "colour": "#00000000",
+                      "art": "ui_btn_qs_hero_border"
+                    }
+                  ]
+                },
+                {
+                  "name": "hero-life-3",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#b8322aff",
+                  "source": "party.3.life"
+                },
+                {
+                  "name": "hero-mana-3",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 45,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#3a62c8ff",
+                  "source": "party.3.mana"
+                }
+              ]
+            },
+            {
+              "name": "hero-card-4",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 224,
+              "w": 48,
+              "h": 52,
+              "colour": "#100c08e6",
+              "border": "#9a7c48ff",
+              "padding": 2,
+              "source": "party.4",
+              "children": [
+                {
+                  "name": "hero-face-4",
+                  "kind": "portrait",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 44,
+                  "h": 40,
+                  "colour": "#0a0806ff",
+                  "art": "ui_btn_qs_bg_heroavatar_blue",
+                  "source": "portrait.hero.4",
+                  "children": [
+                    {
+                      "name": "hero-frame-4",
+                      "kind": "image",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 44,
+                      "h": 40,
+                      "colour": "#00000000",
+                      "art": "ui_btn_qs_hero_border"
+                    }
+                  ]
+                },
+                {
+                  "name": "hero-life-4",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#b8322aff",
+                  "source": "party.4.life"
+                },
+                {
+                  "name": "hero-mana-4",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 45,
+                  "w": 44,
+                  "h": 3,
+                  "value": 50,
+                  "colour": "#1a120cff",
+                  "fill": "#3a62c8ff",
+                  "source": "party.4.mana"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "hero-block",
+          "kind": "panel",
+          "anchor": "bottom-left",
+          "x": 6,
+          "y": 6,
+          "w": 128,
+          "h": 114,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "portrait-detail",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 96,
+              "h": 96,
+              "colour": "#0a0806ff",
+              "art": "ui_btn_qs_bg_heroavatar_blue",
+              "source": "portrait.detail",
+              "children": [
+                {
+                  "name": "portrait-frame",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 96,
+                  "h": 96,
+                  "colour": "#00000000",
+                  "art": "ui_btn_qs_action_border",
+                  "children": [
+                    {
+                      "name": "hero-block-level",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 2,
+                      "y": 2,
+                      "w": 28,
+                      "h": 26,
+                      "text": "",
+                      "font": 8,
+                      "colour": "#e8c878ff",
+                      "fill": "#100c08f0",
+                      "border": "#9a7c48ff",
+                      "padding": 4,
+                      "source": "selection.level"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "hero-block-life",
+              "kind": "bar",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 98,
+              "w": 96,
+              "h": 4,
+              "value": 50,
+              "colour": "#1a120cff",
+              "fill": "#b8322aff",
+              "source": "selection.life"
+            },
+            {
+              "name": "hero-block-mana",
+              "kind": "bar",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 103,
+              "w": 96,
+              "h": 3,
+              "value": 50,
+              "colour": "#1a120cff",
+              "fill": "#3a62c8ff",
+              "source": "selection.mana"
+            },
+            {
+              "name": "quick-commands",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 100,
+              "y": 0,
+              "w": 20,
+              "h": 104,
+              "colour": "#00000000",
+              "source": "commands.quick",
+              "children": [
+                {
+                  "name": "mode-move",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 20,
+                  "h": 20,
+                  "text": "",
+                  "font": 8,
+                  "art": "ui_btn_bottom_travelmonument",
+                  "tooltip": "Move\nWalk to the clicked place without fighting on the way.",
+                  "action": "mode.move",
+                  "source": "mode.move",
+                  "children": [
+                    {
+                      "name": "mode-move-on",
+                      "kind": "panel",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 20,
+                      "h": 20,
+                      "colour": "#00000000",
+                      "border": "#ffd76eff",
+                      "border-width": 2,
+                      "source": "mode.move.on"
+                    }
+                  ]
+                },
+                {
+                  "name": "mode-attack",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 21,
+                  "w": 20,
+                  "h": 20,
+                  "text": "",
+                  "font": 8,
+                  "art": "ui_btn_qs_action_attack",
+                  "tooltip": "Attack\nWalk to the clicked place and attack the enemies met on the way.",
+                  "action": "mode.attack",
+                  "source": "mode.attack",
+                  "children": [
+                    {
+                      "name": "mode-attack-on",
+                      "kind": "panel",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 20,
+                      "h": 20,
+                      "colour": "#00000000",
+                      "border": "#ffd76eff",
+                      "border-width": 2,
+                      "source": "mode.attack.on"
+                    }
+                  ]
+                },
+                {
+                  "name": "mode-patrol",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 42,
+                  "w": 20,
+                  "h": 20,
+                  "text": "",
+                  "font": 8,
+                  "art": "ui_btn_bottom_formation_circle_default",
+                  "tooltip": "Patrol\nPatrol between the clicked places and back. Hold Shift to add more places.",
+                  "action": "mode.patrol",
+                  "source": "mode.patrol",
+                  "children": [
+                    {
+                      "name": "mode-patrol-on",
+                      "kind": "panel",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 20,
+                      "h": 20,
+                      "colour": "#00000000",
+                      "border": "#ffd76eff",
+                      "border-width": 2,
+                      "source": "mode.patrol.on"
+                    }
+                  ]
+                },
+                {
+                  "name": "mode-hold",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 63,
+                  "w": 20,
+                  "h": 20,
+                  "text": "",
+                  "font": 8,
+                  "art": "ui_btn_qs_action_cancel",
+                  "tooltip": "Hold position (H)\nThe figures attack what is in reach and never move.",
+                  "action": "mode.hold",
+                  "source": "mode.hold",
+                  "children": [
+                    {
+                      "name": "mode-hold-on",
+                      "kind": "panel",
+                      "anchor": "top-left",
+                      "x": 0,
+                      "y": 0,
+                      "w": 20,
+                      "h": 20,
+                      "colour": "#00000000",
+                      "border": "#ffd76eff",
+                      "border-width": 2,
+                      "source": "mode.hold.on"
+                    }
+                  ]
+                },
+                {
+                  "name": "mode-stop",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 84,
+                  "w": 20,
+                  "h": 20,
+                  "text": "",
+                  "font": 8,
+                  "art": "ui_btn_round_cancelwindow",
+                  "tooltip": "Stop (C)\nThe selection stops where it stands.",
+                  "action": "stop"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "group-tabs",
+          "kind": "panel",
+          "anchor": "bottom-left",
+          "x": 6,
+          "y": 124,
+          "w": 202,
+          "h": 26,
+          "colour": "#00000000",
+          "children": [
+            {
+              "name": "group-1",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "1",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.1",
+              "action": "group.1",
+              "tooltip": "Control group 1\nCtrl + 1 stores the selection.",
+              "children": [
+                {
+                  "name": "group-1-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.1.active"
+                }
+              ]
+            },
+            {
+              "name": "group-2",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 34,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "2",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.2",
+              "action": "group.2",
+              "tooltip": "Control group 2\nCtrl + 2 stores the selection.",
+              "children": [
+                {
+                  "name": "group-2-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.2.active"
+                }
+              ]
+            },
+            {
+              "name": "group-3",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 68,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "3",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.3",
+              "action": "group.3",
+              "tooltip": "Control group 3\nCtrl + 3 stores the selection.",
+              "children": [
+                {
+                  "name": "group-3-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.3.active"
+                }
+              ]
+            },
+            {
+              "name": "group-4",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 102,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "4",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.4",
+              "action": "group.4",
+              "tooltip": "Control group 4\nCtrl + 4 stores the selection.",
+              "children": [
+                {
+                  "name": "group-4-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.4.active"
+                }
+              ]
+            },
+            {
+              "name": "group-5",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 136,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "5",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.5",
+              "action": "group.5",
+              "tooltip": "Control group 5\nCtrl + 5 stores the selection.",
+              "children": [
+                {
+                  "name": "group-5-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.5.active"
+                }
+              ]
+            },
+            {
+              "name": "group-6",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 170,
+              "y": 0,
+              "w": 32,
+              "h": 26,
+              "text": "6",
+              "font": 8,
+              "art": "ui_btn_qs_group_default",
+              "source": "group.6",
+              "action": "group.6",
+              "tooltip": "Control group 6\nCtrl + 6 stores the selection.",
+              "children": [
+                {
+                  "name": "group-6-active",
+                  "kind": "panel",
+                  "anchor": "bottom-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 3,
+                  "colour": "#e8c878ff",
+                  "source": "group.6.active"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "portrait-grid",
+          "kind": "panel",
+          "anchor": "bottom-center",
+          "x": 0,
+          "y": 90,
+          "w": 414,
+          "h": 44,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "fit": true,
+          "children": [
+            {
+              "name": "multi-0",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.0",
+              "children": [
+                {
+                  "name": "multi-frame-0",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-0",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.0.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-1",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 34,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.1",
+              "children": [
+                {
+                  "name": "multi-frame-1",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-1",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.1.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-2",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 68,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.2",
+              "children": [
+                {
+                  "name": "multi-frame-2",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-2",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.2.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-3",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 102,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.3",
+              "children": [
+                {
+                  "name": "multi-frame-3",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-3",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.3.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-4",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 136,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.4",
+              "children": [
+                {
+                  "name": "multi-frame-4",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-4",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.4.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-5",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 170,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.5",
+              "children": [
+                {
+                  "name": "multi-frame-5",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-5",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.5.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-6",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 204,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.6",
+              "children": [
+                {
+                  "name": "multi-frame-6",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-6",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.6.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-7",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 238,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.7",
+              "children": [
+                {
+                  "name": "multi-frame-7",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-7",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.7.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-8",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 272,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.8",
+              "children": [
+                {
+                  "name": "multi-frame-8",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-8",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.8.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-9",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 306,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.9",
+              "children": [
+                {
+                  "name": "multi-frame-9",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-9",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.9.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-10",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 340,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.10",
+              "children": [
+                {
+                  "name": "multi-frame-10",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-10",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.10.count"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "multi-11",
+              "kind": "portrait",
+              "anchor": "top-left",
+              "x": 374,
+              "y": 0,
+              "w": 32,
+              "h": 36,
+              "colour": "#0a0806ff",
+              "source": "portrait.multi.11",
+              "children": [
+                {
+                  "name": "multi-frame-11",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 32,
+                  "h": 36,
+                  "colour": "#00000000",
+                  "art": "ui_btn_detailview_12_border_default",
+                  "children": [
+                    {
+                      "name": "multi-count-11",
+                      "kind": "label",
+                      "anchor": "bottom-right",
+                      "x": 1,
+                      "y": 1,
+                      "w": 18,
+                      "h": 20,
+                      "text": "",
+                      "font": 6,
+                      "source": "portrait.multi.11.count"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "source": "portrait.multi.any"
+        },
+        {
+          "name": "action-grid",
+          "kind": "action-grid",
+          "anchor": "bottom-center",
+          "x": 0,
+          "y": 10,
+          "w": 368,
+          "h": 72,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "source": "commands"
+        },
+        {
+          "name": "minimap-frame",
+          "kind": "panel",
+          "anchor": "bottom-right",
+          "x": 6,
+          "y": 6,
+          "w": 172,
+          "h": 120,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "monument-button",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 20,
+              "h": 33,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_bottom_monument_default",
+              "tooltip": "Monument (M)\nSelect your monument.",
+              "action": "monument"
+            },
+            {
+              "name": "formation-button",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 37,
+              "w": 20,
+              "h": 33,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_bottom_formation_small_default",
+              "tooltip": "Formation\nMake the selected figures one formation; click again for the next kind.",
+              "action": "formation"
+            },
+            {
+              "name": "minimap-map",
+              "kind": "minimap",
+              "anchor": "top-left",
+              "x": 24,
+              "y": 0,
+              "w": 112,
+              "h": 112,
+              "colour": "#000000ff",
+              "source": "minimap"
+            },
+            {
+              "name": "idle-worker",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 140,
+              "y": 0,
+              "w": 24,
+              "h": 24,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_unit_human_worker",
+              "tooltip": "Idle worker\nSelect the next worker without a job.",
+              "action": "idle-worker",
+              "source": "workers.idle.count"
+            },
+            {
+              "name": "select-army",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 140,
+              "y": 28,
+              "w": 24,
+              "h": 24,
+              "text": "",
+              "font": 8,
+              "art": "ui_btn_unit_human_armsman",
+              "tooltip": "Army\nSelect every unit that is not a worker or hero.",
+              "action": "army"
+            }
+          ]
+        },
+        {
+          "name": "event-feed",
+          "kind": "panel",
+          "anchor": "bottom-right",
+          "x": 6,
+          "y": 130,
+          "w": 260,
+          "h": 60,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 4,
+          "children": [
+            {
+              "name": "feed-0",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 252,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "source": "notice"
+            },
+            {
+              "name": "feed-1",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 26,
+              "w": 252,
+              "h": 26,
+              "text": "",
+              "font": 8,
+              "source": "chat.0"
+            }
+          ],
+          "source": "feed.any"
+        },
+        {
+          "name": "alt-tooltip",
+          "kind": "panel",
+          "anchor": "center",
+          "x": 0,
+          "y": -40,
+          "w": 246,
+          "h": 120,
+          "colour": "#100c08e6",
+          "border": "#9a7c48ff",
+          "padding": 8,
+          "visible": false,
+          "children": [
+            {
+              "name": "alt-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 200,
+              "h": 26,
+              "text": "Sword of the Dawn",
+              "font": 8,
+              "colour": "#e8c878ff"
+            },
+            {
+              "name": "alt-stats",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 26,
+              "w": 230,
+              "h": 52,
+              "text": "Damage 12-18 - Speed 1.4 - two-handed, needs strength 40",
+              "font": 8,
+              "wrap": true
+            },
+            {
+              "name": "alt-compare",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 78,
+              "w": 230,
+              "h": 26,
+              "text": "+3 damage -1 speed (equipped)",
+              "font": 8,
+              "colour": "#67c76cff"
+            }
+          ]
+        }
+      ]
+    },
+    "main-menu": {
+      "title": "Main menu",
+      "base": "menu",
+      "scale": "ui",
+      "elements": [
+        {
+          "name": "title",
+          "kind": "label",
+          "anchor": "top-left",
+          "x": 34,
+          "y": 22,
+          "w": 400,
+          "h": 30,
+          "text": "SPELLFORCE",
+          "font": 9
+        },
+        {
+          "name": "subtitle",
+          "kind": "label",
+          "anchor": "top-left",
+          "x": 34,
+          "y": 56,
+          "w": 400,
+          "h": 26,
+          "text": "OpenForce - Order of Dawn",
+          "font": 7
+        },
+        {
+          "name": "menu-continue",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 140,
+          "w": 227,
+          "h": 36,
+          "text": "Continue (Enter)",
+          "font": 7,
+          "action": "menu.continue",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed",
+          "source": "menu.continue"
+        },
+        {
+          "name": "menu-campaign-1",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 184,
+          "w": 227,
+          "h": 36,
+          "text": "Order of Dawn",
+          "font": 7,
+          "action": "menu.campaign-1",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "menu-campaign-2",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 228,
+          "w": 227,
+          "h": 36,
+          "text": "Breath of Winter",
+          "font": 7,
+          "action": "menu.campaign-2",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed",
+          "source": "menu.campaign-2"
+        },
+        {
+          "name": "menu-campaign-3",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 272,
+          "w": 227,
+          "h": 36,
+          "text": "Shadow of the Phoenix",
+          "font": 7,
+          "action": "menu.campaign-3",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed",
+          "source": "menu.campaign-3"
+        },
+        {
+          "name": "menu-freegame",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 316,
+          "w": 227,
+          "h": 36,
+          "text": "Free Game",
+          "font": 7,
+          "action": "menu.freegame",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "menu-custom",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 360,
+          "w": 227,
+          "h": 36,
+          "text": "Custom Campaigns",
+          "font": 7,
+          "action": "menu.custom",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "menu-settings",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 404,
+          "w": 227,
+          "h": 36,
+          "text": "Settings",
+          "font": 7,
+          "action": "menu.settings",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "menu-credits",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 448,
+          "w": 227,
+          "h": 36,
+          "text": "Credits",
+          "font": 7,
+          "action": "menu.credits",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "menu-exit",
+          "kind": "button",
+          "anchor": "top-left",
+          "x": 109,
+          "y": 492,
+          "w": 227,
+          "h": 36,
+          "text": "Exit (Esc)",
+          "font": 7,
+          "action": "menu.exit",
+          "art": "ui_mainmenu_button_default",
+          "scale": "fixed"
+        },
+        {
+          "name": "side-card",
+          "kind": "panel",
+          "anchor": "top-right",
+          "x": 0,
+          "y": 24,
+          "w": 330,
+          "h": 336,
+          "colour": "#100c08f0",
+          "border": "#9a7c48ff",
+          "padding": 12,
+          "children": [
+            {
+              "name": "side-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 280,
+              "h": 26,
+              "text": "Latest save",
+              "font": 8,
+              "colour": "#f0e2c0ff"
+            },
+            {
+              "name": "side-hero",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 28,
+              "w": 280,
+              "h": 26,
+              "text": "Tahira - Level 9",
+              "font": 8,
+              "colour": "#f0e2c0ff",
+              "source": "save.name"
+            },
+            {
+              "name": "side-where",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 56,
+              "w": 280,
+              "h": 26,
+              "text": "Order of Dawn - Greyfell",
+              "font": 8,
+              "colour": "#d8c49aff",
+              "source": "save.folder"
+            },
+            {
+              "name": "side-progress",
+              "kind": "bar",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 88,
+              "w": 280,
+              "h": 8,
+              "value": 35,
+              "colour": "#1a120cff",
+              "fill": "#c8a040ff"
+            },
+            {
+              "name": "side-continue",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 122,
+              "w": 120,
+              "h": 26,
+              "text": "Continue",
+              "font": 8,
+              "colour": "#2a2014ff",
+              "border": "#9a7c48ff",
+              "action": "menu.continue",
+              "source": "menu.continue"
+            },
+            {
+              "name": "side-campaigns",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 156,
+              "w": 200,
+              "h": 26,
+              "text": "Campaigns",
+              "font": 8,
+              "colour": "#f0e2c0ff"
+            },
+            {
+              "name": "side-c1",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 184,
+              "w": 280,
+              "h": 26,
+              "text": "Order of Dawn - 35%",
+              "font": 8,
+              "colour": "#d8c49aff"
+            },
+            {
+              "name": "side-c2",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 212,
+              "w": 280,
+              "h": 26,
+              "text": "Breath of Winter - 10%",
+              "font": 8,
+              "colour": "#d8c49aff"
+            },
+            {
+              "name": "side-c3",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 240,
+              "w": 280,
+              "h": 26,
+              "text": "Shadow of the Phoenix - 0%",
+              "font": 8,
+              "colour": "#d8c49aff"
+            },
+            {
+              "name": "side-note",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 272,
+              "w": 280,
+              "h": 26,
+              "text": "Alt+L switches to the Classic UI",
+              "font": 7,
+              "colour": "#b8a887ff"
+            }
+          ]
+        },
+        {
+          "name": "footer-left",
+          "kind": "label",
+          "anchor": "bottom-left",
+          "x": 8,
+          "y": 0,
+          "w": 300,
+          "h": 26,
+          "text": "version 0.3.0 - OpenForce",
+          "font": 7
+        },
+        {
+          "name": "footer-right",
+          "kind": "label",
+          "anchor": "bottom-right",
+          "x": 8,
+          "y": 0,
+          "w": 320,
+          "h": 26,
+          "text": "Mods (1) - English - Alt+L Classic UI",
+          "font": 7
+        }
+      ],
+      "replaces": [
+        "main-menu"
+      ]
+    },
+    "load-save": {
+      "title": "Load / Save",
+      "base": "menu",
+      "scale": "ui",
+      "elements": [
+        {
+          "name": "save-window",
+          "kind": "panel",
+          "anchor": "center",
+          "x": 0,
+          "y": 0,
+          "w": 900,
+          "h": 552,
+          "children": [
+            {
+              "name": "save-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 8,
+              "w": 300,
+              "h": 30,
+              "text": "Load Game",
+              "font": 9
+            },
+            {
+              "name": "save-keys",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 38,
+              "w": 500,
+              "h": 26,
+              "text": "F10 load - F12 save - Enter confirm - Esc back",
+              "font": 7
+            },
+            {
+              "name": "save-0",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 70,
+              "w": 540,
+              "h": 48,
+              "text": "Save 1 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-1",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 124,
+              "w": 540,
+              "h": 48,
+              "text": "Save 2 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-2",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 178,
+              "w": 540,
+              "h": 48,
+              "text": "Save 3 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-3",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 232,
+              "w": 540,
+              "h": 48,
+              "text": "Save 4 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-4",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 286,
+              "w": 540,
+              "h": 48,
+              "text": "Save 5 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-5",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 340,
+              "w": 540,
+              "h": 48,
+              "text": "Save 6 - Tahira Lv 9 - Greyfell",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "save-preview",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 580,
+              "y": 46,
+              "w": 300,
+              "h": 420,
+              "children": [
+                {
+                  "name": "preview-shot",
+                  "kind": "image",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 4,
+                  "w": 280,
+                  "h": 158,
+                  "art": "ui_bgr_bottom_selection",
+                  "inset": 16
+                },
+                {
+                  "name": "preview-badge",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 170,
+                  "w": 200,
+                  "h": 26,
+                  "text": "AUTOSAVE - Campaign",
+                  "font": 7
+                },
+                {
+                  "name": "preview-hero",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 198,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Tahira - Level 9",
+                  "font": 8
+                },
+                {
+                  "name": "preview-map",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 226,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Greyfell",
+                  "font": 8
+                },
+                {
+                  "name": "preview-date",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 254,
+                  "w": 200,
+                  "h": 26,
+                  "text": "21 Dec 2026 - 12:40",
+                  "font": 8
+                },
+                {
+                  "name": "preview-time",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 282,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Play time 3:12",
+                  "font": 8
+                },
+                {
+                  "name": "preview-mods",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 4,
+                  "y": 310,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Mods: 1",
+                  "font": 8
+                }
+              ],
+              "inset": 16,
+              "colour": "#14100acc"
+            },
+            {
+              "name": "save-load",
+              "kind": "button",
+              "anchor": "bottom-right",
+              "x": 110,
+              "y": 8,
+              "w": 150,
+              "h": 26,
+              "text": "Load Game (Enter)",
+              "font": 8
+            },
+            {
+              "name": "save-back",
+              "kind": "button",
+              "anchor": "bottom-right",
+              "x": 0,
+              "y": 8,
+              "w": 100,
+              "h": 26,
+              "text": "Back (Esc)",
+              "font": 8
+            }
+          ],
+          "inset": 16,
+          "colour": "#14100acc"
+        }
+      ]
+    },
+    "settings": {
+      "title": "Settings",
+      "base": "menu",
+      "scale": "ui",
+      "elements": [
+        {
+          "name": "settings-window",
+          "kind": "panel",
+          "anchor": "center",
+          "x": 0,
+          "y": 0,
+          "w": 960,
+          "h": 590,
+          "children": [
+            {
+              "name": "settings-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 8,
+              "w": 300,
+              "h": 30,
+              "text": "Settings",
+              "font": 9
+            },
+            {
+              "name": "settings-rail",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 16,
+              "y": 44,
+              "w": 176,
+              "h": 500,
+              "children": [
+                {
+                  "name": "settings-tab-0",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Interface",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-1",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 28,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Graphics",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-2",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 56,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Game",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-3",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 84,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Sound",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-4",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 112,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Controls",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-5",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 140,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Mods",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tab-6",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 168,
+                  "w": 160,
+                  "h": 26,
+                  "text": "Accessibility",
+                  "font": 8
+                }
+              ],
+              "inset": 16,
+              "colour": "#14100acc"
+            },
+            {
+              "name": "settings-page",
+              "kind": "panel",
+              "anchor": "top-left",
+              "x": 206,
+              "y": 44,
+              "w": 740,
+              "h": 500,
+              "children": [
+                {
+                  "name": "settings-page-title",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 0,
+                  "w": 300,
+                  "h": 26,
+                  "text": "Interface",
+                  "font": 8
+                },
+                {
+                  "name": "settings-scale-label",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 34,
+                  "w": 200,
+                  "h": 26,
+                  "text": "UI scale",
+                  "font": 8
+                },
+                {
+                  "name": "settings-scale",
+                  "kind": "bar",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 60,
+                  "w": 400,
+                  "h": 8,
+                  "value": 50
+                },
+                {
+                  "name": "settings-scale-value",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 68,
+                  "w": 300,
+                  "h": 26,
+                  "text": "1.5x - logical 1280x720",
+                  "font": 7
+                },
+                {
+                  "name": "settings-text-label",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 96,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Text size",
+                  "font": 8
+                },
+                {
+                  "name": "settings-text",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 122,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Normal",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tooltip-label",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 150,
+                  "w": 200,
+                  "h": 26,
+                  "text": "Tooltips",
+                  "font": 8
+                },
+                {
+                  "name": "settings-tooltip",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 176,
+                  "w": 140,
+                  "h": 26,
+                  "text": "Two-step (Alt)",
+                  "font": 8
+                },
+                {
+                  "name": "settings-hud-label",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 204,
+                  "w": 200,
+                  "h": 26,
+                  "text": "HUD layout",
+                  "font": 8
+                },
+                {
+                  "name": "settings-hud",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 230,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Modern",
+                  "font": 8
+                },
+                {
+                  "name": "settings-classic",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 110,
+                  "y": 230,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Classic",
+                  "font": 8
+                },
+                {
+                  "name": "settings-colour-label",
+                  "kind": "label",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 258,
+                  "w": 300,
+                  "h": 26,
+                  "text": "Colour-blind safe colours",
+                  "font": 8
+                },
+                {
+                  "name": "settings-colour",
+                  "kind": "button",
+                  "anchor": "top-left",
+                  "x": 0,
+                  "y": 284,
+                  "w": 120,
+                  "h": 26,
+                  "text": "Standard",
+                  "font": 8
+                },
+                {
+                  "name": "settings-apply",
+                  "kind": "button",
+                  "anchor": "bottom-right",
+                  "x": 120,
+                  "y": 8,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Apply",
+                  "font": 8
+                },
+                {
+                  "name": "settings-reset",
+                  "kind": "button",
+                  "anchor": "bottom-right",
+                  "x": 230,
+                  "y": 8,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Reset",
+                  "font": 8
+                },
+                {
+                  "name": "settings-back",
+                  "kind": "button",
+                  "anchor": "bottom-right",
+                  "x": 0,
+                  "y": 8,
+                  "w": 100,
+                  "h": 26,
+                  "text": "Back (Esc)",
+                  "font": 8
+                }
+              ],
+              "inset": 16,
+              "colour": "#14100acc"
+            }
+          ],
+          "inset": 16,
+          "colour": "#14100acc"
+        }
+      ]
+    },
+    "escape": {
+      "title": "Escape",
+      "base": "menu",
+      "scale": "ui",
+      "elements": [
+        {
+          "name": "escape-card",
+          "kind": "panel",
+          "anchor": "top-right",
+          "x": 0,
+          "y": 54,
+          "w": 342,
+          "h": 276,
+          "children": [
+            {
+              "name": "escape-title",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 0,
+              "w": 200,
+              "h": 30,
+              "text": "Paused",
+              "font": 9
+            },
+            {
+              "name": "escape-context",
+              "kind": "label",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 30,
+              "w": 320,
+              "h": 26,
+              "text": "Order of Dawn - Greyfell - Day 14",
+              "font": 7
+            },
+            {
+              "name": "escape-resume",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 60,
+              "w": 320,
+              "h": 26,
+              "text": "Resume (Esc)",
+              "font": 8,
+              "script": "ui.resume"
+            },
+            {
+              "name": "escape-save",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 88,
+              "w": 320,
+              "h": 26,
+              "text": "Save Game (F5)",
+              "font": 8,
+              "script": "ui.save"
+            },
+            {
+              "name": "escape-load",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 116,
+              "w": 320,
+              "h": 26,
+              "text": "Load Game (F9)",
+              "font": 8,
+              "script": "ui.load"
+            },
+            {
+              "name": "escape-settings",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 144,
+              "w": 320,
+              "h": 26,
+              "text": "Settings (O)",
+              "font": 8,
+              "script": "ui.settings"
+            },
+            {
+              "name": "escape-statistics",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 172,
+              "w": 320,
+              "h": 26,
+              "text": "Statistics (S)",
+              "font": 8,
+              "script": "ui.statistics"
+            },
+            {
+              "name": "escape-mainmenu",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 200,
+              "w": 320,
+              "h": 26,
+              "text": "Main Menu (M)",
+              "font": 8,
+              "script": "ui.mainmenu"
+            },
+            {
+              "name": "escape-quit",
+              "kind": "button",
+              "anchor": "top-left",
+              "x": 0,
+              "y": 228,
+              "w": 320,
+              "h": 26,
+              "text": "Quit (Q)",
+              "font": 8,
+              "script": "ui.quit"
+            }
+          ],
+          "inset": 16,
+          "colour": "#14100acc"
+        }
+      ]
+    }
+  }
+}

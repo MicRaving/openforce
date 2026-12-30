@@ -34,6 +34,7 @@
 //!
 //! Positions here are in cells (the world position is `cell * CELL_SIZE`).
 
+use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use crate::figure_model::RestPose;
@@ -64,11 +65,6 @@ const WALK_JOBS: [u16; 50] = [
     141, 144, 145, 146,
 ];
 
-/// The idle and searching jobs drawn with the "nothing" animation (0x006E3940).
-const IDLE_JOBS: [u16; 20] = [
-    1, 19, 23, 28, 32, 42, 44, 47, 51, 52, 76, 82, 95, 104, 106, 112, 119, 126, 134, 140,
-];
-
 /// How a standing figure is placed relative to its cell (the switch in 0x007D8B00).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stance {
@@ -80,6 +76,10 @@ pub enum Stance {
     Wait,
     /// Where it is drawn, if within a cell of its cell.
     Keep,
+    /// A walking figure's stand-while-moving death state (jobs 41/115/124/137, `0x007D8B00`'s
+    /// death family): like [`Stance::Drift`] at 1.5 cells/s, but it keeps gliding when the sim
+    /// moves the corpse's cell by one step at Die's end instead of jumping there.
+    Dead(f32),
     /// Toward its cell at this many cells per second.
     Drift(f32),
     /// On its cell.
@@ -100,14 +100,15 @@ impl Stance {
         }
         match job {
             // The death family (41, and 115, 124, 137 drawn as 41).
-            41 | 115 | 124 | 137 => Stance::Drift(1.5),
+            41 | 115 | 124 | 137 => Stance::Dead(1.5),
             // Work at an object: 0x007D9930 offsets toward it (not modelled), then 1.5.
             26 | 54 | 60 | 78 | 87 | 122 => Stance::Drift(1.5),
             // Fighting: 0x007D9930 keeps the fighters apart (not modelled), then 0.2.
             40 | 111 => Stance::Drift(0.2),
             // Casting and shooting (7 is drawn as 138).
             7 | 43 | 71 | 74 | 138 => Stance::Keep,
-            j if IDLE_JOBS.contains(&j) => Stance::Keep,
+            // The idle and searching jobs (0x006E3940: Nothing, WarriorNothing and the rest).
+            j if sf_game::job::is_idle_class(j) => Stance::Keep,
             _ => Stance::Snap,
         }
     }
@@ -173,94 +174,155 @@ pub fn corpse_rest(corpse: &CorpsePose, heading: f32, tick: u64) -> (f32, RestPo
             roll,
             slide,
             ground: true,
-            lift: 0.0,
+            ..RestPose::default()
         },
     )
 }
 
 /// Seconds a tick lasts (the 10 Hz sim).
 pub const TICK_SECONDS: f32 = 0.1;
-/// The joint limits of a thrown body (H9, ours): the roll never goes past this, overshoot
-/// included (about 52 degrees onto the side), and the turn toward the fall bearing is at most
-/// 0.5 rad, so a body is never wrung into a shape it cannot take.
-pub const RAGDOLL_ROLL_LIMIT: f32 = 0.9;
+/// A thrown body turns toward the fall bearing by at most this much (H9, ours).
 const RAGDOLL_TURN_LIMIT: f32 = 0.5;
-/// The throw slides like a body on rough ground: speed decays as `exp(-t * SLIDE_DECAY)`.
-const SLIDE_DECAY: f32 = 9.0;
-/// The roll is a spring, a little under critical damping: one soft rebound, no jitter.
-const ROLL_OMEGA: f32 = 11.0;
-const ROLL_ZETA: f32 = 0.65;
-/// After this long the motion is exactly at rest (the remaining difference is below 0.1 %).
-pub const RAGDOLL_REST_SECONDS: f32 = 1.5;
-/// The hop the blow gives the body, in seconds, and its height for a full-length throw (metres).
-const HOP_SECONDS: f32 = 0.35;
-const HOP_HEIGHT: f32 = 0.16;
+/// How long a body goes on sliding after it hit the ground, seconds.
+const SLIDE_OUT: f32 = 0.25;
+/// The steepest ground a body leans with (rise per metre, about 35 degrees).
+const LEAN_LIMIT: f32 = 0.7;
+/// How far to each side of the body its ground's slope is read, metres.
+const LEAN_REACH: f32 = 0.45;
 /// A figure walking over a corpse moves it away by at most this much (metres), and no more.
 pub const NUDGE_LIMIT: f32 = 0.18;
 
+/// When a body falls in its death movie, seconds from the movie's start: it stands on its feet
+/// until `start` and lies from `end` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallWindow {
+    pub start: f32,
+    pub end: f32,
+}
+
+impl FallWindow {
+    /// The window of `movie`, read from the bone that carries the body down (the first whose
+    /// height drops by two fifths): from 15 % of the way down to 90 %. A movie without such a bone
+    /// takes its middle third.
+    pub fn of(movie: &crate::anim::Animation) -> FallWindow {
+        const STEPS: u16 = 60;
+        let duration = movie.duration;
+        let at = |k: u16| duration * f32::from(k) / f32::from(STEPS);
+        let carrier = movie.tracks.iter().find_map(|t| {
+            let (top, low) = (t.sample(0.0).position.z, t.sample(duration).position.z);
+            (top > 0.3 && top - low > 0.4 * top).then_some((t, top, top - low))
+        });
+        let Some((track, top, way)) = carrier else {
+            return FallWindow {
+                start: duration / 3.0,
+                end: duration * 2.0 / 3.0,
+            };
+        };
+        let down = |k: &u16| (top - track.sample(at(*k)).position.z) / way;
+        let start = (0..=STEPS).rev().find(|k| down(k) < 0.15).map_or(0.0, at);
+        let end = (0..=STEPS).find(|k| down(k) > 0.9).map_or(duration, at);
+        FallWindow {
+            start,
+            end: end.max(start),
+        }
+    }
+
+    /// When a body thrown in this movie has come to rest.
+    pub fn at_rest(&self) -> f32 {
+        self.end + SLIDE_OUT
+    }
+}
+
+/// Where the killing blow's throw carries a body, metres (renderer x and z).
+pub fn thrown(corpse: &CorpsePose) -> [f32; 2] {
+    let to_metres = CELL_SIZE / CELL_UNITS as f32;
+    [
+        f32::from(corpse.push.0) * to_metres,
+        f32::from(corpse.push.1) * to_metres,
+    ]
+}
+
 /// How a thrown corpse is drawn when ragdolls are on (H9, ours; the sim's [`CorpsePose`] is the
-/// only input, so it reads and never writes the game). `seconds` is the time since the death
-/// tick (sim ticks plus the frame's fraction), `nudge` the offset (metres, renderer x and z)
-/// figures walking over the body have given it.
+/// only input, so it reads and never writes the game). `seconds` is the time into the death movie,
+/// `fall` its fall, `nudge` the offset (metres, renderer x and z) figures walking over the body have
+/// given it, and `rise(offset)` the ground's height there over the ground the body died on.
 ///
-/// The killing blow's throw (`push`, already cut short by the terrain in the sim) is a
-/// friction slide with a small hop; the roll is a damped spring clamped to
-/// [`RAGDOLL_ROLL_LIMIT`]; after [`RAGDOLL_REST_SECONDS`] the pose is exactly the rest pose, so
-/// nothing keeps moving and nothing jitters.
+/// The death movie is the motion; this only carries the body. It stands on its feet as long as the
+/// movie does, and from the moment it loses them until just after it lands the killing blow's
+/// throw (`push`, already cut short by the terrain in the sim) takes it along, turning a little
+/// toward the fall bearing and leaning with the ground it comes to lie on. Then it is at rest to the
+/// last bit. The earlier rule slid the body from the death tick, on its feet, and tipped it on
+/// its edge by a spring (FIG-JOB-61).
 pub fn ragdoll_rest(
     corpse: &CorpsePose,
     heading: f32,
     seconds: f32,
+    fall: FallWindow,
     nudge: [f32; 2],
+    rise: impl Fn([f32; 2]) -> f32,
 ) -> (f32, RestPose) {
-    let t = seconds.max(0.0);
-    let done = t >= RAGDOLL_REST_SECONDS;
-    let slide_p = if done {
-        1.0
-    } else {
-        (1.0 - (-t * SLIDE_DECAY).exp()).clamp(0.0, 1.0)
-    };
-    // The under-damped spring step response: 1 - e^(-zeta w t) (cos wd t + zeta/sqrt(1-z^2) sin wd t).
-    let roll_p = if done {
-        1.0
-    } else {
-        let wd = ROLL_OMEGA * (1.0 - ROLL_ZETA * ROLL_ZETA).sqrt();
-        let decay = (-ROLL_ZETA * ROLL_OMEGA * t).exp();
-        1.0 - decay
-            * ((wd * t).cos() + ROLL_ZETA / (1.0 - ROLL_ZETA * ROLL_ZETA).sqrt() * (wd * t).sin())
-    };
+    let span = (fall.at_rest() - fall.start).max(1e-3);
+    let u = ((seconds - fall.start) / span).clamp(0.0, 1.0);
+    let p = u * u * (3.0 - 2.0 * u);
+    if p <= 0.0 {
+        return (wrap(heading), RestPose::default());
+    }
     let rest_yaw =
         heading_of(corpse.fall_direction()) + f32::from(corpse.yaw) * TAU / TURN_UNITS as f32;
     let turn = wrap(rest_yaw - heading).clamp(-RAGDOLL_TURN_LIMIT, RAGDOLL_TURN_LIMIT);
-    let yaw = heading + turn * slide_p;
-    let roll = (f32::from(corpse.roll) * TAU / TURN_UNITS as f32 * roll_p)
-        .clamp(-RAGDOLL_ROLL_LIMIT, RAGDOLL_ROLL_LIMIT);
-    let to_metres = CELL_SIZE / CELL_UNITS as f32;
-    let push = [
-        f32::from(corpse.push.0) * to_metres,
-        f32::from(corpse.push.1) * to_metres,
-    ];
-    let length = push[0].hypot(push[1]);
-    let u = (t / HOP_SECONDS).clamp(0.0, 1.0);
-    let lift = if done || u >= 1.0 {
-        0.0
-    } else {
-        HOP_HEIGHT * (length / CELL_SIZE).min(1.0) * 4.0 * u * (1.0 - u)
+    let push = thrown(corpse);
+    let slide = [push[0] * p + nudge[0], push[1] * p + nudge[1]];
+    let across = |dx: f32, dz: f32| {
+        let there = rise([slide[0] + dx, slide[1] + dz]) - rise([slide[0] - dx, slide[1] - dz]);
+        (there / (2.0 * LEAN_REACH)).clamp(-LEAN_LIMIT, LEAN_LIMIT) * p
     };
     (
-        wrap(yaw),
+        wrap(heading + turn * p),
         RestPose {
-            roll,
-            slide: [push[0] * slide_p + nudge[0], push[1] * slide_p + nudge[1]],
-            ground: true,
-            lift,
+            slide,
+            lift: rise(slide),
+            slope: [across(LEAN_REACH, 0.0), across(0.0, LEAN_REACH)],
+            ..RestPose::default()
         },
     )
 }
 
-/// The seconds since a corpse's death tick at `tick` plus the frame's `alpha`.
-pub fn seconds_since_death(corpse: &CorpsePose, tick: u64, alpha: f32) -> f32 {
-    (tick.saturating_sub(corpse.settle_from) as f32 + alpha.clamp(0.0, 1.0)) * TICK_SECONDS
+/// Half the distance between the two heights a dead body's slope is read from, metres (0x008AAF50).
+const BODY_SLOPE_REACH: f32 = 0.05;
+
+/// How the ground tilts a dead body (0x008AAF50, for the drawn job 0x29; FIG-JOB-62). `hip` is
+/// where the movie has the pelvis now, on the ground plane (renderer x and z, metres from the
+/// figure's place, turned as the figure is), `heading` the figure's, and `rise(offset)` the
+/// ground's height there over the ground at the figure's place.
+///
+/// The engine adds the ground's rise under the hip, read along the body's own two axes, to those
+/// axes and then makes the three axes square to each other again by moving them toward one another
+/// (0x005E8BE0). The upright axis gives way as much as the lying ones, so the body ends up turned by
+/// **half** the slope's angle. It is turned about the ground point under the hip, which stays.
+pub fn slope_rest(hip: [f32; 2], heading: f32, rise: impl Fn([f32; 2]) -> f32) -> RestPose {
+    let (sin, cos) = heading.sin_cos();
+    let along = |ax: f32, az: f32| {
+        let (dx, dz) = (ax * BODY_SLOPE_REACH, az * BODY_SLOPE_REACH);
+        (rise([hip[0] + dx, hip[1] + dz]) - rise([hip[0] - dx, hip[1] - dz]))
+            / (2.0 * BODY_SLOPE_REACH)
+    };
+    let (ahead, aside) = (along(cos, sin), along(-sin, cos));
+    // The tangent of half the angle whose tangent is the slope.
+    let half = 1.0 / (1.0 + (1.0 + ahead * ahead + aside * aside).sqrt());
+    let slope = [
+        (ahead * cos - aside * sin) * half,
+        (ahead * sin + aside * cos) * half,
+    ];
+    let tilt = RestPose {
+        slope,
+        ..RestPose::default()
+    };
+    let turned = crate::figure_model::rest_point([hip[0], 0.0, hip[1]], heading, tilt);
+    RestPose {
+        slide: [hip[0] - turned[0], hip[1] - turned[2]],
+        lift: rise(hip) - turned[1],
+        ..tilt
+    }
 }
 
 /// Where a figure at `walker` (renderer x, z, metres) moves a corpse lying at `body`: away from
@@ -387,6 +449,8 @@ pub struct FigureMotion {
     /// cycle ([`MotionInput::walk_cycle`]) it is rescaled so the phase continues (see
     /// [`FigureMotion::rebase_walk_cycle`]).
     walked_cells: f32,
+    /// What the last update added to `walked_cells` ([`FigureMotion::cover_ground`]).
+    walked_frame: f32,
     /// The walk-group cycle the accumulator is expressed in, in cells; 0 until a caller supplies
     /// one (`MotionInput::walk_cycle`).
     walk_cycle: f32,
@@ -415,6 +479,7 @@ impl FigureMotion {
             heading: heading_of(direction),
             travelled: 0.0,
             walked_cells: 0.0,
+            walked_frame: 0.0,
             walk_cycle: 0.0,
             work: None,
             work_height: None,
@@ -455,6 +520,17 @@ impl FigureMotion {
     /// rate is the step cadence and a halt holds the pose.
     pub fn walked_cells(&self) -> f32 {
         self.walked_cells
+    }
+
+    /// The body was drawn `ground` cells on from the last frame, not where the curve put it (the
+    /// close-up avatar, [`SteadyPace`]): the walk cycle counts the drawn ground (0x007D9BD0 reads
+    /// the drawn point of this frame and the last), so the feet do not slide. Only the ground the
+    /// last [`FigureMotion::update`] counted as walked is replaced.
+    pub fn cover_ground(&mut self, ground: f32) {
+        if self.walked_frame > 0.0 && ground.is_finite() {
+            self.walked_cells += ground - self.walked_frame;
+            self.walked_frame = ground;
+        }
     }
 
     /// Whether the next [`FigureMotion::update`] starts a new step (and so reads `next`, the sim's
@@ -503,6 +579,7 @@ impl FigureMotion {
     /// Advance to the frame at `tick + alpha` (alpha in `[0, 1)`), `dt` seconds after the last.
     pub fn update(&mut self, input: &MotionInput, tick: u64, alpha: f32, dt: f32) {
         let before = self.pos;
+        self.walked_frame = 0.0;
         let cell = [f32::from(input.cell.0), f32::from(input.cell.1)];
         // A new walk clip may have a different cycle: keep the phase (the base rule) before any
         // ground of this frame is counted.
@@ -590,7 +667,8 @@ impl FigureMotion {
             let moved = sub(self.pos, before);
             // The walk cycle counts the ground the drawing covered (0x007D9BD0), so whatever
             // makes the step time longer or shorter sets the clip's rate that same way.
-            self.walked_cells += moved[0].hypot(moved[1]);
+            self.walked_frame = moved[0].hypot(moved[1]);
+            self.walked_cells += self.walked_frame;
             heading_of_motion(moved)
         } else {
             // Standing. A halted walk job (a wait, frozen, rooted) pauses the walk: the cycle
@@ -665,6 +743,18 @@ impl FigureMotion {
                         add(self.pos, scale(d, reach / len))
                     }
                 }
+                // A corpse whose cell moved at Die's end glides there at the dying pace (1.5
+                // cells/s, 0x007D8B00) from the point where its death movie left it, so a
+                // thrown body does not jump when 0x006E87C0 moves the standing cell.
+                Stance::Dead(speed) => {
+                    let len = d[0].hypot(d[1]);
+                    let reach = speed * dt.max(0.0);
+                    if len <= reach || len == 0.0 || len > TELEPORT {
+                        cell
+                    } else {
+                        add(self.pos, scale(d, reach / len))
+                    }
+                }
                 // A guard, not a rule of the engine (FIG-JOB-T11): a standing figure whose cell
                 // ran ahead of the drawn point by a cell or more catches up at a walking pace
                 // instead of snapping; a displacement beyond [TELEPORT] was a move, not a walk, and
@@ -695,6 +785,155 @@ impl FigureMotion {
         } else {
             self.heading
         };
+    }
+}
+
+/// The ticks of walked ground the steady pace is the mean of (ours; about twelve steps of a run).
+const PACE_WINDOW: f32 = 50.0;
+/// How far behind the walk's own point the steady body is kept (cells, ours): a walk's staircase
+/// runs up to this much ahead of and behind its mean pace, so the body never runs out of path.
+const PACE_LAG: f32 = 0.3;
+/// The most it may fall behind (cells, ours).
+pub const PACE_LAG_MAX: f32 = 0.6;
+/// The share of the lag's error taken back per tick (ours): slow enough to add no pace of its own.
+const PACE_GAIN: f32 = 0.02;
+/// The cells before a walk's end over which the lag is used up (ours), evenly, so the walk ends on
+/// its own point without a rush.
+const PACE_END: f32 = 3.0;
+/// The body's most ground per cell the curve moves: it never moves while the walk stands.
+const PACE_RATE: f32 = 1.75;
+/// The body's most pace while it takes a lag back, of the mean pace (ours).
+const PACE_CATCH_UP: f32 = 1.2;
+
+/// What a steady walk is paced by this frame ([`SteadyPace::step`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pace {
+    /// The walk runs: a change of pace starts the mean over.
+    pub run: bool,
+    /// Cells the walk has left to its end; infinite while a held key carries it on.
+    pub left: f32,
+}
+
+/// The close-up avatar's steady pace (CAM-01-17). The engine does not draw the avatar it steers
+/// in third person on the step curve: 0x00A34F20 moves the body by velocity times time, and the
+/// sim's cell follows it. Ours walks cells by orders, whose steps take whole ticks (a diagonal 5 or
+/// 6), so the curve's pace changes from cell to cell. The body therefore follows the drawn path of
+/// that walk a little behind, at the path's mean pace: it is always on ground the walk went over,
+/// moves only while the walk moves, and the sim is only read. Every other figure is drawn on the
+/// curve by whole ticks, as the engine draws it (0x007DD2E0).
+#[derive(Clone, Debug, Default)]
+pub struct SteadyPace {
+    /// The path's last points, oldest first; the last one is the walk's own point.
+    path: VecDeque<P>,
+    /// How far behind that point the body is, along the path (cells).
+    lag: f32,
+    /// The ground the body may still be moved this frame.
+    spare: f32,
+    /// The ground and the ticks of the last frames.
+    window: VecDeque<(f32, f32)>,
+    run: bool,
+}
+
+impl SteadyPace {
+    /// How far behind the walk's own point the body is, along the path (cells).
+    pub fn lag(&self) -> f32 {
+        self.lag
+    }
+
+    /// This frame's drawn point. The walk's own point is at `head`, its curve moved `moved` cells
+    /// in the `ticks` since the last frame. The first point, and one the walk was placed at, is the
+    /// walk's own.
+    pub fn step(&mut self, head: P, moved: f32, ticks: f32, pace: Pace) -> P {
+        let ground = self.path.back().map(|last| {
+            let d = sub(head, *last);
+            d[0].hypot(d[1])
+        });
+        let Some(ground) = ground.filter(|g| *g <= TELEPORT) else {
+            *self = SteadyPace::default();
+            self.path.push_back(head);
+            return head;
+        };
+        if pace.run != self.run {
+            self.window.clear();
+            self.run = pace.run;
+        }
+        if ground > 0.0 && ticks > 0.0 {
+            self.window.push_back((ground, ticks));
+        }
+        let (mut cells, mut time) = self
+            .window
+            .iter()
+            .fold((0.0, 0.0), |(c, t), (dc, dt)| (c + dc, t + dt));
+        while let Some(&(dc, dt)) = self.window.front() {
+            if time - dt < PACE_WINDOW {
+                break;
+            }
+            cells -= dc;
+            time -= dt;
+            self.window.pop_front();
+        }
+        let even = if time > 0.0 {
+            cells / time * ticks
+        } else {
+            0.0
+        };
+        let behind = self.lag + ground;
+        let mut advance = (even + PACE_GAIN * ticks * (behind - even - PACE_LAG))
+            .min(PACE_CATCH_UP * even)
+            .max(behind - PACE_LAG_MAX);
+        if pace.left < PACE_END && ground > 0.0 {
+            advance = advance.max(ground + self.lag * ground / (pace.left.max(0.0) + ground));
+        }
+        let advance = advance.clamp(0.0, (PACE_RATE * moved).min(behind));
+        self.lag = (self.lag + ground - advance).max(0.0);
+        self.spare = (PACE_RATE * moved - advance).max(0.0);
+        if ground > 0.0 {
+            self.path.push_back(head);
+        }
+        self.place()
+    }
+
+    /// The walk is drawn on a line (`onto` a point of it): the path behind the walk's own point
+    /// bends onto it, so a turned view does not leave the body on the old line. No point moves
+    /// further than the frame's step has left ([`PACE_RATE`]); the walk's own point stays.
+    pub fn bend(&mut self, onto: impl Fn(P) -> P) -> P {
+        let behind = self.path.len().saturating_sub(1);
+        for p in self.path.iter_mut().take(behind) {
+            let d = sub(onto(*p), *p);
+            let len = d[0].hypot(d[1]);
+            *p = if len <= self.spare {
+                add(*p, d)
+            } else {
+                add(*p, scale(d, self.spare / len))
+            };
+        }
+        self.place()
+    }
+
+    /// The point `lag` behind the path's end; what lies further back is dropped.
+    fn place(&mut self) -> P {
+        let mut left = self.lag;
+        let mut to = self.path.back().copied().unwrap_or_default();
+        let mut at = None;
+        let mut keep = 1;
+        for from in self.path.iter().rev().skip(1) {
+            let d = sub(*from, to);
+            let len = d[0].hypot(d[1]);
+            if left <= 0.0 {
+                break;
+            }
+            keep += 1;
+            if len >= left {
+                at = Some(add(to, scale(d, left / len)));
+                break;
+            }
+            left -= len;
+            to = *from;
+        }
+        while self.path.len() > keep {
+            self.path.pop_front();
+        }
+        at.unwrap_or(to)
     }
 }
 
@@ -1090,6 +1329,7 @@ mod tests {
                 offset: 0.0,
                 resolve_seconds: None,
                 work_looped: false,
+                clamped: false,
             };
             clip_time(ClipKind::Walk, 1.0, &clock)
         };
@@ -1172,6 +1412,251 @@ mod tests {
         assert!(gap > 0.5, "they come within {gap} cells of each other");
     }
 
+    /// The hero's run over a line at `degrees`, `frames` frames a tick, as the sim steps it: the
+    /// real step times (FIG-JOB-08, carry included), projected on the line as the close-up is.
+    fn run_on_a_line(degrees: f32, steps: usize, frames: u16) -> Vec<P> {
+        use sf_game::{step_timing, StepInput};
+        let (uy, ux) = degrees.to_radians().sin_cos();
+        let cell = |k: usize| [k as f32, (k as f32 * uy / ux).round()];
+        let mut out = Vec::new();
+        let (mut last, mut carry) = (None, 0);
+        for k in 0..steps {
+            let d = sub(cell(k + 1), cell(k));
+            let direction = Direction::new(if d[1] == 0.0 { 0 } else { 7 });
+            let timing = step_timing(&StepInput {
+                cost_from: 10,
+                cost_to: 10,
+                job_row: 7 << 16,
+                direction,
+                last_direction: last.unwrap_or(direction),
+                stamina_current: 50,
+                stamina_max: 50,
+                stamina_percent_left: 100,
+                life_current: 50,
+                life_max: 50,
+                walk_speed: 100,
+                carry,
+                formation_modifier: 0,
+                running: true,
+                half_time: false,
+            });
+            (last, carry) = (Some(direction), timing.carry);
+            let before = if k == 0 {
+                sub(scale(cell(0), 2.0), cell(1))
+            } else {
+                cell(k - 1)
+            };
+            for f in 0..timing.ticks * frames {
+                let t = f32::from(f) / f32::from(timing.ticks * frames);
+                let q = curve(before, cell(k), cell(k + 1), cell(k + 2), t);
+                let along = q[0] * ux + q[1] * uy;
+                out.push([along * ux, along * uy]);
+            }
+        }
+        out
+    }
+
+    fn spread(v: &[f32]) -> f32 {
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        (v.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    /// Follow `path` with a steady pace: the per-tick ground of the path and of the body, and the
+    /// most the body was behind. Asserts what must hold on every frame.
+    fn followed(path: &[P], frames: u16) -> (Vec<f32>, Vec<f32>, f32) {
+        let mut pace = SteadyPace::default();
+        let ticks = 1.0 / f32::from(frames);
+        let far = Pace {
+            run: true,
+            left: 100.0,
+        };
+        let mut last = path[0];
+        let (mut body, mut worst) = (vec![pace.step(path[0], 0.0, ticks, far)], 0.0f32);
+        for p in &path[1..] {
+            let d = sub(*p, last);
+            let moved = d[0].hypot(d[1]);
+            let at = pace.step(*p, moved, ticks, far);
+            let b = sub(at, *body.last().unwrap());
+            assert!(
+                b[0].hypot(b[1]) <= PACE_RATE * moved + 1e-4,
+                "the body moved {b:?} while the walk moved {moved}"
+            );
+            worst = worst.max(pace.lag());
+            body.push(at);
+            last = *p;
+        }
+        let ground = |v: &[P]| {
+            v.iter()
+                .step_by(usize::from(frames))
+                .zip(v.iter().step_by(usize::from(frames)).skip(1))
+                .map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]))
+                .collect::<Vec<_>>()
+        };
+        (ground(path), ground(&body), worst)
+    }
+
+    /// CAM-01-17: whatever the line's angle and the frame rate, the body's pace is even where the
+    /// whole-tick steps change it from cell to cell, it never falls back more than the bound, and
+    /// a diagonal walk is within 0.005 cells a tick of a straight one's evenness.
+    #[test]
+    fn the_steady_pace_is_even_at_every_angle_and_frame_rate() {
+        for frames in [1, 2, 6, 24] {
+            let mut spreads = Vec::new();
+            for degrees in [0.0, 10.0, 22.92, 35.0, 45.0] {
+                let path = run_on_a_line(degrees, 300, frames);
+                let (walk, body, lag) = followed(&path, frames);
+                let (was, now) = (spread(&walk), spread(&body));
+                println!("{frames}/tick {degrees} deg: {was:.4} -> {now:.4}, lag {lag:.3}");
+                if degrees > 5.0 {
+                    assert!(was > 0.015, "the fixture is even already: {was}");
+                    assert!(now < was * 0.35, "{degrees}: {was} -> {now}");
+                }
+                assert!(lag <= PACE_LAG_MAX + 1e-4, "{lag} behind");
+                spreads.push(now);
+            }
+            let most = spreads.iter().copied().fold(0.0, f32::max);
+            let least = spreads.iter().copied().fold(f32::MAX, f32::min);
+            assert!(most - least < 0.005, "{frames}/tick: {spreads:?}");
+        }
+    }
+
+    /// FIG-JOB-62 (0x008AAF50): on a hillside a dead body turns by half the ground's angle about
+    /// the ground under its hip; on flat ground nothing is laid on it, whatever its height.
+    #[test]
+    fn a_dead_body_leans_half_the_slope_about_its_hip() {
+        let hip = [0.6, -0.3];
+        assert_eq!(slope_rest(hip, 0.7, |_| 0.0), RestPose::default());
+        for (grade, heading) in [([0.8f32, 0.0f32], 0.0f32), ([0.3, -0.5], 2.1)] {
+            let hill = |[x, z]: [f32; 2]| grade[0] * x + grade[1] * z;
+            let rest = slope_rest(hip, heading, hill);
+            let under = crate::figure_model::rest_point([hip[0], 0.0, hip[1]], heading, rest);
+            assert!((under[0] - hip[0]).abs() < 1e-5 && (under[2] - hip[1]).abs() < 1e-5);
+            assert!(
+                (under[1] - hill(hip)).abs() < 1e-5,
+                "the hip's ground stays"
+            );
+            let foot = crate::figure_model::rest_point([0.0; 3], heading, rest);
+            let head = crate::figure_model::rest_point([0.0, 1.0, 0.0], heading, rest);
+            let lean = (head[1] - foot[1]).clamp(-1.0, 1.0).acos();
+            let ground = grade[0].hypot(grade[1]).atan();
+            assert!((lean - ground / 2.0).abs() < 1e-3, "{lean} of {ground}");
+            // Uphill the body rises: a point further up the slope lies higher.
+            let up = crate::figure_model::rest_point([grade[0], 0.0, grade[1]], heading, rest);
+            assert!(up[1] > foot[1]);
+        }
+    }
+
+    /// The body never leaves the path the walk was drawn on, a corner included.
+    #[test]
+    fn the_steady_body_stays_on_the_walks_path() {
+        let mut pace = SteadyPace::default();
+        let far = Pace {
+            run: true,
+            left: 50.0,
+        };
+        let mut late = false;
+        for k in 0..400 {
+            let s = k as f32 * 0.04;
+            let head = if s < 8.0 { [s, 0.0] } else { [8.0, s - 8.0] };
+            let at = pace.step(head, 0.04, 1.0 / 6.0, far);
+            assert!(
+                at[1].abs() < 1e-4 || (at[0] - 8.0).abs() < 1e-4,
+                "{at:?} is off the path"
+            );
+            late |= head[1] > 0.0 && at[1] == 0.0;
+        }
+        assert!(late, "the body was never behind the corner");
+    }
+
+    /// A turned view: the path behind the walk bends onto the new line, the walk's own point and a
+    /// body that stands stay.
+    #[test]
+    fn the_steady_path_bends_onto_a_turned_line() {
+        let far = Pace {
+            run: true,
+            left: 50.0,
+        };
+        let mut pace = SteadyPace::default();
+        let mut at = [0.0, 0.0];
+        for k in 0..600 {
+            at = pace.step([k as f32 * 0.04, 0.0], 0.04, 1.0 / 6.0, far);
+        }
+        // The new line goes through the body, half a radian off the old one.
+        let (s, c) = 0.5f32.sin_cos();
+        let onto = |p: P| {
+            let d = sub(p, at);
+            add(at, scale([c, s], d[0] * c + d[1] * s))
+        };
+        let head = [599.0 * 0.04, 0.0];
+        assert_eq!(pace.step(head, 0.0, 0.0, far), at);
+        assert_eq!(pace.bend(onto), at, "a standing walk moved the body");
+        let mut last = at;
+        for k in 1..60 {
+            let on = add(onto(head), scale([c, s], 0.04 * k as f32));
+            pace.step(on, 0.04, 1.0 / 6.0, far);
+            let now = pace.bend(onto);
+            let step = sub(now, last);
+            assert!(
+                step[0].hypot(step[1]) <= PACE_RATE * 0.04 + 1e-4,
+                "{step:?}"
+            );
+            let off = sub(onto(now), now);
+            if k > 6 {
+                assert!(off[0].hypot(off[1]) < 1e-4, "{off:?} off the line");
+            }
+            last = now;
+        }
+    }
+
+    /// Standing, paused and moved elsewhere: a walk that stands leaves the body where it is, a
+    /// walk's end brings it onto the walk's own point without a rush, a teleport does at once.
+    #[test]
+    fn the_steady_body_stands_ends_and_teleports_with_the_walk() {
+        let far = Pace {
+            run: true,
+            left: f32::INFINITY,
+        };
+        let mut pace = SteadyPace::default();
+        let mut at = [0.0, 0.0];
+        for k in 0..600 {
+            at = pace.step([k as f32 * 0.04, 0.0], 0.04, 1.0 / 6.0, far);
+        }
+        let head = [599.0 * 0.04, 0.0];
+        assert!(pace.lag() > 0.2, "{}", pace.lag());
+        // A wait and a pause.
+        for ticks in [0.2, 0.0] {
+            assert_eq!(pace.step(head, 0.0, ticks, far), at);
+        }
+        // The walk's last three cells use the lag up evenly.
+        let mut ending = pace.clone();
+        let mut last = at;
+        for k in 1..=75 {
+            let left = 3.0 - 0.04 * k as f32;
+            let on = [head[0] + 0.04 * k as f32, 0.0];
+            let now = ending.step(on, 0.04, 1.0 / 6.0, Pace { run: true, left });
+            assert!(now[0] - last[0] < 0.04 * 1.2, "a rush: {now:?} {last:?}");
+            last = now;
+        }
+        assert!(ending.lag() < 1e-3, "{} behind at the end", ending.lag());
+        assert_eq!(pace.step([90.0, 5.0], 80.0, 1.0, far), [90.0, 5.0]);
+        assert_eq!(pace.lag(), 0.0);
+    }
+
+    /// The walk cycle counts the ground the body was drawn over, and nothing while it stands.
+    #[test]
+    fn the_walk_cycle_counts_the_drawn_ground() {
+        let mut m = FigureMotion::at((10, 10), Direction::new(0));
+        m.update(&walker((11, 10), 0, 2, 4, 0), 1, 0.0, 0.1);
+        let before = m.walked_cells();
+        m.update(&walker((11, 10), 0, 1, 4, 0), 2, 0.0, 0.1);
+        m.cover_ground(0.125);
+        assert!((m.walked_cells() - before - 0.125).abs() < 1e-6);
+        m.update(&standing((11, 10), 42), 3, 0.0, 0.1);
+        let stood = m.walked_cells();
+        m.cover_ground(0.5);
+        assert_eq!(m.walked_cells(), stood);
+    }
+
     fn standing(cell: (u16, u16), job: u16) -> MotionInput {
         MotionInput {
             cell,
@@ -1240,6 +1725,36 @@ mod tests {
         d.update(&half, 1, 0.0, 0.02);
         assert!(close(d.position(), [11.0, 10.0]), "{:?}", d.position());
         assert_eq!(d.work_height(), Some(1.5));
+    }
+
+    /// The corpse cell moves by one step at Die's end (0x006E87C0); the drawn base glides there
+    /// at the dying pace (1.5 cells/s), never jumping, so a thrown body keeps its slide and does
+    /// not snap to the new cell.
+    #[test]
+    fn a_dead_corpse_glides_to_its_moved_cell_at_the_dying_pace() {
+        let mut m = FigureMotion::at((10, 10), Direction::new(0));
+        let dt = 0.02f32;
+        let mut last = m.position();
+        let mut frames = 0u32;
+        loop {
+            m.update(&standing((11, 10), 124), 1, 0.0, dt);
+            let p = m.position();
+            let step = (p[0] - last[0]).hypot(p[1] - last[1]);
+            assert!(
+                step <= 1.5 * dt + 1e-4,
+                "frame {frames} jumped {step} cells"
+            );
+            last = p;
+            frames += 1;
+            if close(last, [11.0, 10.0]) {
+                break;
+            }
+            assert!(frames < 100, "never reached the corpse cell: {last:?}");
+        }
+        assert!(
+            frames as f32 * dt >= 1.0 / 1.5 - dt,
+            "the glide took {frames} frames, not the 1.5 cells/s pace"
+        );
     }
 
     /// The owner's 2026-11-25 row: the door is walked with the walk animation and the last step

@@ -11,7 +11,7 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-# A run without a character save opens the creator at once (UI-01-R26-netui29, owner 2026-12-02): the free-game screen comes after Accept.
+# A run without a character save opens the creator at once (UI-01-327, owner 2026-12-02): the free-game screen comes after Accept.
 wait_until phase == CharCreate within 90s
 repeat 15 click button StatUp(Charisma)
 repeat 15 click button StatUp(Wisdom)
@@ -43,6 +43,22 @@ wait 1s
 click canvas 442 425
 wait_until phase == Statistics within 20s
 wait 1s
+# UI-01-91h: column 0 is the team pictogram 0x00A1CAE0 draws, not a number: four glyphs of
+# U+008E in the colour at 0x00C0A63C + team_byte * 4. The single-player row's record team byte
+# (+0x18 low byte, written from the player's clan byte 0 by 0x006BA730 -> 0x0074CDE0) is 0, so
+# the glyphs are colour 0 (0804AB). The probe measures the ink drawn in the cell's rectangle.
+move canvas 900 600
+wait 10f
+print statistics
+expect statistics.mode == "Overview"
+expect statistics.rows == 1
+expect statistics.team.0.glyphs == [142,142,142,142]
+expect statistics.team.0.colour == "0804ab"
+expect statistics.team.0.visible == true
+expect statistics.team.0.ink.pixels > 0
+expect statistics.team.0.ink.w == 37
+expect statistics.team.0.ink.h == 10
+capture team_pictogram
 # Overview, over "Efficiency" (column 2: x 58 + 246 + 45, the header row at y 293).
 move canvas 349 293
 wait 10f
@@ -51,12 +67,26 @@ expect menu.cursor == true
 capture overview_hint
 click canvas 614 103
 wait 1s
+print statistics
+expect statistics.mode == "Units"
+expect statistics.team.0.glyphs == [142,142,142,142]
+expect statistics.team.0.colour == "0804ab"
+expect statistics.team.0.ink.pixels > 0
+expect statistics.team.0.ink.w == 37
+expect statistics.team.0.ink.h == 10
 # Units, over "Defeated E." (column 3).
 move canvas 440 293
 wait 10f
 capture units_hint
 click canvas 855 103
 wait 1s
+print statistics
+expect statistics.mode == "Resources"
+expect statistics.team.0.glyphs == [142,142,142,142]
+expect statistics.team.0.colour == "0804ab"
+expect statistics.team.0.ink.pixels > 0
+expect statistics.team.0.ink.w == 37
+expect statistics.team.0.ink.h == 10
 # Resources, over the sixth column (column 5: x 58 + 519 + 45).
 move canvas 622 293
 wait 10f

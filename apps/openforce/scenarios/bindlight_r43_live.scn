@@ -35,7 +35,7 @@ wait 20s
 classic off
 hour 12
 wait 20s
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup queue 1721 1
 hour 22
 wait 25s

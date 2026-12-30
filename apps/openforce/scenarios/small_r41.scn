@@ -1,5 +1,5 @@
-# small_r41: two round-41 fixes (owner-facing review). Review scenario, no golden: look at the
-# captures.
+# small_r41: two round-41 fixes. Four active goldens (small_r41_fog_hover, hero_hover,
+# item_name, spell_name).
 #   small_r41_fog_hover   - the pointer on an enemy the fog hides: no tooltip, no label.
 #   small_r41_hero_hover  - the pointer on the avatar (visible): its tooltip shows.
 #   small_r41_item_name   - the dev menu's "Item / rune id" row names the item ("id (Name)"),
@@ -35,7 +35,7 @@ capture small_r41_fog_hover
 pan_to hero
 move hero
 wait 1s
-expect ui.world_tip != none
+expect ui.world_tip != null
 capture small_r41_hero_hover
 
 # The dev menu: the item row names the item; a name search picks the first match.

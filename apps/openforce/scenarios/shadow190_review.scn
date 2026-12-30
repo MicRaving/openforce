@@ -1,0 +1,96 @@
+# shadow190_review (lane shadow190, RENDER-01-100): live, for the owner. A group of trees on Greyfell and the
+# shadows they cast, at the owner's levels (Lighting High, Shadows High, FXAA, Sharpness High, ambient
+# occlusion). First from the play camera, then from the closest one, 20 s each:
+#   a. only the sun moves (no wind), b. only the trees sway (the sun stands), c. both, d. both while the view
+#   scrolls. A note in the log names each state as it starts.
+# What to look at: the edges of the trees' shadows on the ground. They should glide without steps and without
+# a shimmer inside the leafy parts, be as sharp as before, and stay with their tree.
+# Start: look_old.ps1 / look_new.ps1 in target\review\shadow190 (run with --realtime)
+set covers render
+set windowmode borderless
+set wallclock on
+set lighting modern
+set normalmaps high
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 4
+set timeout 2400
+
+wait_until cutscene == true within 600s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+postaa fxaa
+sharpness high
+ao on
+setup hero_at 184 226
+key space
+wait 1s
+
+note play camera, a: only the sun
+wind 0 0 0
+hour 12 run
+wait 8s
+capture play_sun
+print camera
+wait 20s
+note play camera, b: only the trees
+wind 0 3 0.35
+hour 12
+wait 12s
+capture play_trees
+wait 20s
+note play camera, c: sun and trees
+hour 12 run
+wait 1s
+capture play_both
+wait 20s
+note play camera, d: the view scrolls
+repeat 5 hold right 400ms
+wait 2s
+repeat 5 hold left 400ms
+wait 2s
+repeat 5 hold right 400ms
+wait 2s
+repeat 5 hold left 400ms
+wait 2s
+key space
+
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 2s
+key space
+wait 2s
+note close camera, a: only the sun
+wind 0 0 0
+hour 12 run
+wait 12s
+capture close_sun
+print camera
+wait 20s
+note close camera, b: only the trees
+wind 0 3 0.35
+hour 12
+wait 12s
+capture close_trees
+wait 20s
+note close camera, c: sun and trees
+hour 12 run
+wait 1s
+capture close_both
+wait 20s
+note close camera, d: the view scrolls
+repeat 5 hold right 300ms
+wait 2s
+repeat 5 hold left 300ms
+wait 2s
+repeat 5 hold right 300ms
+wait 2s
+repeat 5 hold left 300ms
+wait 2s
+print render.shadow_motion

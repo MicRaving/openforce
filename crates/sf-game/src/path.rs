@@ -694,10 +694,11 @@ impl GoalSet {
 
 /// The goal cells of an approach (pathing mode 2, 0x00750C25 with the candidate test 0x0075083D):
 /// every cell around `target` within `max_range` (squared distance at most `max(range^2, 2)`)
-/// that is not blocked, is farther than `min_range` by the engine's distance, and, for a melee
-/// range of 1, is not held by another figure. A longer range (a spell) also needs the cell to lie
-/// in `sector`; the engine's line-of-sight shadow test over the height map is not reproduced.
-/// The target cell itself is never a goal.
+/// that is not held by another figure (at every range: the test comes before the split by range),
+/// is not blocked and is at least `min_range` away by the engine's distance. A longer range (a
+/// spell) also needs the cell to lie in `sector` and to be seen from the target: the horizon
+/// sweep of the sight field, run from the target's cell with the figure eye (0x0075083D's
+/// `max != 1` arm). The target cell itself is never a goal.
 pub fn approach_goals(
     grid: &MapGrid,
     target: Cell,
@@ -716,39 +717,100 @@ pub fn approach_goals(
         side,
         side,
     );
-    let limit = max_range.saturating_mul(max_range).max(2);
-    for dy in -reach..=reach {
-        for dx in -reach..=reach {
-            if dx == 0 && dy == 0 {
-                continue;
-            }
-            let (Ok(x), Ok(y)) = (
-                u16::try_from(i32::from(target.x) + dx),
-                u16::try_from(i32::from(target.y) + dy),
-            ) else {
-                continue;
-            };
-            let cell = Cell::new(x, y);
-            let Some(state) = grid.cell(cell) else {
-                continue;
-            };
-            let (ux, uy) = (dx.unsigned_abs(), dy.unsigned_abs());
-            if ux * ux + uy * uy > limit {
-                continue;
-            }
-            if state.flags & cell_flags::BLOCKED != 0 || heuristic(target, cell) < min_range {
-                continue;
-            }
-            if max_range == 1 {
+    if max_range == 1 {
+        // Reach 1: no sector and no sight test, only the free cell in the reach band.
+        for dy in -reach..=reach {
+            for dx in -reach..=reach {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let (Ok(x), Ok(y)) = (
+                    u16::try_from(i32::from(target.x) + dx),
+                    u16::try_from(i32::from(target.y) + dy),
+                ) else {
+                    continue;
+                };
+                let cell = Cell::new(x, y);
+                let Some(state) = grid.cell(cell) else {
+                    continue;
+                };
+                let (ux, uy) = (dx.unsigned_abs(), dy.unsigned_abs());
+                if ux * ux + uy * uy > 2 {
+                    continue;
+                }
+                if state.flags & cell_flags::BLOCKED != 0 || heuristic(target, cell) < min_range {
+                    continue;
+                }
                 if held_by_other(cell) {
                     continue;
                 }
-            } else if state.sector != sector {
-                continue;
+                goals.insert(cell, state.sector);
             }
-            goals.insert(cell, state.sector);
+        }
+        return goals;
+    }
+    // Reach above 1: the engine's own horizon sweep from the target (0x00750C25 with the
+    // candidate test 0x0075083D's `max != 1` arm): every candidate the sweep does not reject
+    // (not another figure's cell, not blocked) is tested for sight from the target's cell, and
+    // only a seen cell in the band and in the walker's sector becomes a goal.
+    struct Goals<'a, H> {
+        grid: &'a MapGrid,
+        goals: &'a mut GoalSet,
+        target: Cell,
+        min_range: u32,
+        sector: u16,
+        held: &'a H,
+        size: u16,
+    }
+    impl<H: Fn(Cell) -> bool> crate::ai::Sweep for Goals<'_, H> {
+        fn skip(&self, cell: Cell) -> bool {
+            // 0x006FE5B0: a cell off the grid; 0x006790E0 / 0x0074F010: another figure's cell
+            // returns from 0x0075083D before its height is read, so it raises no horizon.
+            cell.x >= self.size || cell.y >= self.size || (self.held)(cell)
+        }
+        fn cell(
+            &mut self,
+            cell: Cell,
+            _: u32,
+            flags: u16,
+            single: Option<bool>,
+            seen: bool,
+        ) -> bool {
+            if single.is_some() || !seen {
+                return false;
+            }
+            if flags & cell_flags::BLOCKED != 0 || heuristic(self.target, cell) < self.min_range {
+                return false;
+            }
+            let Some(state) = self.grid.cell(cell) else {
+                return false;
+            };
+            if state.sector != self.sector {
+                return false;
+            }
+            self.goals.insert(cell, state.sector);
+            true
         }
     }
+    // The sweep takes the cell's top as the grid's height, which is what the goal test reads
+    // (0x006791F0). A test grid that is not a World has no figure or object tables; the sweep
+    // lives on World, so the caller passes the same grid in.
+    let mut sweep = Goals {
+        grid,
+        goals: &mut goals,
+        target,
+        min_range,
+        sector,
+        held: &held_by_other,
+        size: grid.size(),
+    };
+    crate::ai::sweep_grid(
+        grid,
+        target,
+        u16::try_from(max_range).unwrap_or(u16::MAX),
+        crate::ai::EYE,
+        &mut sweep,
+    );
     goals
 }
 
@@ -1037,6 +1099,98 @@ mod tests {
             7
         );
         assert!(approach_goals(&grid, target, 2, 1, grid.sector(target), |_| false).is_empty());
+    }
+
+    /// PATH-01-T4 rule 2: another figure's cell is no goal at any reach (0x0075083D tests the
+    /// figure before it splits by reach), so a caster walks past the friend on the nearest cell.
+    #[test]
+    fn a_long_approach_never_ends_on_another_figures_cell() {
+        let grid = MapGrid::flat(64);
+        let target = Cell::new(30, 30);
+        let held = |c: Cell| c == Cell::new(30, 35);
+        let goals = approach_goals(&grid, target, 1, 5, grid.sector(target), held);
+        assert!(!goals.contains(Cell::new(30, 35)), "a friend stands there");
+        let free = approach_goals(&grid, target, 1, 5, grid.sector(target), |_| false);
+        assert!(free.contains(Cell::new(30, 35)));
+        assert_eq!(goals.len() + 1, free.len(), "only that cell drops out");
+    }
+
+    /// PATH-01-T4 rule 2/4: the figure test of 0x0075083D stands before the height read and
+    /// horizon update, so another figure's cell (even a blocking ridge cell) raises no horizon.
+    #[test]
+    fn a_figure_on_a_ridge_raises_no_horizon_for_the_approach_sweep() {
+        let mut grid = MapGrid::flat(64);
+        let target = Cell::new(30, 30);
+        for y in [32u16, 33] {
+            for x in 25..=35 {
+                grid.or_flags(
+                    Cell::new(x, y),
+                    cell_flags::BLOCKED | cell_flags::BUILDING_FIELD,
+                );
+            }
+        }
+        let held = |c: Cell| (32..=33).contains(&c.y) && (25..=35).contains(&c.x);
+        let goals = approach_goals(&grid, target, 1, 8, grid.sector(target), held);
+        assert!(
+            !goals.contains(Cell::new(30, 32)),
+            "a figure's cell is no goal"
+        );
+        assert!(
+            goals.contains(Cell::new(30, 38)),
+            "the ridge cells hold figures: skipped before their height, they raise no horizon"
+        );
+        let bare = approach_goals(&grid, target, 1, 8, grid.sector(target), |_| false);
+        assert!(
+            !bare.contains(Cell::new(30, 38)),
+            "without figures the same ridge shades the cell behind it"
+        );
+    }
+
+    /// PATH-01-T4 rule 4: a reach above 1 needs sight from the target (0x0075083D's `max != 1`
+    /// arm, the horizon sweep of 0x00750C25 from the target's cell with the figure eye).
+    #[test]
+    fn a_long_approach_needs_sight_from_the_target() {
+        let mut grid = MapGrid::flat(64);
+        let target = Cell::new(30, 30);
+        // Flat ground: every free cell of the disc in the band is a goal (no height shades).
+        let flat = approach_goals(&grid, target, 1, 8, grid.sector(target), |_| false);
+        let disc = (-8i32..=8)
+            .flat_map(|dy| (-8i32..=8).map(move |dx| (dx, dy)))
+            .filter(|&(dx, dy)| dx != 0 || dy != 0)
+            .filter(|&(dx, dy)| dx * dx + dy * dy <= 64)
+            .count();
+        assert_eq!(flat.len(), disc, "on flat ground the whole disc is seen");
+        assert!(flat.contains(Cell::new(38, 30)));
+        assert!(!flat.contains(Cell::new(39, 30)), "outside the reach");
+        // A ridge two cells deep hides the ground behind it: blocked building-field cells
+        // raise their top by 500 (the sweep's SHADE), so the ridge at (30, 33) shades (30, 38).
+        for y in [32u16, 33] {
+            for x in 25..=35 {
+                grid.or_flags(
+                    Cell::new(x, y),
+                    cell_flags::BLOCKED | cell_flags::BUILDING_FIELD,
+                );
+            }
+        }
+        let ridge = approach_goals(&grid, target, 1, 8, grid.sector(target), |_| false);
+        assert!(ridge.contains(Cell::new(30, 31)), "in front of the ridge");
+        assert!(
+            !ridge.contains(Cell::new(30, 38)),
+            "hidden behind the ridge"
+        );
+        assert!(
+            !ridge.contains(Cell::new(34, 38)),
+            "hidden on the diagonal too"
+        );
+        assert!(
+            ridge.contains(Cell::new(38, 30)),
+            "round the end of the ridge"
+        );
+        // Without a ridge the same cell was a goal.
+        assert!(flat.contains(Cell::new(30, 38)));
+        // Only the walker's sector: a grid whose cells are another sector has no long goals.
+        let other = approach_goals(&grid, target, 1, 8, grid.sector(target) + 1, |_| false);
+        assert!(other.is_empty());
     }
 
     #[test]

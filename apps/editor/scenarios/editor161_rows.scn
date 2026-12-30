@@ -1,0 +1,125 @@
+# apps/editor/scenarios/editor161_rows.scn - WP8 leftovers: the dialog modality, the named
+# grounds, the packs preview, the roster's spell pickers and the tech inspector's research
+# editing.
+#
+# editor161 (wave 27): EDAUD-51r (the faction wizard and the file dialogs are modals), EDNAV-1
+# (the New map ground picker names the install's texture kinds and shows their swatches),
+# ofpaktool133's open row (an in-pack picture and sound preview), the faction-editor gaps (the
+# Roster tab's spell pickers; the tech inspector's research cost/time/icon/delete) and
+# editor-2001 (the roster says "required buildings", the engine's all-of reading, RTS-01-05).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only editor161_rows --profile dev --no-golden
+# Reference: golden/editor161_rows/ (PENDING until somebody has looked at the captures).
+
+set window 1280 800
+set timeout 300s
+
+# The New map dialog, its grounds named (EDNAV-1).
+newproject:Editor161,@work/project,blank
+wait 2s
+saveproject
+newmap:open
+wait 2s
+capture newmap_dialog
+probe newmap.ground
+newmap:cancel
+wait 1s
+
+# The created map on the Map tab: the inspector's single help line per tool and the one
+# Textured/Tiles view toggle in the toolbar (EDAUD-38).
+newmap:open
+wait 1s
+newmap:create
+wait 4s
+capture map_tab
+probe place.selection
+
+# The faction wizard is a modal (EDAUD-51r): it draws over the dimmed editor.
+faction:wizard=1:Modal Test
+wait 2s
+capture wizard_modal
+faction:wizard-step=Review
+wait 1s
+capture wizard_review
+faction:wizard-close
+wait 1s
+
+# A copied kit: the Roster tab with the spell pickers (the faction-editor gaps). The tab
+# selects the first unit on its own; the details' Spells section is its first content, so the
+# scroll stays at the top and the capture shows the pickers.
+faction:new=1:Spell Kit
+wait 6s
+faction:tab=roster
+faction:scroll=0
+wait 2s
+capture roster_spells
+probe faction.spells
+probe faction.balance
+
+# The tech inspector's research editing (cost columns, time, icon, delete): the Master Armory
+# is a building that sells research (2036 BuildingID); the scroll lands the inspector on the
+# research rows.
+faction:tab=buildings
+faction:select=226
+faction:scroll=330
+wait 2s
+capture tech_inspector
+
+# The role-based description cards (the faction-editor gaps: a building's 2059
+# header/description pair shown with its name, by role).
+faction:tab=look
+wait 2s
+capture look_descriptions
+
+# The Packs page's in-pack picture and sound preview (ofpaktool133's open row). The tree lists
+# the entries sorted: data/tiny.bin previews as text, sound/beep.wav as a waveform,
+# textures/dot.tga as a picture — all decoded from the pack without extracting.
+assets:page=packs
+assets:pack=apps/editor/scenarios/fixtures/packtool161/preview.ofpak
+wait 2s
+assets:packselect=0
+wait 1s
+expect assets.pack_preview == text
+capture pack_text
+assets:packselect=1
+wait 1s
+expect assets.pack_preview == sound
+capture pack_sound
+assets:packselect=2
+wait 1s
+expect assets.pack_preview == picture
+capture pack_picture
+
+# The quest editor's objective cards: drag to reorder (EDAUD-50), Up/Down kept for the
+# keyboard; the discard of a save-game book asks first (EDAUD-17) and the Campaign forms use
+# the shared line edit (EDAUD-20).
+campaign:@install
+wait 2s
+quests:page=quests
+quests:new=Drag Order
+quests:objective=reach
+quests:objective=talk
+quests:list
+wait 1s
+capture quest_objectives
+probe quests.count
+
+# The faction's start kit placed on the open map (UX-13): the AI & start tab's button, clicked
+# like a person's press (click:451,583 — the centre the probe below names), places its
+# buildings into the map's starting-buildings chunk (0xB) around the first start point, owner
+# seat 1 — one undo step of the placement history. The map capture shows the buildings around
+# the start point.
+faction:tab=ai
+faction:scroll=700
+wait 2s
+capture ai_start
+probe faction.start-kit-button
+click:451,583
+wait 2s
+capture start_kit_button
+tab:map
+place:selectfirst:buildings
+zoom:3
+wait 2s
+capture start_kit
+probe place.total

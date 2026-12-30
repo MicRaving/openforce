@@ -12,7 +12,7 @@
 
 // The scenario snapshot is one deeply nested `json!` literal; the default macro expansion limit
 // is too low for the RTS/NPC part of it.
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 // A release exe on Windows is a GUI program: a double-click opens no console window. The output
 // goes to the game log (`gamelog.rs`); started from a terminal the exe attaches to it, and
 // `--console` opens a console window when there is none (FEATURE-001). Debug and test builds keep
@@ -46,6 +46,7 @@ mod perf_probe;
 #[global_allocator]
 static ALLOCATOR: alloc_count::Counting = alloc_count::Counting;
 mod play;
+mod process_memory;
 mod run;
 mod rundir;
 mod saves;
@@ -136,6 +137,9 @@ fn dispatch() -> R<()> {
         Some("sheet") => sheet::run(&args),
         Some("play") => play::run(&args),
         Some("run") => game_run(&args),
+        // `--start-map FILE` starts the full game on that map at once (the editor's Play), so it
+        // is never the bounded capture path, even with `--max-frames`.
+        None if args.value("start-map").is_some() => game_run(&args),
         // `--freegame STEM` starts the game's own free game (EDT-04's try-on-a-map, the editor's
         // launch), so it is never the bounded capture path, even with `--max-frames`.
         None if args.value("freegame").is_some() => game_run(&args),
@@ -174,6 +178,9 @@ fn print_help() {
          \x20 --freegame STEM         start the free game on that map at once (the editor's try-on-\n\
          \x20                         a-skirmish-map launch): no menu, no pre-game step, the\n\
          \x20                         ready-made hero\n\
+         \x20 --start-map FILE         start the full game on that map at once (the editor's Play):\n\
+         \x20                         no menu, the map's scripts, HUD and in-game menu; the default\n\
+         \x20                         avatar, or the free game's hero for a map/lanfreegame map\n\
          \n\
          PLAY OPTIONS (live view: WASD/arrows scroll, wheel or PgUp/PgDn zoom, Q/E or middle drag\n\
          \x20 rotate, Space centres on the hero, left click sends the hero running, Esc quits):\n\

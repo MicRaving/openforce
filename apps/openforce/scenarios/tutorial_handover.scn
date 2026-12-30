@@ -5,8 +5,8 @@
 # his name); the exit portal (144,196 -> Greyfell) is taken with the cloak ON (the real game's
 # default - the cloaked change starts its build worker at the pan's first frame, which is where the
 # hand-over has to be decided); Greyfell then holds Lincoln as created (level 1, his own sheet),
-# nothing of the prologue's avatar, plans or spellbook. Review scenario (no golden): the captures
-# are the proof, the expects are the name, the platform and the level.
+# nothing of the prologue's avatar, plans or spellbook. Four active goldens (creation,
+# tutorial_avatar, tutorial_portal, greyfell_avatar); the expects are the name, the platform and the level.
 set covers ui,render
 set window 1280 720
 set intro off
@@ -43,8 +43,12 @@ speed 12
 wait_until cutscene == false within 240s
 setup select_hero
 speed 8
-setup hero_at 144 197
+# The portal's approach is the open corridor row y = 196 (sector 211): (144,197) is the portal
+# object's blocked footprint cell in sector 0, so an order from there is refused (FIG-JOB-24,
+# 0x00726B30, 4051fdab7). A real player walks along the corridor and clicks the portal.
+setup hero_at 148 196
 wait 1s
+expect route.148.196.144.196.open == true
 key space
 pan_to cell 144 196
 capture tutorial_portal

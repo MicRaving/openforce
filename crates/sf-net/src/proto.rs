@@ -35,8 +35,29 @@ pub const MAGIC: u64 = 0x4F46_4D50_3136_3631; // "OFMP1661"
 /// Version 10 adds the lobby's difficulty to the `Announce`, so a browser can show a game's
 /// level of difficulty and apply the engine's "Extreme is not listed" rule (UI-01-292).
 /// Version 11 gives every seat of the lobby's setup its own computer difficulty
-/// (UI-01-R26-netui29, owner 2026-12-02).
-pub const PROTOCOL_VERSION: u16 = 11;
+/// (UI-01-327, owner 2026-12-02).
+/// Version 12 makes the `Hello` carry the sync-check setting and its steps, which the host
+/// compares like the original's LAN connect does (MP-01-15, `0x00BBAE00`).
+/// Version 13 adds the mod-set hash to the `Hello` (MODREPO-01-138; ours after NET-01-14), the
+/// `Mods` refusal and the `ModList` message with its chunks (MODREPO-01-139, -140).
+/// Version 14 adds the joiner's race request (`Race`, FACTION-02-4).
+/// Version 15 adds the joiner's start request (`StartPoint`, FACTION-02-6).
+/// Version 16 adds the `Leave` message: a player that leaves on purpose says so once, so its
+/// peers need not wait out the ten-second silence watch (orders26, the engine's still-in map
+/// at `0x009698B1` behind `0x1B90`).
+/// Version 17 adds the commands that dissolve a formation, order a group's attack-move and switch
+/// "Formations fight on the way", and that option's value in the lobby's setup (FORMATION-01-10,
+/// -11).
+/// Version 18 adds each mod's gameplay options and its inert mark to the `ModList`
+/// (MODREPO-01-162); it also changes a rule of the game: a weapon hit can stop a cast
+/// (FIG-JOB-31), one more draw of the shared RNG, so an older peer would run out of step.
+/// Version 19 adds the three messages with which the players that stay agree on a leaver's last
+/// tick and play on without it (`PartAsk`, `PartHave`, `Part`, MP-01-34), and the Bind of a
+/// bindstone (`BindStone`, the engine's `0x1F95`, command tag 75, CAMPAIGN-01-13). Batch 29 and
+/// batch 30 also change shared play: shots create their flight record before the hit roll, the
+/// damage phase is one slot-order walk, and AI Attack groups draw their target every pass, so
+/// version-18 peers would run out of step.
+pub const PROTOCOL_VERSION: u16 = 19;
 
 /// A chat line's recipient byte for every player (the engine's 0xFF, NET-01-20). Any other value
 /// is an alliance: the players whose alliance byte equals it.
@@ -45,6 +66,16 @@ pub const CHAT_ALL: u8 = 0xFF;
 /// The most bytes one datagram's payload may carry (the save transfer's chunks stay well
 /// under it in v1.1; a command datagram holds a tick's commands of one player).
 pub const MAX_PAYLOAD: usize = 64 * 1024;
+
+/// The sync-check setting a LAN session runs: on (1), comparing every [`HASH_EVERY`] ticks.
+/// The original's connect compares this value and its steps and refuses a peer that differs
+/// (MP-01-15; the strings at `0x00BBAE00`, the interval byte `CGdMain+0xC496` set by
+/// `0x00678664`, default 0x20).
+///
+/// [`HASH_EVERY`]: crate::HASH_EVERY
+pub const SYNC_CHECK: u8 = 1;
+/// The interval the setting names: the session's hash cadence, in ticks.
+pub const SYNC_STEPS: u8 = crate::HASH_EVERY as u8;
 
 // The datagram kinds (assessment C.3's table, numbered in its order).
 pub const KIND_DISCOVER: u8 = 1;
@@ -70,6 +101,21 @@ pub const KIND_TEAM: u8 = 19;
 pub const KIND_HERO: u8 = 20;
 pub const KIND_RESUME: u8 = 21;
 pub const KIND_RELAY: u8 = 22;
+/// The host's mod list (MODREPO-01-139): the `ModList` message and its 1024-byte chunks
+/// (MODREPO-01-140), plus the joiner's request for it.
+pub const KIND_MODLIST: u8 = 23;
+pub const KIND_MODLIST_CHUNK: u8 = 24;
+pub const KIND_MODLIST_REQUEST: u8 = 25;
+/// A joiner's race for its own seat (FACTION-02-4, ours).
+pub const KIND_RACE: u8 = 26;
+/// A joiner's start location (FACTION-02-6, ours).
+pub const KIND_START_POINT: u8 = 27;
+/// A player's deliberate leave (orders26, ours): no payload.
+pub const KIND_LEAVE: u8 = 28;
+/// A leaver's stream being closed (MP-01-34, ours): the host's question, a peer's answer, the end.
+pub const KIND_PART_ASK: u8 = 29;
+pub const KIND_PART_HAVE: u8 = 30;
+pub const KIND_PART: u8 = 31;
 
 /// The most bytes one checkpoint chunk carries (under a 1500-byte MTU with the frame header and
 /// the chunk's own fields, so a datagram is never fragmented on a LAN).
@@ -101,6 +147,13 @@ pub enum Refusal {
     Gamedata = 9,
     /// The install's `data/jobdata.des` differs (NET-01-01).
     Jobdata = 10,
+    /// The sync-check setting differs (MP-01-15: the original's connect compares it and its
+    /// steps, the strings at `0x00BBAE00`).
+    SyncCheck = 11,
+    /// The sync-check interval differs (MP-01-15).
+    SyncCheckSteps = 12,
+    /// The mod set differs: the fifth check after the original's file checks (MODREPO-01-138).
+    Mods = 13,
 }
 
 impl Refusal {
@@ -116,6 +169,9 @@ impl Refusal {
             8 => Some(Refusal::Exe),
             9 => Some(Refusal::Gamedata),
             10 => Some(Refusal::Jobdata),
+            11 => Some(Refusal::SyncCheck),
+            12 => Some(Refusal::SyncCheckSteps),
+            13 => Some(Refusal::Mods),
             _ => None,
         }
     }
@@ -133,6 +189,9 @@ impl Refusal {
             Refusal::Exe => "the executable",
             Refusal::Gamedata => "gamedata.cff",
             Refusal::Jobdata => "jobdata.des",
+            Refusal::SyncCheck => "the sync-check setting",
+            Refusal::SyncCheckSteps => "the sync-check steps",
+            Refusal::Mods => "the mod set",
         }
     }
 }
@@ -199,6 +258,18 @@ pub enum Message {
         gamedata_hash: u64,
         /// The install's `data/jobdata.des` hashed whole (0 when absent). Version 6.
         jobdata_hash: u64,
+        /// The session's sync-check setting (0 off, 1 on) and its interval in ticks. The
+        /// original's connect compares both and refuses a mismatch (MP-01-15, `0x00BBAE00`);
+        /// ours are [`SYNC_CHECK`] and [`SYNC_STEPS`]. Version 12.
+        sync_check: u8,
+        sync_steps: u8,
+        /// The mod-set identity: `ModSet::hash` folded to u64 (0 for the plain game), compared
+        /// after the original's three file checks and before the password (MODREPO-01-138).
+        /// Version 13.
+        mods_hash: u64,
+        /// The joiner saw the mod warning and chose "Join anyway" (owner 2026-12-20): the host
+        /// admits it despite a mod-set difference. Version 13.
+        mods_override: bool,
     },
     /// The host's answer: the peer's player number, the seat table, the settings, the seed,
     /// the start tick and the session id.
@@ -326,6 +397,18 @@ pub enum Message {
         player: u8,
         team: u8,
     },
+    /// A player's race choice for its own seat (client -> host, FACTION-02-4): a shipped race
+    /// `1..=6` or a mod race above it; 0 is refused.
+    Race {
+        player: u8,
+        race: u8,
+    },
+    /// The start a player asks for (client -> host, FACTION-02-6): the map's seat index. The host
+    /// refuses a start another player holds.
+    StartPoint {
+        player: u8,
+        start: u8,
+    },
     /// One chunk of a player's hero blob (`crate::hero`, the character save it brings):
     /// client -> host, then host -> every other peer. `index < total <= MAX_HERO_CHUNKS`.
     Hero {
@@ -334,6 +417,102 @@ pub enum Message {
         total: u16,
         data: Vec<u8>,
     },
+    /// The host's mod list (MODREPO-01-139, -140): sent with the `Mods` refusal and on request.
+    /// A list whose payload fits one datagram rides whole; a larger one is split into
+    /// [`Message::ModListChunk`] frames (1024-byte chunks, index, crc32, last flag).
+    ModList {
+        set_hash: u64,
+        entries: Vec<ModListEntry>,
+    },
+    /// One chunk of a chunked mod list (MODREPO-01-140).
+    ModListChunk {
+        index: u16,
+        last: bool,
+        crc: u32,
+        data: Vec<u8>,
+    },
+    /// A joiner's request for the host's mod list (MODREPO-01-139: "on request").
+    ModListRequest,
+    /// A player leaves the game on purpose (orders26, ours; the sender is the frame's address,
+    /// never a payload field): its peers post the engine's `0x1B90` at once instead of waiting
+    /// out the ten-second silence watch. No payload.
+    Leave,
+    /// The host asks a peer how far it holds the command stream of `player`, who left; `seq` is the
+    /// last message the host holds itself, so the peer hands on what comes after it (MP-01-34).
+    PartAsk {
+        epoch: u8,
+        player: u8,
+        seq: u16,
+    },
+    /// A peer's answer: the last message it holds without a gap, and whether it knows the stream's
+    /// end.
+    PartHave {
+        epoch: u8,
+        player: u8,
+        seq: u16,
+        closed: bool,
+    },
+    /// The end of `player`'s stream: its last message and the last tick that has the player in it.
+    Part {
+        epoch: u8,
+        player: u8,
+        seq: u16,
+        tick: u64,
+    },
+}
+
+/// The most entries a `ModList` carries (MODREPO-01-140).
+pub const MAX_MODLIST_ENTRIES: usize = 256;
+/// The most bytes one chunked mod list has before its frame header (MODREPO-01-140).
+pub const MAX_MODLIST_BYTES: usize = 1024 * 1024;
+/// The most chunks a chunked mod list may have (1 MiB / 1024-byte chunks).
+pub const MAX_MODLIST_CHUNKS: usize = MAX_MODLIST_BYTES / MAX_SAVE_CHUNK;
+/// Bounds of the `ModList` fields (MODREPO-01-140).
+pub const MAX_MOD_ID: usize = 64;
+pub const MAX_MOD_VERSION: usize = 32;
+/// The longest id of a session layer on the wire: `campaign:` + a folder and a file name (each
+/// a filesystem component of at most 255 UTF-16 units) + `#` fits with room to spare, so one
+/// long or non-ASCII folder name never keeps the whole list from being sent (MODREPO-01-140).
+pub const MAX_SESSION_ID: usize = 2048;
+/// The most options one entry carries (a manifest lists 32 at most).
+pub const MAX_MODLIST_OPTIONS: usize = 32;
+pub const MAX_REPO_ID: usize = 64;
+pub const MAX_REPO_FINGERPRINT: usize = 64;
+pub const MAX_REPO_URL: usize = 2048;
+
+/// The repository a host's mod came from, as `ModList` carries it (MODREPO-01-139): the static
+/// index URL, never a download URL. All three fields are untrusted text of a remote peer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModListRepo {
+    pub id: String,
+    pub root_fingerprint: String,
+    pub url: String,
+}
+
+/// One mod of the host's set (MODREPO-01-139). `sha256` and `repo` come from the host's
+/// `.repo/state.json` for a repository-installed mod; a folder or hand-installed mod carries
+/// `mod_hash` only (both `None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModListEntry {
+    pub id: String,
+    /// `ModVersion` text.
+    pub version: String,
+    /// The 16-hex `ModSet` per-mod hash folded to u64.
+    pub mod_hash: u64,
+    pub sha256: Option<[u8; 32]>,
+    pub repo: Option<ModListRepo>,
+    /// Enabled, but as its options stand it changes nothing: no part of `set_hash`
+    /// (MODREPO-01-162).
+    pub inert: bool,
+    /// The options that change the game, by key in ascending order, with their values.
+    pub options: Vec<(String, i32)>,
+}
+
+/// The host's `ModList` message body (MODREPO-01-139).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModListData {
+    pub set_hash: u64,
+    pub entries: Vec<ModListEntry>,
 }
 
 /// The most bytes one hero chunk carries.
@@ -393,7 +572,16 @@ impl Message {
             Message::Relay { .. } => KIND_RELAY,
             Message::Ready { .. } => KIND_READY,
             Message::Team { .. } => KIND_TEAM,
+            Message::Race { .. } => KIND_RACE,
+            Message::StartPoint { .. } => KIND_START_POINT,
             Message::Hero { .. } => KIND_HERO,
+            Message::ModList { .. } => KIND_MODLIST,
+            Message::ModListChunk { .. } => KIND_MODLIST_CHUNK,
+            Message::ModListRequest => KIND_MODLIST_REQUEST,
+            Message::Leave => KIND_LEAVE,
+            Message::PartAsk { .. } => KIND_PART_ASK,
+            Message::PartHave { .. } => KIND_PART_HAVE,
+            Message::Part { .. } => KIND_PART,
         }
     }
 }
@@ -512,6 +700,10 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
             exe_hash,
             gamedata_hash,
             jobdata_hash,
+            sync_check,
+            sync_steps,
+            mods_hash,
+            mods_override,
         } => {
             put_u16(&mut payload, *version);
             put_u64(&mut payload, *rules_hash);
@@ -524,6 +716,12 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
             put_u64(&mut payload, *exe_hash);
             put_u64(&mut payload, *gamedata_hash);
             put_u64(&mut payload, *jobdata_hash);
+            // Version 12 (MP-01-15): the sync-check setting and its steps.
+            payload.push(*sync_check);
+            payload.push(*sync_steps);
+            // Version 13 (MODREPO-01-138): the mod-set identity and the join-anyway choice.
+            put_u64(&mut payload, *mods_hash);
+            payload.push(u8::from(*mods_override));
         }
         Message::Welcome {
             player,
@@ -673,6 +871,14 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
             payload.push(*player);
             payload.push(*team);
         }
+        Message::Race { player, race } => {
+            payload.push(*player);
+            payload.push(*race);
+        }
+        Message::StartPoint { player, start } => {
+            payload.push(*player);
+            payload.push(*start);
+        }
         Message::Hero {
             player,
             index,
@@ -693,6 +899,56 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
                 u16::try_from(data.len()).map_err(|_| limit("hero chunk"))?,
             );
             payload.extend_from_slice(data.as_slice());
+        }
+        Message::ModList { set_hash, entries } => {
+            encode_modlist_body(&mut payload, *set_hash, entries)?;
+        }
+        Message::ModListChunk {
+            index,
+            last,
+            crc,
+            data,
+        } => {
+            if data.len() > MAX_SAVE_CHUNK {
+                return Err(limit("mod list chunk"));
+            }
+            put_u16(&mut payload, *index);
+            payload.push(u8::from(*last));
+            put_u32(&mut payload, *crc);
+            put_u16(
+                &mut payload,
+                u16::try_from(data.len()).map_err(|_| limit("mod list chunk"))?,
+            );
+            payload.extend_from_slice(data.as_slice());
+        }
+        Message::ModListRequest => {}
+        Message::Leave => {}
+        Message::PartAsk { epoch, player, seq } => {
+            payload.push(*epoch);
+            payload.push(*player);
+            put_u16(&mut payload, *seq);
+        }
+        Message::PartHave {
+            epoch,
+            player,
+            seq,
+            closed,
+        } => {
+            payload.push(*epoch);
+            payload.push(*player);
+            put_u16(&mut payload, *seq);
+            payload.push(u8::from(*closed));
+        }
+        Message::Part {
+            epoch,
+            player,
+            seq,
+            tick,
+        } => {
+            payload.push(*epoch);
+            payload.push(*player);
+            put_u16(&mut payload, *seq);
+            put_u64(&mut payload, *tick);
         }
     }
     encode(message.kind(), &payload)
@@ -783,6 +1039,16 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
             exe_hash: cur.u64()?,
             gamedata_hash: cur.u64()?,
             jobdata_hash: cur.u64()?,
+            // Version 12 (MP-01-15): the sync-check setting and its steps.
+            sync_check: cur.u8()?,
+            sync_steps: cur.u8()?,
+            // Version 13 (MODREPO-01-138): the mod-set identity and the join-anyway choice.
+            mods_hash: cur.u64()?,
+            mods_override: match cur.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(bad(kind, "mods override flag")),
+            },
         },
         KIND_WELCOME => {
             let player = cur.u8()?;
@@ -939,6 +1205,14 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
             player: cur.u8()?,
             team: cur.u8()?,
         },
+        KIND_RACE => Message::Race {
+            player: cur.u8()?,
+            race: cur.u8()?,
+        },
+        KIND_START_POINT => Message::StartPoint {
+            player: cur.u8()?,
+            start: cur.u8()?,
+        },
         KIND_HERO => {
             let player = cur.u8()?;
             let index = cur.u16()?;
@@ -957,6 +1231,74 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
                 data: cur.bytes(len)?.to_vec(),
             }
         }
+        KIND_MODLIST => {
+            let list = decode_modlist_body(&mut cur, kind)?;
+            if !cur.rest().is_empty() {
+                return Err(DecodeError::LengthMismatch);
+            }
+            Message::ModList {
+                set_hash: list.set_hash,
+                entries: list.entries,
+            }
+        }
+        KIND_MODLIST_CHUNK => {
+            let index = cur.u16()?;
+            let last = cur.u8()?;
+            if last > 1 {
+                return Err(bad(kind, "mod list last flag"));
+            }
+            let crc = cur.u32()?;
+            let len = usize::from(cur.u16()?);
+            if len > MAX_SAVE_CHUNK {
+                return Err(bad(kind, "mod list chunk length"));
+            }
+            let data = cur.bytes(len)?.to_vec();
+            if !cur.rest().is_empty() {
+                return Err(DecodeError::LengthMismatch);
+            }
+            Message::ModListChunk {
+                index,
+                last: last == 1,
+                crc,
+                data,
+            }
+        }
+        KIND_MODLIST_REQUEST => {
+            if !cur.rest().is_empty() {
+                return Err(DecodeError::LengthMismatch);
+            }
+            Message::ModListRequest
+        }
+        KIND_LEAVE => {
+            if !cur.rest().is_empty() {
+                return Err(DecodeError::LengthMismatch);
+            }
+            Message::Leave
+        }
+        KIND_PART_ASK => Message::PartAsk {
+            epoch: cur.u8()?,
+            player: cur.u8()?,
+            seq: cur.u16()?,
+        },
+        KIND_PART_HAVE => {
+            let (epoch, player, seq) = (cur.u8()?, cur.u8()?, cur.u16()?);
+            let closed = cur.u8()?;
+            if closed > 1 {
+                return Err(bad(kind, "closed flag"));
+            }
+            Message::PartHave {
+                epoch,
+                player,
+                seq,
+                closed: closed == 1,
+            }
+        }
+        KIND_PART => Message::Part {
+            epoch: cur.u8()?,
+            player: cur.u8()?,
+            seq: cur.u16()?,
+            tick: cur.u64()?,
+        },
         other => return Err(DecodeError::UnknownKind(other)),
     };
     Ok(message)
@@ -964,6 +1306,444 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
 
 fn limit(what: &str) -> Error {
     Error::new(ErrorKind::Limit).context(format!("{what} is over the datagram's bounds"))
+}
+
+// ---------------------------------------------------------------- the mod list codec
+
+fn put_text16(out: &mut Vec<u8>, text: &str, max: usize, what: &str) -> Result<(), Error> {
+    let len = text.len();
+    let len16 = u16::try_from(len)
+        .ok()
+        .filter(|_| len >= 1 && len <= max)
+        .ok_or_else(|| limit(what))?;
+    out.extend_from_slice(&len16.to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
+/// A plain id as MODREPO-01-35 defines it (here without the sf-mod dependency: 1..=64 bytes of
+/// ASCII letters, digits, `_`, `-`, `.`, not starting with a dot).
+fn plain_id_ok(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_MOD_ID
+        && !text.starts_with('.')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn plain_repo_id_ok(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_REPO_ID
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// A `ModVersion`: 1..=4 dot-separated decimal parts, each a u32, the whole 1..=32 bytes.
+fn version_ok(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_MOD_VERSION {
+        return false;
+    }
+    let parts: Vec<&str> = text.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return false;
+    }
+    parts
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok())
+}
+
+fn lower_hex_ok(text: &str, max: usize) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= max
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn https_url_ok(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_REPO_URL {
+        return false;
+    }
+    let Some(rest) = text.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty()
+        && !host.contains('@')
+        && !text.contains('#')
+        && !bytes.iter().any(|b| *b <= 0x20 || *b == 0x7f)
+}
+
+/// A session layer's file or folder name as the filesystem gives it: any printable UTF-8 text
+/// (blanks, umlauts, `#` too), no control characters, at most [`MAX_SESSION_ID`] bytes.
+fn session_name_ok(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control)
+}
+
+/// A mod list id: a plain id, or a session layer's (`overhaul:<id>#<pak>`,
+/// `campaign:<folder>#<name>`). The prefix and an overhaul's manifest id are plain; the file and
+/// folder names after them are whatever the filesystem holds, in [`MAX_SESSION_ID`] bytes.
+fn modlist_id_ok(text: &str) -> bool {
+    if text.len() > MAX_SESSION_ID {
+        return false;
+    }
+    if let Some(rest) = text.strip_prefix("overhaul:") {
+        return match rest.split_once('#') {
+            Some((id, pak)) => plain_id_ok(id) && session_name_ok(pak),
+            None => plain_id_ok(rest),
+        };
+    }
+    match text.strip_prefix("campaign:") {
+        Some(rest) => session_name_ok(rest),
+        None => plain_id_ok(text),
+    }
+}
+
+/// The option keys are plain and ascending, so none is listed twice and one set has one form.
+fn modlist_options_ok(options: &[(String, i32)]) -> bool {
+    options.len() <= MAX_MODLIST_OPTIONS
+        && options.iter().all(|(key, _)| plain_id_ok(key))
+        && options
+            .iter()
+            .zip(options.iter().skip(1))
+            .all(|(a, b)| a.0 < b.0)
+}
+
+fn check_modlist_entry(entry: &ModListEntry) -> Result<(), String> {
+    if !modlist_options_ok(&entry.options) {
+        return Err(format!("mod list options of {:?} are not valid", entry.id));
+    }
+    if !modlist_id_ok(&entry.id) {
+        return Err(format!("mod list id {:?} is not a plain id", entry.id));
+    }
+    if !version_ok(&entry.version) {
+        return Err(format!(
+            "mod list version {:?} does not parse",
+            entry.version
+        ));
+    }
+    if let Some(repo) = &entry.repo {
+        if !plain_repo_id_ok(&repo.id) {
+            return Err(format!("mod list repo id {:?} is not plain", repo.id));
+        }
+        if !lower_hex_ok(&repo.root_fingerprint, MAX_REPO_FINGERPRINT) {
+            return Err("mod list repo fingerprint is not lower-case hex".to_string());
+        }
+        if !https_url_ok(&repo.url) {
+            return Err("mod list repo url is not an https URL".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn encode_modlist_body(
+    out: &mut Vec<u8>,
+    set_hash: u64,
+    entries: &[ModListEntry],
+) -> Result<(), Error> {
+    if entries.len() > MAX_MODLIST_ENTRIES {
+        return Err(limit("mod list entry count"));
+    }
+    put_u64(out, set_hash);
+    put_u16(
+        out,
+        u16::try_from(entries.len()).map_err(|_| limit("mod list entry count"))?,
+    );
+    for entry in entries {
+        check_modlist_entry(entry).map_err(|e| Error::new(ErrorKind::Limit).context(e))?;
+        put_text16(out, &entry.id, MAX_SESSION_ID, "mod list id")?;
+        put_text16(out, &entry.version, MAX_MOD_VERSION, "mod list version")?;
+        put_u64(out, entry.mod_hash);
+        match entry.sha256 {
+            Some(sha) => {
+                out.push(1);
+                out.extend_from_slice(&sha);
+            }
+            None => out.push(0),
+        }
+        match &entry.repo {
+            Some(repo) => {
+                out.push(1);
+                put_text16(out, &repo.id, MAX_REPO_ID, "mod list repo id")?;
+                put_text16(
+                    out,
+                    &repo.root_fingerprint,
+                    MAX_REPO_FINGERPRINT,
+                    "mod list repo fingerprint",
+                )?;
+                put_text16(out, &repo.url, MAX_REPO_URL, "mod list repo url")?;
+            }
+            None => out.push(0),
+        }
+        out.push(u8::from(entry.inert));
+        out.push(u8::try_from(entry.options.len()).map_err(|_| limit("mod list options"))?);
+        for (key, value) in &entry.options {
+            put_text16(out, key, MAX_MOD_ID, "mod list option")?;
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+fn text16(
+    cur: &mut Cursor<'_>,
+    kind: u8,
+    max: usize,
+    what: &'static str,
+) -> Result<String, DecodeError> {
+    let len = usize::from(cur.u16()?);
+    if len == 0 || len > max {
+        return Err(bad(kind, what));
+    }
+    let raw = cur.bytes(len)?;
+    String::from_utf8(raw.to_vec()).map_err(|_| DecodeError::Text { kind })
+}
+
+fn decode_modlist_body(cur: &mut Cursor<'_>, kind: u8) -> Result<ModListData, DecodeError> {
+    let set_hash = cur.u64()?;
+    let count = usize::from(cur.u16()?);
+    if count > MAX_MODLIST_ENTRIES {
+        return Err(bad(kind, "mod list entry count"));
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let id = text16(cur, kind, MAX_SESSION_ID, "mod list id")?;
+        if !modlist_id_ok(&id) {
+            return Err(bad(kind, "mod list id"));
+        }
+        let version = text16(cur, kind, MAX_MOD_VERSION, "mod list version")?;
+        if !version_ok(&version) {
+            return Err(bad(kind, "mod list version"));
+        }
+        let mod_hash = cur.u64()?;
+        let has_sha = cur.u8()?;
+        let sha256 = match has_sha {
+            0 => None,
+            1 => {
+                let raw = cur.bytes(32)?;
+                let mut sha = [0u8; 32];
+                if raw.len() != 32 {
+                    return Err(bad(kind, "mod list sha256"));
+                }
+                sha.copy_from_slice(raw);
+                Some(sha)
+            }
+            _ => return Err(bad(kind, "mod list sha256 flag")),
+        };
+        let has_repo = cur.u8()?;
+        let repo = match has_repo {
+            0 => None,
+            1 => {
+                let rid = text16(cur, kind, MAX_REPO_ID, "mod list repo id")?;
+                if !plain_repo_id_ok(&rid) {
+                    return Err(bad(kind, "mod list repo id"));
+                }
+                let fp = text16(cur, kind, MAX_REPO_FINGERPRINT, "mod list repo fingerprint")?;
+                if !lower_hex_ok(&fp, MAX_REPO_FINGERPRINT) {
+                    return Err(bad(kind, "mod list repo fingerprint"));
+                }
+                let url = text16(cur, kind, MAX_REPO_URL, "mod list repo url")?;
+                if !https_url_ok(&url) {
+                    return Err(bad(kind, "mod list repo url"));
+                }
+                Some(ModListRepo {
+                    id: rid,
+                    root_fingerprint: fp,
+                    url,
+                })
+            }
+            _ => return Err(bad(kind, "mod list repo flag")),
+        };
+        let inert = match cur.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(bad(kind, "mod list inert flag")),
+        };
+        let listed = usize::from(cur.u8()?);
+        if listed > MAX_MODLIST_OPTIONS {
+            return Err(bad(kind, "mod list option count"));
+        }
+        let mut options = Vec::with_capacity(listed);
+        for _ in 0..listed {
+            let key = text16(cur, kind, MAX_MOD_ID, "mod list option")?;
+            options.push((key, i32::from_le_bytes(cur.u32()?.to_le_bytes())));
+        }
+        if !modlist_options_ok(&options) {
+            return Err(bad(kind, "mod list option"));
+        }
+        entries.push(ModListEntry {
+            id,
+            version,
+            mod_hash,
+            sha256,
+            repo,
+            inert,
+            options,
+        });
+    }
+    Ok(ModListData { set_hash, entries })
+}
+
+/// Decode a mod list body (the payload of a whole `ModList` or the concatenated chunks).
+/// Public so the chunk assembler and tests decode both paths through one bounded reader.
+pub fn decode_modlist_payload(bytes: &[u8]) -> Result<ModListData, DecodeError> {
+    if bytes.len() > MAX_MODLIST_BYTES {
+        return Err(DecodeError::TooLong);
+    }
+    let mut cur = Cursor { bytes, pos: 0 };
+    let list = decode_modlist_body(&mut cur, KIND_MODLIST)?;
+    if !cur.rest().is_empty() {
+        return Err(DecodeError::LengthMismatch);
+    }
+    Ok(list)
+}
+
+/// Whether `list` obeys the `ModList` bounds (MODREPO-01-140); shared by the client and tests.
+pub fn validate_modlist(list: &ModListData) -> Result<(), String> {
+    if list.entries.len() > MAX_MODLIST_ENTRIES {
+        return Err(format!(
+            "the mod list has {} entries; the maximum is {MAX_MODLIST_ENTRIES}",
+            list.entries.len()
+        ));
+    }
+    for entry in &list.entries {
+        check_modlist_entry(entry)?;
+    }
+    Ok(())
+}
+
+/// Encode a mod list as frames: one whole `ModList` frame when its payload fits a datagram,
+/// else [`Message::ModListChunk`] frames of at most [`MAX_SAVE_CHUNK`] bytes (MODREPO-01-140).
+pub fn encode_modlist_frames(list: &ModListData) -> Result<Vec<Vec<u8>>, Error> {
+    let mut body = Vec::new();
+    encode_modlist_body(&mut body, list.set_hash, &list.entries)?;
+    if body.len() > MAX_MODLIST_BYTES {
+        return Err(limit("mod list size"));
+    }
+    if body.len() <= MAX_PAYLOAD {
+        return Ok(vec![encode(KIND_MODLIST, &body)?]);
+    }
+    let n = body.len().div_ceil(MAX_SAVE_CHUNK);
+    if n > MAX_MODLIST_CHUNKS || n > usize::from(u16::MAX) {
+        return Err(limit("mod list chunks"));
+    }
+    let mut frames = Vec::with_capacity(n);
+    for (i, data) in body.chunks(MAX_SAVE_CHUNK).enumerate() {
+        let message = Message::ModListChunk {
+            index: u16::try_from(i).map_err(|_| limit("mod list chunk index"))?,
+            last: i + 1 == n,
+            crc: crate::hero::crc32(data),
+            data: data.to_vec(),
+        };
+        frames.push(encode_message(&message)?);
+    }
+    Ok(frames)
+}
+
+/// Reassembles the host's `ModList` from a whole message or its chunks under the bounds of
+/// MODREPO-01-140. A bad chunk or list is refused without panicking or allocating by a count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModListAssembly {
+    chunks: std::collections::BTreeMap<u16, Vec<u8>>,
+    last_index: Option<u16>,
+    bytes: usize,
+}
+
+impl ModListAssembly {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.chunks.clear();
+        self.last_index = None;
+        self.bytes = 0;
+    }
+
+    /// Feed one message; the whole list once every chunk arrived (`Ok(None)` while more wait).
+    pub fn push(&mut self, message: &Message) -> Result<Option<ModListData>, String> {
+        match message {
+            Message::ModList { set_hash, entries } => {
+                self.reset();
+                let list = ModListData {
+                    set_hash: *set_hash,
+                    entries: entries.clone(),
+                };
+                validate_modlist(&list)?;
+                Ok(Some(list))
+            }
+            Message::ModListChunk {
+                index,
+                last,
+                crc,
+                data,
+            } => {
+                let idx = usize::from(*index);
+                if idx >= MAX_MODLIST_CHUNKS {
+                    return Err("the mod list chunk index is out of range".to_string());
+                }
+                if data.len() > MAX_SAVE_CHUNK {
+                    return Err("the mod list chunk is over 1024 bytes".to_string());
+                }
+                if !data.is_empty() && crate::hero::crc32(data) != *crc {
+                    return Err("the mod list chunk failed its CRC".to_string());
+                }
+                if *last {
+                    match self.last_index {
+                        Some(prev) if prev != *index => {
+                            return Err("two mod list chunks claim to be the last".to_string());
+                        }
+                        Some(_) => {}
+                        None => self.last_index = Some(*index),
+                    }
+                }
+                if let Some(last) = self.last_index {
+                    if *index > last {
+                        return Err("a mod list chunk is past the last chunk".to_string());
+                    }
+                }
+                if let Some(prev) = self.chunks.get(index) {
+                    if prev.as_slice() != data.as_slice() {
+                        return Err("two different mod list chunks share an index".to_string());
+                    }
+                } else {
+                    self.bytes = self.bytes.saturating_add(data.len());
+                    if self.bytes > MAX_MODLIST_BYTES {
+                        return Err("the mod list is over the 1 MiB bound".to_string());
+                    }
+                    self.chunks.insert(*index, data.clone());
+                }
+                let Some(last_index) = self.last_index else {
+                    return Ok(None);
+                };
+                let needed = usize::from(last_index) + 1;
+                if self.chunks.len() != needed {
+                    return Ok(None);
+                }
+                let mut whole = Vec::with_capacity(self.bytes);
+                for i in 0..needed {
+                    let Some(chunk) = self
+                        .chunks
+                        .get(&u16::try_from(i).map_err(|_| "mod list chunk index".to_string())?)
+                    else {
+                        return Ok(None);
+                    };
+                    whole.extend_from_slice(chunk);
+                }
+                let list = decode_modlist_payload(&whole).map_err(|e| e.to_string())?;
+                self.reset();
+                Ok(Some(list))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 fn bad(kind: u8, what: &'static str) -> DecodeError {
@@ -1047,6 +1827,8 @@ impl<'a> Cursor<'a> {
         self.bytes.get(self.pos..).unwrap_or(&[])
     }
 }
+
+// (`text16` and the mod list codec live above the cursor's own helpers.)
 
 fn put_u16(out: &mut Vec<u8>, v: u16) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -1238,6 +2020,8 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) {
                     out.push(3);
                     out.push(*slot);
                 }
+                // No command queues an avatar; a peer refuses the kind byte.
+                ProductionItem::Avatar(_) => out.push(0),
             }
         }
         Command::SetRallyPoint {
@@ -1636,6 +2420,24 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) {
             put_u16(out, *player);
             out.push(*place);
         }
+        Command::DissolveFormation { group } => {
+            put_u16(out, 72);
+            put_group(out, group);
+        }
+        Command::GroupAttackMove { group, to } => {
+            put_u16(out, 73);
+            put_group(out, group);
+            put_cell(out, to);
+        }
+        Command::SetFormationFight { on } => {
+            put_u16(out, 74);
+            out.push(u8::from(*on));
+        }
+        Command::BindStone { player, cell } => {
+            put_u16(out, 75);
+            put_u16(out, *player);
+            put_cell(out, cell);
+        }
     }
 }
 
@@ -1991,6 +2793,20 @@ pub(crate) fn decode_command(cur: &mut Cursor<'_>, kind: u8) -> Result<Command, 
         71 => Command::UnbindMonumentPlace {
             player: cur.u16()?,
             place: cur.u8()?,
+        },
+        72 => Command::DissolveFormation {
+            group: group_of(cur, kind)?,
+        },
+        73 => Command::GroupAttackMove {
+            group: group_of(cur, kind)?,
+            to: cell_of(cur)?,
+        },
+        74 => Command::SetFormationFight {
+            on: flag(cur.u8()?, kind)?,
+        },
+        75 => Command::BindStone {
+            player: cur.u16()?,
+            cell: cell_of(cur)?,
         },
         _ => return Err(bad(kind, "command tag")),
     };

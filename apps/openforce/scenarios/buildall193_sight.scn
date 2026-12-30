@@ -1,0 +1,55 @@
+# buildall193_sight: another player's damaged site in the rain. In sight it shows its parts and the
+# wet look (an unfinished building never burns, RENDER-01); out of sight it shows no parts and no
+# dust; a site of a kind this game never prepared is cut while it stands there (DESTRUCT-01-BUILDUP).
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 3000
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+buildparts on
+setup hero_at 192 292
+key space
+wait 1s
+setup worker 2 5 198 286
+setup worker 2 5 199 286
+setup building 59 200 280 for 2
+wait 2s
+speed 4
+wait_until rts.construction.0.risen >= 45 within 240s
+speed 1
+weather rain
+setup building_damage 59 60
+wait 8s
+print rts.construction
+print fog
+view 268.0,40.0,372.0,280.0,25.0,392.0
+wait 5f
+capture in_sight
+setup clear cell 200 280
+# Out of the hero's 80-cell sight (FOG-01-AVATAR): 113 cells from the site, where 150 330 (70 cells
+# away) was inside it under the old 20-cell rule.
+setup hero_at 120 360
+# Seen ground stays lit for 150 fog periods of 60 ticks (FOG-01): the site is hidden only then. Its
+# workers are gone, so it is still a site.
+speed 12
+wait_until fog.hidden_buildings >= 11 within 1400s
+speed 1
+print fog
+view 268.0,40.0,372.0,280.0,25.0,392.0
+wait 5f
+capture out_of_sight
+wait 6s
+capture out_of_sight_later
+setup hero_at 192 292
+wait 4s
+view 268.0,40.0,372.0,280.0,25.0,392.0
+wait 5f
+capture seen_again

@@ -32,6 +32,6 @@ wait 1s
 pan_to cell 187 293
 wheel 3
 wait 25s
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup queue 1721 1
 wait 25s

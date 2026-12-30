@@ -87,7 +87,10 @@ pub fn probe_class_of(spec: &CommandSpec) -> Option<Probe> {
         | "walk.encode" | "mods.list" | "mods.mount" | "mods.inspect" => Probe::Dry,
         // `pack.folder` and `pack.patch` name the folder or the archive they work on, so the
         // registry refuses a parameterless call first (the hrt24 command's class was missing).
-        "pack.folder" | "pack.patch" | "pack.hrt" => Probe::Needs,
+        "pack.folder" | "pack.patch" | "pack.hrt" | "pack.list" | "pack.verify"
+        | "pack.extract" | "pack.add" | "pack.remove" | "pack.export-zip" | "pack.from-zip" => {
+            Probe::Needs
+        }
         // The multiplayer harnesses (brief P1/P7): a parameterless `mp.run` / `mp.udp` refuses
         // (it would play whole games); `mp.peer` needs its player and peers; the 2v2 map list
         // reads the install's two multiplayer map folders.
@@ -114,9 +117,38 @@ pub fn probe_class_of(spec: &CommandSpec) -> Option<Probe> {
         | "video.play" | "video.cue" => Probe::Needs,
         // `lua.migrate` and `face.lipsync` name a required input; the registry refuses first.
         // `face.template_pack` requires `out` (it writes a file; a parameterless call refuses).
-        "lua.migrate" | "face.lipsync" | "face.template_pack" => Probe::Needs,
+        "lua.migrate" | "lua.decompile" | "face.lipsync" | "face.template_pack" => Probe::Needs,
         // A package check needs the package it checks (`verify.package`).
         "verify.package" => Probe::Needs,
+        // MODREPO (mods.repo.*): the repository commands. Those with a required input
+        // are refused by the registry first; keygen and recover do one bounded file
+        // operation; the rest answer at once from an empty trust store.
+        "mods.repo.sign"
+        | "mods.repo.verify"
+        | "mods.repo.release-json"
+        | "mods.repo.index-check"
+        | "mods.repo.index-build"
+        | "mods.repo.index-sign"
+        | "mods.repo.root-new"
+        | "mods.repo.root-sign"
+        | "mods.repo.root-verify"
+        | "mods.repo.repo-add"
+        | "mods.repo.repo-remove"
+        | "mods.repo.install"
+        | "mods.repo.remove"
+        | "mods.repo.rollback"
+        | "mods.repo.pin"
+        | "mods.repo.bundle-export"
+        | "mods.repo.bundle-import"
+        | "mods.repo.originals-hashlist" => Probe::Needs,
+        "mods.repo.keygen" | "mods.repo.recover" => Probe::Bounded,
+        "mods.repo.refresh"
+        | "mods.repo.search"
+        | "mods.repo.update"
+        | "mods.repo.repo-list"
+        | "mods.repo.gc"
+        | "mods.repo.handover-show"
+        | "mods.repo.handover-apply" => Probe::Dry,
         _ => return None,
     };
     Some(class)

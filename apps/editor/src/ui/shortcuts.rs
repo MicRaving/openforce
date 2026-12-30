@@ -25,10 +25,65 @@ use std::collections::BTreeMap;
 
 use egui::Key;
 
-use crate::ui::commands::{self, Command, Group};
+use crate::ui::commands::{self, Command, Do, Group, Scope};
 use crate::ui::icons::Icon;
 use crate::ui::style::{self, EMBER_FORGE};
 use crate::ui::widgets;
+
+/// The egui temp-data key that remembers the previous frame's keyboard focus.
+fn frame_focus_id() -> egui::Id {
+    egui::Id::unique("openforce-editor-frame-focus")
+}
+
+/// The one rule for keyboard focus (EDAUD-08, EDAUD-27, EDAUD-28): while a text field has the
+/// keyboard, the field owns the bare keys and its own undo, so global Undo/Redo, section commands
+/// and the canvas keys stay out of its way.
+///
+/// egui clears the focus at the start of the pass in which Escape (or Tab) arrives, before any
+/// widget runs; [`record_focus`] therefore remembers the focus the previous frame ended with, so
+/// that frame's Escape still counts as typing for the whole frame.
+pub fn typing(ctx: &egui::Context) -> bool {
+    let frame = ctx.cumulative_pass_nr();
+    let current = ctx.egui_wants_keyboard_input();
+    if let Some((stored_frame, value)) =
+        ctx.data(|data| data.get_temp::<(u64, bool)>(frame_focus_id()))
+    {
+        if stored_frame == frame {
+            return value || current;
+        }
+        if stored_frame + 1 == frame && value {
+            return true;
+        }
+    }
+    current
+}
+
+/// Remember whether a text field has the keyboard at the end of this editor frame; [`typing`]
+/// reads it on the next one. The shell calls this once at the end of every frame.
+pub fn record_focus(ctx: &egui::Context) {
+    let frame = ctx.cumulative_pass_nr();
+    let focused = ctx.egui_wants_keyboard_input();
+    ctx.data_mut(|data| data.insert_temp(frame_focus_id(), (frame, focused)));
+}
+
+/// Whether a key is a named key that types no text: it can be bound to a section command without
+/// eating typing.
+fn is_non_typing_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Delete
+            | Key::Insert
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Escape
+    )
+}
 
 /// The key names the registry writes and parses, one table for both directions so they cannot
 /// drift apart.
@@ -200,6 +255,12 @@ impl Chord {
         self.ctrl || self.alt || is_function_key(self.key)
     }
 
+    /// Whether a section-scoped command may use this chord without eating typing: a chord with
+    /// Ctrl or Alt, a function key, or a named key that types no character (Delete, arrows...).
+    pub fn keeps_typing(&self) -> bool {
+        self.is_global() || is_non_typing_key(self.key)
+    }
+
     /// The egui modifiers this chord stands for.
     pub fn modifiers(&self) -> egui::Modifiers {
         egui::Modifiers {
@@ -336,12 +397,33 @@ impl Bindings {
     }
 
     /// Take whichever bound command is pressed this frame. A press that no command answers is
-    /// left alone, so a text field still receives it.
+    /// left alone, so a text field still receives it. While a text field has the keyboard, Undo,
+    /// Redo and every section-scoped chord are left to the field (EDAUD-08, EDAUD-29).
+    #[allow(dead_code)] // The shell calls `take_command_if`; this is its unfiltered form for tests.
     pub fn take_command(&self, ctx: &egui::Context) -> Option<&'static Command> {
+        self.take_command_if(ctx, |_| true)
+    }
+
+    /// [`Bindings::take_command`] with an answer for whether the section on show can act on the
+    /// command; a command the section does not answer leaves its key press unconsumed.
+    pub fn take_command_if(
+        &self,
+        ctx: &egui::Context,
+        available: impl Fn(&'static Command) -> bool,
+    ) -> Option<&'static Command> {
         let pressed = pressed_chord(ctx)?;
         let command = commands::COMMANDS
             .iter()
             .find(|command| self.answers(command.id, pressed))?;
+        let typing = typing(ctx);
+        if typing
+            && (command.scope() == Scope::Section || matches!(command.run, Do::Undo | Do::Redo))
+        {
+            return None;
+        }
+        if !available(command) {
+            return None;
+        }
         let _ = pressed.take(ctx);
         Some(command)
     }
@@ -349,12 +431,17 @@ impl Bindings {
     /// Bind `chord` to `id`. A chord another command holds moves to this one; a chord that a
     /// text field needs is refused.
     pub fn rebind(&mut self, id: &str, chord: Chord) -> Result<Rebound, String> {
-        if commands::by_id(id).is_none() {
+        let Some(command) = commands::by_id(id) else {
             return Err(format!("there is no command '{id}'"));
-        }
-        if !chord.is_global() {
+        };
+        let allowed = match command.scope() {
+            Scope::Global => chord.is_global(),
+            Scope::Section => chord.keeps_typing(),
+        };
+        if !allowed {
             return Err(format!(
-                "{} needs Ctrl or Alt, or an F-key on its own, so typing stays possible",
+                "{} needs Ctrl or Alt, an F-key, or a key that types no text (a section's Delete \
+                 or arrows), so typing stays possible",
                 chord
             ));
         }
@@ -914,6 +1001,102 @@ mod tests {
         assert!(conflicts
             .iter()
             .any(|(chord, ids)| chord == "Ctrl+S" && ids.len() == 2));
+    }
+
+    /// EDAUD-08 and EDAUD-29: while a text field has the keyboard, global Undo/Redo and
+    /// section-scoped keys (Delete, F2, Ctrl+F...) stay with the field; the press is not consumed.
+    #[test]
+    fn undo_redo_and_section_keys_wait_for_a_focused_field() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("focus-probe-field");
+        let mut text = String::new();
+        let empty = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut first = ctx.run_pass(empty, |ctx| {
+            ctx.root_ui(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                ui.memory_mut(|memory| memory.request_focus(id));
+            });
+        });
+        first.textures_delta.clear();
+        assert!(typing(&ctx), "the field has the keyboard");
+
+        let bindings = Bindings::new();
+        for (key, modifiers) in [
+            (
+                Key::Z,
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..egui::Modifiers::NONE
+                },
+            ),
+            (Key::Delete, egui::Modifiers::NONE),
+        ] {
+            let mut found = None;
+            let mut left = 0usize;
+            let mut output = ctx.run_pass(key_input(key, modifiers), |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                });
+                found = bindings.take_command(ctx).map(|command| command.id);
+                left = ctx.input(|input| input.events.len());
+            });
+            output.textures_delta.clear();
+            assert_eq!(found, None, "{key:?} must not fire while typing");
+            assert_eq!(left, 1, "{key:?} is left for the field");
+        }
+
+        // Without a focused field the same presses run the commands.
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(key_input(Key::Delete, egui::Modifiers::NONE), |_| {});
+        output.textures_delta.clear();
+        assert!(!typing(&ctx));
+        assert_eq!(
+            bindings.take_command(&ctx).map(|command| command.id),
+            Some("edit.delete")
+        );
+        let mut output = ctx.run_pass(
+            key_input(
+                Key::Z,
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..egui::Modifiers::NONE
+                },
+            ),
+            |_| {},
+        );
+        output.textures_delta.clear();
+        assert_eq!(
+            bindings.take_command(&ctx).map(|command| command.id),
+            Some("edit.undo")
+        );
+    }
+
+    #[test]
+    fn a_section_command_takes_a_non_typing_key_and_refuses_a_letter() {
+        let mut bindings = Bindings::new();
+        // Delete is a named key, not a letter: a section command can take it.
+        assert!(bindings
+            .rebind("edit.delete", Chord::parse("Delete").expect("Delete"))
+            .is_ok());
+        assert!(bindings
+            .rebind("edit.delete", Chord::parse("F4").expect("F4"))
+            .is_ok());
+        // A plain letter would still eat typing.
+        assert!(bindings
+            .rebind("edit.delete", Chord::parse("Q").expect("Q"))
+            .is_err());
+        // A global command still needs Ctrl, Alt or an F-key: plain Delete is refused for it.
+        assert!(bindings
+            .rebind("project.save", Chord::parse("Delete").expect("Delete"))
+            .is_err());
     }
 
     #[test]

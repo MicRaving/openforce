@@ -175,6 +175,32 @@ fn note_stop(record: &mut Record, reason: &str) {
     let _ = save_record(record);
 }
 
+/// Say why sfkit leaves a pid alone (the record outlived its game, and the pid now belongs to
+/// another program): the reason goes into `session.json` and one line into `stderr.txt`, and the
+/// record is marked stopped so it is not retried.
+fn note_refused(record: &mut Record, reason: &str) {
+    if let Some(map) = record.raw.as_object_mut() {
+        map.insert("stopped".into(), json!(true));
+        map.insert("stopped_by".into(), json!("sfkit"));
+        map.insert("stop_reason".into(), json!(reason));
+        map.insert("was_running".into(), json!(true));
+        map.insert("stopped_unix_ms".into(), json!(unix_ms() as u64));
+    }
+    record.stopped = true;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(record.dir.join("stderr.txt"))
+    {
+        let _ = writeln!(
+            file,
+            "play: sfkit leaves pid {} alone: {reason}",
+            record.pid
+        );
+    }
+    let _ = save_record(record);
+}
+
 fn alive(pid: u32) -> bool {
     pid != 0 && sf_testkit::slots::pid_alive(u64::from(pid))
 }
@@ -189,6 +215,126 @@ fn kill_pid(pid: u32) {
     let _ = std::process::Command::new("kill")
         .args(["-9", &pid.to_string()])
         .output();
+}
+
+/// How far before a record's `started_unix_ms` the process it names may have been created: the
+/// record is written once the game listens (a start waits at most [`LISTEN_WAIT`] for that), so
+/// the process is always a little older than the record, never much.
+const START_SLACK_MS: u64 = 10 * 60 * 1000;
+
+/// The executable and creation time (unix milliseconds) of a running pid, when the platform can
+/// name them. Windows and Linux can; elsewhere (or for a pid that is gone) it is `None`, and
+/// `play.stop` then leaves the process alone rather than guess.
+#[cfg(windows)]
+fn identity_of(pid: u32) -> Option<(PathBuf, u64)> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    /// 100 ns intervals between 1601-01-01 (the FILETIME epoch) and 1970-01-01.
+    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            handle: *mut core::ffi::c_void,
+            flags: u32,
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn GetProcessTimes(
+            handle: *mut core::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    // SAFETY: plain Win32 calls on a handle opened here and closed here; the buffers are owned
+    // by this function and their lengths are passed with them.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 32_768];
+        let mut len = buffer.len() as u32;
+        let named = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) != 0;
+        let mut creation = FileTime { low: 0, high: 0 };
+        let mut exit = FileTime { low: 0, high: 0 };
+        let mut kernel = FileTime { low: 0, high: 0 };
+        let mut user = FileTime { low: 0, high: 0 };
+        let timed = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+        let _ = CloseHandle(handle);
+        if !named || !timed {
+            return None;
+        }
+        let written = buffer.get(..len as usize).unwrap_or(&[]);
+        let exe = PathBuf::from(String::from_utf16_lossy(written));
+        let since_1601 = (u64::from(creation.high) << 32) | u64::from(creation.low);
+        Some((exe, since_1601.saturating_sub(EPOCH_DIFF_100NS) / 10_000))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn identity_of(pid: u32) -> Option<(PathBuf, u64)> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    // `stat` field 22 is the start time in clock ticks after boot; `/proc/stat`'s `btime` is
+    // that boot in seconds. The kernel's USER_HZ is 100 on every Linux this runs on.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ticks: u64 = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()?;
+    let boot: u64 = std::fs::read_to_string("/proc/stat")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some((exe, boot.saturating_mul(1000) + ticks.saturating_mul(10)))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn identity_of(_pid: u32) -> Option<(PathBuf, u64)> {
+    None
+}
+
+/// Whether two spellings name the same executable: the record's is what `play.start` was given
+/// (absolute, or relative to that command's folder), the running one is the full image path.
+fn same_exe(recorded: &Path, running: &Path) -> bool {
+    if recorded.as_os_str().is_empty() {
+        return false;
+    }
+    if let (Ok(a), Ok(b)) = (recorded.canonicalize(), running.canonicalize()) {
+        return a == b;
+    }
+    // A path that no longer resolves: the file name still has to be the game's.
+    match (recorded.file_name(), running.file_name()) {
+        (Some(a), Some(b)) => a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b)),
+        _ => false,
+    }
+}
+
+/// Whether the pid a record names is still the process that record started: the same executable,
+/// created around the recorded start. A pid the system reused for another program answers no.
+fn is_recorded_process(record: &Record) -> bool {
+    let started = record.raw.get("started_unix_ms").and_then(Value::as_u64);
+    let Some((exe, created)) = identity_of(record.pid) else {
+        return false;
+    };
+    let Some(started) = started else {
+        return false;
+    };
+    same_exe(Path::new(&record.exe), &exe)
+        && created <= started.saturating_add(5_000)
+        && created.saturating_add(START_SLACK_MS) >= started
 }
 
 // ----- the wire ----------------------------------------------------------------------------------
@@ -691,11 +837,16 @@ fn report(ctx: &Context, params: &Value) -> R<Value> {
 }
 
 /// `play.stop {session}`: `quit` (which writes the report and the replay), then wait for the
-/// process; one that does not leave in 30 s is stopped by its pid.
+/// process; one that does not leave in 30 s is stopped by its pid - but only while that pid is
+/// still the process this session started, since a stale record's pid may have been reused.
 fn stop(ctx: &Context, params: &Value) -> R<Value> {
     let mut record = load(ctx, params)?;
     let mut report = Value::Null;
-    if alive(record.pid) && !record.stopped {
+    let running = alive(record.pid) && !record.stopped;
+    // Checked before the pid is talked to or killed: a record that outlived its game names a pid
+    // the system may have given to an unrelated process.
+    let ours = running && is_recorded_process(&record);
+    if ours {
         if let Ok(reply) = exchange(
             &record.addr,
             &json!({"id": 1, "op": "quit"}),
@@ -704,17 +855,29 @@ fn stop(ctx: &Context, params: &Value) -> R<Value> {
             report = reply;
         }
     }
-    let began = Instant::now();
-    while alive(record.pid) && began.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let killed = alive(record.pid);
-    if killed {
-        note_stop(
-            &mut record,
-            "play.stop: the game did not leave within 30 s of quit",
+    let mut killed = false;
+    let mut refused = Value::Null;
+    if ours {
+        let began = Instant::now();
+        while alive(record.pid) && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if alive(record.pid) {
+            note_stop(
+                &mut record,
+                "play.stop: the game did not leave within 30 s of quit",
+            );
+            kill_pid(record.pid);
+            killed = true;
+        }
+    } else if running {
+        let message = format!(
+            "pid {} is not the game this session started (the pid now belongs to another \
+             process); nothing was killed",
+            record.pid
         );
-        kill_pid(record.pid);
+        note_refused(&mut record, &message);
+        refused = json!(message);
     }
     if let Some(map) = record.raw.as_object_mut() {
         map.insert("stopped".into(), json!(true));
@@ -722,7 +885,7 @@ fn stop(ctx: &Context, params: &Value) -> R<Value> {
     record.stopped = true;
     save_record(&record)?;
     Ok(json!({
-        "session": record.id, "stopped": true, "killed": killed,
+        "session": record.id, "stopped": true, "killed": killed, "refused": refused,
         "run_dir": record.run_dir.display().to_string(),
         "save_dir": record.save_dir.display().to_string(),
         "replay": report.get("replay").cloned().unwrap_or(Value::Null),
@@ -790,6 +953,78 @@ mod tests {
 
     use super::*;
     use std::net::TcpListener;
+
+    /// The tests that point the session root take it one at a time: the environment is the
+    /// process's, and a test binary runs its tests side by side.
+    static ROOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A process of the test's own that lives until it is killed: the "unrelated program" a
+    /// reused pid points at.
+    fn dummy_child() -> std::process::Child {
+        #[cfg(windows)]
+        let child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 300 127.0.0.1 >nul"])
+            .spawn();
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("sleep").arg("300").spawn();
+        child.expect("a dummy process")
+    }
+
+    /// A stale session record whose pid now belongs to another process is not force-killed: the
+    /// record's executable is not the running one, so `play.stop` leaves it alone and says so.
+    /// Before the check it waited 30 s over the failed quit handshake and then killed it.
+    #[test]
+    fn a_reused_pid_is_left_alone() {
+        let _root = ROOT.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("sfkit-play-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("SFKIT_PLAYTEST_ROOT", &root);
+        let ctx = Context::new(&root);
+        let mut child = dummy_child();
+        let dir = root.join("reuse");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("session.json"),
+            json!({
+                "session": "reuse", "pid": child.id(), "addr": "127.0.0.1:1",
+                "exe": "C:/games/elsewhere/openforce.exe",
+                "dir": dir.display().to_string(),
+                "run_dir": dir.join("run").display().to_string(),
+                "save_dir": dir.join("save").display().to_string(),
+                "started_unix_ms": unix_ms() as u64, "stopped": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reply = stop(&ctx, &json!({"session": "reuse"})).unwrap();
+        assert_eq!(reply["killed"], json!(false), "{reply}");
+        assert!(reply["refused"].is_string(), "{reply}");
+        assert!(alive(child.id()), "the unrelated process survives");
+
+        // The right executable, but a process created long before the record says it started:
+        // the pid was reused, and it is refused too.
+        let (exe, created) = identity_of(child.id()).expect("the platform names a running process");
+        std::fs::write(
+            dir.join("session.json"),
+            json!({
+                "session": "reuse", "pid": child.id(), "addr": "127.0.0.1:1",
+                "exe": exe.display().to_string(),
+                "dir": dir.display().to_string(),
+                "run_dir": dir.join("run").display().to_string(),
+                "save_dir": dir.join("save").display().to_string(),
+                "started_unix_ms": created + 3_600_000, "stopped": false,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reply = stop(&ctx, &json!({"session": "reuse"})).unwrap();
+        assert_eq!(reply["killed"], json!(false), "{reply}");
+        assert!(alive(child.id()), "the unrelated process survives");
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// G1-NEW-2: a session sfkit ends itself says why, in `session.json` and in the game's
     /// `stderr.txt`, so the end is never silent.
@@ -888,6 +1123,7 @@ mod tests {
 
     #[test]
     fn a_session_that_does_not_exist_is_a_refusal() {
+        let _root = ROOT.lock().unwrap();
         let root = std::env::temp_dir().join(format!("sfkit-play-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();

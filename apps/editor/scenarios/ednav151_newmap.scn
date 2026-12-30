@@ -1,0 +1,28 @@
+# apps/editor/scenarios/ednav151_newmap.scn - New map: the dialog, its game options, the map it makes.
+#
+# EDAUD-47: a blank map can be made from the editor itself. The dialog offers the sizes the
+# shipped maps use (256, 512, 1024 cells a side), the ground table's 31 base slots, a flat height
+# and the eight shipped weather types. The map it writes is the project's content and opens in
+# the Map tab at once; the editor's own map reader parses it (the unit test proves the bytes, this
+# capture the window).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only ednav151_newmap --profile dev
+# Reference: golden/ednav151_newmap/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:New Map,@work/project,blank
+wait 2s
+saveproject
+newmap:open
+wait 2s
+capture new_map_dialog
+newmap:side=512,tile=9,height=120,climate=3,path=@work/project/maps/made.map
+wait 1s
+capture new_map_filled
+newmap:create
+wait 8s
+capture new_map_created
+expect tab == Maps
+probe status

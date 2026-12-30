@@ -98,9 +98,12 @@ pub fn source(doc: &FxDoc) -> Result<String, String> {
     let root = doc.root;
     writer.object(root)?;
     writer.out.push_str(&format!(
-        "-- {objects} object(s), {} movie(s), {} track(s)\n",
+        "-- {objects} object{}, {} movie{}, {} track{}\n",
+        crate::ui::widgets::plural_suffix(objects),
         doc.movies.len(),
-        doc.tracks.len()
+        crate::ui::widgets::plural_suffix(doc.movies.len()),
+        doc.tracks.len(),
+        crate::ui::widgets::plural_suffix(doc.tracks.len())
     ));
     if let Some(name) = writer.objects.get(&root).cloned() {
         writer.out.push_str(&format!("-- the root is {name}\n"));
@@ -1053,11 +1056,15 @@ mod tests {
             }
             checked += 1;
         }
-        println!("{checked} shipped effect(s) round-tripped through the writer");
+        println!(
+            "{checked} shipped effect{} round-tripped through the writer",
+            crate::ui::widgets::plural_suffix(checked)
+        );
         assert!(
             problems.is_empty(),
-            "{} shipped effect(s) did not round-trip: {problems:#?}",
-            problems.len()
+            "{} shipped effect{} did not round-trip: {problems:#?}",
+            problems.len(),
+            crate::ui::widgets::plural_suffix(problems.len())
         );
         assert!(checked >= 5, "only {checked} effects were checked");
     }

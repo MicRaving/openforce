@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# net25_place_join: the join side of net25_place (the host run spawns it hidden). It joins, takes
-# team 2, readies; once the session runs it prints the same start hash, orders its own avatar (the
-# cell is the one mp_play's joiner uses on this map) and asserts that the worlds agree at every
-# compared hash up to tick 400 (no desync), so the command travelled.
+# net25_place_join: the join side of net25_place (the host run spawns it hidden). It joins at
+# team 2's first start (seat 4), readies; once the session runs it prints the same start hash,
+# orders its own avatar (a cell just above its seat's start at (103, 183)) and asserts that the
+# worlds agree at every compared hash up to tick 400 (no desync), so the command travelled.
 set covers ui,rts
 set retired a child scenario: the run of net25_place starts it and it cannot play alone
 set window 1280 720
@@ -24,8 +24,6 @@ click button Focus(Password)
 text owl
 click button Join
 wait_until mp.me >= 2 within 60s
-click button Box(Team(1))
-click button Pick(Team(1),2)
 wait 2s
 click button Ready
 wait_until mp.waiting == "" within 60s
@@ -36,7 +34,7 @@ print mp.session.start
 wait_until mp.session.tick >= 32 within 120s
 print mp.session.digest.32
 print hero.cell
-rclick cell 176 440
+rclick cell 103 180
 wait_until mp.session.tick >= 400 within 600s
 print hero.cell
 print mp.session.tick

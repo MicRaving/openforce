@@ -1,0 +1,37 @@
+# render179_dialog_exit (lane render179): the camera after a dialog (DIALOG-01-09). The engine
+# activates the player's mode afresh and reads its state back (0x007E9E00, 0x007E9770), so the view
+# eases from the entry step (70 degrees down when the dialog's ray misses the ground, trace T-001)
+# to the player's own step, whose target, yaw and step are the ones it had before.
+set covers camera
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup select_hero
+setup hero_at 68 154
+key space
+wait 4s
+print camera
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 2s
+wait_until ui.answers.len == 1 within 60s
+key 1
+speed 12
+wait_until ui.dialog == false within 240s
+speed 1
+print camera
+# On the way back from step 3's 70 degrees.
+expect camera.forward.2 < -0.69
+wait 4s
+print camera
+# The player's own step again: 42 degrees down.
+expect camera.forward.2 > -0.68
+expect camera.step == 2
+capture 01_settled

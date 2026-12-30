@@ -143,7 +143,7 @@ impl Game {
 
     /// The ground point the ray through a window pixel reaches first, `None` for the sky
     /// ([`Game::terrain_along`]).
-    fn ground_point_at(&self, at: (f32, f32), viewport: (u32, u32)) -> Option<Vec3> {
+    pub(super) fn ground_point_at(&self, at: (f32, f32), viewport: (u32, u32)) -> Option<Vec3> {
         let (origin, dir) = self.view.pick_ray(at.0, at.1, viewport.0, viewport.1);
         let along = self.terrain_along(origin, dir)?;
         Some(origin + dir.scale(along))
@@ -219,7 +219,13 @@ impl Game {
             }
             let slack = select_slack();
             if let Some((start, end)) = rect {
-                self.box_select(start, end, viewport, self.held.is(LiveKey::Shift));
+                self.box_select(
+                    start,
+                    end,
+                    viewport,
+                    self.held.is(LiveKey::Shift),
+                    self.held.is(LiveKey::Ctrl),
+                );
             } else if (up.0 - down.0).abs() < slack && (up.1 - down.1).abs() < slack {
                 let cell = self.cell_under(up, viewport);
                 let picked = self.select_figure_under(up, viewport);
@@ -264,19 +270,50 @@ impl Game {
         if !press.is_click(press.at.elapsed().as_secs_f32()) {
             return;
         }
+        // A right click on the formation button dissolves the formation (ours, FORMATION-01-10).
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(GameUi::formation_button_under_pointer)
+        {
+            self.dissolve_formation();
+            return;
+        }
         // A right click on a portrait of the multi-selection centres the view on the group.
         if self.ui.as_mut().is_some_and(GameUi::portrait_right_click) {
             self.handle_ui_outputs();
             return;
         }
-        // A right click on the avatar's portrait button moves the view to the avatar (the
-        // tutorial's tip names it).
+        // A right click on a quick-select button (the avatar's, a hero's, a race's) centres the
+        // view on its figure and plays `kUiSoundGotoSuccess` (0x009F1B60, UI-01-322; the
+        // tutorial's tip names the avatar's).
+        if let Some(action) = self
+            .ui
+            .as_ref()
+            .and_then(GameUi::quick_select_under_pointer)
+        {
+            if self.quick_select_right_click(action) {
+                return;
+            }
+        }
+        // A right click on the monument button centres the view on the player's monuments, one
+        // after another (0x009EDA40, UI-01-276).
         if self
             .ui
             .as_ref()
-            .is_some_and(GameUi::avatar_button_right_click)
+            .is_some_and(GameUi::monument_button_under_pointer)
         {
-            self.centre_on_hero();
+            self.centre_on_next_monument();
+            return;
+        }
+        // A right click on the large portrait centres the view on what it shows (0x00A47C80,
+        // UI-01-346).
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(GameUi::detail_picture_under_pointer)
+            && self.centre_on_detail()
+        {
             return;
         }
         // On the minimap a right click walks the hero to that cell (INPUT-01-18).
@@ -388,6 +425,7 @@ impl Game {
                             "spellforce: the avatar walks to the portal at ({}, {})",
                             cell.x, cell.y
                         );
+                        self.ui_sound(sf_sound::UiCue::GotoSuccess);
                         self.queue(sf_game::Command::UsePortal {
                             figure: self.hero,
                             portal,

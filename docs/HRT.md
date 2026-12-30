@@ -400,6 +400,16 @@ building a pack:
 * a pack built with this version's converter also keeps the set's own colours in soft bushes (3, soft
   edge). The x2 set's 1,409 cut-outs are the outputs worth making again for that; the rest is unchanged.
 
+Of the HD pack's own pictures that the combined pack carries, the earlier clean-up could have touched
+only three: `system_base_clip`, `system_base_clip_square` and `playerdecal_l7`. They were cut-outs
+with a soft edge; the other own pictures (and the eight check marks) are opaque or have no soft
+cut-out edge, so the clean-up never applied to them. Making the three again from the game's own
+textures with the current converter and upscale model produced byte-identical pictures (the repair
+that first made them had used the current clean-up, but its record did not name it); the repaired
+combined pack now records the edge rule and the model for them. A combined pack built earlier from
+an old HD pack can have these three entries made again with `assets.repair` (its `list`) once it has
+the current converter and upscaler.
+
 ## 12. One combined pack
 
 Instead of overlays beside the HD pack, the game folder can hold one `textures_hd.ofpak` built from
@@ -423,7 +433,7 @@ Measured on the HRT x2 set and the placed HD pack:
 | HRT's, copied from the packs of 4, 9 and 10 | 2,748 | 3,476 MB |
 | HRT's cut-outs, converted again from the set | 1,409 | 1,316 MB |
 | your HD pack's, where HRT has none | 276 (240 interface sheets, 12 ground levels, 8 check marks, 16 others) | 75 MB |
-| **the file** | **4,433** | **4,867,890,472 bytes (4.87 GB)** |
+| **the file** | **4,433** | **4,868,636,615 bytes (4.87 GB)** |
 
 The HD pack with the HRT overlays beside it was 8.87 GB (9.13 GB with the ground pack).
 
@@ -461,7 +471,10 @@ checked before the new file takes the old one's name. `"plan": true` only report
 Each entry of `textures_hd/manifest.json` says where its picture comes from: `origin` `hrt` or `set`
 for the set, `own` for the HD pack.
 
-**Sharing.** HRT is an upscale of the game's own textures made by OpenForce's maintainer, so a
-combined pack may be shared like the HD pack itself; it needs no separate credit. Like every HD
-pack it holds pictures made from the game's art, so it only works with a player's own copy of the
-game.
+**Sharing.** HRT's own upscale is the work of OpenForce's maintainer, but HRT 1.1.1 is not only that
+work: by default it carries Goldfinch's "Spellforce Re-Texturing Project" art for many player and
+player-unit textures (the vanilla upscales are only in its `Optional/` folder), and the 95
+`landscape_island_*d` maps at 2048 px in `products/HRT x2` and `HRT x4` are Korahan's "HD Textures -
+Terrain" art, not HRT's own 1024 px 1.1.1 grounds. A public pack that keeps those pictures needs
+Goldfinch's and Korahan's permission, or our own upscale in those places. Like every HD pack it
+holds pictures made from the game's art, so it only works with a player's own copy of the game.

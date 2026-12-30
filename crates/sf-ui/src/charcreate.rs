@@ -1060,7 +1060,11 @@ impl CharCreate {
                     }
                 }
                 Mode::Load => {
-                    if let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) {
+                    if let Some(entry) = self
+                        .selected
+                        .and_then(|i| self.entries.get(i))
+                        .filter(|e| !e.name.trim().is_empty())
+                    {
                         outcome = Some(CharOutcome::Start(entry.to_choice()));
                     }
                 }
@@ -1989,7 +1993,13 @@ impl CharCreate {
         let can_accept = match self.mode {
             Mode::Predefined => !self.predefined.is_empty(),
             Mode::Create => !self.choice.name.trim().is_empty() && self.choice.points_left() == 0,
-            Mode::Load => self.selected.is_some(),
+            // 0x00A036C0 keys the accept button of the load panel on a non-empty name text
+            // (the same edName control as the create panel), not on the list selection: the
+            // selected save's name is what it shows.
+            Mode::Load => self
+                .selected
+                .and_then(|i| self.entries.get(i))
+                .is_some_and(|e| !e.name.trim().is_empty()),
         };
         let accept_tip = self.tips.accept.clone();
         self.button_hint(
@@ -2150,6 +2160,30 @@ mod tree_proof {
         stats.act(CharAction::Archetype(Archetype::ALL[2]));
         out.push(("stats raised, another school".to_string(), stats));
         out
+    }
+
+    #[test]
+    fn the_load_panel_accepts_only_a_save_whose_name_is_not_empty() {
+        // 0x00A036C0: the accept button of the load panel follows the non-empty name text, not
+        // the list selection alone (the same edName control as the create panel shows the
+        // selected save's name).
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let mut c = screen(&mut loader, &strings, Campaign::OrderOfDawn);
+        c.act(CharAction::ToggleMode);
+        c.entries[1].name.clear();
+        c.act(CharAction::Pick(1));
+        assert_eq!(
+            c.act(CharAction::Accept),
+            None,
+            "an unnamed save is not accepted"
+        );
+        c.act(CharAction::Pick(0));
+        assert!(
+            matches!(c.act(CharAction::Accept), Some(CharOutcome::Start(_))),
+            "a named one is"
+        );
     }
 
     #[test]

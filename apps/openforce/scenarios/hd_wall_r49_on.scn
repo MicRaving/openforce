@@ -4,6 +4,8 @@
 # meshes come from `OPENFORCE_GAMEDATA`'s `models_hd` (sf-meshhd 7). The pair is hd_wall_r49_off.
 # A review scenario (borderless): it needs the local HD folder, so it has no golden references.
 # Frame time: run with OPENFORCE_PROFILE=1 and read the `profile` lines of the last hold.
+# owner-review: streaks on the HD town wall at three zooms
+# no check: streaks are pixels, and no probe says whether the HD building meshes loaded.
 set covers render
 set windowmode borderless
 set hdmodels on

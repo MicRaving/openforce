@@ -1,0 +1,9 @@
+{
+  "id": "demo",
+  "name": "Demo Campaign",
+  "version": "1.0.0",
+  "kind": "campaign",
+  "author": "Test Author",
+  "description": "A small campaign fixture for the publish panel scenario.",
+  "licence": "CC-BY-4.0"
+}

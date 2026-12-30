@@ -80,7 +80,13 @@ SFSF.Spells.Register(243, { job = 1 })
         "the Fire Burst body dealt the level-1 row's Params[0]"
     );
 
-    // The same line's level lookup, the engine's getLeveledSpellID (0x0066DE20).
+    // The same line's level lookup, the engine's getLeveledSpellID (0x0066DE20), over a level
+    // table that gives a rank per level.
+    let mut table = sf_game::experience::XpCatalog::default();
+    for level in 1..=20 {
+        table.insert_ability_max(level, level);
+    }
+    world.xp.catalog = Some(std::sync::Arc::new(table));
     assert_eq!(world.best_spell_of_line(9001, 7), Some(9007));
     assert_eq!(world.best_spell_of_line(9001, 20), Some(9020));
 }

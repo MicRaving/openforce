@@ -2,8 +2,8 @@
 # `sound.ambience_category` is the `SndEnvSounds.lua` category the ground under most land cells
 # carries - the same chain the wind loop uses and the placement the env one-shots would use - and
 # `sound.ambience_rows` is how many `AttachSound` rows that category has ready. Greyfell (the
-# campaign start) and Liannon, in one take. Printed, not asserted: the point is the value, which
-# the run log records. `set map map PATH` starts the new map as its own run; the wait is on the
+# campaign start) and Liannon, in one take. Printed for the log and asserted below: the value, which
+# the run log records, and checked against SOUND-01-9's table. `set map map PATH` starts the new map as its own run; the wait is on the
 # world, not on a cutscene (Liannon has none).
 set covers audio
 set window 1280 720
@@ -20,6 +20,10 @@ wait 2s
 print sound.ambience_category
 print sound.ambience_rows
 print sound.ambience_weights
+# expect: the zone category of Greyfell's ground (the emitter's chain breaks if it changes);
+# source: SOUND-01-9's table (000_Greyfell: unknown, 0 rows).
+expect sound.ambience_category == unknown
+expect sound.ambience_rows == 0
 
 set map map map/campaign/001_liannon.map
 wait_until map.stem != 000_Greyfell within 240s
@@ -27,3 +31,7 @@ wait 12s
 print sound.ambience_category
 print sound.ambience_rows
 print sound.ambience_weights
+# expect: Liannon's desert category and its ready rows; source: SOUND-01-9's table (001_liannon:
+# desert, 28 rows).
+expect sound.ambience_category == desert
+expect sound.ambience_rows == 28

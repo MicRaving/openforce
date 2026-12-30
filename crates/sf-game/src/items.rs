@@ -41,6 +41,21 @@ pub struct ItemRow {
     pub asked: u32,
     /// `SetID`: the set the item belongs to, 0 for none (record byte 21).
     pub set: u8,
+    /// `CreoID` (record byte 6): the creature a rune or its board item stands for, 0 for none.
+    pub creo: u16,
+}
+
+/// Whether a character whose creature has this `EquipMode` (chunk 2005 byte 0x2E, 0x00668760)
+/// may use an item of `ItemType2` `kind2` at all: the class gate the hero path of the item check
+/// 0x009BCC30 runs before the requirement rows (ITEM-01-5). Mode 3 refuses everything, mode 2 the
+/// armour it cannot wear (the table 0x009BCFCC: 1 helm, 2 shirt, 3 trousers, 9 shield, 10 robe,
+/// 11 whole body); every other mode passes. The avatar is not asked.
+pub fn creature_may_use(equip_mode: u8, kind2: u8) -> bool {
+    match equip_mode {
+        3 => false,
+        2 => !matches!(kind2, 1..=3 | 9..=11),
+        _ => true,
+    }
 }
 
 /// One requirement row of an item (chunk 2017): `skill == 0` with `sub == 0` is a hero level.
@@ -85,6 +100,7 @@ impl ItemCatalog {
                         paid: r.u32("MerchantPurchasePrice").unwrap_or(0),
                         asked: r.u32("MerchantSalesPrice").unwrap_or(0),
                         set: r.u8("SetID").unwrap_or(0),
+                        creo: r.u16("CreoID").unwrap_or(0),
                     },
                 );
             }
@@ -134,6 +150,11 @@ impl ItemCatalog {
 
     pub fn row(&self, item: u16) -> Option<&ItemRow> {
         self.rows.get(&item)
+    }
+
+    /// The creature an item stands for (`CreoID`, chunk 2003); `None` for a plain item.
+    pub fn creature(&self, item: u16) -> Option<u16> {
+        self.rows.get(&item).map(|r| r.creo).filter(|c| *c != 0)
     }
 
     /// The requirement rows of an item (empty: it asks nothing).
@@ -271,8 +292,8 @@ impl ItemCatalog {
 
 /// The effects of item sets (chunk 2072 `Effect`; ITEM-01-7).
 pub mod set_effect {
-    /// "Rune magic": the text promises +50 % on the set items' effects; the engine has no
-    /// consumer for it (nothing reads the bonus byte as 1).
+    /// "Rune magic": the stat words of the worn set's items count +50 % instead of the +25 %
+    /// every set of three or more pieces gives (0x0062D250, HERO-01-11).
     pub const RUNE_MAGIC: u8 = 1;
     /// Life and Mana regeneration +50 % (0x00701642, 0x0070174D).
     pub const REGENERATION: u8 = 2;
@@ -301,6 +322,15 @@ pub mod set_effect {
 )]
 mod tests {
     use super::*;
+
+    /// The table of 0x009BCFCC, and the modes that never reach it.
+    #[test]
+    fn a_creatures_equip_mode_gates_the_item() {
+        let refused: Vec<u8> = (0..=20).filter(|k| !creature_may_use(2, *k)).collect();
+        assert_eq!(refused, [1, 2, 3, 9, 10, 11]);
+        assert!((0..=20).all(|k| creature_may_use(0, k) && creature_may_use(1, k)));
+        assert!((0..=20).all(|k| !creature_may_use(3, k)));
+    }
 
     /// Item 9: the equip command's slot table (0x0062AB90). A shield on the right hand is
     /// refused, on the left it is taken; a one-handed weapon goes into either hand (dual

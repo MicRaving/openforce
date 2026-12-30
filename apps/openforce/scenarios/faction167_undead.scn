@@ -1,0 +1,88 @@
+# faction167_undead: the Undead chosen in the lobby on a shipped dark map (FACTION-02-4).
+#
+# The mods root holds the Undead example (race 7, monument 0x1000) and its editor copy, the
+# Revenants (race 8), and no map of their own. Coop_02_dark is a shipped co-op map: its first
+# start (Dark Elves, 146 385) plays from the dark-elf monument at (150, 381). The stage's Race
+# column (shown because a faction mod adds a race) chooses the Undead for the human's seat; the
+# load re-kinds that monument to the Undead's, the hero claims it and the Undead's plans come up.
+#
+# prepare cargo test -p editor --bin editor generate_two_race_fixture -- --ignored
+# Run: cargo xtask scenarios --only faction167_undead --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 1200
+set speed 12
+set mods target/faction167/mods_faction167
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+# The shipped maps in file order: Coop_01_rpg, Coop_02_dark (the second row).
+click canvas 450 255
+wait 1s
+expect lobby.map == Coop_02_dark
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+expect lobby.races_offered == true
+# Every seat starts on its own race (dark elf, troll, orc).
+expect lobby.races.0 == 6
+expect lobby.races.1 == 4
+expect lobby.races.2 == 5
+capture faction167_stage
+# The human's Race box (row 0) and its list: Human .. Dark Elves, Undead, Revenants.
+click canvas 384 195
+wait 1s
+expect lobby.open == Some(Race(0))
+capture faction167_race_list
+click canvas 384 397
+wait 1s
+expect lobby.open == None
+expect lobby.races.0 == 7
+capture faction167_race_undead
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Coop_02_dark
+expect map.free_game == true
+expect rts.rekinds.len == 1
+expect rts.rekinds.0.x == 150
+expect rts.rekinds.0.y == 381
+expect rts.rekinds.0.from == 774
+expect rts.rekinds.0.to == 4096
+print rts.monument_list
+wait 2s
+
+# The hero claims the re-kinded monument: it plays the Undead (race 7 on engine race 6).
+setup select_hero
+setup peace
+setup hero_at 145 378
+pan_to cell 150 381
+wait 2s
+capture faction167_undead_monument
+rclick cell 150 381
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_race == 7
+expect rts.monument_engine_race == 6
+wait 2s
+capture faction167_undead_claimed
+# The Undead worker from the monument, and the Undead plans on the build menu.
+click monument
+wait 10f
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+print rts.worker_bodies
+expect rts.worker_bodies.0.0 == 7
+click hud BuildMenu
+wait 10f
+print rts.build_menu
+expect rts.build_menu.tabs.0 == 7
+expect rts.build_menu.kinds contains 101
+capture faction167_undead_build_menu

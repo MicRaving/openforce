@@ -80,6 +80,9 @@ pub(super) enum Gesture {
         start: u32,
         to_len: u32,
     },
+    /// A drag in the empty timeline drawing its selection box (EDAUD-16): the corner the drag
+    /// started at, in window points. What the box touches is the selection at its release.
+    Box { from: egui::Pos2 },
 }
 
 /// The script bytes before one edit.
@@ -1678,7 +1681,7 @@ fn drag_ghost(ctx: &egui::Context) {
         Armed::Wait => "Wait".to_string(),
     };
     #[allow(deprecated)]
-    let id = egui::Id::new("cin_block_ghost");
+    let id = egui::Id::unique("cin_block_ghost");
     egui::Area::new(id)
         .order(egui::Order::Tooltip)
         .fixed_pos(pos + egui::vec2(14.0, 10.0))
@@ -1695,20 +1698,8 @@ fn palette_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
     trigger_box(ui, state);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label("Find a block");
-        ui.add(
-            crate::ui::widgets::line_edit(&mut state.author.query)
-                .desired_width(150.0)
-                .hint_text("walk, speech, flag…"),
-        );
-        if !state.author.query.is_empty()
-            && ui
-                .small_button("x")
-                .on_hover_text("Clear the search")
-                .clicked()
-        {
-            state.author.query.clear();
-        }
+        // The one search field (EDAUD-13): the icon, the hint, the clear, Esc clears.
+        crate::ui::widgets::search_field(ui, &mut state.author.query, "Find a block");
     });
     if let Some(Armed::Kind(name)) = state.author.armed {
         let label = palette::kind(name).map_or(name, |kind| kind.label);
@@ -1828,9 +1819,8 @@ fn kind_row(ui: &mut egui::Ui, state: &mut CinematicState, kind: &'static Kind) 
         };
         let response = ui
             .add(egui::Label::new(text).sense(egui::Sense::click_and_drag()))
-            .on_hover_text(format!(
-                "{}\n\nScript name: {}\nUsed {} time(s) in the shipped cutscenes' timed steps and {} in their begin actions.",
-                kind.tip, kind.name, kind.steps, kind.begin
+            .on_hover_text(format!("{}\n\nScript name: {}\nUsed {} time{} in the shipped cutscenes' timed steps and {} in their begin actions.", 
+                kind.tip,  kind.name,  kind.steps,  crate::ui::widgets::plural_suffix(kind.steps),  kind.begin
             ));
         if response.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), Armed::Kind(kind.name));
@@ -2649,12 +2639,12 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
         .id_salt("cin_speech_picker")
         .default_open(false)
         .show(ui, |ui| {
-            ui.add(
-                crate::ui::widgets::line_edit(&mut state.author.speech_filter)
-                    .desired_width(160.0)
-                    .hint_text("filter, e.g. rohen"),
+            crate::ui::widgets::search_field(
+                ui,
+                &mut state.author.speech_filter,
+                "Filter, e.g. rohen",
             );
-            let filter = state.author.speech_filter.trim().to_ascii_lowercase();
+            let filter = state.author.speech_filter.trim().to_string();
             let files = state.speech_files();
             let mut chosen: Option<String> = None;
             let mut listen: Option<String> = None;
@@ -2664,7 +2654,9 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
                 .show(ui, |ui| {
                     for name in files
                         .iter()
-                        .filter(|name| filter.is_empty() || name.contains(&filter))
+                        .filter(|name| {
+                            filter.is_empty() || crate::ui::widgets::search_matches(&filter, name)
+                        })
                         .take(200)
                     {
                         let stem = name
@@ -2695,9 +2687,13 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
                 state.author.listen = listen;
             }
             ui.label(
-                RichText::new(format!("{} speech file(s)", files.len()))
-                    .small()
-                    .color(WEAK),
+                RichText::new(format!(
+                    "{} speech file{}",
+                    files.len(),
+                    crate::ui::widgets::plural_suffix(files.len())
+                ))
+                .small()
+                .color(WEAK),
             );
             if let Some(stem) = chosen {
                 if let Some(entry) = state
@@ -2897,7 +2893,11 @@ pub(super) fn timeline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
             painter.text(
                 egui::pos2(rect.left() + 4.0, rect.top() + ROW * 0.1),
                 egui::Align2::LEFT_TOP,
-                format!("{} step(s)", steps.len()),
+                format!(
+                    "{} step{}",
+                    steps.len(),
+                    crate::ui::widgets::plural_suffix(steps.len())
+                ),
                 egui::FontId::proportional(10.0),
                 WEAK,
             );
@@ -3059,6 +3059,24 @@ pub(super) fn timeline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                 }
             }
 
+            // The selection box being drawn (EDAUD-16).
+            if let Some(Gesture::Box { from }) = &state.author.gesture {
+                if let Some(pos) = pointer {
+                    let box_rect = egui::Rect::from_two_pos(*from, pos).intersect(rect);
+                    painter.rect_filled(
+                        box_rect,
+                        0.0,
+                        visuals.strong_text_color().gamma_multiply(0.08),
+                    );
+                    painter.rect_stroke(
+                        box_rect,
+                        0.0,
+                        egui::Stroke::new(1.0, visuals.strong_text_color()),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+
             // The gesture's landing marker.
             if let Some(Gesture::Move {
                 to_time,
@@ -3117,7 +3135,8 @@ pub(super) fn timeline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
     } else {
         ui.label(
             RichText::new(
-                "Click a block to select it (Ctrl or Shift adds to the selection); drag to move it \
+                "Click a block to select it (Shift adds, Ctrl toggles; a drag in the empty \
+                 timeline draws a box around the blocks it touches); drag to move it \
                  in time or to another actor's row; drag the right edge of an effect to lengthen it; \
                  Delete removes the selection; drag in the ruler band to scrub.",
             )
@@ -3216,6 +3235,14 @@ fn toolbar(ui: &mut egui::Ui, state: &mut CinematicState, seconds: f64) {
     });
 }
 
+/// Escape drops a drag and a picked block; ignored while a text field has the keyboard.
+fn escape_gesture(ctx: &egui::Context, state: &mut CinematicState) {
+    if !crate::ui::shortcuts::typing(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.author.gesture = None;
+        state.author.armed = None;
+    }
+}
+
 /// Everything the pointer does on the timeline: select, drag, resize, drop, scrub, delete.
 fn interact(
     ui: &mut egui::Ui,
@@ -3240,11 +3267,8 @@ fn interact(
         out
     };
 
-    // Escape drops a drag and a picked block.
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.author.gesture = None;
-        state.author.armed = None;
-    }
+    // Escape drops a drag and a picked block, unless a text field has the keyboard (EDAUD-28).
+    escape_gesture(&ctx, state);
 
     // A block dragged out of the palette is dropped here.
     let released = ui.input(|i| i.pointer.any_released());
@@ -3327,6 +3351,10 @@ fn interact(
                             });
                         }
                     }
+                } else if !egui::DragAndDrop::has_payload_of_type::<Armed>(&ctx) {
+                    // A drag in the empty timeline draws its selection box (EDAUD-16); the
+                    // palette's armed block keeps its drop, not a box.
+                    state.author.gesture = Some(Gesture::Box { from: origin });
                 }
             }
         }
@@ -3370,6 +3398,9 @@ fn interact(
                     });
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
+                Some(Gesture::Box { .. }) => {
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
                 None => {
                     // The ruler band scrubs the playhead.
                     if pos.y < first_row_top && pos.x > geo.left {
@@ -3404,6 +3435,22 @@ fn interact(
                     }
                 }
                 Gesture::Resize { slot, to_len, .. } => state.resize_block(slot, to_len),
+                Gesture::Box { from } => {
+                    // The box selects what it touches (EDAUD-16); a drag that never grew into a
+                    // box is the click's business (the click clears or keeps as it did).
+                    if let Some(pos) = pointer {
+                        let box_rect = egui::Rect::from_two_pos(from, pos);
+                        if box_rect.area() > 4.0 {
+                            let slots: Vec<Slot> = blocks
+                                .iter()
+                                .filter(|block| block.rect.intersects(box_rect))
+                                .map(|block| block.slot)
+                                .collect();
+                            state.select_slots(&slots);
+                        }
+                    }
+                    Ok(())
+                }
             };
             if let Err(error) = result {
                 state.note_error(error);
@@ -3426,12 +3473,20 @@ fn interact(
                         }
                     }
                 } else if let Some(block) = hit {
-                    let additive = ui.input(|i| i.modifiers.command || i.modifiers.shift);
-                    if additive {
+                    // One multi-select rule (EDAUD-16): on a canvas Shift adds and Ctrl toggles
+                    // (in lists Ctrl toggles and Shift takes a range).
+                    let (add, toggle) =
+                        ui.input(|i| (i.modifiers.shift, i.modifiers.command || i.modifiers.ctrl));
+                    if toggle || add {
                         let mut slots = state.selected_slots();
-                        if let Some(at) = slots.iter().position(|slot| *slot == block.slot) {
-                            slots.remove(at);
-                        } else {
+                        let held = slots.iter().position(|slot| *slot == block.slot);
+                        if toggle {
+                            if let Some(at) = held {
+                                slots.remove(at);
+                            } else {
+                                slots.insert(0, block.slot);
+                            }
+                        } else if held.is_none() {
                             slots.insert(0, block.slot);
                         }
                         state.select_slots(&slots);
@@ -3455,7 +3510,7 @@ fn interact(
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|pos| rect.contains(pos));
     if over
-        && !ctx.egui_wants_keyboard_input()
+        && !crate::ui::shortcuts::typing(&ctx)
         && ui.input(|i| i.key_pressed(egui::Key::Delete))
         && !state.selected_slots().is_empty()
     {
@@ -3558,6 +3613,75 @@ mod tests {
 
     use super::*;
     use std::path::PathBuf;
+
+    /// EDAUD-28: the timeline's Escape stays with a focused text field; without one it drops the
+    /// picked block and the drag.
+    #[test]
+    fn the_timeline_escape_waits_for_a_focused_field() {
+        let mut state = CinematicState::new();
+        state.author.armed = Some(Armed::Wait);
+        state.author.gesture = Some(Gesture::Resize {
+            slot: Slot { step: 0, item: 0 },
+            kind: "Wait",
+            start: 0,
+            to_len: 10,
+        });
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("timeline-escape-field");
+        let mut text = String::new();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        ));
+        let mut first = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: screen,
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                });
+            },
+        );
+        first.textures_delta.clear();
+        crate::ui::shortcuts::record_focus(&ctx);
+        let escape = || egui::RawInput {
+            screen_rect: screen,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_pass(escape(), |ctx| {
+            ctx.root_ui(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                escape_gesture(ui.ctx(), &mut state);
+            });
+        });
+        output.textures_delta.clear();
+        assert!(
+            state.author.armed.is_some(),
+            "Esc in a field keeps the pick"
+        );
+        assert!(
+            state.author.gesture.is_some(),
+            "Esc in a field keeps the drag"
+        );
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(escape(), |ctx| {
+            ctx.root_ui(|ui| escape_gesture(ui.ctx(), &mut state));
+        });
+        output.textures_delta.clear();
+        assert!(state.author.armed.is_none());
+        assert!(state.author.gesture.is_none());
+    }
 
     const SCRIPT: &str = "CreateCutScene\n{\n\tName = \"T\", CameraScript = \"\", PlayOnlyOnce = TRUE,\n\tBeginConditions = {},\n\tBeginActions = {},\n\tTimedActions =\n\t{\n\t\t[0] = {},\n\t\t[20] =\n\t\t{\n\t\t\tGoto {X = 1, Y = 2, NpcId = 5},\n\t\t},\n\t\t[50] =\n\t\t{\n\t\t\tSetEffect {Effect = \"Campfire\", NpcId = 5, Length = 2000, TargetType = Figure},\n\t\t},\n\t},\n}\n";
 

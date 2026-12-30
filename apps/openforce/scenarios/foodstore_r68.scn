@@ -1,8 +1,9 @@
 # foodstore_r68: a food store (8) with its worker. The farmer's harvest is delivered to the store,
 # whose worker (kind 24) enters job 57 (RTS-01-25: 0x006E9EA0 / 0x006E9F90); the captures frame the
-# store while it works, to see the worker drawn and the box/crane moving. A review scenario for
-# r68 rts-r68 (the owner's "store worker animation"). A REVIEW scenario: it proves no behaviour (its
-# food expect holds from the start); judge the captures by eye.
+# store while it works, to see the worker drawn and the box/crane moving. The run checks the farm
+# and store work (the farmer's job 85/86 cycle and rts.stock.food >= 10); the two store captures
+# are pending with a recorded defect (the store is burning in the picture), so the animation look
+# is not compared yet.
 set covers rts,ui
 set window 1280 720
 set autostart on

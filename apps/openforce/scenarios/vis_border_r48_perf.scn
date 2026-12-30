@@ -3,6 +3,7 @@
 # (OPENFORCE_GPU_PROFILE=1 OPENFORCE_FRAME_LOG=<path>); run once more with
 # OPENFORCE_TERRAIN_NO_FAN=1 for the cell blend's cost on the same build.
 set covers render
+set retired suite243, timing measurement, play it by name on a quiet machine: no expects; measurement for frame log; active perf stills duplicate vis_border_r48 subjects; belongs separate perf run
 set window 3840 2160
 set autostart on
 set speed 12

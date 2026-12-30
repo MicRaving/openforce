@@ -1,0 +1,30 @@
+# cutscene_lens_r26: the scripted lens reaches the projection (CAM-01-08). The tutorial's extro
+# cutscene (n3325_CutsceneTutExtro.lua) sets Camera:SetViewAngles(0.6, 0.6) in its second camera
+# program (0x007E9CC0), the first one that runs ("the start cam is not needed"). Before round 26
+# the pair was stored and never read: the capture drew the standard 16:9 view (1.026 rad
+# horizontal) instead of the script's 0.6.
+set covers render,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+# The tutorial's opening cutscene, skipped as a player would.
+wait_until cutscene == true within 120s
+wait 2s
+key escape
+wait_until cutscene == false within 120s
+# The extro waits for this flag (CreateCutScene BeginConditions, IsGlobalFlagTrue).
+setup flag BeginJoshuaRohenCutscene on
+wait_until cutscene == true within 120s
+# The first camera program of the scene starts 2 s in; it sets the lens.
+wait_until camera.scripted == true within 120s
+wait 1f
+expect camera.scripted == true
+expect camera.angles.0 > 0.59
+expect camera.angles.0 < 0.61
+print camera.angles
+print camera.eye
+capture extro_lens

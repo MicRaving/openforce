@@ -896,6 +896,94 @@ fn the_cloth_stays_outside_the_drawn_body() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// RENDER-10-L: a figure whose refined mesh has too many points for one cloth keeps its cloth. Its
+/// particles are the shipped mesh's, outside the body as theirs, and the refined points between
+/// them let no more of the body through than the flat polygons they stand for.
+#[test]
+fn a_figure_too_fine_for_one_cloth_hangs_it_on_the_files_polygons() {
+    let _one_at_a_time = serial();
+    let Some(art) = art() else {
+        println!("skip: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skip: no GPU adapter");
+        return;
+    };
+    if !curated(&art) {
+        return;
+    }
+    cloth::set_fixed_step(Some(1.0 / HZ));
+    let mut failures = Vec::new();
+    // Three robes of a cape and a skirt, a deathknight, the dryad boss, Bonecrusher.
+    for unit in [1308u16, 1005, 920, 564, 2838, 592] {
+        let recipe = art.recipe(unit).unwrap();
+        if hd_models::file_polygons(&recipe.meshes[0]).is_none() {
+            println!("skip: {} was converted without the table", recipe.meshes[0]);
+            continue;
+        }
+        let [flat, fine] = [false, true].map(|hd| {
+            hd_models::set_hd_models(hd);
+            let model = FigureModel::load(&art, &recipe).unwrap();
+            let counts = model.cloth_source().map(|c| c.counts());
+            let seen = seen_through_run(&context, &model).map(|(_, _, sum, _)| sum);
+            let worst = run(&context, &model).map(|(sim, _)| sim.worst);
+            println!("unit {unit} hd {hd}: {counts:?}, {seen:?} px in all, worst {worst:?} m");
+            if hd {
+                let parted = parted_copies(&context, &model);
+                println!("unit {unit}: copies of a place that part: {parted:?}");
+                if parted != Some((0, 0)) {
+                    failures.push(format!("unit {unit}: copies part: {parted:?}"));
+                }
+            }
+            (counts.unwrap_or_default(), seen, worst)
+        });
+        if fine.0 .0 != flat.0 .0 || fine.0 .2 <= flat.0 .2 {
+            failures.push(format!("unit {unit}: {:?} against {:?}", fine.0, flat.0));
+        }
+        if fine.1 > flat.1 || fine.1.is_none() {
+            failures.push(format!(
+                "unit {unit}: more body through than flat: {fine:?} {flat:?}"
+            ));
+        }
+        if fine.2.is_none_or(|worst| worst > SKIN_OFFSET) {
+            failures.push(format!("unit {unit}: cloth in the body: {fine:?}"));
+        }
+    }
+    hd_models::set_hd_models(false);
+    cloth::set_fixed_step(None);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The places of a coarse cloth whose copies (a uv seam, a fold, two submeshes) hang on it by
+/// different entries, and the most copies drawn off their place in one frame of the cycle.
+fn parted_copies(context: &GpuContext, model: &FigureModel) -> Option<(usize, usize)> {
+    use std::collections::BTreeMap;
+    let source = model.cloth_source()?;
+    let entry: BTreeMap<u32, [u32; 2]> =
+        source.verts.iter().map(|v| (v[0], [v[1], v[2]])).collect();
+    let mut places: BTreeMap<(usize, [u32; 3]), Vec<u32>> = BTreeMap::new();
+    for (part, range) in model.part_vertex_ranges().iter().enumerate() {
+        for v in range.clone() {
+            let at = model.mesh.vertices[v].position.map(f32::to_bits);
+            places.entry((part, at)).or_default().push(v as u32);
+        }
+    }
+    places.retain(|_, all| all.len() > 1 && all.iter().any(|v| entry.contains_key(v)));
+    let other = |all: &&Vec<u32>| all.iter().any(|v| entry.get(v) != entry.get(&all[0]));
+    let mixed = places.values().filter(other).count();
+    let mut off = 0;
+    play(context, model, None, &cycle(model), |seen| {
+        let at = |v: u32| seen.drawn[v as usize].position;
+        let parted = places
+            .values()
+            .flat_map(|all| all.iter().map(move |&v| (v, all[0])))
+            .filter(|&(v, first)| at(v) != at(first));
+        off = off.max(parted.count());
+    })?;
+    Some((mixed, off))
+}
+
 /// How deep the free cloth went into the figure's sword and shield over the cycle: the deepest
 /// particle (metres, negative = all outside) and the frames with one deeper than the skin.
 fn item_depths(

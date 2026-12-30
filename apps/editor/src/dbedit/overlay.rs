@@ -28,6 +28,9 @@ use serde_json::{json, Map, Value};
 use sf_mod::{FieldValue, TextOverlay, OVERLAY_DIR};
 use std::path::{Path, PathBuf};
 
+/// One overlay file's swapped-in form: the path and the bytes to write, or `None` to remove it.
+pub type OverlayTexts = Vec<(PathBuf, Option<Vec<u8>>)>;
+
 /// One row of a set as JSON: every field but the identity (the set's key carries it).
 fn set_row_json(row: &FieldEdits, identity: Option<&str>) -> Value {
     let map: Map<String, Value> = row
@@ -106,7 +109,22 @@ pub fn write_overlay(edits: &DocEdits, mod_dir: &Path) -> Result<Vec<PathBuf>, S
 pub fn read_changes(doc: &mut super::model::TableDoc, mod_dir: &Path) -> Result<usize, String> {
     let dir = mod_dir.join(OVERLAY_DIR);
     let mut incoming = DocEdits::default();
-    for chunk in doc.chunks() {
+    let mut chunks = doc.chunks();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(stem) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if let Ok(chunk) = stem.parse::<u16>() {
+                if !chunks.contains(&chunk) && sf_mod::identity_field(chunk).is_some() {
+                    chunks.push(chunk);
+                }
+            }
+        }
+    }
+    chunks.sort_unstable();
+    for chunk in chunks {
         let path = dir.join(TextOverlay::file_name(chunk));
         let Some(bytes) = crate::staged::read(&path) else {
             continue;
@@ -119,25 +137,26 @@ pub fn read_changes(doc: &mut super::model::TableDoc, mod_dir: &Path) -> Result<
     doc.adopt_saved(&incoming).map_err(|e| e.to_string())
 }
 
-/// Write the document's changes into the project's `data/<chunk>.json` files: the keys this
-/// document owns replace the file's, every other key (a campaign write, a hand edit) stays, and a
-/// key the document reset is taken out. One file per table that changed; the document then knows
-/// its edits are on disk.
-pub fn save_changes(
-    doc: &mut super::model::TableDoc,
+/// The texts the Save would write for `chunks`, without writing or marking: each chunk's file
+/// (as the editor sees it) merged with the document's edits of that chunk, `Some` bytes to write
+/// or `None` to remove the file. [`save_changes`] writes these and marks the document saved; the
+/// monument repair's one operation merges its files the same way and swaps them in itself.
+pub fn merged_overlay_texts(
+    doc: &super::model::TableDoc,
     mod_dir: &Path,
-) -> Result<Vec<PathBuf>, String> {
+    chunks: &[u16],
+) -> Result<OverlayTexts, String> {
     let dir = mod_dir.join(OVERLAY_DIR);
-    let mut written = Vec::new();
-    for chunk in doc.chunks() {
-        let before = doc.saved_of(chunk);
-        let after = doc.edits_of(chunk);
+    let mut out = Vec::new();
+    for chunk in chunks {
+        let before = doc.saved_of(*chunk);
+        let after = doc.edits_of(*chunk);
         if before == after {
             continue;
         }
-        let path = dir.join(TextOverlay::file_name(chunk));
+        let path = dir.join(TextOverlay::file_name(*chunk));
         let mut all = match crate::staged::read(&path) {
-            Some(bytes) => import_overlay(chunk, &bytes).map_err(|e| {
+            Some(bytes) => import_overlay(*chunk, &bytes).map_err(|e| {
                 format!(
                     "{}: {e}; the file was left as it was (fix or remove it first)",
                     path.display()
@@ -166,8 +185,28 @@ pub fn save_changes(
             all.rows.remove(key);
             all.row_sets.insert(*key, rows.clone());
         }
-        match overlay_json(&all, chunk) {
-            Some(json) => crate::staged::write(&path, json.as_bytes())?,
+        match overlay_json(&all, *chunk) {
+            Some(json) => out.push((path, Some(json.into_bytes()))),
+            None => out.push((path, None)),
+        }
+    }
+    Ok(out)
+}
+
+/// Write the document's changes into the project's `data/<chunk>.json` files: the keys this
+/// document owns replace the file's, every other key (a campaign write, a hand edit) stays, and a
+/// key the document reset is taken out. One file per table that changed; the document then knows
+/// its edits are on disk.
+pub fn save_changes(
+    doc: &mut super::model::TableDoc,
+    mod_dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let chunks = doc.touched_chunks();
+    let texts = merged_overlay_texts(doc, mod_dir, &chunks)?;
+    let mut written = Vec::new();
+    for (path, text) in texts {
+        match text {
+            Some(bytes) => crate::staged::write(&path, &bytes)?,
             None => crate::staged::remove(&path)?,
         }
         written.push(path);
@@ -177,6 +216,8 @@ pub fn save_changes(
 }
 
 /// One parsed field value as the JSON the edit set holds; text reads in `language`'s code page.
+/// An install text reference (RESTORE-02-35) round-trips as the object it reads as, so a Save
+/// keeps the reference instead of writing the install's words into the file.
 fn field_json(value: &FieldValue, language: u8) -> Option<Value> {
     match value {
         FieldValue::Int(n) => Some(Value::from(*n)),
@@ -190,6 +231,29 @@ fn field_json(value: &FieldValue, language: u8) -> Option<Value> {
         FieldValue::Bytes(bytes) => Some(Value::String(
             bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         )),
+        FieldValue::InstallText {
+            id,
+            language: override_language,
+            prefix,
+            suffix,
+            lower_first,
+        } => {
+            let mut object = Map::new();
+            object.insert("install_text".to_string(), Value::from(*id));
+            if let Some(language) = override_language {
+                object.insert("language".to_string(), Value::from(*language));
+            }
+            if let Some(prefix) = prefix {
+                object.insert("prefix".to_string(), Value::from(prefix.as_str()));
+            }
+            if let Some(suffix) = suffix {
+                object.insert("suffix".to_string(), Value::from(suffix.as_str()));
+            }
+            if *lower_first {
+                object.insert("lower_first".to_string(), Value::from(true));
+            }
+            Some(Value::Object(object))
+        }
     }
 }
 

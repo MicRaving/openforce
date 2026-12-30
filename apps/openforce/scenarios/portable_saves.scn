@@ -10,6 +10,7 @@
 # lane's captures are target\portable-r50\proof\run\portable_saves\ (this scenario played from
 # the copied exe there).
 set covers save,ui
+set retired suite243, covered elsewhere: expects held by restore_inert_nowarn:22,32,39
 set window 960 640
 set autostart on
 set speed 12

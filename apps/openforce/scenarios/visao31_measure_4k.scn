@@ -11,7 +11,9 @@
 #   2 ao on,  bloom off   - the ambient occlusion's cost
 #   3 ao off, bloom on    - the bloom's cost
 #   4 ao on,  bloom on    - both
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers perf
+set retired suite243, timing measurement, play it by name on a quiet machine: declared measurement L14; 9 expects assert only period switches/config, no functional check; no goldens; belongs separate perf run
 set window 3840 2160
 set autostart on
 set scripts off
@@ -33,14 +35,25 @@ ao off
 bloom off
 wait 20s
 print render.post
+# expect: each measured period runs the switches its name says, else the profile lines lie;
+# source: this header's period list.
+expect render.post.ao == false
+expect render.post.bloom == false
 ao on
 wait 20s
 print render.post
+expect render.post.ao == true
+expect render.post.bloom == false
+expect render.post.ao_draws >= 1
 ao off
 bloom on
 wait 20s
 print render.post
+expect render.post.ao == false
+expect render.post.bloom == true
 ao on
 wait 20s
 print render.post
+expect render.post.ao == true
+expect render.post.bloom == true
 handover

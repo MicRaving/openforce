@@ -61,8 +61,6 @@ pub enum ScriptOut {
     ChangeBuildingOwner { x: u16, y: u16 },
     /// `CGdsBuildingChangeRace` (0x1002): the building at the cell changes race.
     BuildingChangeRace { x: u16, y: u16, race: u32 },
-    /// `CGdsAiChangeGoal` (0xFE3): an AI clan changes its goal.
-    AiChangeGoal { clan: u32, goal: u32 },
     /// `CGdsAttackWave` (0xFE2): the AI of a race sends a share of its units at another race.
     AttackWave {
         source_race: u32,

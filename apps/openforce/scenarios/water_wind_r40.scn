@@ -10,6 +10,8 @@
 #               the sea chops, it does not gelatine.
 #   OCEAN     - the same moderate wind over the open sea from the coast: the distant water
 #               keeps its swell while the near field chops.
+# owner-review: ripples and swell on the water per wind strength
+# no check: ripple and swell strength are pixels; the wind value is the step's own input.
 set covers render
 set windowmode borderless
 set daylight on

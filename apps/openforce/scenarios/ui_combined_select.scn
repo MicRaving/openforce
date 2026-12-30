@@ -1,0 +1,64 @@
+# ui_combined_select: the combined UI mod at 2560x1440 with a mixed selection and the build
+# panel (owner review, hudowner154, points 6 and 10). Three of the player's units and three
+# workers are selected together: the multi-selection grid above the action grid shows a cell
+# per group (the unit's own picture, a worker's race face, the count, life and mana lines).
+# Then the top-right cluster's build button opens the global build menu as its own floating
+# panel, and a second click closes it again.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_ui145
+set covers ui,rts
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 700
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 6
+setup select_hero
+setup peace
+setup hero_at 190 297
+# Workers of the player (owner 1, human) and three goblins of its side by the start monument.
+setup worker 1 1 186 290
+setup worker 1 1 187 290
+setup worker 1 1 188 290
+setup spawn 783 190 293 1 3
+wait 2s
+speed 1
+setup select_own
+wait 1s
+print selection
+pan_to cell 188 291
+wait 1s
+# UICOMB-5 (hud173): six groups show, so the strip spans six cells (6 x 34 - 2 + 2 x 4 = 210 design
+# units, 2 pixels each here), not twelve (828); a goblin (no 2-D picture) shows its head, which
+# covers the cell, not its whole body as a speck on the teal ground.
+expect ui.portraits == 6
+expect hud.place.portrait-grid.2 == 420
+expect ui.cell_pictures.3 == head_crop
+expect ui.cell_ink.3 >= 40
+expect ui.cell_ink.5 >= 40
+print ui.cell_ink
+print hud.place.portrait-grid
+capture ui_combined_multi_1440
+# The build button (2220..2272 x 36..88 -> canvas 888..909 x 19..47).
+move canvas 898 33
+wait 30f
+expect tip.title == "Build menu (B)"
+click canvas 898 33
+wait 1s
+expect rts.build_menu.open == true
+capture ui_combined_build_open_1440
+click canvas 898 33
+wait 1s
+expect rts.build_menu.open == false
+capture ui_combined_build_closed_1440
+# UICOMB-4 (ui157): the B key opens and closes the same panel; the document's `build.panel`
+# element places it under the top-right cluster, so the quest tracker stays where it is.
+move canvas 512 400
+key b
+wait 1s
+expect rts.build_menu.open == true
+capture ui_combined_build_key_1440
+key b
+wait 1s
+expect rts.build_menu.open == false

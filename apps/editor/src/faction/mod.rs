@@ -12,14 +12,18 @@
 pub mod ai;
 pub mod ai_view;
 pub mod artifacts;
+pub mod balance;
 pub mod economy;
+pub mod edits;
 pub mod look;
 pub mod model;
 pub mod relations;
+pub mod repair;
 pub mod roster;
 pub mod rules;
 pub mod tech;
 pub mod try_map;
+pub mod undead_example;
 pub mod view;
 pub mod wizard;
 

@@ -1,0 +1,169 @@
+# hoverfade182_review (lane hover182, UI-01-344): live, for the owner. The pointer goes on and off a figure, from
+# one figure to the next and on and off a building; the ring, the bar and the name fade instead of switching.
+# Each state lasts 20 s: 1. on and off a figure every second, 2. to and fro
+# between two figures, 3. on and off a building, 4. the mouse is yours.
+# Start: target\openforce-hover182.exe run --scenario hoverfade182_review --realtime
+set covers ui,render
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set timeout 600
+
+wait_until phase == InGame within 180s
+setup peace
+setup reveal all
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 4
+wait 3f
+click options entry 0
+wait 3f
+click options accept
+wait 1s
+
+# The hero stays selected (a selection's ring does not fade); the pointer goes to another unit.
+setup select_hero
+setup hero_at 121 113
+wait 5f
+setup spawn 1402 124 118 1 1
+let w = nearest ally
+setup spawn 1035 119 116 1 1
+let u = nearest ally
+setup building 1 124 126 complete
+pan_to cell 121 117
+wait 1s
+# 1. A figure, on and off.
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+move figure $u
+wait 1s
+move cell 121 118
+wait 1s
+# 2. From one figure to the next.
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+move figure $u
+wait 1s
+move figure $w
+wait 1s
+# 3. A building, on and off.
+pan_to building 1
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+move building_body 1
+wait 1s
+move cell 121 118
+wait 1s
+# 4. The mouse is yours.
+pan_to cell 121 117
+handover

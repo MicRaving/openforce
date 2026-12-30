@@ -18,6 +18,7 @@
 //! - [`plot`], [`preview`], [`timeline`]: diagnostic pictures.
 
 pub mod align;
+pub mod approvals;
 pub mod blend;
 pub mod convert;
 pub mod coverage;

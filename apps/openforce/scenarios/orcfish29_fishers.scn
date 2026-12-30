@@ -66,6 +66,9 @@ pan_to building 10
 wait 10f
 rclick building 10
 wait_until figure.$hf.job >= 95 within 120s
+# SLOT-BODY (RENDER-01-29 item 5, strikes214): the race change's new body joins at the scene
+# hand-over (SCENE_SETTLE_TICKS = 5 ticks), so the drawn animset follows it.
+wait_until figure.$hf.animset == figure_human within 10s
 expect figure.$hf.animset == figure_human
 print figure.$hf
 
@@ -80,6 +83,7 @@ pan_to building 65
 wait 10f
 rclick building 65
 wait_until figure.$of.job >= 95 within 120s
+wait_until figure.$of.animset == figure_orc within 10s
 expect figure.$of.animset == figure_orc
 print figure.$of
 

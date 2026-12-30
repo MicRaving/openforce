@@ -1,6 +1,7 @@
 # menuconfirm_r47: the "back to the main menu?" confirm over the game menu (owner finding r47,
 # item 4: it lacked its transparency). Captures the open game menu, then the confirm box.
 set covers ui
+set retired suite243, covered elsewhere: menu_equal_r61:19-27
 set window 1280 720
 set autostart on
 set timeout 600

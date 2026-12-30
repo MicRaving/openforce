@@ -1,0 +1,239 @@
+# elfeyes183_review: the elves' slanted eyes to judge live (FACE-02-64, lane elfeyes183),
+# borderless at the monitor's resolution, every state held 20 s or more, the capture camera in
+# front of the face. Four elves, each: a. facial animation off (the shipped head), b. the modelled
+# head at rest with its idle life, c. blinks (one held shut) and gaze, d. speaking:
+#   1. an elf warder (unit 454, figure_elf_warder_cold2);
+#   2. an elf druid (unit 460, figure_elf_druid_cold2);
+#   3. a winter mage (unit 461, figure_elf_wintermage_cold2);
+#   4. a dark elf battlemaster (unit 431, figure_darkelf_battlemaster_warm).
+# The refitted heads are read from the review folder (OPENFORCE_FACE_HEADS); without it the game
+# folder's own heads show.
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 12
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 454 72 268 1
+setup spawn 460 68 268 1
+setup spawn 461 72 272 1
+setup spawn 431 72 264 1
+wait 2s
+
+# 1. An elf warder.
+setup facial off
+setup face_view unit 454 0.75 0.08
+wait 4s
+capture 1a_warder_off
+wait 16s
+setup facial full
+setup face_head unit 454 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 1b_warder_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 1c_warder_blink
+wait 3s
+setup face_force off
+wait 3s
+setup face_force eyeBlink_L 0.5 eyeBlink_R 0.5
+wait 2s
+capture 1c_warder_half
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 1c_warder_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 2s
+capture 1c_warder_gaze_up
+wait 2s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 2s
+capture 1c_warder_gaze_down
+wait 2s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say eiselfe105_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 1d_warder_talk
+wait 10s
+setup face_say eiselfe105_001
+wait 10s
+setup face_head unit 454 off
+wait 1s
+
+# 2. An elf druid.
+setup facial off
+setup face_view unit 460 0.75 0.2
+wait 4s
+capture 2a_druid_off
+wait 16s
+setup facial full
+setup face_head unit 460 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 2b_druid_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 2c_druid_blink
+wait 3s
+setup face_force off
+wait 3s
+setup face_force eyeBlink_L 0.5 eyeBlink_R 0.5
+wait 2s
+capture 2c_druid_half
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 2c_druid_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 2s
+capture 2c_druid_gaze_up
+wait 2s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 2s
+capture 2c_druid_gaze_down
+wait 2s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say eiselfe105_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 2d_druid_talk
+wait 10s
+setup face_say eiselfe105_001
+wait 10s
+setup face_head unit 460 off
+wait 1s
+
+# 3. A winter mage.
+setup facial off
+setup face_view unit 461 0.75 0.06
+wait 4s
+capture 3a_wintermage_off
+wait 16s
+setup facial full
+setup face_head unit 461 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 3b_wintermage_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 3c_wintermage_blink
+wait 3s
+setup face_force off
+wait 3s
+setup face_force eyeBlink_L 0.5 eyeBlink_R 0.5
+wait 2s
+capture 3c_wintermage_half
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 3c_wintermage_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 2s
+capture 3c_wintermage_gaze_up
+wait 2s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 2s
+capture 3c_wintermage_gaze_down
+wait 2s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say eiselfe105_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 3d_wintermage_talk
+wait 10s
+setup face_say eiselfe105_001
+wait 10s
+setup face_head unit 461 off
+wait 1s
+
+# 4. A dark elf battlemaster.
+setup facial off
+setup face_view unit 431 0.75 0.04
+wait 4s
+capture 4a_darkelf_off
+wait 16s
+setup facial full
+setup face_head unit 431 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 4b_darkelf_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 4c_darkelf_blink
+wait 3s
+setup face_force off
+wait 3s
+setup face_force eyeBlink_L 0.5 eyeBlink_R 0.5
+wait 2s
+capture 4c_darkelf_half
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 4c_darkelf_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 2s
+capture 4c_darkelf_gaze_up
+wait 2s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 2s
+capture 4c_darkelf_gaze_down
+wait 2s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say eiselfe105_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 4d_darkelf_talk
+wait 10s
+setup face_say eiselfe105_001
+wait 10s
+setup face_head unit 431 off
+wait 1s
+setup face_view off

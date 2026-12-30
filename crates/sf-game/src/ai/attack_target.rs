@@ -79,11 +79,7 @@ impl World {
     /// `clan - 0x1C` test; the campaign player defaults to team 0), an unowned one in its own
     /// clan byte.
     fn influence_clan(&self, f: &Figure) -> u8 {
-        if f.owner != 0 {
-            super::PLAYER_CLAN + self.player_clans.get(&f.owner).copied().unwrap_or(0)
-        } else {
-            f.clan
-        }
+        self.clan_byte(f)
     }
 
     /// The living defensive buildings within the guard box of `at` (the count both weights use).
@@ -102,10 +98,16 @@ impl World {
     }
 
     /// The enemy player's monuments (0x0077AE60) and buildings (0x0077AB20) in the group's
-    /// sector; empty for an AI-clan enemy (`enemy_player` is `None`).
-    fn attack_place_candidates(&self, enemy: u8, from: Cell) -> BTreeMap<u32, Cell> {
+    /// sector; empty when there is no enemy player (`player` is `None`).
+    fn attack_place_candidates(
+        &self,
+        enemy: u8,
+        player: Option<u16>,
+        from: Cell,
+    ) -> BTreeMap<u32, Cell> {
         let mut map = BTreeMap::new();
-        let Some(player) = self.enemy_player(enemy) else {
+        let _ = enemy;
+        let Some(player) = player else {
             return map;
         };
         let sector = self.grid.sector(from);
@@ -175,8 +177,13 @@ impl World {
     /// The weighted candidate map of a wave against `enemy` standing at `from`: the enemy
     /// player's monuments and buildings first, then every group's influence peak (0x0077A9E0:
     /// the holdings arm is gated on a player clan above 27, the peak on nothing).
-    pub(super) fn attack_candidates(&self, enemy: u8, from: Cell) -> BTreeMap<u32, Cell> {
-        let mut map = self.attack_place_candidates(enemy, from);
+    pub(super) fn attack_candidates(
+        &self,
+        enemy: u8,
+        player: Option<u16>,
+        from: Cell,
+    ) -> BTreeMap<u32, Cell> {
+        let mut map = self.attack_place_candidates(enemy, player, from);
         if let Some(corner) = self.influence_peak(enemy, from) {
             map.insert(PEAK_WEIGHT, corner);
         }
@@ -185,8 +192,13 @@ impl World {
 
     /// The draw over [`World::attack_candidates`]: one of the lighter half. `None` when the map
     /// is empty (the Attack activity then waits for a player clan or goes home for an AI clan).
-    pub(super) fn draw_attack_target(&mut self, enemy: u8, from: Cell) -> Option<Cell> {
-        let map = self.attack_candidates(enemy, from);
+    pub(super) fn draw_attack_target(
+        &mut self,
+        enemy: u8,
+        player: Option<u16>,
+        from: Cell,
+    ) -> Option<Cell> {
+        let map = self.attack_candidates(enemy, player, from);
         if map.is_empty() {
             return None;
         }

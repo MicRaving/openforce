@@ -5,6 +5,13 @@
 # them toward the diagonals 7 and 3 (45° and 225°). `hero.heading` is the drawn facing; the two
 # captures show the body with the target in frame. The four quadrants and the exact band edges are
 # pinned by the sf-game vectors (`direction::tests::the_facing_octant_is_the_engines_band_table`).
+#
+# Fixture: the open clearing north-west of the lawn, where the cast's start cell is a goal cell of the
+# spell's goal set (PATH-01-T4, 0x00750C25 / 0x0075083D, ai225). A caster whose start cell is
+# shaded (the town start's blocked cells lie between it and the target) walks to a goal cell and
+# casts from there; the open lawn keeps the hero on its cell at the exact (7,3) delta. The dummy
+# takes no strategy clan (AI-01-03 byte 100) so its race's idle activity cannot walk it off the
+# cell, and SLOT-BODY (RENDER-01-29 item 5) stages its new body until the scene hand-over.
 set covers sim
 set window 1280 720
 set autostart on
@@ -19,21 +26,18 @@ speed 3
 wait 1s
 # The hero is left alone by fights, so the cast is not cut short (spell_cast's fixture).
 setup vip
-
-# The opening cutscene leaves the hero at (69,265) (deterministic; the T-001 start). The cells at
-# (76,268) and back are free on the start map (probed with `blocked`); the monsters are spawned on
-# them while the hero stands on the other. The clear takes every other hostile within 20 cells out,
-# so `nearest hostile` is the spawned one.
-expect hero.cell.0 == 69
-expect hero.cell.1 == 265
-setup clear cell 69 265
-setup spawn 1002 76 268 0 1
+setup hero_at 180 285
+setup clear cell 180 285
+setup spawn 1002 187 288 0 1
 let a = nearest hostile
+setup no_ai figure $a
+wait_until figure.$a.animset == figure_npc_giantbeetle within 10s
 print figure.$a
-expect figure.$a.cell.0 == 76
-expect figure.$a.cell.1 == 268
+expect figure.$a.cell.0 == 187
+expect figure.$a.cell.1 == 288
 
 # Arm the first spell and cast at the monster: the pre-cast turns the hero toward it, (7,3).
+# The cast is from the hero's own cell: the open lawn is in sight and range, so no walk starts.
 click hud Command(0)
 expect armed_spell != null
 pan_to figure $a
@@ -45,21 +49,28 @@ pan_to hero
 wheel -3
 wait 500ms
 print hero.heading
+print hero.cell
 print figure.$a
+expect hero.cell.0 == 180
+expect hero.cell.1 == 285
+expect figure.$a.cell.0 == 187
+expect figure.$a.cell.1 == 288
 expect hero.heading == 0
 capture facing_7_3
 
 # The opposite delta: the hero on the monster's cell, a fresh monster on the hero's old one.
 # (-7,-3) is the -x axis, direction 4.
-setup clear cell 76 268
-setup hero_at 76 268
-setup spawn 1002 69 265 0 1
+setup clear cell 187 288
+setup hero_at 187 288
+setup spawn 1002 180 285 0 1
 let b = nearest hostile
+setup no_ai figure $b
+wait_until figure.$b.animset == figure_npc_giantbeetle within 10s
 print figure.$b
-expect figure.$b.cell.0 == 69
-expect figure.$b.cell.1 == 265
-expect hero.cell.0 == 76
-expect hero.cell.1 == 268
+expect figure.$b.cell.0 == 180
+expect figure.$b.cell.1 == 285
+expect hero.cell.0 == 187
+expect hero.cell.1 == 288
 click hud Command(0)
 pan_to figure $b
 wait 500ms
@@ -69,6 +80,11 @@ pan_to hero
 wheel -3
 wait 500ms
 print hero.heading
+print hero.cell
 print figure.$b
+expect hero.cell.0 == 187
+expect hero.cell.1 == 288
+expect figure.$b.cell.0 == 180
+expect figure.$b.cell.1 == 285
 expect hero.heading == 180
 capture facing_minus_7_minus_3

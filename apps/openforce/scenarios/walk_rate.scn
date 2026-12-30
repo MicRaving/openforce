@@ -69,13 +69,14 @@ setup clear cell 68 258
 # The walker is a giant spider (unit 750, animset figure_npc_giantspider: `walkcycle` walk 1.7,
 # run 4.0 - the human constant 2.7 played its run nearly half again as fast). The hero stands
 # near enough that `nearest ally` is the walker; the pan centres the walker itself, so the click
-# takes it and nothing else. The two frames let the drawing sync the reused slot (the vanish
-# freed it the same tick the spawn took it).
+# takes it and nothing else. SLOT-BODY (RENDER-01-29 item 5) stages the new body hidden until the
+# scene hand-over, so the click waits for it to be drawn.
 setup hero_at 78 253
 setup spawn 750 68 258 1 1
 wait 2f
 let w = nearest ally
 expect figure.$w.unit == 750
+wait_until figure.$w.animset == figure_npc_giantspider within 10s
 print figure.$w
 pan_to figure $w
 click figure $w

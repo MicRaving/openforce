@@ -11,8 +11,8 @@
 
 use sf_render::effects::movie::Frame;
 use sf_render::effects::{
-    evaluate, evaluate_for, Anchor, Draw, EffectArt, EffectInstance, EffectLibrary, Emitted,
-    Placement, BONE_SHOOT,
+    evaluate, evaluate_for, Anchor, Draw, EffectArt, EffectInstance, EffectLibrary, Element,
+    Emitted, Placement, BONE_SHOOT,
 };
 use sf_render::Art;
 use std::path::PathBuf;
@@ -777,6 +777,114 @@ fn the_arrow_of_a_shot_flies_from_the_bow_hand_to_the_target() {
     }
     // It flies from the archer (x = 100) toward the target (x = 112).
     assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+}
+
+/// Every unit of the shipped data that shoots, by the look of its shot (0x007E0AA0, COMBAT-01-09
+/// rule 4a), and the bows and crossbows with a shot of their own in a hero's or the avatar's hand.
+#[test]
+fn every_shooter_has_the_shot_the_script_registers_for_it() {
+    use sf_game::effects::shot_line;
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = library(&art);
+    let named = [
+        "Arrow",
+        "ThrowStone",
+        "ThrowLavaStone",
+        "ThrowIceStone",
+        "ThrowHammer",
+        "ArrowIce",
+        "ArrowFire",
+        "ArrowPoison",
+        "ArrowAmok",
+        "ArrowMental",
+        "ArrowEarth",
+        "DragonBreathIce",
+    ];
+    // `SpellEffect{default=kGdEffectProjectile, hit="Arrow", hitsound="battle_fire_arrow"}`
+    // registers a sound wrapper (`NewObject{subobject=object, movie=pMovie, ...}`): the row is
+    // the saved effect inside that wrapper (the object the wrapper draws), so unwrap the
+    // direct sub-object for the name comparison.
+    let look = |line: u16| {
+        let object = lib.lookup(PROJECTILE, u32::from(line)).unwrap();
+        if let Some(name) = named
+            .iter()
+            .copied()
+            .find(|name| lib.named(name) == Some(object))
+        {
+            return name;
+        }
+        named
+            .iter()
+            .copied()
+            .find(|name| {
+                let Some(saved) = lib.named(name) else {
+                    return false;
+                };
+                lib.objects.get(object).is_some_and(|o| {
+                    o.elements
+                        .iter()
+                        .any(|e| matches!(e, Element::Sub(sub) if *sub == saved))
+                })
+            })
+            .unwrap_or("?")
+    };
+    let install = install().unwrap();
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let units = sf_game::units::UnitCatalog::from_database(&db);
+    let mut looks: std::collections::BTreeMap<&str, Vec<u16>> = Default::default();
+    for id in units.unit_ids() {
+        // A monument production's army unit has CreoID 0 and no body of its own; its equipment
+        // and weapon blocks come from `dress_army_unit`, the same path the monument uses.
+        let figure = match units.build_figure(id, sf_game::Cell::new(5, 5), 0, 0) {
+            Some(figure) => figure,
+            None => {
+                let mut figure = sf_game::Figure::default();
+                if !units.dress_army_unit(&mut figure, id) {
+                    continue;
+                }
+                figure.job.task = units.kind_of(id);
+                figure
+            }
+        };
+        if figure.shoots {
+            looks.entry(look(shot_line(&figure))).or_default().push(id);
+        }
+    }
+    eprintln!("{looks:?}");
+    let arrows = looks.remove("Arrow").unwrap_or_default();
+    assert!(arrows.len() > 90, "{} plain archers", arrows.len());
+    // An addon thrower without a row of its own shoots the arrow, in the original too.
+    assert!(arrows.contains(&2267));
+    let want: std::collections::BTreeMap<&str, Vec<u16>> = [
+        ("ThrowStone", vec![440, 447, 450, 581, 584, 1217]),
+        ("ThrowLavaStone", vec![1285]),
+        ("ThrowIceStone", vec![1288]),
+        ("ThrowHammer", vec![1238]),
+        ("ArrowIce", vec![1229]),
+        ("DragonBreathIce", vec![1699]),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(looks, want);
+    for (item, name) in [
+        (2199, "ArrowFire"),
+        (3604, "ArrowFire"),
+        (3605, "ArrowIce"),
+        (3606, "ArrowMental"),
+        (3218, "ArrowMental"),
+        (3607, "ArrowPoison"),
+        (3608, "ArrowAmok"),
+        (3609, "ArrowEarth"),
+        (1402, "Arrow"),
+    ] {
+        let mut hero = sf_game::Figure::default();
+        hero.job.task = sf_game::figure::KIND_AVATAR;
+        hero.equipment[3] = item;
+        assert_eq!(look(shot_line(&hero)), name, "item {item}");
+    }
 }
 
 #[test]

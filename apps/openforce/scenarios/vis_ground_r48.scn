@@ -7,6 +7,7 @@
 # the strip uv. Before round 48 the base map repeated every cell and the edge cells folded
 # their picture per cell. The camera is pinned by `view` and the clock by `clock`.
 set covers render
+set retired suite243, covered elsewhere: all 5 active goldens byte-identical to vis_border_r48 same steps: start_meadow L26, path_close L33, path_closer L39, cliff_rts L44, cliff_close L47; no expects
 set window 1920 1080
 set autostart on
 set speed 12

@@ -283,7 +283,7 @@ fn the_prefix_is_not_the_flat_reading_and_is_unique_at_offset_zero() {
             let Some(rest) = f.prefix.get(i..) else {
                 continue;
             };
-            if LightmapPrefix::parse(0x35, rest, tags).is_ok() {
+            if LightmapPrefix::parse(0x35, rest, u8::try_from(f.version).unwrap_or(0)).is_ok() {
                 *slot += 1;
             }
         }
@@ -292,7 +292,7 @@ fn the_prefix_is_not_the_flat_reading_and_is_unique_at_offset_zero() {
             let seed = (0x434F_4F50u32 ^ (f.prefix.len() as u32) << 3) ^ k;
             let s = shuffle(&f.prefix, seed);
             trials += 1;
-            if LightmapPrefix::parse(0x35, &s, tags).is_ok() {
+            if LightmapPrefix::parse(0x35, &s, u8::try_from(f.version).unwrap_or(0)).is_ok() {
                 shuffled_closed += 1;
             }
         }
@@ -579,7 +579,7 @@ fn the_prefix_parser_refuses_what_does_not_close() {
             good.extend_from_slice(&u.to_le_bytes());
         }
     }
-    let parsed = LightmapPrefix::parse(0x35, &good, true).expect("a closed prefix");
+    let parsed = LightmapPrefix::parse(0x35, &good, 4).expect("a closed prefix");
     assert_eq!(parsed.groups.len(), 1);
     assert_eq!(parsed.len(), 1);
     let m: &Marker = &parsed.groups[0][0];
@@ -591,7 +591,7 @@ fn the_prefix_parser_refuses_what_does_not_close() {
     // Every truncation is either an error or a shorter valid prefix (a prefix that ends on a
     // group boundary) — never a read that invents bytes.
     for cut in 0..good.len() {
-        if let Ok(p) = LightmapPrefix::parse(0x35, good.get(..cut).unwrap_or(&[]), true) {
+        if let Ok(p) = LightmapPrefix::parse(0x35, good.get(..cut).unwrap_or(&[]), 4) {
             assert!(
                 p.len() < parsed.len(),
                 "a cut at {cut} closed with too much"
@@ -599,16 +599,16 @@ fn the_prefix_parser_refuses_what_does_not_close() {
         }
     }
     // A group count beyond the parser's bound, junk, and a tag longer than its bound.
-    assert!(LightmapPrefix::parse(0x35, &[0xFFu8; 8], true).is_err());
-    assert!(LightmapPrefix::parse(0x35, &[0x00, 0x10, 0x00, 0x00], true).is_err());
+    assert!(LightmapPrefix::parse(0x35, &[0xFFu8; 8], 4).is_err());
+    assert!(LightmapPrefix::parse(0x35, &[0x00, 0x10, 0x00, 0x00], 4).is_err());
     let mut long_tag = Vec::new();
     long_tag.extend_from_slice(&1u32.to_le_bytes());
     long_tag.extend_from_slice(&[0u8; 6]);
     long_tag.extend_from_slice(&999u32.to_le_bytes());
-    assert!(LightmapPrefix::parse(0x35, &long_tag, true).is_err());
+    assert!(LightmapPrefix::parse(0x35, &long_tag, 4).is_err());
     // The empty prefix is the empty list — a legal state, not an error.
-    let empty = LightmapPrefix::parse(0x35, &[], true).expect("empty");
+    let empty = LightmapPrefix::parse(0x35, &[], 4).expect("empty");
     assert!(empty.is_empty());
     // The v2 reading of a v4 prefix does not close.
-    assert!(LightmapPrefix::parse(0x35, &good, false).is_err());
+    assert!(LightmapPrefix::parse(0x35, &good, 2).is_err());
 }

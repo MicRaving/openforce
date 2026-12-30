@@ -218,7 +218,7 @@ impl Hud {
         };
         let (x, y, w, h) = dims(scaled_rect(area, scale));
         if let Some(border) = border {
-            report.skin_texels += border.draw_into(surface, x, y, w, h);
+            report.skin_texels += border.draw_into_small(surface, (x, y, w, h), &self.small);
         }
         // The original's inset is 2 px on its 26-px icon; a small icon keeps the same share.
         let inset = if area.2 >= STATUS_SIZE { 2 } else { 1 };
@@ -230,7 +230,7 @@ impl Hud {
         );
         let (ix, iy, iw, ih) = dims(scaled_rect(inner_area, scale));
         if let Some(art) = self.line_icons.get(&line) {
-            report.skin_texels += art.draw_into(surface, ix, iy, iw, ih);
+            report.skin_texels += art.draw_into_small(surface, (ix, iy, iw, ih), &self.small);
         }
         let Some((clock, colour)) = clock else {
             return;

@@ -27,18 +27,15 @@ setup reveal 70
 wait 1s
 print minimap
 expect minimap.explored > 1000
-# The owner's round-35 finding: an explored cell keeps its dots (before, an indicator vanished as
-# soon as its cell fell from seen-now to explored). The reveal lights the ground around the
-# monument, where the script's figures stand.
-expect minimap.dots.units >= 1
 capture explored
 
-# The whole map: the terrain as the overview shows it. Every figure is on an explored cell now,
-# so every dot shows (UI-01-47).
+# The whole map: the terrain as the overview shows it. The map is explored now, not seen: another
+# player's dots show only in sight (owner decision 2026-12-18, FOG-01), so far fewer than the
+# 50 figures the explored-only rule drew.
 setup reveal all
 wait 1s
 print minimap
-expect minimap.dots.units >= 50
+expect minimap.dots.units < 50
 capture all_explored
 
 # The camera turns: the mark turns with it (north stays up on the map).

@@ -93,6 +93,10 @@ impl World {
             }
             if let Some(f) = self.figure_mut(risen) {
                 f.flags &= !crate::spawn::SPAWN_FLAG;
+                f.raised = true;
+            }
+            if let Some(f) = self.figure_mut(corpse) {
+                f.raised = true;
             }
             self.handlers.spell_table.raised.insert(corpse);
             self.handlers.spell_table.raised.insert(risen);
@@ -165,7 +169,7 @@ impl World {
             "Params[0]",
         );
         self.push_resolved(caster, target, slot.spell, false, damage);
-        self.deal_cast_damage(caster, target, damage);
+        self.deal_cast_damage(index, caster, target, damage);
     }
 
     /// Hallow (0x0073BC60): an UNDEAD target only (a living other one shows a resist of 10). The
@@ -220,7 +224,7 @@ impl World {
             "(caster charisma + 15) * Params[0] * 2 / 100",
         );
         self.push_resolved(caster, target, slot.spell, false, damage);
-        self.deal_cast_damage(caster, target, damage);
+        self.deal_cast_damage(index, caster, target, damage);
     }
 
     /// The corpses of a Revenge or a Torture within `radius` of `at`, of the side `pick` takes,
@@ -339,7 +343,7 @@ impl World {
             }
             self.spell_effect(fx::SPELL_DOT_HIT_TARGET, &slot, f, 20);
             self.change_mana_used(f, drain);
-            self.deal_cast_damage(caster, f, damage);
+            self.deal_spell_damage(caster, f, damage, false);
         }
         self.note(&slot, 0, "corpses used", i64::from(n), "at most Params[1]");
         self.spell_done(index);

@@ -1,0 +1,83 @@
+# facefit65_review: the refitted heads to judge live (lane facefit65), borderless at the
+# monitor's resolution, every state held 20 s, the capture camera 0.75 m in front of the face:
+#   1. the creation screen's first female head (red_ponytail): off, at rest, the jaw held open,
+#      speaking;
+#   2. Darius (unit 625, head 21 old_white): off, at rest, the jaw held open, speaking.
+# Needs the head assets (faces/heads) in the game folder.
+# owner-review: the fit of the two refitted heads at rest, jaw open and speaking
+# no check: the fit and movement of a face are only visible in the picture; the facial probes are not asserted by this run's header.
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set avatar_head female 1
+set daylight on
+set hour 12
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 625 72 268 1
+wait 2s
+
+# 1. red_ponytail.
+setup facial off
+setup face_view 0 0.75
+wait 3s
+capture 1a_red_off
+wait 17s
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 1b_red_rest
+wait 17s
+setup face_force jawOpen 0.7
+wait 3s
+capture 1c_red_jaw
+wait 17s
+setup face_force off
+setup face_say cutmainchargrf001
+wait 0.6s
+expect settings_game.face.speaking == true
+capture 1d_red_talk
+wait 9s
+setup face_say cutmainchargrf001
+wait 10s
+setup face_head 0 off
+wait 3s
+
+# 2. Darius.
+setup facial off
+setup face_view unit 625 0.75
+wait 3s
+capture 2a_darius_off
+wait 17s
+setup facial full
+setup face_head unit 625
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 2b_darius_rest
+wait 17s
+setup face_force jawOpen 0.7
+wait 3s
+capture 2c_darius_jaw
+wait 17s
+setup face_force off
+setup face_say darius001
+wait 0.6s
+capture 2d_darius_talk
+wait 9s
+setup face_say darius001
+wait 10s
+setup face_head unit 625 off
+setup face_view off

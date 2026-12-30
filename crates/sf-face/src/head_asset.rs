@@ -14,7 +14,8 @@
 //!   log line;
 //! - `asset.extras.sf_face_head = {"host", "version": 1, "hide": {"head_weight_min"} |
 //!   {"triangles": [[submesh, first, count], ...]}}`: which host triangles the head replaces;
-//!   version 2 ([`HEAD_VERSION_PACKED`]) adds `"quantized"`, the scales of integer morph values.
+//!   version 2 ([`HEAD_VERSION_PACKED`]) adds `"quantized"`, the scales of integer morph values;
+//!   version 3 ([`HEAD_VERSION_CUT`]) cuts the skin out of the host's own model ([`cut`]).
 //!
 //! The reader walks untrusted bytes: every count is bounded before it is allocated, every
 //! accessor is checked against its view and the buffer, nothing panics. [`write_glb`] is the
@@ -26,6 +27,9 @@ use serde_json::{json, Map, Value};
 use sf_core::error::{Error, ErrorKind, R};
 
 use crate::synth::{shape_index, SHAPES};
+
+pub mod cut;
+pub use cut::{CutHead, CutSkin, HostCorner, HEAD_VERSION_CUT, SHARE_ONE};
 
 /// The contract version [`write_glb`] writes (full precision).
 pub const HEAD_VERSION: u64 = 1;
@@ -70,10 +74,12 @@ pub enum PartKind {
     Mouth,
     Lashes,
     Brows,
+    /// A closing eyelid, folded flat on the painted upper lid line at rest (version 3).
+    Lid,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 8] = [
+    pub const ALL: [PartKind; 9] = [
         PartKind::Skin,
         PartKind::Hair,
         PartKind::Eye,
@@ -82,6 +88,7 @@ impl PartKind {
         PartKind::Mouth,
         PartKind::Lashes,
         PartKind::Brows,
+        PartKind::Lid,
     ];
 
     pub fn label(self) -> &'static str {
@@ -94,6 +101,7 @@ impl PartKind {
             PartKind::Mouth => "mouth",
             PartKind::Lashes => "lashes",
             PartKind::Brows => "brows",
+            PartKind::Lid => "lid",
         }
     }
 
@@ -174,6 +182,9 @@ pub struct HeadAsset {
     /// Column-major inverse bind matrix per joint.
     pub inverse_bind: Vec<[f32; 16]>,
     pub primitives: Vec<HeadPrimitive>,
+    /// Version 3: the skin cut out of the host's converted model (FACE-02-72). The primitives are
+    /// then only what the host does not have: lids, the mouth's inside, teeth.
+    pub cut: Option<CutHead>,
     pub textures: Vec<HeadTexture>,
     /// Target names the file carries that are not in [`SHAPES`] (skipped).
     pub ignored_targets: Vec<String>,
@@ -181,23 +192,32 @@ pub struct HeadAsset {
 
 impl HeadAsset {
     pub fn vertex_count(&self) -> usize {
-        self.primitives.iter().map(|p| p.positions.len()).sum()
+        let skins = self.cut.iter().flat_map(|c| &c.skins);
+        let own = self.primitives.iter().map(|p| p.positions.len());
+        own.chain(skins.map(|s| s.corners.len())).sum()
     }
 
     pub fn triangle_count(&self) -> usize {
-        self.primitives.iter().map(|p| p.indices.len() / 3).sum()
+        let skins = self.cut.iter().flat_map(|c| &c.skins);
+        let own = self.primitives.iter().map(|p| p.indices.len() / 3);
+        own.chain(skins.map(|s| s.indices.len() / 3)).sum()
     }
 
     /// The shapes any primitive carries, ascending.
     pub fn shapes(&self) -> Vec<usize> {
-        let mut out: Vec<usize> = self
-            .primitives
-            .iter()
-            .flat_map(|p| p.targets.iter().map(|t| t.shape))
-            .collect();
+        let mut out: Vec<usize> = self.all_targets().map(|t| t.shape).collect();
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The morph targets of every primitive, the cut skin's too.
+    pub fn all_targets(&self) -> impl Iterator<Item = &HeadTarget> {
+        let skins = self.cut.iter().flat_map(|c| &c.skins);
+        self.primitives
+            .iter()
+            .flat_map(|p| &p.targets)
+            .chain(skins.flat_map(|s| &s.targets))
     }
 
     /// Refuse a head whose joints the host skeleton does not have (`bones`: the host's bone
@@ -667,6 +687,60 @@ fn parse_hide(head: &Value) -> R<Hide> {
     })
 }
 
+/// The morph targets of primitive `p`, which has `n` corners; `shape_of` its mesh's target names.
+fn read_targets(
+    doc: &Doc<'_>,
+    p: &Value,
+    shape_of: &[Option<usize>],
+    n: usize,
+    scales: (f32, f32),
+) -> R<Vec<HeadTarget>> {
+    let mut targets = Vec::new();
+    let tlist = p
+        .get("targets")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    if tlist.len() > MAX_TARGETS {
+        return Err(bad("too many targets"));
+    }
+    for (k, t) in tlist.iter().enumerate() {
+        let Some(Some(shape)) = shape_of.get(k) else {
+            continue;
+        };
+        let dp = match usize_of(t, "POSITION") {
+            Some(a) => doc.scaled_floats(a, 3, scales.0)?,
+            None => vec![0.0; n * 3],
+        };
+        let dn = match usize_of(t, "NORMAL") {
+            Some(a) => doc.scaled_floats(a, 3, scales.1)?,
+            None => vec![0.0; n * 3],
+        };
+        if dp.len() != n * 3 || dn.len() != n * 3 {
+            return Err(bad("target count differs from the primitive's"));
+        }
+        let deltas: Vec<TargetDelta> = dp
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dn.as_chunks::<3>().0)
+            .enumerate()
+            .filter(|(_, (p, q))| p.iter().chain(q.iter()).any(|x| x.abs() > 1e-7))
+            .map(|(v, (p, q))| TargetDelta {
+                vertex: v as u32,
+                position: *p,
+                normal: *q,
+            })
+            .collect();
+        if !deltas.is_empty() {
+            targets.push(HeadTarget {
+                shape: *shape,
+                deltas,
+            });
+        }
+    }
+    Ok(targets)
+}
+
 /// Read a face head asset.
 pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
     let (root, bin) = chunks(bytes)?;
@@ -678,14 +752,14 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
         .and_then(|e| e.get("sf_face_head"))
         .ok_or_else(|| bad("asset.extras.sf_face_head missing"))?;
     let version = u_of(head, "version").ok_or_else(|| bad("version missing"))?;
-    if version != HEAD_VERSION && version != HEAD_VERSION_PACKED {
+    if !(HEAD_VERSION..=HEAD_VERSION_CUT).contains(&version) {
         return Err(bad(format!(
-            "version {version} (this reader knows {HEAD_VERSION} and {HEAD_VERSION_PACKED})"
+            "version {version} (this reader knows {HEAD_VERSION} to {HEAD_VERSION_CUT})"
         )));
     }
-    // Version 2: integer morph values are scaled back by the file's factors.
+    // From version 2 on: integer morph values are scaled back by the file's factors.
     let scale_of = |key: &str| -> R<f32> {
-        if version != HEAD_VERSION_PACKED {
+        if version == HEAD_VERSION {
             return Ok(1.0);
         }
         let s = head
@@ -700,6 +774,7 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
     };
     let position_scale = scale_of("position_delta")?;
     let normal_scale = scale_of("normal_delta")?;
+    let scales = (position_scale, normal_scale);
     let host = head
         .get("host")
         .and_then(Value::as_str)
@@ -707,6 +782,9 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
         .ok_or_else(|| bad("host missing"))?
         .to_string();
     let hide = parse_hide(head)?;
+    let mut cut = (version == HEAD_VERSION_CUT)
+        .then(|| CutHead::header(head, &hide))
+        .transpose()?;
 
     // The skin: exactly one.
     let skins = doc.array("skins");
@@ -838,6 +916,19 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
                 .ok_or_else(|| bad(format!("unknown part '{label}'")))?;
             let attrs = p.get("attributes").ok_or_else(|| bad("attributes"))?;
             let attr = |k: &str| usize_of(attrs, k);
+            if let Some(cut) = &mut cut {
+                if let Some(submesh) = p.get("extras").and_then(|e| u_of(e, "sf_host_submesh")) {
+                    let mut skin = cut.read_skin(&doc, p, submesh)?;
+                    total_vertices += skin.corners.len();
+                    if total_vertices > MAX_VERTICES || cut.skins.len() >= MAX_PRIMITIVES {
+                        return Err(bad("too many skin corners"));
+                    }
+                    let n = skin.corners.len();
+                    skin.targets = read_targets(&doc, p, &shape_of, n, scales)?;
+                    cut.skins.push(skin);
+                    continue;
+                }
+            }
             let pos_acc = attr("POSITION").ok_or_else(|| bad("POSITION missing"))?;
             let positions = doc.floats(pos_acc, 3, MAX_VERTICES)?;
             let n = positions.len() / 3;
@@ -919,49 +1010,7 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
                     *slot = v.as_f64().unwrap_or(1.0) as f32;
                 }
             }
-            let mut targets = Vec::new();
-            let tlist = p
-                .get("targets")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice);
-            if tlist.len() > MAX_TARGETS {
-                return Err(bad("too many targets"));
-            }
-            for (k, t) in tlist.iter().enumerate() {
-                let Some(Some(shape)) = shape_of.get(k) else {
-                    continue;
-                };
-                let dp = match usize_of(t, "POSITION") {
-                    Some(a) => doc.scaled_floats(a, 3, position_scale)?,
-                    None => vec![0.0; n * 3],
-                };
-                let dn = match usize_of(t, "NORMAL") {
-                    Some(a) => doc.scaled_floats(a, 3, normal_scale)?,
-                    None => vec![0.0; n * 3],
-                };
-                if dp.len() != n * 3 || dn.len() != n * 3 {
-                    return Err(bad("target count differs from the primitive's"));
-                }
-                let deltas: Vec<TargetDelta> = dp
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(dn.as_chunks::<3>().0)
-                    .enumerate()
-                    .filter(|(_, (p, q))| p.iter().chain(q.iter()).any(|x| x.abs() > 1e-7))
-                    .map(|(v, (p, q))| TargetDelta {
-                        vertex: v as u32,
-                        position: *p,
-                        normal: *q,
-                    })
-                    .collect();
-                if !deltas.is_empty() {
-                    targets.push(HeadTarget {
-                        shape: *shape,
-                        deltas,
-                    });
-                }
-            }
+            let targets = read_targets(&doc, p, &shape_of, n, scales)?;
             primitives.push(HeadPrimitive {
                 part,
                 positions: positions.as_chunks::<3>().0.to_vec(),
@@ -977,7 +1026,10 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
             });
         }
     }
-    if primitives.is_empty() {
+    if cut.as_ref().is_some_and(|c| c.skins.is_empty()) {
+        return Err(bad("a cut head without skin"));
+    }
+    if primitives.is_empty() && cut.is_none() {
         return Err(bad("no skinned primitive"));
     }
     Ok(HeadAsset {
@@ -986,6 +1038,7 @@ pub fn read_glb(bytes: &[u8]) -> R<HeadAsset> {
         joints,
         inverse_bind,
         primitives,
+        cut,
         textures,
         ignored_targets,
     })
@@ -1144,6 +1197,43 @@ impl Bin {
         }));
         self.accessors.len() - 1
     }
+
+    /// A primitive's morph targets (`of`) as accessors, one pair per shape of the file.
+    fn targets(
+        &mut self,
+        shapes: &[usize],
+        of: &[HeadTarget],
+        n: usize,
+        packed: Option<(f32, f32)>,
+    ) -> Vec<Value> {
+        let mut targets = Vec::new();
+        for s in shapes {
+            let t = of.iter().find(|t| t.shape == *s);
+            let dp: Vec<(u32, [f32; 3])> = t.map_or(Vec::new(), |t| {
+                t.deltas
+                    .iter()
+                    .filter(|d| d.position.iter().any(|x| *x != 0.0))
+                    .map(|d| (d.vertex, d.position))
+                    .collect()
+            });
+            let dn: Vec<(u32, [f32; 3])> = t.map_or(Vec::new(), |t| {
+                t.deltas
+                    .iter()
+                    .filter(|d| d.normal.iter().any(|x| *x != 0.0))
+                    .map(|d| (d.vertex, d.normal))
+                    .collect()
+            });
+            let (ap, an) = match packed {
+                Some((sp, sn)) => (
+                    self.sparse_vec3_packed(n, &dp, SHORT, sp),
+                    self.sparse_vec3_packed(n, &dn, BYTE, sn),
+                ),
+                None => (self.sparse_vec3(n, &dp), self.sparse_vec3(n, &dn)),
+            };
+            targets.push(json!({"POSITION": ap, "NORMAL": an}));
+        }
+        targets
+    }
 }
 
 const BYTE: u64 = 5120;
@@ -1192,6 +1282,9 @@ pub fn encode_png(t: &HeadTexture) -> R<Vec<u8>> {
 /// Write a head asset as the contract's glb: one mesh, one primitive per [`HeadPrimitive`], the
 /// targets in [`SHAPES`] order (every shape any primitive has), sparse.
 pub fn write_glb(asset: &HeadAsset) -> R<Vec<u8>> {
+    if asset.cut.is_some() {
+        return write_glb_packed(asset);
+    }
     write(asset, None)
 }
 
@@ -1200,12 +1293,7 @@ pub fn write_glb(asset: &HeadAsset) -> R<Vec<u8>> {
 pub fn delta_scales(asset: &HeadAsset) -> (f32, f32) {
     let mut sp = 0.0f32;
     let mut sn = 0.0f32;
-    for d in asset
-        .primitives
-        .iter()
-        .flat_map(|p| &p.targets)
-        .flat_map(|t| &t.deltas)
-    {
+    for d in asset.all_targets().flat_map(|t| &t.deltas) {
         sp = d.position.iter().fold(sp, |m, x| m.max(x.abs()));
         sn = d.normal.iter().fold(sn, |m, x| m.max(x.abs()));
     }
@@ -1215,7 +1303,8 @@ pub fn delta_scales(asset: &HeadAsset) -> (f32, f32) {
 
 /// Write a head asset as the packed contract ([`HEAD_VERSION_PACKED`]): what [`write_glb`]
 /// writes, with SHORT position and BYTE normal morph values, BYTE rest normals, UBYTE (or
-/// USHORT) joints, USHORT weights and USHORT indices where the counts allow.
+/// USHORT) joints, USHORT weights and USHORT indices where the counts allow. A head with a cut
+/// skin is written as [`HEAD_VERSION_CUT`], which is always packed.
 pub fn write_glb_packed(asset: &HeadAsset) -> R<Vec<u8>> {
     write(asset, Some(delta_scales(asset)))
 }
@@ -1238,6 +1327,12 @@ fn write(asset: &HeadAsset, packed: Option<(f32, f32)>) -> R<Vec<u8>> {
     }
     let mut materials = Vec::new();
     let mut prims = Vec::new();
+    if let Some(cut) = &asset.cut {
+        materials.push(json!({"name": "host", "extras": {"sf_part": PartKind::Skin.label()}}));
+        for skin in &cut.skins {
+            prims.push(cut::write_skin(&mut bin, skin, &shapes, packed));
+        }
+    }
     for p in &asset.primitives {
         let n = p.positions.len();
         let pos: Vec<f32> = p.positions.iter().flatten().copied().collect();
@@ -1272,32 +1367,7 @@ fn write(asset: &HeadAsset, packed: Option<(f32, f32)>) -> R<Vec<u8>> {
                 bin.uints(&p.indices, UINT, "SCALAR", p.indices.len()),
             )
         };
-        let mut targets = Vec::new();
-        for s in &shapes {
-            let t = p.targets.iter().find(|t| t.shape == *s);
-            let dp: Vec<(u32, [f32; 3])> = t.map_or(Vec::new(), |t| {
-                t.deltas
-                    .iter()
-                    .filter(|d| d.position.iter().any(|x| *x != 0.0))
-                    .map(|d| (d.vertex, d.position))
-                    .collect()
-            });
-            let dn: Vec<(u32, [f32; 3])> = t.map_or(Vec::new(), |t| {
-                t.deltas
-                    .iter()
-                    .filter(|d| d.normal.iter().any(|x| *x != 0.0))
-                    .map(|d| (d.vertex, d.normal))
-                    .collect()
-            });
-            let (ap, an) = match packed {
-                Some((sp, sn)) => (
-                    bin.sparse_vec3_packed(n, &dp, SHORT, sp),
-                    bin.sparse_vec3_packed(n, &dn, BYTE, sn),
-                ),
-                None => (bin.sparse_vec3(n, &dp), bin.sparse_vec3(n, &dn)),
-            };
-            targets.push(json!({"POSITION": ap, "NORMAL": an}));
-        }
+        let targets = bin.targets(&shapes, &p.targets, n, packed);
         let mut pbr = Map::new();
         pbr.insert("baseColorFactor".into(), json!(p.colour_factor));
         pbr.insert("metallicFactor".into(), json!(0.0));
@@ -1352,13 +1422,17 @@ fn write(asset: &HeadAsset, packed: Option<(f32, f32)>) -> R<Vec<u8>> {
         } => json!({"triangles": ranges, "host_triangles": n}),
         Hide::Triangles { ranges, .. } => json!({"triangles": ranges}),
     };
-    let head = match packed {
+    let mut head = match packed {
         Some((sp, sn)) => json!({
             "host": asset.host, "version": HEAD_VERSION_PACKED, "hide": hide,
             "quantized": {"position_delta": sp, "normal_delta": sn}
         }),
         None => json!({"host": asset.host, "version": HEAD_VERSION, "hide": hide}),
     };
+    if let (Some(cut), Some(o)) = (&asset.cut, head.as_object_mut()) {
+        o.insert("version".into(), json!(HEAD_VERSION_CUT));
+        o.insert("host_hash".into(), json!(format!("{:016x}", cut.host_hash)));
+    }
     let mut root = json!({
         "asset": {
             "version": "2.0",
@@ -1451,6 +1525,7 @@ pub fn synthetic() -> HeadAsset {
         joints: vec!["Bip01 Head".into(), "Bip01 Neck".into()],
         inverse_bind: vec![IDENTITY; 2],
         primitives: vec![skin, eye],
+        cut: None,
         textures: vec![HeadTexture {
             width: 2,
             height: 2,

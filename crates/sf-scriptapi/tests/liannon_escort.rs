@@ -118,6 +118,21 @@ impl Run {
         self.api.take_dialog()
     }
 
+    /// Every trooper that stands gets its life back.
+    fn heal_troopers(&mut self) {
+        for n in TROOPERS {
+            if let Some(f) = self
+                .world
+                .find_npc(n)
+                .and_then(|i| self.world.figure_mut(i))
+            {
+                if !f.has_flag(figure_flags::DEAD) {
+                    f.stats.life.used = 0;
+                }
+            }
+        }
+    }
+
     fn run(&mut self, ticks: u64) {
         let end = self.world.tick + ticks;
         while self.world.tick < end {
@@ -865,6 +880,11 @@ fn the_march_walks_on_forward_after_every_fight() {
         // what is measured here; since AUTO-DEF (COMBAT-01-37) the idle avatar answers a goblin
         // inside its own blow's reach there, which shifts this run's rolls on the shared random
         // stream but not the rule under test (the troopers' walk home).
+        //
+        // The troopers are healed every tick, as the avatar is: whether five soldiers without the
+        // player's help outlive the goblins at the portal is the fight's luck, not the march's rule.
+        // Over 120 seeds they all fell in 18 marches before FIG-JOB-59 and in 39 with it (a pack
+        // finishes off its wounded: 0x0075B7CE's wound factor, scored again at each blow's end).
         run.avatar_near(Cell::new(69, 202));
         // Arc length of the march's polyline up to the point nearest to `at`.
         let progress = |at: Cell| -> f64 {
@@ -895,7 +915,10 @@ fn the_march_walks_on_forward_after_every_fight() {
         let mut base_kept = None;
         let mut solved_at = None;
         for _ in 0..1500 {
-            run.run(10);
+            for _ in 0..10 {
+                run.heal_troopers();
+                run.step();
+            }
             for (k, n) in TROOPERS.iter().enumerate() {
                 let Some(f) = run.world.find_npc(*n).and_then(|i| run.world.figure(i)) else {
                     continue;

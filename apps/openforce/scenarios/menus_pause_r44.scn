@@ -1,12 +1,9 @@
-# menus_pause_r44: the game's settings page truly pauses the game (owner finding 5: the game looped
-# about every half second under the open settings). On the wall clock a held game that kept
-# its tick accumulator running showed a tick_alpha that cycled between two ticks while the tick
-# stood still, so every figure stepped forward and snapped back. The tick AND tick_alpha are printed
-# twice, two seconds apart, under the open settings page, and again after it closed. Run it live with
-# `openforce run --scenario menus_pause_r44.scn --realtime --no-audio` (on the gate's fixed clock it only
-
-
-# proves the tick; it has no captures because wall-clock pictures differ) .
+# menus_pause_r44: the game's settings page pauses the game (owner finding 5: the game looped about
+# every half second under the open settings). This is a live wall-clock rig: run it with
+# `openforce run --scenario menus_pause_r44.scn --realtime --no-audio` and read the printed ticks
+# and `settings_game` (twice two seconds apart under the settings page, then after closing it).
+# The only gate assertion is `options.page == 1`; the tick prints are not asserted and there are no
+# captures (wall-clock pictures differ).
 set covers ui
 set window 1280 720
 set wallclock on

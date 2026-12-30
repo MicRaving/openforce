@@ -81,6 +81,17 @@ pub fn request_window(request: WindowRequest) {
     }
 }
 
+/// The size a scenario's `window` step asks its own window for, until the window took it.
+static HARNESS_SIZE: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+/// Give the test harness's window another size while it is open, in device pixels: what
+/// [`request_window`] refuses there.
+pub fn resize_harness_window(width: u32, height: u32) {
+    if let Ok(mut slot) = HARNESS_SIZE.lock() {
+        *slot = Some((width.max(1), height.max(1)));
+    }
+}
+
 /// The request the window opens with, if the settings made one.
 pub fn window_request() -> Option<WindowRequest> {
     WINDOW_REQUEST.lock().ok().and_then(|slot| slot.0)
@@ -254,6 +265,10 @@ pub enum LiveKey {
     F12,
     /// A digit of the numeric keypad, 0..=9 (the group keys' numpad aliases).
     Numpad(u8),
+    /// The keypad's plus, minus and star (the game-speed keys, ours).
+    NumpadPlus,
+    NumpadMinus,
+    NumpadStar,
 }
 
 /// The mouse buttons the live view reads.
@@ -400,9 +415,13 @@ pub struct LiveFrame {
     pub effects: Option<crate::effects::EffectBatch>,
     /// Scene nodes an effect fades or tints, `(node, value)` with the value made by `effects::pack_fade_tint` (EFFECT-01-10).
     pub fades: Vec<(usize, f32)>,
+    /// The figures' own shades, `(node, word)` ([`crate::live::LiveScene::node_looks`]).
+    pub looks: Vec<(usize, u16)>,
     /// Water splashes to start this frame, `(position in renderer space, strength)`
     /// (RENDER-01-15, [`crate::GpuRenderer::splash`]).
     pub splashes: Vec<(Vec3, f32)>,
+    /// The ground traces of this frame (TRACES-01, ours); `None` leaves the ones that stand.
+    pub ground_marks: Option<crate::ground_marks::MarkFrame>,
     /// The sea's look this frame (ours, RENDER-01-26: the wild-sea study). `None` keeps the
     /// renderer's current look, so a normal game and most captures use the calm water.
     pub sea: Option<(crate::fluid::SeaLook, f32)>,
@@ -415,6 +434,9 @@ pub struct LiveFrame {
     pub weather: Option<crate::weather::WeatherKind>,
     /// The hold the forced kind plays for, sim seconds (`0` = for the run).
     pub weather_hold: f32,
+    /// The transition of the forced kind (`0x00879330`'s third argument, RENDER-03): below 1
+    /// snaps to it, anything else blends over the ramp; `None` blends.
+    pub weather_transition: Option<f32>,
     /// The game's sim tick: the weather machine's own clock (its picks and the snow cover
     /// (RENDER-03-10, ours). 0 before the game runs.
     pub tick: u64,
@@ -439,6 +461,9 @@ pub struct LiveFrame {
     /// The scene nodes whose faint silhouette draws through obscuring objects (ours, UI-01,
     /// the shine-through setting); empty is today's look.
     pub silhouette: Vec<(usize, u8)>,
+    /// The player's game speed (ours, CORE-01-15): the rate the wall-clock motion runs at
+    /// and the seconds it has built up ahead of the wall clock. `(1.0, 0.0)` is the plain game.
+    pub pace: (f32, f64),
 }
 
 /// A rectangle of pixels laid over a shown image (see [`LiveFrame::image_patch`]): `frame` is
@@ -452,6 +477,16 @@ pub struct ImagePatch {
 }
 
 impl LiveFrame {
+    /// This frame, to be drawn again later (a window's frozen background, a travel): without what
+    /// happens once, the new ground traces and the splashes. Each further drawing would lay the
+    /// same marks and start the same splashes again.
+    pub fn kept(&self) -> Self {
+        let mut kept = self.clone();
+        kept.ground_marks = None;
+        kept.splashes.clear();
+        kept
+    }
+
     /// A frame that shows only `image`: no 3D scene is drawn.
     pub fn image(image: impl Into<std::sync::Arc<Frame>>) -> Self {
         Self {
@@ -474,17 +509,21 @@ impl LiveFrame {
             shadow_focus: None,
             effects: None,
             fades: Vec::new(),
+            looks: Vec::new(),
             splashes: Vec::new(),
+            ground_marks: None,
             sea: None,
             clock: None,
             weather: None,
             weather_hold: 0.0,
+            weather_transition: None,
             tick: 0,
             cloth_clock: None,
             weather_origin: None,
             precipitation: None,
             sim_weather: None,
             silhouette: Vec::new(),
+            pace: (1.0, 0.0),
         }
     }
 }
@@ -582,6 +621,7 @@ pub fn run_live(
     // `OPENFORCE_LATE_POSES=0` keeps every pose in the frame (the A/B of PERF-01).
     set_late_poses(std::env::var("OPENFORCE_LATE_POSES").ok().as_deref() != Some("0"));
     let mut host = Host {
+        harness_size: None,
         initial_scene: Some(scene.clone()),
         options,
         app,
@@ -801,6 +841,7 @@ struct PoseInput {
     day_fraction: Option<f32>,
     weather: Option<crate::weather::WeatherKind>,
     weather_hold: f32,
+    weather_transition: Option<f32>,
     tick: u64,
     cloth_clock: Option<f64>,
     weather_origin: Option<(u64, bool)>,
@@ -808,6 +849,7 @@ struct PoseInput {
     sea: Option<(crate::fluid::SeaLook, f32)>,
     precipitation: Option<bool>,
     sim_weather: Option<(u8, f32)>,
+    pace: (f32, f64),
     /// The fog of war veil ([`LiveApp::fog_veil`]).
     veil: crate::fogveil::VeilState,
     /// The spell gushes the app made for this frame (RENDER-04).
@@ -821,7 +863,9 @@ struct PoseInput {
 struct FrameJob {
     effects: Option<crate::effects::EffectBatch>,
     fades: Vec<(usize, f32)>,
+    looks: Vec<(usize, u16)>,
     splashes: Vec<(Vec3, f32)>,
+    ground_marks: Option<crate::ground_marks::MarkFrame>,
     fog_shift: Option<f32>,
     shadow_half: Option<f32>,
     shadow_focus: Option<f32>,
@@ -1051,7 +1095,12 @@ static STREAM_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 
 fn read_streamed_inner(art: &crate::art::Art, name: &str) -> Option<Vec<u8>> {
     match art.source_bytes(name) {
-        Ok(crate::texture_source::Fetched::Raw(bytes)) => Some(bytes),
+        // A DDS without its full mip chain (a mod's one-level file) gets the levels it lacks
+        // here, on the reader thread: the placeholder has them all, and the render thread's
+        // fill then writes every one as it is (blackrect152, `crate::mip_fill`).
+        Ok(crate::texture_source::Fetched::Raw(bytes)) => {
+            Some(crate::mip_fill::complete_chain(&bytes).unwrap_or(bytes))
+        }
         Ok(crate::texture_source::Fetched::Blocks(blocks)) => {
             sf_image::blocks_to_ktx2(&blocks, 3).ok()
         }
@@ -1703,10 +1752,16 @@ impl RenderHost {
         }
         self.renderer.set_sim_weather(input.sim_weather);
         crate::cloth::set_scenario_clock(input.cloth_clock);
+        crate::cloth::set_pace(input.pace.0);
+        self.renderer.set_pace_offset(input.pace.1);
         self.renderer.set_fog_veil(&input.veil);
         crate::wind::admit(input.gushes);
         if let Some(kind) = input.weather {
-            self.renderer.set_weather_for(kind, input.weather_hold);
+            self.renderer.set_weather_for_transition(
+                kind,
+                input.weather_transition,
+                input.weather_hold,
+            );
         }
         if let Some(on) = input.precipitation {
             self.renderer.set_precipitation(on);
@@ -1763,7 +1818,13 @@ impl RenderHost {
         for (at, strength) in &job.splashes {
             self.renderer.splash(*at, *strength);
         }
+        self.renderer.set_ground_marks(
+            &self.context.device,
+            &self.context.queue,
+            job.ground_marks.as_ref(),
+        );
         self.renderer.set_node_fades(&job.fades);
+        self.renderer.set_node_looks(&job.looks);
         // The batch is moved out of the frame, not cloned: the app builds it once per frame
         // (~7k vertices) and the copy was pure waste (framerate-r45).
         self.renderer
@@ -1905,6 +1966,7 @@ impl RenderHost {
             self.first_frame = false;
             vram_log(&self.context.device, "first in-game frame");
         }
+        crate::vram::answer(&self.context.device);
         done
     }
 
@@ -2972,6 +3034,9 @@ struct Host<'a> {
     /// The run's first scene, handed to the render half when the window is created.
     initial_scene: Option<Scene>,
     options: &'a WindowOptions,
+    /// The size a scenario's `window` step gave the open window: it counts instead of the
+    /// options' from then on.
+    harness_size: Option<(u32, u32)>,
     app: &'a mut dyn LiveApp,
     max_frames: Option<u64>,
     /// The render half: its thread, or the inline A/B path (`OPENFORCE_RENDER_THREAD=0`).
@@ -3257,6 +3322,14 @@ impl Host<'_> {
     /// present mode. Borderless and fullscreen cover the monitor, so the size applies when the
     /// window goes back to windowed.
     fn apply_window_request(&mut self) {
+        let harness = HARNESS_SIZE.lock().ok().and_then(|mut slot| slot.take());
+        if let (Some((width, height)), Some(screen)) = (harness, self.screen.as_ref()) {
+            // The size the window keeps from here on (`WindowEvent::Resized` restores it).
+            self.harness_size = Some((width, height));
+            let _ = screen
+                .window
+                .request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        }
         let Some(request) = take_window_request() else {
             return;
         };
@@ -3364,17 +3437,21 @@ impl Host<'_> {
             shadow_focus,
             effects,
             fades,
+            looks,
             splashes,
+            ground_marks,
             sea,
             clock,
             weather,
             weather_hold,
+            weather_transition,
             tick,
             cloth_clock,
             weather_origin,
             precipitation,
             sim_weather,
             silhouette,
+            pace,
         } = frame;
         if let Some(title) = &title {
             if let Some(screen) = self.screen.as_mut() {
@@ -3442,6 +3519,7 @@ impl Host<'_> {
                 day_fraction,
                 weather,
                 weather_hold,
+                weather_transition,
                 tick,
                 cloth_clock,
                 weather_origin,
@@ -3449,6 +3527,7 @@ impl Host<'_> {
                 sea,
                 precipitation,
                 sim_weather,
+                pace,
                 veil,
                 gushes,
                 tick_budget,
@@ -3494,7 +3573,9 @@ impl Host<'_> {
             let mut job = FrameJob {
                 effects,
                 fades,
+                looks,
                 splashes,
+                ground_marks,
                 fog_shift,
                 shadow_half,
                 shadow_focus,
@@ -3751,8 +3832,10 @@ impl ApplicationHandler for Host<'_> {
                     if screen.window.is_maximized() {
                         screen.window.set_maximized(false);
                     }
-                    let wanted =
-                        winit::dpi::PhysicalSize::new(self.options.width, self.options.height);
+                    let (width, height) = self
+                        .harness_size
+                        .unwrap_or((self.options.width, self.options.height));
+                    let wanted = winit::dpi::PhysicalSize::new(width, height);
                     if size != wanted && screen.restore_left > 0 {
                         // A window that lost its size (a desktop change, another window's snap)
                         // gets it back, a few tries only: the captures need the exact surface.
@@ -4022,6 +4105,9 @@ fn live_key(code: KeyCode) -> Option<LiveKey> {
         KeyCode::Numpad7 => LiveKey::Numpad(7),
         KeyCode::Numpad8 => LiveKey::Numpad(8),
         KeyCode::Numpad9 => LiveKey::Numpad(9),
+        KeyCode::NumpadAdd => LiveKey::NumpadPlus,
+        KeyCode::NumpadSubtract => LiveKey::NumpadMinus,
+        KeyCode::NumpadMultiply => LiveKey::NumpadStar,
         _ => return None,
     })
 }
@@ -4422,6 +4508,46 @@ mod tests {
         let mut in_flight = 2;
         assert!(reports_through_last(&rx, &mut in_flight).is_empty());
         assert_eq!(in_flight, 0);
+    }
+
+    /// The save window draws the kept frame as long as it is open: the game frame's marks and
+    /// splashes stay the ones it made, however often that is.
+    #[test]
+    fn a_kept_frame_drawn_a_hundred_times_lays_no_mark_again() {
+        use crate::ground_marks::{Class, Laid, MarkFrame, MarkVertex, Rings};
+        let mark = Laid {
+            class: Class::Blood,
+            at: [4.0, 4.0],
+            needs_snow: false,
+            end: 60.0,
+            vertices: vec![MarkVertex::default(); 3],
+        };
+        let mut frame = LiveFrame::image(Frame {
+            width: 1,
+            height: 1,
+            rgba8: vec![0; 4],
+        });
+        frame.ground_marks = Some(MarkFrame {
+            now: 1.0,
+            fresh: vec![mark],
+            ..MarkFrame::default()
+        });
+        frame.splashes.push((Vec3::ZERO, 1.0));
+        let (mut rings, mut splashes) = (Rings::default(), 0);
+        let mut draw = |frame: &LiveFrame, rings: &mut Rings| {
+            splashes += frame.splashes.len();
+            if let Some(marks) = &frame.ground_marks {
+                rings.take(marks, |_| false, |_, _| {});
+            }
+        };
+        draw(&frame, &mut rings);
+        assert_eq!(rings.counts(), [0, 1, 0]);
+        let kept = frame.kept();
+        for _ in 0..100 {
+            draw(&kept, &mut rings);
+        }
+        assert_eq!(rings.counts(), [0, 1, 0], "still the one mark");
+        assert_eq!(splashes, 1);
     }
 
     /// The settings' window request (r70): the window carries a request out once, a repeat of

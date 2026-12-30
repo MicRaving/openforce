@@ -49,6 +49,12 @@ print render.effects.lights
 expect render.effects.named contains BurnFromFeet
 capture a_fireburst_burn
 wait 2s
+# The first target died of Fire Burst's burns and Die's end moved its corpse to the first free
+# cell of the 15-ring table (0x006E87C0, 7af5e2620), off this zoomed view: spawn a fresh dummy
+# beside the caster for Fire Ball's own hit/burn stage.
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
 setup mana 4000
 click hud Command(1)
 expect armed_spell == 6

@@ -15,7 +15,8 @@
 //!    skeleton indices (`ASSETS-03-5`).
 //! 2. The scheme of the category: [`loop_::subdivide`] (Loop with crease and corner rules,
 //!    `ASSETS-03-3`) for buildings and nature, [`pn::refine`] (PN triangles on the source
-//!    normals, interpolating, `ASSETS-03-3b`) for figures; UVs linear per face (`ASSETS-03-4`).
+//!    normals, interpolating, `ASSETS-03-3b`); UVs linear per face (`ASSETS-03-4`). A figure gets one
+//!    smooth surface through all its submeshes instead ([`smooth::refine`], FACE-02-71).
 //! 3. [`normals::corner_normals`] — one normal per corner, averaged within a smooth cluster
 //!    (`ASSETS-03-6`).
 //! 4. [`hd::build`] — choose the level from the triangle budget (`ASSETS-03-7`) and pack the
@@ -25,8 +26,11 @@
 
 pub mod hd;
 pub mod loop_;
+mod near;
 pub mod normals;
 pub mod pn;
+pub mod smooth;
+mod sparse;
 #[cfg(test)]
 mod testmesh;
 pub mod topology;
@@ -52,4 +56,4 @@ pub const EXTREME_SET: &str = "models_hd_extreme";
 /// The pipeline's version, stamped into the conversion manifest so a rerun skips a model whose
 /// source and tool version are unchanged (`ASSETS-r41.md`). **Bump the revision whenever the
 /// output of [`build`] changes**, or a rerun keeps stale models.
-pub const TOOL_VERSION: &str = "sf-meshhd 10";
+pub const TOOL_VERSION: &str = "sf-meshhd 11";

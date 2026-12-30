@@ -3,6 +3,7 @@
 # Greyfell. Each shot pins the camera (`view`, renderer space = cell * 1.4) so the ground inside a
 # decal and the ground beside it are both in frame; the luminance pair is measured from the PNGs.
 # Borderless at the monitor's size (a demo, not a golden); every state held to be judged.
+# owner-review: whether any ground decal shows as a solid black patch
 set covers render
 set hdtextures off
 set windowmode borderless
@@ -44,12 +45,14 @@ capture hill_top
 # A stone gate (0x085d at 357,395) with its own decal quad.
 view 470.0,42.0,530.0,499.8,28.0,553.0
 wait 20s
+# expect: the stone gate with the decal is not in frame; source: header (0x085d at 357,395)
+expect object.357.395.kind == 2141
 capture gate
 
 # Greyfell's meadow: the elf tree with its decal (cell 425,276) and the greenland rock (314,255),
 # the two the owner's captures show bare. (`set map` swaps the world in place: Greyfell's own
 # opening runs its cutscene on its own.)
-set map map/campaign/000_Greyfell.map
+set map map map/campaign/000_Greyfell.map
 wait_until phase == InGame within 300s
 speed 12
 wait_until cutscene == false within 300s

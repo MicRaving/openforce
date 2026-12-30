@@ -5,36 +5,23 @@
 //! `SndEnvSounds.lua` binds each **landscape texture** to one of five categories
 //! (`AttachTexture("landscape_island_002_grassD", "grass")`) and then attaches stems to a
 //! category with a volume and a probability (`AttachSound(stem, volume, probability, codec,
-//! category)`). The map's ground under the listener selects the category; the loops are
-//! `atmo_<category>_loop_wind` (snow, grass, desert) and `atmo_swamp_loop_night` (the swamp's
-//! only attached loop). A category without a loop (`stone`, `unknown`) is silence, not a
-//! substitute.
+//! category)`). The rows named `atmo_<category>_loop_*` are ordinary rows of that list: the engine
+//! draws them like the birds and plays each once through (SOUND-01-54), so the wind comes and
+//! goes. A category without rows (`stone`, `unknown`) is silence, not a substitute.
 //!
 //! `water`, `swamp`, `lava` and the `object_*` loops are `DrwSound.lua` cues with `Atmo = 1`;
 //! they play at the place of the water body or the burning object.
 //!
-//! The collection's one-shots (`atmo_<category>_one_*`, the rows `AttachSound` attaches with a
-//! probability and a codec) run on the engine's own tick (`0x00575160`, `0x00574E90`): every
+//! The collection's rows (each `AttachSound` with its probability and codec) run on the engine's own tick (`0x00575160`, `0x00574E90`): every
 //! [`UPDATE_SECONDS`] the node picks one of its category's rows by the engine's LCG
 //! ([`EnvLcg`], `0x00573CB0`'s step) and rolls `roll01 * 100 < probability * share`, where
-//! `share = count * 100 / nodes` is the node's share of the terrain (`0x00574DD0`). Our terrain
-//! is a cell grid with a category per cell, so the share is the category's tile share from
-//! [`tile_share`]; the engine's node granularity is the open point (`SOUND-01-9`).
+//! `share = count * 100 / nodes` is the node's share of the terrain (`0x00574DD0`). The engine's
+//! counts are the triangles drawn in the frame (`0x007ABBC0`: cleared by `0x007AAC60`, added by
+//! `0x007AACC0`), so the share follows the terrain in view (`SOUND-01-59`); [`AmbienceNodes`]
+//! takes the frame's counts through [`AmbienceNodes::set_frame_counts`], and the map-load shares
+//! from [`tile_share`] stand only until the first frame is counted.
 
 use std::collections::BTreeMap;
-
-/// The looping cue of a category, when the script attaches one.
-pub fn wind_cue(category: &str) -> Option<&'static str> {
-    match category.trim().to_ascii_lowercase().as_str() {
-        "grass" => Some("atmo_grass_loop_wind"),
-        "desert" => Some("atmo_desert_loop_wind"),
-        "snow" => Some("atmo_snow_loop_wind"),
-        // The swamp's `_loop_day` is commented out in the shipped script; only the night loop is
-        // attached, so it is the swamp's one loop.
-        "swamp" => Some("atmo_swamp_loop_night"),
-        _ => None,
-    }
-}
 
 /// The `DrwSound.lua` cues that are ambience loops at a place.
 pub fn place_loop(cue: &str) -> Option<&'static str> {
@@ -80,6 +67,11 @@ pub fn texture_categories(script: &str) -> BTreeMap<u16, String> {
     out
 }
 
+/// The snow gust whose recording holds a two-note chime (SOUND-01-CHIME, ours: never played).
+const CHIME_WIND: &str = "atmo_snow_one_wind_34";
+/// The clean gust its rows play instead, so the snow's wind stays as frequent as before.
+const CLEAN_WIND: &str = "atmo_snow_one_wind_33";
+
 /// What `SndEnvSounds.lua` declares: the texture-to-category table and the `AttachSound` rows.
 ///
 /// A corpus holds the declarative source; a retail install ships the script **only inside its
@@ -99,19 +91,28 @@ pub struct EnvScript {
 impl EnvScript {
     /// Read the script from its bytes: source text or a compiled chunk.
     pub fn parse(bytes: &[u8]) -> Self {
-        if bytes.starts_with(&sf_lua::bytecode::SIGNATURE) {
-            return Self::from_compiled(bytes);
+        let mut script = if bytes.starts_with(&sf_lua::bytecode::SIGNATURE) {
+            Self::from_run(bytes, sf_audio::ScriptFlags::platinum())
+        } else {
+            let text = String::from_utf8_lossy(bytes);
+            Self {
+                textures: texture_categories(&text),
+                sounds: attach_sounds(&text),
+            }
+        };
+        for sound in &mut script.sounds {
+            if sound.stem.eq_ignore_ascii_case(CHIME_WIND) {
+                sound.stem = CLEAN_WIND.to_string();
+            }
         }
-        let text = String::from_utf8_lossy(bytes);
-        Self {
-            textures: texture_categories(&text),
-            sounds: attach_sounds(&text),
-        }
+        script
     }
 
-    /// Run a compiled chunk with a host that records the collection's calls. A chunk that fails
-    /// keeps what it recorded and says why on stderr.
-    fn from_compiled(bytes: &[u8]) -> Self {
+    /// Run the script with a host that records the collection's calls. A chunk that fails keeps
+    /// what it recorded and says why on stderr. The add-on globals are set first, as the sound
+    /// system's constructor does (`0x005BDDD0`): five blocks of the script ask for them, 76 of its
+    /// 240 rows.
+    fn from_run(bytes: &[u8], flags: sf_audio::ScriptFlags) -> Self {
         use sf_lua::{State, Table, Value};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -182,7 +183,14 @@ impl EnvScript {
         }
         st.set_global("EnvSoundCol", Value::Table(collection));
         st.set_global("EnvSoundMgr", Value::Table(manager));
-        if let Err(e) = sf_lua::run_bytecode(&mut st, "script/sndenvsounds.lua", bytes) {
+        crate::system::set_addon_globals(&mut st, flags);
+        let name = "script/sndenvsounds.lua";
+        let ran = if bytes.starts_with(&sf_lua::bytecode::SIGNATURE) {
+            sf_lua::run_bytecode(&mut st, name, bytes)
+        } else {
+            sf_lua::run(&mut st, name, bytes)
+        };
+        if let Err(e) = ran {
             eprintln!(
                 "sound: script/sndenvsounds.lua: {} (the ambience keeps the rows it recorded)",
                 e.message
@@ -290,7 +298,8 @@ pub fn tile_share(weights: &[(String, u32)], category: &str) -> f32 {
 ///
 /// * bit 0 (`1`): the volume carries a further random factor;
 /// * bit 1 (`2`): the pan is random, else centred (`0.5`);
-/// * bit 2 (`4`): the row plays only on the night side (`0x00574E90` flips its angle test on it).
+/// * bit 2 (`4`): the row plays only on the night side, and a row **without** it only on the day
+///   side (`0x00574E90` flips its angle test on the bit, SOUND-01-54).
 ///
 /// Values `0..=7` are the shipped vocabulary; a byte above that is unknown (not silently a
 /// day-only, non-random rule).
@@ -315,7 +324,7 @@ impl EnvCodec {
         self.raw & 2 != 0
     }
 
-    /// Bit 2: night-only.
+    /// Bit 2: night-only; a row without it is day-only.
     pub const fn night_only(self) -> bool {
         self.raw & 4 != 0
     }
@@ -375,9 +384,8 @@ pub struct EnvOneShot {
 /// with [`EnvLcg`] (`0x00573CB0`'s step) and rolls the row's probability against the node's
 /// share (`0x00574DD0`), then plays the row 2-D at the engine's gain and pan (`0x00574E90`).
 ///
-/// Rows whose stem loops (`atmo_*_loop_*`) are not sources: the map plays them as loops
-/// already. A row whose codec bit 2 is set is heard only at night (`night`); its roll is still
-/// drawn, as the engine rolls before its angle test.
+/// A row whose codec bit 2 is set is heard only at night (`night`), any other only by day; its
+/// roll is still drawn, as the engine rolls before its angle test.
 #[derive(Clone, Debug)]
 pub struct OneShotSchedule {
     rows: Vec<EnvSound>,
@@ -398,7 +406,7 @@ impl OneShotSchedule {
     /// ([`tile_share`]). The seed comes from the caller (the map's category), so a run repeats;
     /// nothing here reaches the sim.
     pub fn new(rows: &[EnvSound], share: f32, seed: u64) -> Self {
-        let mut order: Vec<EnvSound> = rows.iter().filter(|row| !loops(row)).cloned().collect();
+        let mut order: Vec<EnvSound> = rows.to_vec();
         // The engine's collection is a `map<category, vector<row>>` in `AttachSound` order; our
         // caller already filters the category, and keeping the script's order keeps the pick's
         // index stable across runs.
@@ -417,7 +425,7 @@ impl OneShotSchedule {
         }
     }
 
-    /// How many one-shot rows the category has (the loops excluded).
+    /// How many rows the category has.
     pub fn sources(&self) -> usize {
         self.rows.len()
     }
@@ -487,9 +495,9 @@ fn step_rows(
         return None;
     }
     let codec = row.codec_info();
-    // `0x00574E90`'s angle test: the night-only rows (codec bit 2) are heard only at night;
-    // the day rows play either side of it.
-    if codec.night_only() && !night {
+    // `0x00574E90`'s angle test: the rows with codec bit 2 are heard only at night, the rows
+    // without it only by day.
+    if codec.night_only() != night {
         return None;
     }
     let random = if codec.random_volume() {
@@ -518,14 +526,15 @@ fn step_rows(
 /// The map's ambience nodes: one per **landscape** sound block (`0x00575160` walks the terrain's
 /// map of blocks and ticks each), not one per `SndEnvSounds.lua` category. Several landscapes
 /// share a category (numbers 2, 3, 4, 5, 6, 15 and 22 are all `grass`), so a category that covers
-/// several landscapes rolls once per block; each block's share is its own ground count over the
-/// map's land samples (`0x00574DD0`: `count * 100 / container`), not the category's whole-map
-/// share, and every block advances the manager's one pick/roll pair in landscape order.
+/// several landscapes rolls once per block. A block's share is its triangle count in the frame
+/// over the frame's total (`0x00574DD0`: `count * 100 / total`, both filled per drawn frame by
+/// `0x007AAC60`/`0x007AACC0`), so it follows the terrain in view (`SOUND-01-59`); until the first
+/// frame's counts arrive the share is the map-load ground share. Every block advances the
+/// manager's one pick/roll pair in landscape order.
 ///
-/// The engine's block key is a four-byte word and its category a string at the block's `+4`
-/// (`0x00573CB0` reads the string); which word keys the map is not decoded, so ours keys by the
-/// landscape texture number the block's category was resolved from. A node with no one-shot row
-/// is silent but still counts in the denominator.
+/// The engine's block key is the landscape texture the terrain loader made the block for
+/// (`0x008A34F0`); ours keys by the landscape texture number the block's category was resolved
+/// from. A node with no one-shot row is silent but still counts in the denominator.
 #[derive(Clone, Debug)]
 pub struct AmbienceNodes {
     nodes: Vec<Node>,
@@ -561,7 +570,7 @@ impl AmbienceNodes {
             .filter_map(|(landscape, (category, own))| {
                 let rows: Vec<EnvSound> = sounds
                     .iter()
-                    .filter(|row| row.category.eq_ignore_ascii_case(category) && !loops(row))
+                    .filter(|row| row.category.eq_ignore_ascii_case(category))
                     .cloned()
                     .collect();
                 let share = if total == 0 {
@@ -591,7 +600,7 @@ impl AmbienceNodes {
         self.nodes.len()
     }
 
-    /// How many one-shot rows the nodes share in all (the loops excluded).
+    /// How many rows the nodes share in all.
     pub fn sources(&self) -> usize {
         self.nodes.iter().map(|n| n.rows.len()).sum()
     }
@@ -613,6 +622,32 @@ impl AmbienceNodes {
             .filter(|n| n.category.eq_ignore_ascii_case(category.trim()))
             .map(|n| n.share)
             .sum()
+    }
+
+    /// Replace every block's share with the frame's counts, in percent of their sum
+    /// (`0x00574DD0`): `count * 100 / total` over `counts`, which carries every landscape the
+    /// drawn blocks named, with or without a node. A block not counted this frame has share 0
+    /// and cannot fire; with no counts at all every share is 0.
+    pub fn set_frame_counts(&mut self, counts: &[(u16, u32)]) {
+        let total: u64 = counts.iter().map(|(_, c)| u64::from(*c)).sum();
+        for node in &mut self.nodes {
+            let own: u64 = counts
+                .iter()
+                .filter(|(landscape, _)| *landscape == node.landscape)
+                .map(|(_, c)| u64::from(*c))
+                .sum();
+            node.share = if total == 0 || own == 0 {
+                0.0
+            } else {
+                own as f32 * 100.0 / total as f32
+            };
+        }
+    }
+
+    /// Whether [`AmbienceNodes::tick`] with `dt` seconds reaches its next tick (the 0.1 s
+    /// accumulator), so the caller counts the frame's terrain only when a tick will use it.
+    pub fn due(&self, dt: f32) -> bool {
+        dt.is_finite() && dt > 0.0 && self.elapsed + dt >= UPDATE_SECONDS
     }
 
     /// Advance by `dt` seconds and return the one-shots the blocks fire, in tick order and, in
@@ -642,9 +677,58 @@ impl AmbienceNodes {
     }
 }
 
-/// Whether an `AttachSound` row is a looping stem rather than a one-shot source.
-fn loops(row: &EnvSound) -> bool {
-    row.stem.contains("_loop_")
+/// The map's terrain sound table for the frame's counts (`SOUND-01-59`): the texture slots each
+/// tile entry names in bytes 0..2 (`0x008A4AA0`: a 2x2 overlay block ORs the slots of its nine
+/// tiles' records into one mask), and chunk 4's slot -> landscape number table (63 bytes, the
+/// key the terrain loader made each sound block for, `0x008A34F0`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TerrainSlots {
+    /// Per tile id, the nonzero slot numbers of entry bytes 0..2, once each.
+    by_tile: Vec<Vec<u8>>,
+    /// Chunk 4's slot -> landscape number table.
+    numbers: Vec<u8>,
+}
+
+impl TerrainSlots {
+    /// The table of a map from chunk 4's `numbers` (its first 63 bytes) and each tile entry's
+    /// bytes.
+    pub fn new(numbers: &[u8], entry_of: impl Fn(u8) -> [u8; 14]) -> Self {
+        let numbers: Vec<u8> = numbers.iter().take(63).copied().collect();
+        let by_tile = (0u8..=u8::MAX)
+            .map(|tile| {
+                let entry = entry_of(tile);
+                let mut slots = Vec::new();
+                for &slot in entry.get(..3).unwrap_or(&[]) {
+                    if slot != 0
+                        && numbers.get(usize::from(slot)).is_some_and(|n| *n != 0)
+                        && !slots.contains(&slot)
+                    {
+                        slots.push(slot);
+                    }
+                }
+                slots
+            })
+            .collect();
+        Self { by_tile, numbers }
+    }
+
+    /// The landscape number a texture slot stands for, `None` for a zero or out-of-range slot.
+    pub fn landscape_of(&self, slot: u8) -> Option<u16> {
+        let n = *self.numbers.get(usize::from(slot))?;
+        (slot != 0 && n != 0).then_some(u16::from(n))
+    }
+
+    /// The slots tile `tile` names in bytes 0..2, once each (empty for a tile with none).
+    pub fn slots_of(&self, tile: u8) -> &[u8] {
+        self.by_tile
+            .get(usize::from(tile))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the table was built at all (an empty one keeps the map-load shares).
+    pub fn is_empty(&self) -> bool {
+        self.by_tile.is_empty() || self.numbers.is_empty()
+    }
 }
 
 /// The script's `AttachSound(stem, volume, probability, codec, category)` rows.
@@ -717,6 +801,42 @@ fn call_args(script: &str, from: usize) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// SOUND-01-CHIME: the gust with the two-note chime is never scheduled; its row stays and
+    /// plays the clean recording.
+    #[test]
+    fn the_chime_in_the_snow_wind_is_never_scheduled() {
+        let script = EnvScript::parse(
+            b"EnvSoundCol:AttachSound(\"atmo_snow_one_wind_34\", 0.8, 0.4, 3, \"snow\")",
+        );
+        assert_eq!(script.sounds.len(), 1);
+        assert_eq!(script.sounds[0].stem, "atmo_snow_one_wind_33");
+        assert_eq!(script.sounds[0].probability, 0.4);
+    }
+
+    /// SOUND-01-58: a script that is run (the paks' compiled copy) sees the add-on globals, so its
+    /// add-on rows are there; without the add-ons the global is not set at all (Lua 4.0 takes 0
+    /// for true).
+    #[test]
+    fn a_run_script_attaches_the_add_ons_rows_when_they_are_installed() {
+        use sf_audio::ScriptFlags;
+        let script = b"EnvSoundCol:AttachSound(\"bird\", 1, 0.3, 3, \"grass\")\n\
+            if SndAddonInstalled then\n\
+            EnvSoundCol:AttachSound(\"wolf\", 1, 0.3, 7, \"grass\")\n\
+            end\n\
+            if SndAddon2Installed then\n\
+            EnvSoundCol:AttachSound(\"frog\", 1, 0.3, 7, \"grass\")\n\
+            end\n";
+        let rows = |flags| -> Vec<String> {
+            EnvScript::from_run(script, flags)
+                .sounds
+                .into_iter()
+                .map(|s| s.stem)
+                .collect()
+        };
+        assert_eq!(rows(ScriptFlags::platinum()), ["bird", "wolf", "frog"]);
+        assert_eq!(rows(ScriptFlags::none()), ["bird"]);
+    }
+
     const SCRIPT: &str = r#"
 EnvSoundCol:AttachTexture("landscape_island_002_grassD", "grass")
 EnvSoundCol:AttachTexture("landscape_island_019_snowD", "snow")
@@ -729,8 +849,6 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let t = texture_categories(SCRIPT);
         assert_eq!(t.get(&2).map(String::as_str), Some("grass"));
         assert_eq!(t.get(&19).map(String::as_str), Some("snow"));
-        assert_eq!(wind_cue("snow"), Some("atmo_snow_loop_wind"));
-        assert_eq!(wind_cue("stone"), None);
     }
 
     #[test]
@@ -846,7 +964,7 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let mut schedule = OneShotSchedule::new(&full, 100.0, 7);
         let mut picked = Vec::new();
         for _ in 0..9 {
-            picked.extend(schedule.tick(0.1, true).into_iter().map(|s| s.cue));
+            picked.extend(schedule.tick(0.1, false).into_iter().map(|s| s.cue));
         }
         assert_eq!(picked.len(), 9, "one row per tick");
         // The same picks straight from the pick stream, modulo the row count.
@@ -862,7 +980,7 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let mut half = OneShotSchedule::new(&full, 50.0, 7);
         let mut onsets = 0usize;
         for _ in 0..10_000 {
-            onsets += half.tick(0.1, true).len();
+            onsets += half.tick(0.1, false).len();
         }
         assert!(
             (4_600..=5_400).contains(&onsets),
@@ -879,14 +997,14 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         );
         assert_eq!(
             (0..1_000)
-                .map(|_| never.tick(0.1, true).len())
+                .map(|_| never.tick(0.1, false).len())
                 .sum::<usize>(),
             0
         );
         let mut absent = OneShotSchedule::new(&rows, 0.0, 1);
         assert_eq!(
             (0..1_000)
-                .map(|_| absent.tick(0.1, true).len())
+                .map(|_| absent.tick(0.1, false).len())
                 .sum::<usize>(),
             0
         );
@@ -902,7 +1020,7 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let mut schedule = OneShotSchedule::new(&rows, 50.0, 7);
         let mut gains = Vec::new();
         for _ in 0..1_000 {
-            for shot in schedule.tick(0.1, true) {
+            for shot in schedule.tick(0.1, false) {
                 gains.push(shot.gain);
                 assert_eq!(shot.pan, 0.0, "codec 0 centres");
             }
@@ -922,7 +1040,7 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let onsets = |seed: u64| {
             let mut schedule = OneShotSchedule::new(&rows, 40.0, seed);
             (0..2_000)
-                .flat_map(|_| schedule.tick(0.1, true))
+                .flat_map(|_| schedule.tick(0.1, false))
                 .map(|s| s.cue)
                 .collect::<Vec<_>>()
         };
@@ -958,18 +1076,31 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         );
     }
 
-    /// The loops of `SndEnvSounds.lua` (the wind and the night loop) are played as loops, so they
-    /// are not one-shot sources.
+    /// The `_loop_` rows of `SndEnvSounds.lua` are drawn like every other row: the wind only by
+    /// day, the night bed only at night (SOUND-01-54).
     #[test]
-    fn loop_rows_are_not_one_shot_sources() {
+    fn the_loop_rows_are_drawn_like_the_others_each_on_its_side_of_the_day() {
         let rows = [
             row("atmo_desert_loop_wind", 0.5, 0),
             row("atmo_desert_loop_night", 0.8, 4),
             row("atmo_desert_one_bird_01", 1.0, 3),
         ];
-        let schedule = OneShotSchedule::new(&rows, 50.0, 3);
-        assert_eq!(schedule.sources(), 1);
-        assert!(OneShotSchedule::new(&rows[..2], 50.0, 3).is_empty());
+        let mut schedule = OneShotSchedule::new(&rows, 50.0, 3);
+        assert_eq!(schedule.sources(), 3);
+        let mut heard = |night: bool| -> std::collections::BTreeSet<String> {
+            (0..3_000)
+                .flat_map(|_| schedule.tick(0.1, night))
+                .map(|s| s.cue)
+                .collect()
+        };
+        assert_eq!(
+            heard(false).into_iter().collect::<Vec<_>>(),
+            ["atmo_desert_loop_wind", "atmo_desert_one_bird_01"]
+        );
+        assert_eq!(
+            heard(true).into_iter().collect::<Vec<_>>(),
+            ["atmo_desert_loop_night"]
+        );
     }
 
     fn cat_row(stem: &str, category: &str, probability: f32) -> EnvSound {
@@ -1000,10 +1131,10 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
             cat_row("atmo_grass_loop_wind", "grass", 0.3),
         ];
         let nodes = AmbienceNodes::new(&weights, &sounds, 7);
-        // Landscapes 2, 3 and 19 have a row; 57's category has none.
+        // Landscapes 2, 3 and 19 have rows (grass two each); 57's category has none.
         assert_eq!(nodes.nodes(), 3);
         assert_eq!(nodes.landscapes().collect::<Vec<_>>(), vec![2, 3, 19]);
-        assert_eq!(nodes.sources(), 3);
+        assert_eq!(nodes.sources(), 5);
         // The shares are the blocks' ground over every land sample (including 57's).
         assert!((nodes.share_of("grass") - 60.0).abs() < 1e-4);
         assert!((nodes.share_of("snow") - 30.0).abs() < 1e-4);
@@ -1024,7 +1155,7 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let mut double_ticks = 0usize;
         let mut total = 0usize;
         for _ in 0..2_000 {
-            let fired = nodes.tick(UPDATE_SECONDS, true).len();
+            let fired = nodes.tick(UPDATE_SECONDS, false).len();
             total += fired;
             if fired > 1 {
                 double_ticks += 1;
@@ -1039,5 +1170,64 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         // average (2 * 0.5) - the split changes the sequence, not the rate.
         let expected = 2_000.0;
         assert!((total as f32 - expected).abs() < 200.0, "{total}");
+    }
+    /// SOUND-01-59: a block's share is its count in the frame over the frame's total (`0x00574DD0`);
+    /// a landscape not drawn this frame has share 0, and one without rows still counts in the
+    /// total (the terrain loader made it a block too).
+    #[test]
+    fn the_frame_counts_set_every_blocks_share() {
+        let weights = [
+            (2u16, "grass".to_string(), 300u32),
+            (3, "grass".to_string(), 300),
+            (19, "snow".to_string(), 400),
+        ];
+        let sounds = [
+            cat_row("atmo_grass_one_bird_01", "grass", 0.3),
+            cat_row("atmo_snow_one_crow_01", "snow", 0.3),
+        ];
+        let mut nodes = AmbienceNodes::new(&weights, &sounds, 7);
+        // 16 grass triangles of landscape 3 and 8 of landscape 2, 24 of a landscape without a
+        // node: snow is not drawn this frame (share 0), though it is half the map.
+        nodes.set_frame_counts(&[(2, 8), (3, 16), (57, 24), (19, 0)]);
+        assert!(
+            (nodes.share_of("grass") - 50.0).abs() < 1e-4,
+            "{}",
+            nodes.share_of("grass")
+        );
+        assert_eq!(nodes.share_of("snow"), 0.0);
+        // Nothing counted (the view on water or sky): every share is 0 and no tick fires.
+        nodes.set_frame_counts(&[]);
+        assert_eq!(nodes.share_of("grass"), 0.0);
+        assert!(nodes.tick(UPDATE_SECONDS, false).is_empty());
+        // due() tells the caller when a tick will use the counts.
+        let fresh = AmbienceNodes::new(&weights, &sounds, 7);
+        assert!(fresh.due(UPDATE_SECONDS));
+        assert!(!fresh.due(0.0) && !fresh.due(f32::NAN));
+        assert!(!fresh.due(UPDATE_SECONDS / 2.0));
+    }
+
+    /// SOUND-01-59: the table names the slots of a tile's entry bytes 0..2 (zero and a slot
+    /// without a landscape skipped), and a slot stands for its landscape number.
+    #[test]
+    fn the_terrain_table_names_the_slots_and_their_landscapes() {
+        let numbers = [0u8, 1, 2, 3, 0, 19];
+        let mut entries = [[0u8; 14]; 256];
+        entries[7][0] = 2;
+        entries[7][1] = 5;
+        entries[7][2] = 2;
+        entries[8][0] = 4;
+        entries[8][1] = 3;
+        entries[9][0] = 0;
+        let table = TerrainSlots::new(&numbers, |t| entries[usize::from(t)]);
+        assert_eq!(table.slots_of(7), &[2, 5]);
+        assert_eq!(table.slots_of(8), &[3], "slot 4 has no landscape");
+        assert!(table.slots_of(9).is_empty());
+        assert_eq!(table.landscape_of(2), Some(2));
+        assert_eq!(table.landscape_of(5), Some(19));
+        assert_eq!(table.landscape_of(0), None);
+        assert_eq!(table.landscape_of(4), None);
+        assert_eq!(table.landscape_of(63), None);
+        assert!(!table.is_empty());
+        assert!(TerrainSlots::default().is_empty());
     }
 }

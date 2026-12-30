@@ -80,6 +80,22 @@
       "ita": "Oggetti rari dai mercanti",
       "rus": "Редкие товары у торговцев",
       "pol": "Rzadkie towary u kupców"
+    },
+    "Lost quest rewards": {
+      "ger": "Verlorene Questbelohnungen",
+      "fra": "Récompenses de quête perdues",
+      "spa": "Recompensas de misión perdidas",
+      "ita": "Ricompense di missione perdute",
+      "rus": "Потерянные награды за задания",
+      "pol": "Utracone nagrody za questy"
+    },
+    "Last quests closed at the ending": {
+      "ger": "Letzte Quests am Ende abgeschlossen",
+      "fra": "Dernières quêtes closes à la fin",
+      "spa": "Últimas misiones cerradas al final",
+      "ita": "Ultime missioni chiuse alla fine",
+      "rus": "Последние задания закрыты в финале",
+      "pol": "Ostatnie zadania zamknięte w finale"
     }
   }
 }

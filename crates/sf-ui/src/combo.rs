@@ -4,7 +4,10 @@
 //!
 //! The closed box is the border picture (`ui_oth_dropdown_menu_border*`, 29 px high), the arrow
 //! (`ui_btn_dropdown_arrow_down_*`, 24 x 23 at `(w - 27, 3)`) and the selected entry's text 8 px
-//! in from the left. A click opens the list: one box per entry, stacked **below** the closed box,
+//! in from the left. A box lower than 29 px (the compact 6..=8-seat stage rows, UI-01-328) fits
+//! its border picture to its height, centres the arrow (scaling it down when the box is lower
+//! than the arrow picture) and centres the text, which is never scaled; the opened list keeps
+//! its 29-px entries. A click opens the list: one box per entry, stacked **below** the closed box,
 //! each as high as the box itself (the options window's rule, `UI-01-59`); a click on an entry
 //! picks it and closes the list, a click anywhere else closes it. A disabled box draws the
 //! disabled arrow and dim text and takes no click.
@@ -29,7 +32,8 @@ use crate::widget::{Align, Button, ButtonSkins, Image, Label, Widget};
 
 /// The height of the box and of each list entry.
 pub const ENTRY_H: u32 = 29;
-/// The arrow's rectangle inside a box of width `w`: `(w - ARROW_FROM_RIGHT, ARROW_Y, 24, 23)`.
+/// The arrow's rectangle inside a standard 29-px box of width `w`:
+/// `(w - ARROW_FROM_RIGHT, ARROW_Y, 24, 23)`; lower boxes centre it instead.
 pub const ARROW_FROM_RIGHT: i32 = 27;
 pub const ARROW_Y: i32 = 3;
 const ARROW_SIZE: (u32, u32) = (24, 23);
@@ -137,13 +141,19 @@ impl ComboBox {
         n < self.items.len() && !self.greyed.get(n).copied().unwrap_or(false)
     }
 
-    fn border_widget<A>(&self, name: String, rect: Rect, border: &Skin) -> Widget<A> {
+    fn border_widget<A>(
+        &self,
+        name: String,
+        rect: Rect,
+        border: &Skin,
+        stretch: bool,
+    ) -> Widget<A> {
         let image = Image {
             name,
             rect,
             skin: border.clone(),
         };
-        if self.fitted {
+        if stretch {
             Widget::Stretched(image)
         } else {
             Widget::Image(image)
@@ -274,10 +284,14 @@ impl ComboBox {
         tag: u32,
     ) {
         let at = (self.rect.x, self.rect.y);
+        // A box lower than the standard 29 px (the compact stage rows) fits its border picture
+        // to the box instead of drawing the picture at its own height over the row below.
+        let stretch = self.fitted || self.rect.h != ENTRY_H;
         w.push(self.border_widget(
             format!("img{name}"),
             Rect::new(at.0, at.1, self.rect.w, self.rect.h),
             border,
+            stretch,
         ));
         let arrow = if !self.enabled {
             &art.arrow_disabled
@@ -286,21 +300,33 @@ impl ComboBox {
         } else {
             &art.arrow
         };
-        w.push(Widget::Image(Image {
-            name: format!("arrow{name}"),
-            rect: Rect::new(
-                at.0 + self.rect.w as i32 - ARROW_FROM_RIGHT,
-                at.1 + ARROW_Y,
-                ARROW_SIZE.0,
-                ARROW_SIZE.1,
-            ),
-            skin: arrow.clone(),
-        }));
+        let arrow_x = at.0 + self.rect.w as i32 - ARROW_FROM_RIGHT;
+        if self.rect.h >= ARROW_SIZE.1 {
+            // Centred vertically: (29 - 23) / 2 = 3, the standard box's offset.
+            let offset = if self.rect.h == ENTRY_H {
+                ARROW_Y
+            } else {
+                (self.rect.h as i32 - ARROW_SIZE.1 as i32) / 2
+            };
+            w.push(Widget::Image(Image {
+                name: format!("arrow{name}"),
+                rect: Rect::new(arrow_x, at.1 + offset, ARROW_SIZE.0, ARROW_SIZE.1),
+                skin: arrow.clone(),
+            }));
+        } else {
+            // A box lower than the arrow picture: fit the arrow into the box's height.
+            w.push(Widget::Stretched(Image {
+                name: format!("arrow{name}"),
+                rect: Rect::new(arrow_x, at.1, ARROW_SIZE.0, self.rect.h),
+                skin: arrow.clone(),
+            }));
+        }
         w.push(Widget::Label(Label {
             name: format!("lb{name}"),
             rect: Rect::new(
                 at.0 + TEXT_X,
-                at.1 + (self.rect.h.saturating_sub(TEXT_H) / 2) as i32 + 1,
+                // Centred: for 29 px the old offset 7; 26 -> 5, 22 -> 3.
+                at.1 + self.rect.h.saturating_sub(TEXT_H).div_ceil(2) as i32,
                 self.text_width(),
                 TEXT_H,
             ),
@@ -369,7 +395,7 @@ impl ComboBox {
                     skin: Skin::from_texture("combo_fill", Arc::clone(fill), r.w, r.h),
                 }));
             }
-            w.push(self.border_widget(format!("img{name}Item{n}"), r, border));
+            w.push(self.border_widget(format!("img{name}Item{n}"), r, border, self.fitted));
             w.push(Widget::Label(Label {
                 name: format!("lb{name}Item{n}"),
                 rect: Rect::new(

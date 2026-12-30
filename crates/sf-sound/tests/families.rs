@@ -88,9 +88,11 @@ fn ui_work_spell_step_and_loops_play_the_script_names() {
     s.play_work(&table, WorkCue::CutTree, at).unwrap();
     s.play_spell(&table, "spell_cast_fire", at).unwrap();
     s.play_spell(&table, "spell_hit_fireball", at).unwrap();
-    s.play_step(&table, "figure_npc_orc", false, at).unwrap();
+    let step = sf_sound::variety::step_cue(&table, "figure_npc_orc", false, None).unwrap();
+    s.play_step(&table, &step, at).unwrap();
     s.play_place_loop(&table, "object_torch", at).unwrap();
-    s.play_wind_loop("grass").unwrap();
+    s.play_env_one_shot("atmo_grass_loop_wind", 1.0, 0.0)
+        .unwrap();
     let names: Vec<String> = seen
         .lock()
         .unwrap()

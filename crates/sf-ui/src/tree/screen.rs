@@ -36,6 +36,12 @@ fn kind_of<A>(widget: &Widget<A>) -> Kind {
     match widget {
         Widget::Image(i) => Kind::Image(i.skin.clone()),
         Widget::Stretched(i) => Kind::Stretched(i.skin.clone()),
+        // The tree has no nine-slice node; a screen that still goes through this adapter
+        // draws it stretched (nothing of the mod UI does: its screens are their own).
+        Widget::Nine(i, _) => Kind::Stretched(i.skin.clone()),
+        // A plain colour has no tree node either: the container that draws nothing is the
+        // closest, and follow() has no setter for it.
+        Widget::Fill(_) => Kind::panel(),
         Widget::Label(l) => Kind::text(l.text.clone(), l.font, l.align, l.colour),
         Widget::Button(b) => Kind::button(b.skins.clone(), b.caption.clone(), b.font, b.colour),
     }
@@ -47,6 +53,8 @@ fn same_class<A>(kind: &Kind, widget: &Widget<A>) -> bool {
         (kind, widget),
         (Kind::Image(_), Widget::Image(_))
             | (Kind::Stretched(_), Widget::Stretched(_))
+            | (Kind::Stretched(_), Widget::Nine(..))
+            | (Kind::Panel { .. }, Widget::Fill(_))
             | (Kind::Text(_), Widget::Label(_))
             | (Kind::Button { .. }, Widget::Button(_))
     )
@@ -90,7 +98,8 @@ impl<A: Copy> Tree<A> {
                         self.remove(old);
                     }
                     let rect = match widget {
-                        Widget::Image(i) | Widget::Stretched(i) => i.rect,
+                        Widget::Image(i) | Widget::Stretched(i) | Widget::Nine(i, _) => i.rect,
+                        Widget::Fill(f) => f.rect,
                         Widget::Label(l) => l.rect,
                         Widget::Button(b) => b.rect,
                     };
@@ -135,13 +144,40 @@ impl<A: Copy> Tree<A> {
         self.set_pointer_state(pick(hover), pick(pressed));
     }
 
+    /// [`Tree::sync_from_screen`] for a panel whose state changes while the pointer may be held
+    /// down (the free-game lobby receives network updates between a button's press and release):
+    /// when the rebuilt screen names no pressed button, a button the tree held down at the same
+    /// pointer is pressed again in the rebuilt tree, so the release still fires its action. The
+    /// flat proof panels keep using `sync_from_screen` and copy their own interaction.
+    pub fn sync_from_screen_keeping_pressed(&mut self, screen: &Screen<A>) {
+        let held = self
+            .pressed
+            .and_then(|id| self.node(id).map(|n| n.path.clone()))
+            .zip(self.pointer);
+        self.sync_from_screen(screen);
+        if screen.interaction().1.is_some() {
+            return;
+        }
+        let Some((path, (x, y))) = held else {
+            return;
+        };
+        let Some(id) = self.paths.get(&path).copied() else {
+            return;
+        };
+        if self.node(id).is_some_and(|n| n.enabled && n.visible) && self.hit(x, y) == Some(id) {
+            let hover = self.hover;
+            self.set_pointer_state(hover, Some(id));
+        }
+    }
+
     /// Copy one widget's fields into node `id` through the setters.
     fn follow(&mut self, id: NodeId, widget: &Widget<A>) {
         match widget {
-            Widget::Image(i) | Widget::Stretched(i) => {
+            Widget::Image(i) | Widget::Stretched(i) | Widget::Nine(i, _) => {
                 self.set_rect(id, i.rect);
                 self.set_skin(id, i.skin.clone());
             }
+            Widget::Fill(_) => {}
             Widget::Label(l) => {
                 self.set_rect(id, l.rect);
                 self.set_text(id, &l.text);

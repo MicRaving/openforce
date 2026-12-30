@@ -1828,17 +1828,38 @@ enum Ran {
 }
 
 /// Run a command with its stderr captured and a wall-clock limit; past the limit the whole
-/// process tree is killed.
+/// process tree is killed. Once the command itself has ended, a child it left behind may still
+/// hold the inherited stderr pipe open; the reader is given a short grace and then abandoned, so
+/// one such orphan cannot hang the whole scenario suite.
 fn run_limited(cmd: &mut Command, limit: Duration) -> std::io::Result<Ran> {
     use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
     let mut pipe = child.stderr.take();
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let finished = Arc::new(AtomicBool::new(false));
+    let reader_collected = Arc::clone(&collected);
+    let reader_finished = Arc::clone(&finished);
     let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
+        let mut buf = [0u8; 8192];
         if let Some(p) = pipe.as_mut() {
-            let _ = p.read_to_end(&mut buf);
+            loop {
+                match p.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let Some(chunk) = buf.get(..n) else {
+                            continue;
+                        };
+                        reader_collected
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .extend_from_slice(chunk);
+                    }
+                }
+            }
         }
-        String::from_utf8_lossy(&buf).into_owned()
+        reader_finished.store(true, Ordering::SeqCst);
     });
     let started = Instant::now();
     let status = loop {
@@ -1852,7 +1873,19 @@ fn run_limited(cmd: &mut Command, limit: Duration) -> std::io::Result<Ran> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let stderr = reader.join().unwrap_or_default();
+    // The reader normally reaches EOF as soon as the child ends; a descendant that inherited
+    // stderr can hold it open for minutes. Wait briefly for the complete text, then take what
+    // has been read and leave the blocked reader detached.
+    let grace = Duration::from_secs(2);
+    let until = Instant::now() + grace;
+    while !finished.load(Ordering::SeqCst) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if finished.load(Ordering::SeqCst) {
+        let _ = reader.join();
+    }
+    let bytes = collected.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let stderr = String::from_utf8_lossy(&bytes).into_owned();
     Ok(match status {
         Some(st) => Ran::Done {
             success: st.success(),
@@ -2116,8 +2149,10 @@ fn ensure_save_fixture_from(
         // level). `importhero`: the read-only part is the install's shipped `save\` (what a run
         // without a fixture lists) with the savegame in its `campaign2\`, so the base
         // campaign's own list is as without it. `importown`: the savegame lies in the run's own
-        // save root, where OpenForce writes a player's heroes.
-        "importhero" | "importown" => {
+        // save root, where OpenForce writes a player's heroes. `importboth`: one row of each of the
+        // list's two passes - the savegame in the read-only root (the base folder) and, as hero
+        // `ZZSecond`, in its `campaign2\`.
+        "importhero" | "importown" | "importboth" => {
             let size = |p: &PathBuf| p.metadata().map(|m| m.len()).unwrap_or(0);
             let found = heroes
                 .iter()
@@ -2136,6 +2171,13 @@ fn ensure_save_fixture_from(
                 .map_err(|e| format!("{}: {e}", fixture.display()))?;
             if recipe == "importown" {
                 copy(from, &fixture.join("own").join(save_file_name(from)))?;
+                return Ok(Fixture::Ready);
+            }
+            if recipe == "importboth" {
+                let readonly = fixture.join("readonly");
+                copy(from, &readonly.join(save_file_name(from)))?;
+                let second = format!("ZZSecond~{}", save_suffix(from));
+                copy(from, &readonly.join("campaign2").join(second))?;
                 return Ok(Fixture::Ready);
             }
             let shipped = char_dir.parent().unwrap_or(char_dir);

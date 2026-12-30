@@ -1,0 +1,25 @@
+# portrait182_woman (lane hover182, UI-01-241, UI-01-81): a woman avatar of level 1 in the detail portrait.
+# The engine frames her by the woman's window (0x00A33120: 1.0..1.97 on the figure's female bit), so her
+# head stands above the rune-power sign, which the avatar and nobody else shows (0x00A48A70).
+set covers ui,render
+set gamedata needed
+set window 1920 1080
+set autostart on
+set avatar_head female 1
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set timeout 400
+
+wait_until phase == InGame within 180s
+setup peace
+setup select_hero
+wait 2s
+print ui.portrait
+print ui.selection_classes
+print ui.rune_sign
+expect ui.selection_classes contains [true, true]
+# 0.9 of the woman's window 1.0..1.87, not of the man's 1.285..2.035.
+expect ui.portrait.shown == [1.044,1.826]
+expect ui.rune_sign == 100
+capture woman

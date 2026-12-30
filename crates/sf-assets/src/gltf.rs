@@ -19,7 +19,9 @@
 //!
 //! One primitive per submesh: `POSITION`, `NORMAL`, `TEXCOORD_0`, and `JOINTS_0`/`WEIGHTS_0`
 //! when the submesh is skinned, with `UNSIGNED_INT` indices (`u32` — the point of the format,
-//! `ASSETS-03-8`). A skinned mesh carries one `skin` whose `joints` name the ORIGINAL `.bor`
+//! `ASSETS-03-8`). A figure's submesh also carries `_SF_FILE` (two step counts and the triangle's
+//! number as `u16`, four bytes a vertex) and `extras.sf_file`, the accessor of the file's triangles
+//! ([`FilePolygons`]); other readers ignore both. A skinned mesh carries one `skin` whose `joints` name the ORIGINAL `.bor`
 //! bones in file order, so a `.bob` drives it unchanged. The submesh's texture name travels on
 //! its material (`name` and `extras.sf_texture`).
 //!
@@ -102,6 +104,38 @@ pub struct HdVertex {
     pub uv: [f32; 2],
 }
 
+/// The steps one side of a file triangle is counted in ([`FilePolygons::at`]): a multiple of every
+/// number of segments a figure's edge is cut into (1 to 4), so a place is exact.
+pub const FILE_STEPS: u8 = 12;
+
+/// Where a refined submesh's vertices lie on the shipped file's polygons (FACE-02-71): the cloth is
+/// simulated on those and the vertices between follow (RENDER-10).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FilePolygons {
+    /// The file's triangles, as the vertices standing at their corners.
+    pub triangles: Vec<[u32; 3]>,
+    /// Per vertex the steps from its triangle's first corner to the second and to the third (of
+    /// [`FILE_STEPS`]), and that triangle.
+    pub at: Vec<([u8; 2], u16)>,
+}
+
+impl FilePolygons {
+    /// Whether the table describes a submesh of `vertices` vertices: one place each, inside its
+    /// triangle, and no corner past the end.
+    pub fn fits(&self, vertices: usize) -> bool {
+        self.at.len() == vertices
+            && self
+                .triangles
+                .iter()
+                .flatten()
+                .all(|&v| (v as usize) < vertices)
+            && self.at.iter().all(|&([a, b], t)| {
+                u16::from(a) + u16::from(b) <= u16::from(FILE_STEPS)
+                    && usize::from(t) < self.triangles.len()
+            })
+    }
+}
+
 /// One subdivided submesh: its vertices, its `u32` indices and the texture name to draw it with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HdSubMesh {
@@ -112,6 +146,8 @@ pub struct HdSubMesh {
     pub texture: Option<String>,
     /// Per-vertex skin, parallel to `vertices`; `None` for a static submesh.
     pub skin: Option<Vec<HdSkin>>,
+    /// The vertices' places on the file's polygons; `None` where the refinement keeps none.
+    pub file: Option<FilePolygons>,
 }
 
 /// One bone of the original `.bor` the mesh is bound to, in file order.
@@ -133,6 +169,24 @@ pub struct HdMesh {
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
+
+/// Which triangles a model is made of, submesh by submesh (FNV-1a over their corners, counted from
+/// each submesh's lowest one): the same for the file and for the mesh the game draws from it, so
+/// what was cut out of one is known to fit the other (FACE-02-72).
+pub fn topology_hash<'a>(submeshes: impl IntoIterator<Item = &'a [u32]>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut take = |x: u32| {
+        for byte in x.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for indices in submeshes {
+        let lowest = indices.iter().copied().min().unwrap_or(0);
+        take(u32::try_from(indices.len()).unwrap_or(u32::MAX));
+        indices.iter().for_each(|i| take(i - lowest));
+    }
+    hash
+}
 
 /// Accumulates the binary blob together with its `bufferView` and `accessor` entries.
 ///
@@ -246,10 +300,21 @@ pub fn write_glb(mesh: &HdMesh) -> Vec<u8> {
             }
         }
 
+        let mut prim = Map::new();
+        if let Some(file) = &sm.file {
+            let at: Vec<[u8; 4]> = file.at.iter().map(pack_place).collect();
+            let at_view = bin.view(&pack_u8x4(&at), TARGET_ARRAY);
+            let at = bin.accessor(at_view, COMPTYPE_UBYTE, "VEC4", at.len(), None);
+            attributes.insert(ATTR_FILE.to_string(), json!(at));
+            let corners: Vec<u32> = file.triangles.iter().flatten().copied().collect();
+            let view = bin.view(&pack_u32(&corners), TARGET_ARRAY);
+            let corners = bin.accessor(view, COMPTYPE_UINT, "SCALAR", corners.len(), None);
+            prim.insert("extras".to_string(), json!({ "sf_file": corners }));
+        }
+
         let idx_view = bin.view(&pack_u32(&sm.indices), TARGET_ELEMENT);
         let idx = bin.accessor(idx_view, COMPTYPE_UINT, "SCALAR", sm.indices.len(), None);
 
-        let mut prim = Map::new();
         prim.insert("attributes".to_string(), Value::Object(attributes));
         prim.insert("indices".to_string(), json!(idx));
         prim.insert("material".to_string(), json!(index));
@@ -321,6 +386,20 @@ pub fn write_glb(mesh: &HdMesh) -> Vec<u8> {
 
     let json_bytes = serde_json::to_vec(&Value::Object(gltf)).unwrap_or_default();
     encode_container(&json_bytes, &bin.bytes)
+}
+
+/// The vertex attribute of [`FilePolygons::at`].
+const ATTR_FILE: &str = "_SF_FILE";
+
+/// One entry of [`FilePolygons::at`] in four bytes: the steps, then the triangle, little-endian.
+pub fn pack_place(&([a, b], t): &([u8; 2], u16)) -> [u8; 4] {
+    let [low, high] = t.to_le_bytes();
+    [a, b, low, high]
+}
+
+/// [`pack_place`] back.
+pub fn unpack_place([a, b, low, high]: [u8; 4]) -> ([u8; 2], u16) {
+    ([a, b], u16::from_le_bytes([low, high]))
 }
 
 /// Wrap the JSON and binary chunks in the GLB container: a 12-byte header (magic `glTF`,
@@ -517,6 +596,27 @@ pub fn read_glb(bytes: &[u8]) -> R<HdMesh> {
                 None => None,
             };
 
+            let corners = prim
+                .get("extras")
+                .and_then(|e| e.get("sf_file"))
+                .and_then(Value::as_u64);
+            let file = match (attrs.get(ATTR_FILE).and_then(Value::as_u64), corners) {
+                (Some(at), Some(corners)) => {
+                    let at = read_u8x4(&bin, views, accessors, at as usize)?;
+                    let corners = read_u32(&bin, views, accessors, corners as usize)?;
+                    let file = FilePolygons {
+                        triangles: corners.as_chunks::<3>().0.to_vec(),
+                        at: at.into_iter().map(unpack_place).collect(),
+                    };
+                    if !file.fits(vertices.len()) {
+                        return Err(Error::new(ErrorKind::Schema)
+                            .context("hd glb places on the file's polygons do not fit"));
+                    }
+                    Some(file)
+                }
+                _ => None,
+            };
+
             let texture = prim
                 .get("material")
                 .and_then(Value::as_u64)
@@ -534,6 +634,7 @@ pub fn read_glb(bytes: &[u8]) -> R<HdMesh> {
                 indices,
                 texture,
                 skin,
+                file,
             });
         }
     }
@@ -863,9 +964,41 @@ mod tests {
                 indices: vec![0, 1, 2],
                 texture: Some("nature_grass".to_string()),
                 skin: None,
+                file: None,
             }],
             bones: Vec::new(),
             bounds: ([0.0, 0.0, 0.0], [1.0, 0.0, 1.0]),
+        }
+    }
+
+    #[test]
+    fn the_topology_hash_knows_the_triangles_and_not_where_the_vertices_lie() {
+        let hash = |a: &[u32], b: &[u32]| topology_hash([a, b]);
+        let one = hash(&[0, 1, 2, 2, 1, 3], &[0, 1, 2]);
+        assert_eq!(one, hash(&[0, 1, 2, 2, 1, 3], &[4, 5, 6]), "one buffer");
+        assert_ne!(one, hash(&[0, 1, 2, 2, 3, 1], &[0, 1, 2]), "turned");
+        assert_ne!(one, hash(&[0, 1, 2], &[2, 1, 3, 0, 1, 2]), "other cut");
+    }
+
+    #[test]
+    fn the_places_on_the_files_polygons_round_trip_and_wrong_ones_are_refused() {
+        let mut mesh = sample();
+        let file = FilePolygons {
+            triangles: vec![[2, 0, 1]],
+            at: vec![([0, 0], 0), ([4, 8], 0), ([0, 12], 0)],
+        };
+        mesh.submeshes[0].file = Some(file.clone());
+        let bytes = write_glb(&mesh);
+        assert_eq!(read_glb(&bytes).unwrap(), mesh);
+        for wrong in [
+            (vec![[2, 0, 3]], file.at.clone()),
+            (file.triangles.clone(), vec![([0, 0], 1); 3]),
+            (file.triangles.clone(), vec![([7, 6], 0); 3]),
+            (file.triangles.clone(), vec![([0, 0], 0); 2]),
+        ] {
+            let (triangles, at) = wrong;
+            mesh.submeshes[0].file = Some(FilePolygons { triangles, at });
+            assert!(read_glb(&write_glb(&mesh)).is_err());
         }
     }
 

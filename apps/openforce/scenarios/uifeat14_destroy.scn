@@ -51,6 +51,7 @@ click rts Confirm(OK)
 wait 2s
 capture destroy_falling
 wait 10s
-# the fallen building is gone after the teardown: its command row is empty (no value)
+# the fallen building is gone after the teardown: the command row is empty (the panel cleared)
 print rts.commands
+expect rts.commands.len == 0
 capture destroy_gone

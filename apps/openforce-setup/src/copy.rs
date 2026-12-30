@@ -536,7 +536,7 @@ mod tests {
         dir
     }
 
-    /// SETUP-01-R26-pack29-1: a packaged setup copies no program, misses none, and plays the
+    /// SETUP-01-21: a packaged setup copies no program, misses none, and plays the
     /// location with the game beside itself.
     #[test]
     fn a_packaged_setup_uses_the_packages_programs() {

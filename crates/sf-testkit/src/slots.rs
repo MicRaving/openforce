@@ -346,8 +346,29 @@ pub fn take(home: &Path, count: usize, force: bool) -> Vec<SlotGuard> {
 
 /// [`take`] on a machine of `total` slots.
 fn take_of(home: &Path, count: usize, total: usize, force: bool) -> Vec<SlotGuard> {
+    take_of_noticing(home, count, total, force, &|_| {})
+}
+
+/// What a waiter in [`take_of_noticing`] reports to a test: its ticket is in the line, or it is
+/// about to sleep for the next poll because it could not take its slots yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TakeNotice {
+    Queued,
+    Waiting,
+}
+
+/// [`take_of`] with a notice for each state change, so a test orders its threads by events
+/// (channels) instead of sleeping for a time a loaded machine can outrun.
+fn take_of_noticing(
+    home: &Path,
+    count: usize,
+    total: usize,
+    force: bool,
+    notice: &dyn Fn(TakeNotice),
+) -> Vec<SlotGuard> {
     let count = count.clamp(1, total);
     let ticket = Ticket::new(home, count);
+    notice(TakeNotice::Queued);
     let mut held: Vec<SlotGuard> = Vec::new();
     let mut announced: Option<Instant> = None;
     loop {
@@ -392,6 +413,7 @@ fn take_of(home: &Path, count: usize, total: usize, force: bool) -> Vec<SlotGuar
             );
             announced = Some(Instant::now());
         }
+        notice(TakeNotice::Waiting);
         std::thread::sleep(POLL);
         ticket.refresh();
     }
@@ -527,24 +549,6 @@ fn wait_behind_gate(home: &Path, force: bool) {
 mod tests {
     use super::*;
 
-    /// Waits until a waiter has put its ticket into `home`'s queue: the tests order their takers by
-    /// the queue, not by a sleep that a loaded machine can outrun.
-    fn wait_for_a_ticket(home: &Path) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while std::time::Instant::now() < deadline {
-            let queued = std::fs::read_dir(queue_dir(home))
-                .map(|dir| {
-                    dir.flatten()
-                        .any(|e| e.file_name().to_string_lossy().ends_with(".ticket"))
-                })
-                .unwrap_or(false);
-            if queued {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sf-slots-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -630,24 +634,48 @@ mod tests {
         let home = temp("fair");
         let first = take_of(&home, 1, 2, false);
         assert_eq!(first.len(), 1);
+        let (queued, in_line) = std::sync::mpsc::channel();
         let (got, wide) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
         let h = home.clone();
         let waiter = std::thread::spawn(move || {
-            let slots = take_of(&h, 2, 2, false);
+            let slots = take_of_noticing(&h, 2, 2, false, &|n| {
+                if n == TakeNotice::Queued {
+                    let _ = queued.send(());
+                }
+            });
             let _ = got.send(slots.len());
-            std::thread::sleep(Duration::from_millis(500));
+            // Hold the two slots until the test has seen the later taker wait, then let them go.
+            let _ = held.recv();
+            drop(slots);
         });
-        wait_for_a_ticket(&home);
+        assert!(in_line.recv().is_ok(), "the waiter queued its ticket");
         drop(first);
-        // Asked at once: the one-slot taker came later, so it waits until the wide one is done.
-        let again = take_of(&home, 1, 2, false);
-        assert_eq!(again.len(), 1);
-        assert_eq!(
-            wide.try_recv(),
-            Ok(2),
-            "the later taker was served before the waiter"
+        assert_eq!(wide.recv().ok(), Some(2), "the waiter got its two slots");
+        // Asked now: the one-slot taker came later, so it must wait until the wide one is done.
+        let (waiting, taker_waits) = std::sync::mpsc::channel();
+        let (taken, taker_got) = std::sync::mpsc::channel();
+        let h = home.clone();
+        let taker = std::thread::spawn(move || {
+            let slots = take_of_noticing(&h, 1, 2, false, &|n| {
+                if n == TakeNotice::Waiting {
+                    let _ = waiting.send(());
+                }
+            });
+            let _ = taken.send(slots.len());
+        });
+        assert!(
+            taker_waits.recv().is_ok(),
+            "the later taker reported that it is waiting in line"
         );
-        let _ = waiter.join();
+        let _ = release.send(());
+        assert!(waiter.join().is_ok(), "the wide waiter");
+        assert_eq!(
+            taker_got.recv().ok(),
+            Some(1),
+            "the later taker was served before the waiter finished"
+        );
+        assert!(taker.join().is_ok(), "the one-slot taker");
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -656,14 +684,24 @@ mod tests {
     fn a_later_taker_may_use_a_slot_the_waiter_does_not_need() {
         let home = temp("beside");
         let first = take_of(&home, 1, 3, false);
+        let (queued, in_line) = std::sync::mpsc::channel();
+        let (got, wide) = std::sync::mpsc::channel();
         let h = home.clone();
-        let waiter = std::thread::spawn(move || take_of(&h, 2, 3, false).len());
-        wait_for_a_ticket(&home);
+        let waiter = std::thread::spawn(move || {
+            let slots = take_of_noticing(&h, 2, 3, false, &|n| {
+                if n == TakeNotice::Queued {
+                    let _ = queued.send(());
+                }
+            });
+            let _ = got.send(slots.len());
+        });
+        assert!(in_line.recv().is_ok(), "the waiter queued its ticket");
         let beside = take_of(&home, 1, 3, false);
         assert_eq!(beside.len(), 1);
         assert!(owner(&slot_file(&home, 2)).0.is_some());
         drop(first);
-        assert_eq!(waiter.join().ok(), Some(2));
+        assert_eq!(wide.recv().ok(), Some(2), "the waiter finished");
+        assert!(waiter.join().is_ok(), "the waiter");
         drop(beside);
         let _ = std::fs::remove_dir_all(&home);
     }

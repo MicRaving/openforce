@@ -9,6 +9,7 @@
 #   3. running through turns (the view is swung left and right while W is held);
 #   4. standing again in a gale (the hem flutters).
 # No captures (the golden runs keep their fixed window size; figure_r41_cloth.scn has the stills).
+# owner-review: cloth hem swing and trail, without cutting into the legs
 set covers render
 set windowmode borderless
 set wallclock on
@@ -49,6 +50,8 @@ cloth off
 wind 45 5 0.4
 # 1. standing in the breeze
 wait 20s
+# expect: cloth runs although it is off; source: header
+expect render.cloth_figures.running == 0
 # 2. running straight
 keydown w
 wait 22s
@@ -74,6 +77,8 @@ cloth on
 wind 45 5 0.4
 # 1. standing in the breeze
 wait 20s
+# expect: the robe's cloth does not run with cloth on; source: header
+expect render.cloth_figures.running >= 1
 # 2. running straight
 keydown w
 wait 22s

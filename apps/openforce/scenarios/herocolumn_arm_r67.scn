@@ -3,6 +3,13 @@
 # casts at once (SPELL-01-29) and never arms; nothing else checked the targeted half. Pain (14) is
 # an offensive spell that needs a target. Fails on a build where the column click does not arm
 # (armed_spell would read null, armed_caster null).
+#
+# Today's rule (QUICKSPELL-01-09, portraitfix134 6a16e47b2; QUICKSPELL-01-11, tips213): the quick
+# bar filters every column by the bars' target (0x009E3550 -> 0x00964E83 / 0x00965071). With the
+# hero selected the target is the avatar himself (a friend), so Pain and Fire Burst are not listed
+# in his column. A selected hostile-relation object (here the Greyfell portal, object mode
+# QUICKSPELL-01-05, relation hostile: 0x00965071 kind 3/neutral) lists the hero's offensive spells
+# and a cell click arms the cast tool for that hero (no figure target to cast at).
 set covers ui
 set window 1280 720
 set autostart on
@@ -22,10 +29,16 @@ setup spawn 1402 196 301 1 1
 let h1 = nearest ally
 setup party 0 figure $h1 14 19 1
 setup peace
+# The portal at (470, 340): a left click selects it (rts.object, object mode, enemy relation).
+setup hero_at 466 340
 key space
 wait 1s
-setup select_hero
+pan_to cell 470 340
 wait 1s
+click cell 470 340
+wait 10f
+expect rts.object != null
+expect selection.len == 0
 print heroes.quick
 expect armed_spell == null
 click hud quickhero1_0

@@ -1,0 +1,20 @@
+# join_lan_arg (MODREPO-01-149): `--join-lan <addr:port>` boots the game, opens the LAN join
+# screen and connects to that address. The scenario sets the same field the argument fills
+# (`set join_lan`, the harness equivalent of `--join-lan`) and starts the sf-net fake host in
+# process (loopback UDP: Announce, Welcome, Lobby); the join screen shows the joined map.
+set covers ui
+set window 1280 720
+set mp_port 25442
+set timeout 300
+set join_lan 127.0.0.1:25442
+
+wait_until phase == MainMenu within 90s
+setup lan_fake_host 25442
+wait_until phase == FreeGame within 60s
+wait_until mp.role == "join" within 30s
+wait_until mp.joined >= 2 within 30s
+expect mp.map_stem == "The_Pit"
+expect mp.mods_identity == "0000000000000000"
+expect errors.total == 0
+wait 5f
+capture join_lan_arg

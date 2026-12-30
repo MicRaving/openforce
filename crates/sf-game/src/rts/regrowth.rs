@@ -41,6 +41,8 @@ impl World {
     /// cell if the cell and the eight around it are free (angle `Random(359)`, size 1, the row's
     /// flag bit 0), else it tries again next time. A young tree grows one percent; at
     /// [`TREE_GROWN`] it leaves the list; its amount is `max * size / 100` in tens, at least 10.
+    /// A growing tree the work stroke has touched is no longer in the list: 0x006EF1B0 unlists
+    /// it and clears its flag at its first stroke (RTS-01-16).
     fn tree_pass(&mut self) {
         let mut i = 0;
         while i < self.rts.objects.trees.len() {
@@ -70,8 +72,9 @@ impl World {
                     o.amount = MapObjects::growing_amount(o.max, o.size);
                     o.size >= TREE_GROWN
                 }
-                // A young tree cut down keeps its entry (the removal 0x006BFC50 does not touch
-                // the list); nothing grows.
+                // The object is gone without its entry going (a script's removal): the removal
+                // 0x006BFC50 does not touch the list, the entry stays and nothing grows. A tree
+                // the work stroke cuts was unlisted there at its first stroke.
                 None => false,
             };
             if grown {
@@ -116,7 +119,9 @@ impl World {
 
     /// Add a tree (0x006C0560): an object at the allocator's next id with its type's full
     /// amount and the given size; a young one (size below 100) is entered into the tree list
-    /// (0x0071D920, which keeps an existing entry of the cell).
+    /// (0x0071D920, which keeps an existing entry of the cell) with its row's flag bit 0 set
+    /// when it adds the entry; the callers whose cell already has the entry (the list's own
+    /// grow, 0x006BEA50, and the return regrow, 0x006BC680) set the bit themselves.
     pub fn grow_tree(&mut self, kind: u16, cell: Cell, angle: u16, size: u8) -> Option<u16> {
         if Deposit::of_type(kind) != Some(Deposit::Tree) || self.grid.flags(cell) & cf::OBJECT != 0
         {
@@ -217,7 +222,12 @@ impl World {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
     use crate::job::JobTable;
@@ -338,5 +348,88 @@ mod tests {
             .collect();
         assert!(results.iter().any(|(object, _)| *object == 0), "left cut");
         assert!(results.iter().any(|(object, _)| *object != 0), "grown back");
+    }
+
+    /// RTS-01-16 (0x006EF1B0 -> 0x0071D9C0): the first work stroke on a growing tree takes its
+    /// entry out of the tree list and clears its row's flag bit 0, before any work accrues. The
+    /// tree stays the size it had and stops growing; the takes only lower its amount; once it is
+    /// cut down, 0x006BFF50 finds no entry on the cell and lists a fresh cut-tree entry.
+    #[test]
+    fn the_first_stroke_unlists_a_growing_tree_and_it_stops_growing() {
+        use crate::figure::Figure;
+        use crate::rts::workers::{WorkerData, WOOD};
+        let mut w = world();
+        let cell = Cell::new(10, 10);
+        // The map's tree is cut down and grows back young (size 1, flag bit 0, listed).
+        w.cut_down(2);
+        let entry = w.rts.objects.trees[0];
+        for _ in 0..entry.countdown / TREE_COUNTDOWN_STEP {
+            w.tree_pass();
+        }
+        let young = w.rts.objects.trees[0].object;
+        assert_ne!(young, 0, "a young tree grew on the cell");
+        {
+            let o = w.rts.objects.resources.get_mut(&young).unwrap();
+            o.size = 40;
+            o.amount = MapObjects::growing_amount(o.max, o.size);
+            assert_eq!((o.size, o.amount, o.flags & 1), (40, 30, 1));
+        }
+        // A woodcutter at the tree with its x-data 0x1A on it, not yet at the take phase.
+        let mut f = Figure {
+            owner: 1,
+            race: 1,
+            cell: Cell::new(11, 10),
+            ..Figure::default()
+        };
+        f.job.task = 26;
+        w.insert(9, f);
+        w.rts.workers.insert(
+            9,
+            WorkerData {
+                target: young,
+                ..WorkerData::default()
+            },
+        );
+        w.work_stroke(9, WOOD);
+        assert!(
+            w.rts.objects.tree_entry(cell).is_none(),
+            "unlisted at the first stroke, before the take"
+        );
+        let o = w.rts.objects.resources[&young];
+        assert_eq!(o.flags & 1, 0, "the growing bit is cleared");
+        assert_eq!((o.size, o.amount), (40, 30), "the stroke took nothing yet");
+        assert_eq!(
+            w.rts.workers.get(&9).map(|d| (d.phase, d.work)),
+            Some((0, 65)),
+            "only the work grew"
+        );
+        // The list no longer touches it: five runs leave its size and amount alone.
+        for _ in 0..5 {
+            w.tree_pass();
+        }
+        let o = w.rts.objects.resources[&young];
+        assert_eq!((o.size, o.amount), (40, 30), "it stops at its size");
+        // A take leaves 10; the next one cuts it down and lists a fresh cut-tree entry.
+        w.rts.objects.resources.get_mut(&young).unwrap().amount = 20;
+        w.rts.workers.get_mut(&9).unwrap().phase = 1;
+        w.work_stroke(9, WOOD);
+        let o = w.rts.objects.resources[&young];
+        assert_eq!(o.amount, 10, "one take of 10, still standing");
+        assert!(
+            w.rts.objects.tree_entry(cell).is_none(),
+            "no entry while it stands"
+        );
+        w.rts.workers.get_mut(&9).unwrap().phase = 1;
+        w.work_stroke(9, WOOD);
+        assert!(!w.rts.objects.resources.contains_key(&young), "cut down");
+        let fresh = w
+            .rts
+            .objects
+            .tree_entry(cell)
+            .expect("a fresh cut-tree entry");
+        let e = w.rts.objects.trees[fresh];
+        assert_eq!((e.object, e.kind), (0, 0x205));
+        assert!((24_000..=84_000).contains(&e.countdown));
+        assert_eq!(e.countdown % 600, 0);
     }
 }

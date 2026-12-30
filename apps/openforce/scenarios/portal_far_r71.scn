@@ -1,0 +1,58 @@
+# portal_far_r71: the far right click on an ordinary campaign portal (Greyfell 1117 at (470,340),
+# Liannon 1127 at (56,213)): the hero stands far outside the portal ring, the camera pans to the
+# drawn portal and one right click on the portal itself starts job 102 and the map change.
+#
+# FIG-JOB-24 / 0x00726B30 tests the figure's cell sector against the portal object's cell sector;
+# both starting cells are ordinary standing cells in the portal's own sector with an open route.
+set covers campaign
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 8
+setup select_hero
+expect map.platform == 63
+expect portals.0.cell == [470, 340]
+expect portals.0.id == 1117
+# (470,320) is 20 route steps from the portal, standing in the portal's own sector (401).
+expect cell.470.320.sector == @cell.470.340.sector
+expect route.470.320.470.340.open == true
+expect route.470.320.470.340.steps == 20
+setup hero_at 470 320
+wait 1s
+expect hero.cell == [470,320]
+pan_to cell 470 340
+wait 1s
+rclick cell 470 340
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114,23]
+
+# Liannon's portal 1127 at (56,213): stand 11 route steps away at (65,220), in its sector.
+setup select_hero
+expect portals.1.cell == [56, 213]
+expect portals.1.id == 1127
+expect cell.65.220.sector == @cell.56.213.sector
+expect route.65.220.56.213.open == true
+expect route.65.220.56.213.steps == 11
+setup hero_at 65 220
+wait 1s
+expect hero.cell == [65,220]
+pan_to cell 56 213
+wait 1s
+rclick cell 56 213
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 2
+expect map.stem == "002_eloni"
+expect hero.cell == [360,48]

@@ -238,6 +238,26 @@ pub struct Project {
     /// (`docs/spec/EDITOR-ASSETS.md`, EDITOR-ASSETS-8).
     #[serde(default)]
     pub favourites: Vec<String>,
+    /// The maps' named places (EDAUD-49): a quest's Reach place picked by name instead of raw
+    /// cells, drawn on the map it names.
+    #[serde(default)]
+    pub markers: Vec<MapMarker>,
+}
+
+/// One named place on one map (EDAUD-49): what SC2's and WC3's markers and regions are to a
+/// campaign — a name, a cell and a reach, saved with the project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapMarker {
+    /// The name the quest editor's picker and the map's overlay show.
+    pub name: String,
+    /// The map the marker sits on, as the campaign's platform row names it
+    /// (`Campaign\001_liannon`, no `.map`).
+    pub map: String,
+    /// The marked cell.
+    pub cell: (u16, u16),
+    /// How many cells around the cell the marker reaches.
+    pub radius: u16,
 }
 
 impl Default for Project {
@@ -252,6 +272,7 @@ impl Default for Project {
             play: PlaySettings::default(),
             session: ProjectSession::default(),
             favourites: Vec::new(),
+            markers: Vec::new(),
         }
     }
 }
@@ -302,10 +323,7 @@ impl Project {
             path: dir.clone(),
             source,
         })?;
-        std::fs::write(path, text).map_err(|source| Error::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        write_atomic(path, text.as_bytes())?;
         write_atomic(&dir.join(MANIFEST_NAME), manifest.as_bytes())
     }
 
@@ -625,6 +643,12 @@ mod tests {
         project
             .favourites
             .push("texture/ember_sword.ktx2".to_string());
+        project.markers.push(MapMarker {
+            name: "The old bridge".to_string(),
+            map: "Campaign\\001_liannon".to_string(),
+            cell: (120, 84),
+            radius: 6,
+        });
         project
     }
 
@@ -669,6 +693,7 @@ mod tests {
         assert_eq!(project.play.language, None, "the editor's own language");
         assert!(project.session.tab.is_empty());
         assert!(project.session.selection.is_empty());
+        assert!(project.markers.is_empty(), "a file from before EDAUD-49");
     }
 
     /// The Play settings and the session round-trip through the project file, and the old
@@ -933,6 +958,33 @@ mod tests {
         assert!(
             !dir.join("demo.sfedit").exists(),
             "a refused save writes no project either"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that cannot replace the project file leaves the old one whole: the project is
+    /// written through a temporary file and a rename (like the manifest and the bookkeeping
+    /// write), never truncated in place. The blocked temporary file is the fault injection: the
+    /// replacement cannot be written, and the previous bytes must survive it.
+    #[test]
+    fn a_failed_save_keeps_the_old_project() {
+        let dir = scratch_folder("atomic");
+        std::fs::create_dir_all(&dir).expect("folder");
+        let path = dir.join("demo.sfedit");
+        sample().save(&path).expect("the first save");
+        let before = std::fs::read(&path).expect("read");
+        // A folder sits where the replacement's temporary file goes, so writing it fails.
+        std::fs::create_dir(dir.join("demo.sfedit.tmp")).expect("block the temporary file");
+        let mut changed = sample();
+        changed.version = "9.9.9".to_string();
+        assert!(
+            changed.save(&path).is_err(),
+            "the blocked save reports its failure"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("read"),
+            before,
+            "the old project survives a failed save"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

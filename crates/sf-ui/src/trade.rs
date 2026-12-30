@@ -10,9 +10,9 @@
 //! `ui_btn_inv_buysell_*`, hint 0x195C). The rectangles are read from `CUiCMerchant::Init`
 //! (0x009B7DB0) and `CUiCInventory::Init` (0x009B4870): exact.
 //!
-//! Draft (ours): how a deal is put together. The original keeps the deal in the two slot tables;
-//! here a click on a stack selects it with quantity 1, a click on the selected stack adds one,
-//! the arrows beside the total change the quantity, and the trade button makes the deal.
+//! How a deal is put together is the original's slot click (0x009C0080, UI-01-180,
+//! [`TradeState::click`]). Ours are the two arrows beside the total, which change the quantity of
+//! the stack clicked last.
 
 #![allow(clippy::indexing_slicing)]
 
@@ -58,8 +58,14 @@ const TRADE_BUTTON: Area = (385, 368, 195, 36);
 /// The quantity arrows inside the total window (draft).
 const ARROW_LESS: Area = (397, 292, 32, 32);
 const ARROW_MORE: Area = (533, 292, 32, 32);
-/// The merchant's name, centred above the goods container (draft).
+/// The text face of the window's body labels (plain face, `FONT` 6 is the title label's).
 const FONT: u8 = 7;
+/// The window's page title `<>lbMode` (UI-01-233): x 482, baseline 27, font 6, palette 0x100,
+/// centred, upper-cased by the mode switch (`0x009C97A0`, case 5 sets string 0x1252).
+const TITLE_X: i32 = 482;
+const TITLE_BASELINE: i32 = 27;
+const TITLE_FONT: u8 = 6;
+const TITLE_INK: [u8; 3] = [232, 186, 76];
 
 /// The backpack's sort button on the canvas (for the scenario harness).
 pub fn sort_area() -> Area {
@@ -167,10 +173,14 @@ impl TradeView {
     }
 }
 
-/// The tab whose page the engine's trade-reach gate names: the plans page (item page 0x19,
-/// `sf_game::trade::tab_of_page`), 0x009C11D0's `page == 5` (the merchant's five tabs are numbered
-/// from 1 in the engine; the KB entry UI-01-128 names this one as the plans page).
-pub const GATED_TAB: usize = 3;
+/// Whether a cell of `side` draws the invalid-item red tile (0x9C1860's page-5 branch for the
+/// left table, 0x9C1C90 for the right; UI-01-379). Both sides mark an item the hero cannot use;
+/// the left table (the player's backpack, `Side::Backpack`) also marks a quest item (flags byte
+/// bit 2, 0x04), which the merchant's goods side (0x9C1C90) does not test. Page 5 is the trade
+/// mode (`CUiMain +0x3A8 == 5`, set when the merchant window opens), not a tab.
+pub fn invalid_tile(side: Side, row: &TradeRow) -> bool {
+    !row.usable || (side == Side::Backpack && row.locked)
+}
 
 /// The fixed words of the window (UI strings).
 #[derive(Clone, Debug, Default)]
@@ -188,14 +198,18 @@ pub struct TradeTexts {
     pub not_for_sale: String,
     pub trade_hint: String,
     pub tabs: [String; TABS],
+    /// Gold, silver, copper: the purse's short hints (0x1AFD..0x1AFF).
+    pub coins: [String; 3],
 }
 
 impl TradeTexts {
-    /// The window's words from the UI strings (0x1159..0x1160, 0x113C, 0x1B02, 0x1B01, 0x113E,
-    /// 0x1B00, 0x1B9D, 0x195C).
+    /// The window's words from the UI strings (0x1252 title, 0x1159..0x1160, 0x113C, 0x1B02,
+    /// 0x1B01, 0x113E, 0x1B00, 0x1B9D, 0x195C).
     pub fn from_strings(strings: &UiStrings) -> Self {
         TradeTexts {
-            title: strings.get(0x1160),
+            // The merchant page's title `0x1252` ("Merchant" / "Händler"), drawn upper-cased
+            // (`CUiCInventory` mode 5, 0x009C97A0): the engine has no merchant-name label here.
+            title: strings.get(0x1252),
             buy: strings.get(0x1159),
             sell: strings.get(0x115E),
             buy_sell: strings.get(0x1160),
@@ -215,6 +229,7 @@ impl TradeTexts {
                 strings.get(0x113E),
                 strings.get(0x1B00),
             ],
+            coins: crate::tipdata::trade::COINS.map(|id| strings.get(id)),
         }
     }
 }
@@ -230,25 +245,32 @@ pub enum TradeAction {
     Sell { entry: usize, count: u8 },
     /// The backpack's sort button: sort the player's inventory (`CUiCInventory`'s `<>btSort`).
     Sort,
-    /// Several stacks were picked (O5-14): every deal, sales first, run one stack at a time as
-    /// the engine's trade commands do (0x1F61 / 0x1F63, ITEM-01-8).
+    /// Several stacks were picked: every deal, run one stack at a time as the engine's trade
+    /// commands do (0x1F61 / 0x1F63, ITEM-01-8).
     Many(Vec<TradeAction>),
 }
 
-/// The pure state of the window: tabs, pages, the selected stacks and their quantities.
+/// The modifier keys a stack is clicked with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClickKeys {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// The most pieces of one stack a deal takes: its count is a byte.
+const MOST: u16 = 255;
+
+/// The pure state of the window: tabs, pages, the picked stacks and their quantities.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TradeState {
     tab: [usize; 2],
     page: [usize; 2],
-    /// The current stack (the one the price window shows and the arrows change): the side and
-    /// the row's `entry` (the backpack's bag entry, the goods' place in the view). Keyed by the
-    /// stack, not the item id: two stacks of one item are two deals, and the old item-id key
-    /// marked every stack of the kind as selected (the owner's round-63 merchant row).
-    selected: Option<(Side, usize)>,
-    quantity: u16,
-    /// The stacks picked besides the current one with a Ctrl click (O5-14, the engine's two
-    /// slot tables hold up to 20 stacks a deal): side, entry and their own quantity.
-    others: Vec<(Side, usize, u16)>,
+    /// The picked stacks: the side, the row's `entry` (the backpack's bag entry, the goods' place
+    /// in the view) and the pieces taken. All are of one side (0x009C0080). The last one is the
+    /// current stack: the price window shows it and the arrows change it. Keyed by the stack, not
+    /// the item id: two stacks of one item are two deals.
+    picks: Vec<(Side, usize, u16)>,
 }
 
 impl TradeState {
@@ -283,7 +305,7 @@ impl TradeState {
 
     /// The selected stack, if the view still has it.
     pub fn selected_row<'a>(&self, view: &'a TradeView) -> Option<(Side, &'a TradeRow)> {
-        let (side, entry) = self.selected?;
+        let (side, entry, _) = self.picks.last().copied()?;
         view.rows(side)
             .iter()
             .find(|r| r.entry == entry)
@@ -293,97 +315,107 @@ impl TradeState {
     /// The quantity of the deal, within the stack.
     pub fn quantity(&self, view: &TradeView) -> u16 {
         match self.selected_row(view) {
-            Some((_, row)) => self.quantity.clamp(1, row.count.max(1)),
+            Some((_, row)) => self.taken_of(row, self.picks.last().map_or(1, |p| p.2)),
             None => 0,
         }
     }
 
-    /// Select a stack, or add a piece when it is the selected one. A stack that is not the
-    /// current one replaces the whole selection (a plain click).
-    pub fn click_stack(&mut self, view: &TradeView, side: Side, entry: usize) {
-        if self.selected == Some((side, entry)) {
-            self.step(view, 1);
-        } else {
-            self.others.clear();
-            self.selected = Some((side, entry));
-            self.quantity = 1;
+    /// `pieces` of a stack, within one and what it holds.
+    fn taken_of(&self, row: &TradeRow, pieces: u16) -> u16 {
+        pieces.clamp(1, row.count.clamp(1, MOST))
+    }
+
+    /// A left click on a stack (0x009C0080, UI-01-180). The picks are of one side: a click on the
+    /// other drops them all, also when the stack clicked is a quest item, which is never picked.
+    ///
+    /// - The backpack: a plain click takes the whole stack, and on a picked stack puts all of it
+    ///   back; Shift takes one piece more, Ctrl one less. Shift and Ctrl together, and Alt alone,
+    ///   do nothing.
+    /// - The merchant's goods: a plain click takes one piece, and on a picked stack puts it back;
+    ///   with a modifier nothing happens.
+    ///
+    /// The body knows no double click - its second click puts the stack back - and no price: a
+    /// stack the purse cannot pay is picked like any other, and the server refuses the deal.
+    pub fn click(&mut self, view: &TradeView, side: Side, entry: usize, keys: ClickKeys) {
+        let Some(row) = view.rows(side).iter().find(|r| r.entry == entry) else {
+            return;
+        };
+        if self.picks.iter().any(|p| p.0 != side) {
+            self.picks.clear();
+        }
+        if row.locked {
+            return;
+        }
+        let whole = row.count.clamp(1, MOST);
+        let at = self.picks.iter().position(|p| p.1 == entry);
+        let now = at
+            .and_then(|at| self.picks.get(at))
+            .map_or(0, |p| p.2.min(whole));
+        let next = match (side, keys.shift, keys.ctrl, keys.alt) {
+            (Side::Backpack, true, false, _) => (now + 1).min(whole),
+            (Side::Backpack, false, true, _) => now.saturating_sub(1),
+            (_, false, false, false) if now != 0 => 0,
+            (Side::Backpack, false, false, false) => whole,
+            (Side::Merchant, false, false, false) => 1,
+            _ => return,
+        };
+        if let Some(at) = at {
+            self.picks.remove(at);
+        }
+        if next != 0 {
+            self.picks.push((side, entry, next));
         }
     }
 
-    /// A Ctrl click (O5-14): the stack joins the selection at one piece and becomes the current
-    /// one, or - already picked - leaves it again.
-    pub fn toggle_stack(&mut self, side: Side, entry: usize) {
-        if self.selected == Some((side, entry)) {
-            // The current one leaves: the last other takes its place.
-            match self.others.pop() {
-                Some((s, e, q)) => {
-                    self.selected = Some((s, e));
-                    self.quantity = q;
-                }
-                None => self.clear(),
-            }
-        } else if let Some(at) = self
-            .others
-            .iter()
-            .position(|(s, e, _)| (*s, *e) == (side, entry))
-        {
-            self.others.remove(at);
-        } else {
-            if let Some((s, e)) = self.selected {
-                self.others.push((s, e, self.quantity.max(1)));
-            }
-            self.selected = Some((side, entry));
-            self.quantity = 1;
-        }
+    /// Whether a stack is picked.
+    pub fn is_picked(&self, side: Side, entry: usize) -> bool {
+        self.picks.iter().any(|p| (p.0, p.1) == (side, entry))
     }
 
-    /// Every picked stack that the view still has, with its quantity: the others first, the
-    /// current one last.
+    /// Every picked stack that the view still has, with its quantity; the current one last.
     pub fn picks<'a>(&self, view: &'a TradeView) -> Vec<(Side, &'a TradeRow, u16)> {
-        let mut out = Vec::new();
-        for (side, entry, q) in &self.others {
-            if let Some(row) = view.rows(*side).iter().find(|r| r.entry == *entry) {
-                out.push((*side, row, (*q).clamp(1, row.count.max(1))));
-            }
-        }
-        if let Some((side, row)) = self.selected_row(view) {
-            out.push((side, row, self.quantity(view)));
-        }
-        out
-    }
-
-    /// The deals of the selection, in the order they run: the sales (the highest bag entry
-    /// first, so a stack that empties does not shift the entries still to sell), then the buys.
-    /// An item that is not for sale makes none.
-    pub fn deals(&self, view: &TradeView) -> Vec<TradeAction> {
-        let mut sales: Vec<(usize, u8)> = Vec::new();
-        let mut buys: Vec<(u16, u8)> = Vec::new();
-        for (side, row, q) in self.picks(view) {
-            if row.unit == 0 {
-                continue;
-            }
-            let count = u8::try_from(q).unwrap_or(u8::MAX);
-            match side {
-                Side::Backpack => sales.push((row.entry, count)),
-                Side::Merchant => buys.push((row.item, count)),
-            }
-        }
-        sales.sort_by_key(|a| std::cmp::Reverse(a.0));
-        sales
-            .into_iter()
-            .map(|(entry, count)| TradeAction::Sell { entry, count })
-            .chain(
-                buys.into_iter()
-                    .map(|(item, count)| TradeAction::Buy { item, count }),
-            )
+        self.picks
+            .iter()
+            .filter_map(|(side, entry, q)| {
+                let row = view.rows(*side).iter().find(|r| r.entry == *entry)?;
+                Some((*side, row, self.taken_of(row, *q)))
+            })
             .collect()
     }
 
-    /// The action the trade button makes: the single deal, or all of them (`Many`). On the plans
-    /// page it makes nothing while the merchant and the trading figure stand beyond the engine's
-    /// reach (0x009C11D0, UI-01-128).
+    /// The deals of the picks in the order they run (0x009C4B40 walks the page's cells): the buys
+    /// as the goods are listed; the sales with the highest bag entry first (ours: a stack that
+    /// empties must not shift the entries still to sell). An item that is not for sale makes none.
+    pub fn deals(&self, view: &TradeView) -> Vec<TradeAction> {
+        let mut picks = self.picks(view);
+        picks.retain(|(_, row, _)| row.unit != 0);
+        picks.sort_by_key(|(side, row, _)| match side {
+            Side::Merchant => row.entry,
+            Side::Backpack => usize::MAX - row.entry,
+        });
+        picks
+            .into_iter()
+            .map(|(side, row, q)| {
+                let count = u8::try_from(q).unwrap_or(u8::MAX);
+                match side {
+                    Side::Backpack => TradeAction::Sell {
+                        entry: row.entry,
+                        count,
+                    },
+                    Side::Merchant => TradeAction::Buy {
+                        item: row.item,
+                        count,
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// The action the trade button makes: the single deal, or all of them (`Many`). In the trade
+    /// window (mode 5) it makes nothing while the merchant and the trading figure stand beyond
+    /// the engine's reach (0x009C11D0, UI-01-128b, corrected ui227: the button has no tab).
     pub fn button_action(&self, view: &TradeView) -> Option<TradeAction> {
-        if self.tab[Side::Merchant.index()] == GATED_TAB && !view.in_reach() {
+        if !view.in_reach() {
             return None;
         }
         let mut deals = self.deals(view);
@@ -405,78 +437,54 @@ impl TradeState {
         let Some((_, row)) = self.selected_row(view) else {
             return;
         };
-        let most = i32::from(row.count.min(255));
+        let most = i32::from(row.count.min(MOST));
         let now = i32::from(self.quantity(view)) + delta;
-        self.quantity = u16::try_from(now.clamp(1, most.max(1))).unwrap_or(1);
-    }
-
-    /// The deal the trade button makes: the action, or `None` with nothing selected or an item
-    /// that is not for sale.
-    pub fn deal(&self, view: &TradeView) -> Option<TradeAction> {
-        let (side, row) = self.selected_row(view)?;
-        if row.unit == 0 {
-            return None;
+        if let Some(pick) = self.picks.last_mut() {
+            pick.2 = u16::try_from(now.clamp(1, most.max(1))).unwrap_or(1);
         }
-        let count = u8::try_from(self.quantity(view)).unwrap_or(u8::MAX);
-        Some(match side {
-            Side::Merchant => TradeAction::Buy {
-                item: row.item,
-                count,
-            },
-            Side::Backpack => TradeAction::Sell {
-                entry: row.entry,
-                count,
-            },
-        })
     }
 
     /// Whether the selected deal is a buy the purse cannot pay (the engine refuses it with
     /// answer 7, "Sorry, not enough money", 0x1156).
     pub fn short_of_money(&self, view: &TradeView) -> bool {
-        let (cost, income) = self.cost_and_income(view);
-        cost > 0 && cost > view.copper.saturating_add(income)
+        self.picks.last().is_some_and(|p| p.0 == Side::Merchant) && self.total(view) > view.copper
     }
 
-    /// What the buys cost and what the sales bring, over every picked stack (copper).
-    fn cost_and_income(&self, view: &TradeView) -> (u32, u32) {
-        let (mut cost, mut income) = (0u32, 0u32);
-        for (side, row, q) in self.picks(view) {
-            let sum = row.unit.saturating_mul(u32::from(q));
-            match side {
-                Side::Merchant => cost = cost.saturating_add(sum),
-                Side::Backpack => income = income.saturating_add(sum),
-            }
-        }
-        (cost, income)
-    }
-
-    /// The total of the deal in copper: for one stack its price times the quantity; for a mixed
-    /// selection the difference between what is bought and what is sold.
+    /// The price of all picks in copper: to pay for goods, to receive for the backpack's.
     pub fn total(&self, view: &TradeView) -> u32 {
-        let (cost, income) = self.cost_and_income(view);
-        cost.abs_diff(income)
+        self.picks(view).iter().fold(0u32, |sum, (_, row, q)| {
+            sum.saturating_add(row.unit.saturating_mul(u32::from(*q)))
+        })
     }
 
+    /// Turn a side to another tab; the picks go (0x009C7410).
     pub fn tab(&mut self, side: Side, tab: usize) {
-        self.tab[side.index()] = tab.min(TABS - 1);
+        let tab = tab.min(TABS - 1);
+        if self.tab[side.index()] != tab {
+            self.clear();
+        }
+        self.tab[side.index()] = tab;
         self.page[side.index()] = 0;
     }
 
+    /// Turn a side's page; picks of that side go (0x009C1400).
     pub fn flip(&mut self, view: &TradeView, side: Side, forward: bool) {
         let last = self.page_count(view, side) - 1;
         let page = &mut self.page[side.index()];
+        let old = *page;
         *page = if forward {
-            (*page + 1).min(last)
+            (old + 1).min(last)
         } else {
-            page.saturating_sub(1)
+            old.saturating_sub(1)
         };
+        if *page != old {
+            self.picks.retain(|p| p.0 != side);
+        }
     }
 
     /// Drop the selection (after a deal; or when the stack is gone).
     pub fn clear(&mut self) {
-        self.selected = None;
-        self.quantity = 0;
-        self.others.clear();
+        self.picks.clear();
     }
 
     /// Keep the page and the selection valid for a view that changed.
@@ -486,19 +494,9 @@ impl TradeState {
             let page = &mut self.page[side.index()];
             *page = (*page).min(last);
         }
-        // The picks whose stacks are gone leave; a current one that left is replaced by the
-        // last of the others.
-        self.others
+        // The picks whose stacks are gone leave.
+        self.picks
             .retain(|(s, e, _)| view.rows(*s).iter().any(|r| r.entry == *e));
-        if self.selected.is_some() && self.selected_row(view).is_none() {
-            match self.others.pop() {
-                Some((s, e, q)) => {
-                    self.selected = Some((s, e));
-                    self.quantity = q;
-                }
-                None => self.clear(),
-            }
-        }
     }
 }
 
@@ -694,20 +692,14 @@ impl TradeWindow {
         self.state.settle(view);
     }
 
-    /// A primary press at a canvas point. Selection and paging change the window's own state; the
-    /// result is what the game must do (close, buy, sell).
-    pub fn press(&mut self, x: i32, y: i32, view: &TradeView) -> Option<TradeAction> {
-        self.press_with(x, y, view, false)
-    }
-
-    /// [`TradeWindow::press`] with the multi-select modifier (Ctrl) state: a Ctrl click on a stack
-    /// adds it to the selection or takes it out of it (O5-14).
-    pub fn press_with(
+    /// A primary press at a canvas point with the held modifier `keys`. Picks and paging change
+    /// the window's own state; the result is what the game must do (close, buy, sell).
+    pub fn press(
         &mut self,
         x: i32,
         y: i32,
         view: &TradeView,
-        multi: bool,
+        keys: ClickKeys,
     ) -> Option<TradeAction> {
         if inside(CLOSE_AREA, x, y) {
             return Some(TradeAction::Close);
@@ -735,13 +727,7 @@ impl TradeWindow {
             for cell in 0..PER_PAGE {
                 if inside(cell_area(side, cell), x, y) {
                     if let Some(row) = self.state.row_in_cell(view, side, cell) {
-                        if !row.locked {
-                            if multi {
-                                self.state.toggle_stack(side, row.entry);
-                            } else {
-                                self.state.click_stack(view, side, row.entry);
-                            }
-                        }
+                        self.state.click(view, side, row.entry, keys);
                     }
                     return None;
                 }
@@ -772,6 +758,32 @@ impl TradeWindow {
             }
         }
         None
+    }
+
+    /// The control under the pointer that the original gives an extended tooltip: its short hint
+    /// (empty for a pager) and the tooltip's id (`crate::tipdata::trade`, UI-01-366): the
+    /// merchant's tabs, the two pagers and the coins of the purse. The app looks the text up, so
+    /// the `ExtendedTooltips` option holds here too.
+    pub fn control_ext(&self, view: &TradeView) -> Option<(String, u16)> {
+        use crate::tipdata::trade as t;
+        let (x, y) = self.pointer?;
+        for (tab, text) in self.texts.tabs.iter().enumerate().take(TABS) {
+            if inside(tab_area(Side::Merchant, tab), x, y) {
+                return Some((text.clone(), *t::GOODS.get(tab)?));
+            }
+        }
+        for (side, id) in [
+            (Side::Merchant, t::GOODS_PAGER),
+            (Side::Backpack, t::OWN_PAGER),
+        ] {
+            let (back, forward) = pager_areas(side);
+            if inside(back, x, y) || inside(forward, x, y) {
+                return Some((String::new(), id));
+            }
+        }
+        let coin = (0..self.texts.coins.len())
+            .find(|i| purse_area(view.copper, *i).is_some_and(|a| inside(a, x, y)))?;
+        Some((self.texts.coins.get(coin)?.clone(), t::PURSE))
     }
 
     /// The tooltip for what the pointer is over.
@@ -836,21 +848,15 @@ impl TradeWindow {
         view: &TradeView,
     ) {
         frame(p);
-        // Title and the merchant's name.
-        p.text(
-            FONT,
-            WINDOW_POS.0 + 487,
-            WINDOW_POS.1 + 12,
-            &self.texts.title,
-            GOLD,
-            TextAlign::Centre,
-        );
-        p.text(
-            FONT,
-            WINDOW_POS.0 + GOODS.0 + 133,
-            WINDOW_POS.1 + 28,
-            &view.merchant,
-            BEIGE,
+        // The title on the engine label's scaled baseline (`<>lbMode`, CMnuLabel slot 0x2C with
+        // the scaled-baseline flag, as UI-01-382): no merchant-name label sits above either grid
+        // (mode 5 hides `<>lbFigureName` and shows `<>lbMode` with 0x1252, 0x009C97A0).
+        p.text_baseline(
+            TITLE_FONT,
+            WINDOW_POS.0 + TITLE_X,
+            WINDOW_POS.1 + TITLE_BASELINE,
+            &self.texts.title.to_uppercase(),
+            TITLE_INK,
             TextAlign::Centre,
         );
         for side in [Side::Backpack, Side::Merchant] {
@@ -882,21 +888,13 @@ impl TradeWindow {
                 p.skin(&self.art.tab_selected, tx, ty);
             }
         }
-        let picked = |entry: usize| {
-            self.state.selected == Some((side, entry))
-                || self
-                    .state
-                    .others
-                    .iter()
-                    .any(|(s, e, _)| (*s, *e) == (side, entry))
-        };
         for cell in 0..PER_PAGE {
             let Some(row) = self.state.row_in_cell(view, side, cell) else {
                 continue;
             };
             let area = cell_area(side, cell);
             // The slot frame stays visible under the red tile.
-            if !row.usable {
+            if invalid_tile(side, row) {
                 p.skin_in(&self.art.invalid, inset(area, TILE_INSET));
             }
             // The merchant's pages fill their slots with the inventory's slot filler (0x009C5B50
@@ -904,7 +902,7 @@ impl TradeWindow {
             // slot less 4 a side, everything else (a spell scroll's roll) covers the slot, and a
             // spell or plan layer takes its own rectangle of the slot (UI-01-90).
             items.draw_in_slot(p, row.item, area);
-            if picked(row.entry) {
+            if self.state.is_picked(side, row.entry) {
                 p.skin_in(&self.art.selection, area);
             }
             if row.count > 1 {
@@ -953,13 +951,14 @@ impl TradeWindow {
         p.skin(&self.art.price, x, y);
         let (tx, ty, _, _) = win(TOTAL_BOX);
         p.skin(&self.art.price, tx, ty);
-        // The purse, left of the merchant's goods tabs' neighbour: above the price window.
-        self.draw_money(
+        // The purse, left of the merchant's goods tabs' neighbour: above the price window. Its
+        // digits are grouped (0x009B2D00, UI-01-290), those of the prices below are not.
+        self.draw_coins(
             p,
-            WINDOW_POS.0 + 391,
-            WINDOW_POS.1 + 150,
+            (WINDOW_POS.0 + 391, WINDOW_POS.1 + 150),
             view.copper,
             WHITE,
+            crate::numbers::grouped,
         );
         match selected {
             Some((side, row)) => {
@@ -1042,11 +1041,10 @@ impl TradeWindow {
             &self.art.trade_button[0]
         };
         p.skin(skin, button.0, button.1);
-        let caption = match (selected, &deal) {
-            (_, Some(TradeAction::Many(_))) => self.texts.buy_sell.clone(),
-            (Some((Side::Merchant, _)), _) => format!("<< {}", self.texts.buy),
-            (Some((Side::Backpack, _)), _) => format!("{} >>", self.texts.sell),
-            (None, _) => self.texts.buy_sell.clone(),
+        let caption = match selected {
+            Some((Side::Merchant, _)) => format!("<< {}", self.texts.buy),
+            Some((Side::Backpack, _)) => format!("{} >>", self.texts.sell),
+            None => self.texts.buy_sell.clone(),
         };
         p.text(
             FONT,
@@ -1074,19 +1072,58 @@ impl TradeWindow {
 
     /// An amount of copper as gold, silver and copper with their coins, from `x` rightwards.
     fn draw_money(&self, p: &mut Paint, x: i32, y: i32, copper: u32, colour: [u8; 3]) {
+        self.draw_coins(p, (x, y), copper, colour, |n| n.to_string());
+    }
+
+    /// [`Self::draw_money`] with the counts written by `number`.
+    fn draw_coins(
+        &self,
+        p: &mut Paint,
+        (x, y): (i32, i32),
+        copper: u32,
+        colour: [u8; 3],
+        number: impl Fn(u32) -> String,
+    ) {
         let (g, s, c) = split(copper);
         let mut at = x;
         for (n, coin) in [g, s, c].into_iter().zip(&self.art.coins) {
             if n == 0 && copper != 0 {
                 continue;
             }
-            let text = n.to_string();
+            let text = number(n);
             p.text(FONT, at, y, &text, colour, TextAlign::Left);
             at += i32::try_from(p.text_width(FONT, &text)).unwrap_or(0) + 3;
             p.skin(coin, at, y);
             at += 15 + 7;
         }
     }
+}
+
+/// Where the player's purse is drawn.
+fn purse_origin() -> (i32, i32) {
+    (WINDOW_POS.0 + 391, WINDOW_POS.1 + 150)
+}
+
+/// The purse's coin `i` (gold, silver, copper) with its number, as [`TradeWindow`] draws them side
+/// by side; `None` for a coin that is not drawn. A digit counts as 7 pixels (ours: the drawn width
+/// is the font's, and a tooltip's edge may be a pixel or two off).
+fn purse_area(copper: u32, i: usize) -> Option<Area> {
+    const DIGIT: i32 = 7;
+    const COIN: i32 = 15;
+    let (g, s, c) = split(copper);
+    let (mut at, y) = purse_origin();
+    for (n, count) in [g, s, c].into_iter().enumerate() {
+        if count == 0 && copper != 0 {
+            continue;
+        }
+        let digits = i32::try_from(count.to_string().len()).unwrap_or(1);
+        let width = digits * DIGIT + 3 + COIN;
+        if n == i {
+            return Some((at, y, u32::try_from(width).unwrap_or(0), 16));
+        }
+        at += width + 7;
+    }
+    None
 }
 
 /// Copper as (gold, silver, copper).
@@ -1118,6 +1155,20 @@ mod tests {
         }
     }
 
+    const PLAIN: ClickKeys = ClickKeys {
+        shift: false,
+        ctrl: false,
+        alt: false,
+    };
+    const SHIFT: ClickKeys = ClickKeys {
+        shift: true,
+        ..PLAIN
+    };
+    const CTRL: ClickKeys = ClickKeys {
+        ctrl: true,
+        ..PLAIN
+    };
+
     fn view() -> TradeView {
         TradeView {
             merchant: "Garth".into(),
@@ -1133,9 +1184,13 @@ mod tests {
         }
     }
 
+    /// UI-01-128b, corrected 0x009C11D0: max + 13/32 x min < 14 cells keeps the trade window's
+    /// button enabled, whatever tab the merchant side shows. (The earlier test
+    /// `the_plans_pages_trade_button_needs_the_merchant_within_reach` is retired under rule 7:
+    /// its "the other tabs keep their button" assertion came from reading page 5 as the plans
+    /// tab; page 5 is the trade mode, 0x009EB2D0 / 0x009C97A0.)
     #[test]
-    fn the_plans_pages_trade_button_needs_the_merchant_within_reach() {
-        // 0x009C11D0: max + 13/32 x min < 14 cells keeps the button enabled, on the plans page.
+    fn the_trade_button_needs_the_merchant_within_reach() {
         assert!(merchant_reach((10, 10), (10, 10)));
         assert!(merchant_reach((10, 10), (23, 10)), "13 cells on one axis");
         assert!(!merchant_reach((10, 10), (24, 10)), "14 cells on one axis");
@@ -1149,44 +1204,162 @@ mod tests {
         assert!(merchant_reach((10, 10), (20, 19)));
 
         let v = view();
-        let mut s = TradeState::default();
-        s.click_stack(&v, Side::Merchant, 0);
-        s.tab(Side::Merchant, GATED_TAB);
-        assert!(s.button_action(&v).is_some(), "in reach on the plans page");
         let far = TradeView {
             cells: Some(((10, 10), (30, 10))),
             ..view()
         };
-        assert!(
-            s.button_action(&far).is_none(),
-            "beyond reach the plans page's trade button makes nothing"
-        );
-        // The gate is the plans page's only: the other tabs keep their button.
-        s.tab(Side::Merchant, 0);
-        assert!(s.button_action(&far).is_some());
-        // Unknown cells (no world figure) do not gate.
         let unknown = TradeView {
             cells: None,
             ..view()
         };
-        s.tab(Side::Merchant, GATED_TAB);
-        assert!(s.button_action(&unknown).is_some());
+        let mut s = TradeState::default();
+        for tab in 0..TABS {
+            s.tab(Side::Merchant, tab);
+            s.click(&v, Side::Merchant, 0, PLAIN);
+            assert!(s.button_action(&v).is_some(), "in reach, tab {tab}");
+            assert!(
+                s.button_action(&far).is_none(),
+                "beyond reach the trade button makes nothing, tab {tab}"
+            );
+            assert!(
+                s.button_action(&unknown).is_some(),
+                "unknown cells (no world figure) do not gate, tab {tab}"
+            );
+        }
+    }
+
+    /// UI-01-379: 0x9C1860's page-5 branch (left table) marks a quest item red on the backpack
+    /// side besides an unusable item; 0x9C1C90 (right table) marks only what the hero cannot use.
+    #[test]
+    fn the_trade_left_cells_mark_quest_items_with_the_invalid_tile() {
+        let row = TradeRow {
+            item: 1,
+            count: 1,
+            name: "Quest item".into(),
+            unit: 0,
+            usable: true,
+            locked: true,
+            tab: 0,
+            entry: 7,
+            tip: None,
+        };
+        assert!(
+            invalid_tile(Side::Backpack, &row),
+            "quest item, backpack side"
+        );
+        assert!(
+            !invalid_tile(Side::Merchant, &row),
+            "goods side tests no flag"
+        );
+        let unusable = TradeRow {
+            usable: false,
+            locked: false,
+            ..row.clone()
+        };
+        assert!(invalid_tile(Side::Backpack, &unusable));
+        assert!(invalid_tile(Side::Merchant, &unusable));
+        let usable = TradeRow {
+            usable: true,
+            locked: false,
+            ..row
+        };
+        assert!(!invalid_tile(Side::Backpack, &usable));
+        assert!(!invalid_tile(Side::Merchant, &usable));
+    }
+
+    /// 0x009C0080, the merchant's side: one piece, back with the second click, nothing with a
+    /// modifier.
+    #[test]
+    fn a_click_on_goods_takes_one_piece_and_the_second_puts_it_back() {
+        let v = view();
+        let mut s = TradeState::default();
+        assert!(s.button_action(&v).is_none(), "nothing picked");
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        assert_eq!(
+            s.button_action(&v),
+            Some(TradeAction::Buy { item: 10, count: 1 })
+        );
+        for keys in [SHIFT, CTRL, ClickKeys { alt: true, ..PLAIN }] {
+            s.click(&v, Side::Merchant, 0, keys);
+            assert_eq!(s.quantity(&v), 1, "{keys:?}");
+        }
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        assert!(s.selected_row(&v).is_none());
+    }
+
+    /// 0x009C0080, the backpack's side.
+    #[test]
+    fn a_click_on_the_backpack_takes_the_stack_and_shift_and_ctrl_count() {
+        let mut v = view();
+        v.backpack.push(row(22, 5, 30, 0, 2));
+        let mut s = TradeState::default();
+        s.click(&v, Side::Backpack, 2, PLAIN);
+        assert_eq!(s.quantity(&v), 5);
+        s.click(&v, Side::Backpack, 2, SHIFT);
+        assert_eq!(s.quantity(&v), 5, "stops at the stack");
+        s.click(&v, Side::Backpack, 2, CTRL);
+        assert_eq!(s.quantity(&v), 4);
+        s.click(
+            &v,
+            Side::Backpack,
+            2,
+            ClickKeys {
+                shift: true,
+                ctrl: true,
+                alt: false,
+            },
+        );
+        assert_eq!(s.quantity(&v), 4, "both together do nothing");
+        // A plain click on a part of a stack puts all of it back.
+        s.click(&v, Side::Backpack, 2, PLAIN);
+        assert_eq!(s.quantity(&v), 0);
+        // Ctrl on an unpicked stack does nothing, Shift takes the first piece, Ctrl it back.
+        s.click(&v, Side::Backpack, 2, CTRL);
+        assert_eq!(s.quantity(&v), 0);
+        s.click(&v, Side::Backpack, 2, SHIFT);
+        assert_eq!(s.quantity(&v), 1);
+        s.click(&v, Side::Backpack, 2, CTRL);
+        assert!(s.selected_row(&v).is_none());
     }
 
     #[test]
-    fn a_click_selects_and_a_second_click_adds_a_piece() {
-        let v = view();
+    fn the_picks_are_of_one_side_and_never_a_quest_item() {
+        let mut v = view();
+        v.goods.push(row(13, 1, 60, 0, 3));
+        v.backpack.push(TradeRow {
+            locked: true,
+            ..row(23, 1, 5, 0, 2)
+        });
         let mut s = TradeState::default();
-        assert!(s.deal(&v).is_none(), "nothing selected");
-        s.click_stack(&v, Side::Merchant, 0);
-        assert_eq!(s.quantity(&v), 1);
-        s.click_stack(&v, Side::Merchant, 0);
-        assert_eq!(s.quantity(&v), 2);
-        s.click_stack(&v, Side::Merchant, 0);
-        s.click_stack(&v, Side::Merchant, 0);
-        assert_eq!(s.quantity(&v), 3, "stops at the stock");
-        assert_eq!(s.total(&v), 1500);
-        assert_eq!(s.deal(&v), Some(TradeAction::Buy { item: 10, count: 3 }));
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        s.click(&v, Side::Merchant, 3, PLAIN);
+        assert_eq!(s.picks(&v).len(), 2);
+        assert_eq!(s.total(&v), 560);
+        // The other side drops them, and so does a quest item there, which stays unpicked.
+        s.click(&v, Side::Backpack, 0, PLAIN);
+        assert_eq!(s.picks(&v).len(), 1);
+        assert_eq!(s.total(&v), 80);
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        s.click(&v, Side::Backpack, 2, PLAIN);
+        assert!(s.picks(&v).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_tab_or_page_drops_the_picks() {
+        let mut v = view();
+        v.goods
+            .extend((0..PER_PAGE).map(|n| row(100, 1, 1, 0, 10 + n)));
+        let mut s = TradeState::default();
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        s.tab(Side::Merchant, 0);
+        s.flip(&v, Side::Merchant, false);
+        s.flip(&v, Side::Backpack, true);
+        assert_eq!(s.picks(&v).len(), 1, "nothing turned");
+        s.flip(&v, Side::Merchant, true);
+        assert!(s.picks(&v).is_empty());
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        s.tab(Side::Backpack, 4);
+        assert!(s.picks(&v).is_empty());
     }
 
     #[test]
@@ -1195,13 +1368,17 @@ mod tests {
         let v = view();
         let mut s = TradeState::default();
         assert!(!s.short_of_money(&v), "nothing selected");
-        s.click_stack(&v, Side::Merchant, 0);
+        s.click(&v, Side::Merchant, 0, PLAIN);
         assert!(!s.short_of_money(&v), "500 of 1000");
-        s.click_stack(&v, Side::Merchant, 0);
-        s.click_stack(&v, Side::Merchant, 0);
+        s.step(&v, 2);
         assert!(s.short_of_money(&v), "1500 of 1000");
+        assert_eq!(
+            s.button_action(&v),
+            Some(TradeAction::Buy { item: 10, count: 3 }),
+            "the server refuses it, not the window"
+        );
         let mut sale = TradeState::default();
-        sale.click_stack(&v, Side::Backpack, 0);
+        sale.click(&v, Side::Backpack, 0, PLAIN);
         assert!(!sale.short_of_money(&v));
     }
 
@@ -1209,20 +1386,23 @@ mod tests {
     fn the_arrows_change_the_quantity_within_the_stack() {
         let v = view();
         let mut s = TradeState::default();
-        s.click_stack(&v, Side::Backpack, 0);
-        s.step(&v, -1);
+        s.click(&v, Side::Backpack, 0, PLAIN);
+        s.step(&v, -5);
         assert_eq!(s.quantity(&v), 1);
         s.step(&v, 5);
         assert_eq!(s.quantity(&v), 2);
-        assert_eq!(s.deal(&v), Some(TradeAction::Sell { entry: 0, count: 2 }));
+        assert_eq!(
+            s.button_action(&v),
+            Some(TradeAction::Sell { entry: 0, count: 2 })
+        );
     }
 
     #[test]
     fn an_item_that_is_not_for_sale_makes_no_deal() {
         let v = view();
         let mut s = TradeState::default();
-        s.click_stack(&v, Side::Merchant, 1);
-        assert!(s.deal(&v).is_none());
+        s.click(&v, Side::Merchant, 1, PLAIN);
+        assert!(s.button_action(&v).is_none());
     }
 
     #[test]
@@ -1249,7 +1429,7 @@ mod tests {
     fn a_selection_whose_stack_is_gone_is_dropped() {
         let mut v = view();
         let mut s = TradeState::default();
-        s.click_stack(&v, Side::Merchant, 0);
+        s.click(&v, Side::Merchant, 0, PLAIN);
         v.goods.remove(0);
         s.settle(&v);
         assert!(s.selected_row(&v).is_none());
@@ -1263,79 +1443,55 @@ mod tests {
         let mut v = view();
         v.goods.push(row(10, 2, 500, 0, 1));
         let mut s = TradeState::default();
-        s.click_stack(&v, Side::Merchant, 0);
+        s.click(&v, Side::Merchant, 0, PLAIN);
         assert_eq!(s.selected_row(&v).map(|(_, r)| r.entry), Some(0));
         assert_eq!(
             s.row_in_cell(&v, Side::Merchant, 2).map(|r| r.entry),
             Some(1),
             "the second stack keeps its own entry"
         );
-        s.click_stack(&v, Side::Merchant, 1);
+        s.click(&v, Side::Merchant, 1, PLAIN);
         assert_eq!(s.selected_row(&v).map(|(_, r)| r.entry), Some(1));
         assert_eq!(s.quantity(&v), 1, "a new stack starts at one piece again");
     }
 
     #[test]
-    fn a_ctrl_click_picks_several_stacks_and_the_button_runs_every_deal() {
-        // O5-14: the engine's deal tables hold up to 20 stacks; sales run first, the highest
-        // bag entry first, then the buys.
+    fn the_button_runs_every_pick_of_the_side() {
         let mut v = view();
+        v.goods.push(row(13, 1, 60, 0, 3));
         v.backpack.push(row(22, 5, 30, 0, 2));
         let mut s = TradeState::default();
-        s.toggle_stack(Side::Merchant, 0);
-        s.toggle_stack(Side::Backpack, 0);
-        s.toggle_stack(Side::Backpack, 2);
-        assert_eq!(s.picks(&v).len(), 3);
-        assert_eq!(
-            s.deals(&v),
-            vec![
-                TradeAction::Sell { entry: 2, count: 1 },
-                TradeAction::Sell { entry: 0, count: 1 },
-                TradeAction::Buy { item: 10, count: 1 },
-            ]
-        );
-        assert!(matches!(s.button_action(&v), Some(TradeAction::Many(d)) if d.len() == 3));
-        // The net: 500 to pay, 40 + 30 to receive.
-        assert_eq!(s.total(&v), 500 - 70);
-        assert_eq!(s.picked_pieces(&v), 3);
-        // A second Ctrl click takes a stack out again.
-        s.toggle_stack(Side::Backpack, 0);
-        assert_eq!(s.picks(&v).len(), 2);
-        // A plain click replaces the whole selection.
-        s.click_stack(&v, Side::Merchant, 0);
-        assert_eq!(s.picks(&v).len(), 1);
+        s.click(&v, Side::Backpack, 0, PLAIN);
+        s.click(&v, Side::Backpack, 2, PLAIN);
         assert_eq!(
             s.button_action(&v),
-            Some(TradeAction::Buy { item: 10, count: 1 })
+            Some(TradeAction::Many(vec![
+                TradeAction::Sell { entry: 2, count: 5 },
+                TradeAction::Sell { entry: 0, count: 2 },
+            ]))
         );
-    }
-
-    #[test]
-    fn a_mixed_deal_is_short_of_money_only_beyond_the_purse_plus_the_sales() {
-        let mut v = view();
-        v.copper = 450;
-        let mut s = TradeState::default();
-        s.toggle_stack(Side::Merchant, 0); // costs 500, the purse holds 450
-        assert!(s.short_of_money(&v));
-        s.toggle_stack(Side::Backpack, 0); // sells for 40: 490 against 500 - still short
-        assert!(s.short_of_money(&v));
-        s.toggle_stack(Side::Backpack, 1); // sells for 70: 450 + 110 covers 500
-        assert!(!s.short_of_money(&v));
+        assert_eq!(s.picked_pieces(&v), 7);
+        s.click(&v, Side::Merchant, 3, PLAIN);
+        s.click(&v, Side::Merchant, 0, PLAIN);
+        assert_eq!(
+            s.button_action(&v),
+            Some(TradeAction::Many(vec![
+                TradeAction::Buy { item: 10, count: 1 },
+                TradeAction::Buy { item: 13, count: 1 },
+            ]))
+        );
     }
 
     #[test]
     fn a_picked_stack_that_is_gone_leaves_the_selection() {
         let mut v = view();
+        v.backpack.push(row(22, 5, 30, 0, 2));
         let mut s = TradeState::default();
-        s.toggle_stack(Side::Merchant, 0);
-        s.toggle_stack(Side::Backpack, 0);
-        v.backpack.remove(0);
+        s.click(&v, Side::Backpack, 0, PLAIN);
+        s.click(&v, Side::Backpack, 2, PLAIN);
+        v.backpack.pop();
         s.settle(&v);
-        assert_eq!(s.picks(&v).len(), 1);
-        assert_eq!(
-            s.selected_row(&v).map(|(side, _)| side),
-            Some(Side::Merchant)
-        );
+        assert_eq!(s.selected_row(&v).map(|(_, r)| r.entry), Some(0));
     }
 
     #[test]

@@ -1,0 +1,47 @@
+# ui227_cutscene_1080: the opening Greyfell cutscene shows the speaker's portrait in the bottom bar's
+# detail view (CUTSCENE-01-05b, 0x00A256B0 -> 0x00A33BF0, view 10, 655, 141 x 113). Its lines
+# name three speakers: Rohen (npc 3107), the avatar (npc 0) and the messenger (npc 2916, spawned
+# during the cutscene). Each line's portrait is prepared before the line is painted; Escape
+# skips the rest and the portrait and subtitle leave with the cutscene's end.
+set covers render,ui
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600
+# The letterbox, the subtitle and the portrait repaint their own boxes: every partial repaint
+# is compared with a fresh full one (PERF-01-79).
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 6
+# 1. Rohen speaks first: his bust sits at the lower left of the bottom bar, left of the text.
+wait_until ui.cutscene.npc == 3107 within 120s
+wait 5f
+expect ui.cutscene.line == true
+expect ui.cutscene.portrait == true
+expect ui.cutscene.slot != null
+capture rohen
+# 2. The avatar answers: the portrait switches to the hero's bust (prepared before the line).
+wait_until ui.cutscene.npc == 0 within 180s
+wait 5f
+expect ui.cutscene.line == true
+expect ui.cutscene.portrait == true
+expect ui.cutscene.slot != null
+capture avatar
+# 3. The messenger, spawned during the cutscene, speaks: his bust is ready as well.
+wait_until ui.cutscene.npc == 2916 within 180s
+wait 5f
+expect ui.cutscene.line == true
+expect ui.cutscene.portrait == true
+expect ui.cutscene.slot != null
+capture messenger
+# Escape skips the rest; the line and the portrait leave with the cutscene's end.
+key escape
+wait_until cutscene == false within 120s
+wait 1s
+expect ui.cutscene.line == false
+expect ui.cutscene.portrait == false
+expect ui.hud_visible == true
+capture after_skip
+print hud.mismatches
+expect hud.mismatches == 0

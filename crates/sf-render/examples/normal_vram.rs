@@ -4,7 +4,7 @@
 //! `normal_vram` builds an SF1 scene of a map with normal maps on (Medium, the level "on" picks)
 //! and off, uploads each to a real device and reports the bytes its normal-map textures occupy,
 //! split by the map's form. The normal maps of an SF1 scene are the HD tier's generated
-//! `<stem>_n.ktx2` (RENDER-01-R26-visnorm31-2), BC5 on the disk; the object material's own packed
+//! `<stem>_n.ktx2` (RENDER-01-90), BC5 on the disk; the object material's own packed
 //! map (`TextureData::packed_normal_map`) is the other family this rule compresses, so the probe
 //! also builds and round-trips one as a check.
 //!

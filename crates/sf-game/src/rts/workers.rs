@@ -9,8 +9,9 @@
 
 use crate::buildings::engine_distance;
 use crate::figure::{figure_flags, Cell};
-use crate::job::{job_flags, JobId, JobTarget};
+use crate::job::{job_flags, JobId, JobRecord, JobTarget};
 use crate::map::cell_flags as cf;
+use crate::rts::gathering;
 use crate::rts::goods::{good, side_of_race};
 use crate::rts::objects::Resource;
 use crate::rts::{is_civilian, task, RtsEvent};
@@ -61,6 +62,8 @@ pub mod jobs {
     pub const STONE_DROP: JobId = JobId(30);
     pub const STONE_SEARCH: JobId = JobId(32);
     pub const STONE_WALK: JobId = JobId(33);
+    /// StoneMinerCheckStone (0x006EE340): the check between the walk and the crush, FIG-JOB-03.
+    pub const STONE_CHECK: JobId = JobId(34);
     pub const STONE_CRUSH: JobId = JobId(35);
     pub const STONE_HOME: JobId = JobId(36);
     pub const MINER_HOME: JobId = JobId(45);
@@ -99,6 +102,9 @@ pub struct Chain {
     pub resource: Resource,
     pub search: JobId,
     pub walk: JobId,
+    /// The check job between the walk and the work, where the chain has one (the stone
+    /// chain's 34, 0x006EE340); the walk's arrival enters it instead of the work.
+    pub check_job: Option<JobId>,
     pub work: JobId,
     pub home: JobId,
     /// The stoop-and-drop job at home; `None` delivers on arrival (the miner: 45 -> 112).
@@ -114,6 +120,7 @@ pub const WOOD: Chain = Chain {
     resource: Resource::Tree,
     search: jobs::WOOD_SEARCH,
     walk: jobs::WOOD_WALK,
+    check_job: None,
     work: jobs::WOOD_CUT,
     home: jobs::WOOD_HOME,
     drop: Some(jobs::WOOD_DROP),
@@ -125,6 +132,7 @@ pub const STONE: Chain = Chain {
     resource: Resource::Stone,
     search: jobs::STONE_SEARCH,
     walk: jobs::STONE_WALK,
+    check_job: Some(jobs::STONE_CHECK),
     work: jobs::STONE_CRUSH,
     home: jobs::STONE_HOME,
     drop: Some(jobs::STONE_DROP),
@@ -136,6 +144,7 @@ pub const IRON: Chain = Chain {
     resource: Resource::Iron,
     search: jobs::MINER_SEARCH,
     walk: jobs::MINER_WALK,
+    check_job: None,
     work: jobs::MINER_WORK,
     home: jobs::MINER_HOME,
     drop: None,
@@ -155,9 +164,30 @@ impl Chain {
     /// The chain a job id belongs to.
     pub fn of_job(id: JobId) -> Option<Chain> {
         [WOOD, STONE, IRON].into_iter().find(|c| {
-            [c.search, c.walk, c.work, c.home, c.deliver].contains(&id) || c.drop == Some(id)
+            [c.search, c.walk, c.work, c.home, c.deliver].contains(&id)
+                || c.drop == Some(id)
+                || c.check_job == Some(id)
         })
     }
+}
+
+/// A gatherer that found nothing waits where it stands while it is nearer than this to its
+/// building (0x006EF320, 0x006EE5F0, 0x006EC2A0: `< 9`).
+const WAIT_BY_HOME: u16 = 9;
+
+/// Whether a gatherer waits out its search's time with nothing to gather. A search just entered
+/// has one tick ([`World::enter_search`]) and is no wait.
+fn waits_for_work(f: &crate::figure::Figure) -> bool {
+    f.anim_length > 1 && [WOOD, STONE, IRON].iter().any(|c| c.search == f.job.id)
+}
+
+/// Where a gatherer's walk home ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    /// The worker's own building or a refinery near it.
+    Building { job: JobId, to: u16, door: Cell },
+    /// The nearest monument its player holds.
+    Monument { id: u16, spot: Cell },
 }
 
 /// What the engine keeps as a worker's x-data.
@@ -202,6 +232,8 @@ pub const BODY_SLOT: usize = 2;
 /// 1358, 472, 476), one that starts work at a building the second (0x006F84C1: 82, 464, 88,
 /// 1359, 486, 477); `sql_item.lua` gives them the `figure_<race>_worker` and
 /// `figure_<race>_worker_advanced` meshes.
+/// The worker body items the engine hard-codes (plain, employed); `None` for a race it has no
+/// row for. Mod races may override the pair in chunk 2038 (`RtsCatalog::worker_body`).
 pub fn worker_body(race: u8) -> Option<(u16, u16)> {
     match race {
         1 => Some((81, 82)),
@@ -214,11 +246,10 @@ pub fn worker_body(race: u8) -> Option<(u16, u16)> {
     }
 }
 
-/// Put the race's worker body on a figure (plain or employed). `engine_race` is the figure's
-/// race as the engine's body table knows it ([`World::engine_race`]: a faction copied from a
-/// shipped race wears its source's bodies, FACTION-01).
-pub fn dress_worker(f: &mut crate::figure::Figure, engine_race: u8, employed: bool) {
-    if let Some((plain, advanced)) = worker_body(engine_race) {
+/// Put the race's worker body on a figure: `body` is the plain/employed pair the world resolved
+/// for the figure's race (chunk 2038, else the engine race's hard-coded pair).
+pub fn dress_worker(f: &mut crate::figure::Figure, body: Option<(u16, u16)>, employed: bool) {
+    if let Some((plain, advanced)) = body {
         if let Some(slot) = f.equipment.get_mut(BODY_SLOT) {
             *slot = if employed { advanced } else { plain };
         }
@@ -345,9 +376,12 @@ pub fn tool(race: u8, index: usize) -> u16 {
 /// engine's numbering) and building 0x22 0x10 in the ranged slot; the
 /// economy (RTS-01-23..-28): fishers 3 (the net), smelters 0xE, the dwarves' stonemason 9 and
 /// 0x11, a food store 0x12 when it is a dwarf's or troll's, a shrine worker of the humans or dark
-/// elves 0xF, the gatherer 0xB; the others none).
-pub fn work_tools(building: u8, race: u8, building_race: u8) -> (usize, usize) {
-    match building {
+/// elves 0xF, the gatherer 0xB, the orcs' club maker (building 0x89) 0x12 in the ranged slot; the
+/// others none). `None` where the body makes no tool call, so the worker keeps what it holds (its
+/// [`HAND_TOOL`]): the trolls' corpse collector (building 0x52) and a shrine worker of the dwarves
+/// or trolls.
+pub fn work_tools(building: u8, race: u8, building_race: u8) -> Option<(usize, usize)> {
+    Some(match building {
         4 | 0x18 | 0x1C | 0x3D | 0x4D => (5, 0),
         7 | 0x2C | 0x4E | 0x58 | 0x0E | 0x31 | 0x33 | 0x43 | 0x59 | 0x5F => (6, 0),
         9 | 0x1D | 0x1F | 0x40 | 0x50 => (0, 8),
@@ -360,9 +394,12 @@ pub fn work_tools(building: u8, race: u8, building_race: u8) -> (usize, usize) {
         0x2E => (9, 0x11),
         8 | 0x1A | 0x2F | 0x3F | 0x4F | 0x5B if matches!(building_race, 2 | 4) => (0x12, 0),
         0x10 | 0x1B | 0x45 | 99 if matches!(race, 1 | 6) => (0x0F, 0),
+        0x10 | 0x1B | 0x45 | 99 if !matches!(race, 3 | 5) => return None,
         0x21 => (0x0B, 0),
+        0x52 => return None,
+        0x89 => (0, 0x12),
         _ => (0, 0),
-    }
+    })
 }
 
 /// The good a carried good is delivered as.
@@ -394,6 +431,11 @@ impl World {
         let Some(resource) = Resource::of_type(obj.kind) else {
             return false;
         };
+        // The order's own test (0x006F8AFF, the cursor's too): a tree with at least one take left
+        // and of cutting size.
+        if resource == Resource::Tree && !obj.takes_gather_order() {
+            return false;
+        }
         if !self.is_worker(index) {
             return false;
         }
@@ -401,6 +443,11 @@ impl World {
         let chain = Chain::of(resource);
         self.leave_unless_gathering(index, resource);
         self.release_reservation(index);
+        // An immediate gather command supersedes any pending record (the activity cancel of
+        // the gather orders); entering the walk itself leaves the record alone.
+        if let Some(f) = self.figure_mut(index) {
+            f.next_job = JobRecord::default();
+        }
         let data = self.rts.workers.entry(index).or_default();
         data.area = obj.cell;
         data.work = 0;
@@ -450,6 +497,9 @@ impl World {
         self.leave_formation(index);
         self.leave_unless_gathering(index, resource);
         self.release_reservation(index);
+        if let Some(f) = self.figure_mut(index) {
+            f.next_job = JobRecord::default();
+        }
         // The three area orders (collect iron / stone / wood, 0x006FB12A, 0x006FB1CC,
         // 0x006FB26E) write the carried-good byte to 0 after the cancel: the engine's own drop.
         self.drop_carried_good(index);
@@ -531,10 +581,10 @@ impl World {
     /// The **idle** workers of `player`, nearest `cell` first (RTS-01-10). The global build
     /// menu's crew pool and the construction top-up both use it.
     ///
-    /// A worker is idle when its job is 1 Nothing or 2 StepAside - and only that: a worker at a
-    /// workplace whose work found nothing stands in job 1 exactly like a plain one (r63's fix to
-    /// the old test, which demanded a *plain* worker with no workplace and so offered almost
-    /// nobody). A worker that walks, gathers, hunts or builds is not idle.
+    /// A worker is idle when its job is 1 Nothing or 2 StepAside, or when it stands by its
+    /// building with nothing to gather: that one waits in its search job (0x006E3940 counts 23,
+    /// 32 and 112 as idle jobs), its time set to the search's dwell, where a search just entered
+    /// runs on the next tick. A worker that walks, gathers, hunts or builds is not idle.
     /// Workers in the site's sector come first, then the nearest, then the lowest slot: the order
     /// is total, and the sector test the site needs is not left to luck.
     pub fn nearest_idle_workers(&self, player: u16, cell: Cell, count: usize) -> Vec<u16> {
@@ -543,7 +593,7 @@ impl World {
             .figures()
             .filter(|(i, f)| {
                 f.owner == player
-                    && (f.job.id.0 <= jobs::STEP_ASIDE.0)
+                    && (f.job.id.0 <= jobs::STEP_ASIDE.0 || waits_for_work(f))
                     && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
                     && self.is_worker(*i)
             })
@@ -613,7 +663,11 @@ impl World {
                 f.range_min = 1;
                 f.range_max = approach;
             }
-            f.next_job = crate::job::JobRecord::default();
+            // The pending record is not touched here: entering a job (SetMode 0x006E2180)
+            // leaves it, and the switch that applies it clears it (FIG-JOB-04/-05). It stood
+            // cleared here while the old switch gate applied every pending order at countdown
+            // < 2 anyway; with the engine's gate a refused job's handler ends into the next
+            // job (69 -> idle) and the waiting order must still be there to apply.
             f.path_code = crate::direction::PathCode::default();
             f.flags &= !figure_flags::NO_WAY_TO_TARGET;
             f.countdown = countdown;
@@ -665,10 +719,21 @@ impl World {
                 self.follow_master(index);
                 return true;
             }
+            // The previous job 38 in walking mode 2 is restored at once (0x006EC620's
+            // 0x006ECD60 helper, reading the +625 record — engine offset 0x273 over the
+            // +2 record base): the record is copied back in, the countdown zeroed and the
+            // redo flag set, instead of the idle re-arm below. The switch fills the record
+            // (FIG-JOB-04).
+            if self.resume_previous_goto(index) {
+                return true;
+            }
+            // The re-arm adds the sim draw's low bit to the dwell (0x006EC620:
+            // `dwell + (0x006AD200(0xFFFF) & 1)`), as the warrior idle does (world.rs `idle`).
             let dwell = self.jobs.dwell(jobs::NOTHING).max(1);
+            let extra = self.rng.draw(u16::MAX) & 1;
             if let Some(f) = self.figure_mut(index) {
-                f.countdown = dwell;
-                f.anim_length = dwell;
+                f.countdown = dwell + extra;
+                f.anim_length = f.countdown;
             }
             return true;
         }
@@ -708,7 +773,7 @@ impl World {
                         self.start_work(index);
                     }
                 }
-                Walked::NoWay => self.civilian_idle(index),
+                Walked::NoWay => self.walk_failed(index),
             }
             return true;
         }
@@ -736,23 +801,36 @@ impl World {
             match self.rts_walk(index, planner) {
                 Walked::Stepped => {}
                 Walked::Arrived => {
-                    // The check job has no dwell: the first stroke falls on the arrival tick.
-                    self.enter(
-                        index,
-                        chain.work,
-                        0,
-                        self.job_target(index),
-                        self.cell_of(index),
-                        0,
-                        1,
-                    );
-                    self.work_stroke(index, chain);
+                    if let Some(check) = chain.check_job {
+                        // The walk-step table (0x007693A0) enters the chain's check job here
+                        // (33 -> 34 for stone); its handler decides work or re-search.
+                        self.enter(
+                            index,
+                            check,
+                            0,
+                            self.job_target(index),
+                            self.cell_of(index),
+                            0,
+                            1,
+                        );
+                    } else {
+                        // The check job has no dwell: the first stroke falls on the arrival tick.
+                        self.enter(
+                            index,
+                            chain.work,
+                            0,
+                            self.job_target(index),
+                            self.cell_of(index),
+                            0,
+                            1,
+                        );
+                        self.work_stroke(index, chain);
+                    }
                 }
-                Walked::NoWay => {
-                    self.release_reservation(index);
-                    self.civilian_idle(index);
-                }
+                Walked::NoWay => self.walk_failed(index),
             }
+        } else if Some(id) == chain.check_job {
+            self.stone_check(index, chain);
         } else if id == chain.work {
             self.work_stroke(index, chain);
         } else if id == chain.home || id == chain.deliver {
@@ -785,7 +863,7 @@ impl World {
                         );
                     }
                 },
-                Walked::NoWay => self.civilian_idle(index),
+                Walked::NoWay => self.walk_failed(index),
             }
         } else if Some(id) == chain.drop {
             self.refinery_load(index, chain.resource);
@@ -813,10 +891,11 @@ impl World {
     }
 
     /// The search step (0x006EF320): the nearest object of the chain's kind within
-    /// [`SEARCH_RADIUS`] of the work area that holds at least one take, is not chosen by another
+    /// [`SEARCH_RADIUS`] of the work area that holds at least one take, is no sapling
+    /// ([`ResourceObject::big_enough`](super::objects::ResourceObject::big_enough)), is not chosen by another
     /// gatherer and has a free cell beside it in the gatherer's sector. Found: it is chosen and
-    /// the walk starts in the same tick. None: a worker idles, a building's worker too (draft:
-    /// the engine walks it home first).
+    /// the walk starts in the same tick. None: a plain worker idles; a building's worker waits by
+    /// its building or walks home to it (`World::search_found_nothing`).
     fn search(&mut self, index: u16, chain: Chain) {
         let Some(f) = self.figure(index) else { return };
         let (from, sector) = (f.cell, self.grid.sector(f.cell));
@@ -834,6 +913,7 @@ impl World {
         for (&id, o) in &self.rts.objects.resources {
             if Resource::of_type(o.kind) != Some(chain.resource)
                 || o.amount < TAKE
+                || !o.big_enough()
                 || self.rts.reserved.contains(&id)
             {
                 continue;
@@ -871,18 +951,32 @@ impl World {
                     0,
                 );
             }
-            None => {
-                // 0x006EF320's own tail: with nothing found, a gatherer within 9 steps of its
-                // work area stays where it stands (the point is written back) and idles; further
-                // out it walks home first (job 0x1B, the chain's own home job) and looks again
-                // from there. Ours idled in place wherever the worker stood.
-                if engine_distance(f.cell, area) < 9 {
-                    self.civilian_idle(index);
-                } else {
-                    self.enter(index, chain.home, 0, JobTarget::default(), area, 0, 0);
-                }
-            }
+            None => self.search_found_nothing(index, chain),
         }
+    }
+
+    /// The tail of a search that found nothing (0x006EF320, 0x006EE5F0, 0x006EC2A0): a plain
+    /// worker idles. A building's worker less than [`WAIT_BY_HOME`] from its **building's** cell
+    /// makes that cell its work area and waits the search's time again; farther off it walks to a
+    /// place no figure holds in the rings 1..=[`HOME_RINGS`](gathering::HOME_RINGS) around the
+    /// building (the chain's home job). With no such place it waits as well.
+    fn search_found_nothing(&mut self, index: u16, chain: Chain) {
+        let Some(f) = self.figure(index) else { return };
+        let (me, building, plain) = (f.cell, f.building, f.job.task == task::WORKER);
+        let home = self.rts.records.get(&building).map(|r| r.cell);
+        let Some(home) = home.filter(|_| !plain) else {
+            self.civilian_idle(index);
+            return;
+        };
+        if engine_distance(me, home) < WAIT_BY_HOME {
+            self.rts.workers.entry(index).or_default().area = home;
+        } else if let Some(to) =
+            self.standing_place_from(index, home, 1, gathering::HOME_RINGS, true)
+        {
+            self.enter(index, chain.home, 0, JobTarget::default(), to, 0, 0);
+            return;
+        }
+        self.rearm(index);
     }
 
     /// The resource a gatherer building of `kind` placed at `cell` finds none of in reach
@@ -896,6 +990,7 @@ impl World {
         let found = self.rts.objects.resources.values().any(|o| {
             Resource::of_type(o.kind) == Some(resource)
                 && o.amount >= TAKE
+                && o.big_enough()
                 && engine_distance(o.cell, cell) <= SEARCH_RADIUS
         });
         (!found).then_some(resource)
@@ -934,13 +1029,78 @@ impl World {
         })
     }
 
-    /// One stroke of the work job (0x006EF1B0): add the kind's work; once it reaches
+    /// The stone check (job 34, 0x006EE340, FIG-JOB-03): the chosen object's kind row decides.
+    /// Outside `0x100..0x1FF` the target is no stone — the miner releases it and re-arms the
+    /// search (job 0x20 = 32); inside, the work fields (x-data 5 and 0xE) are cleared, the
+    /// miner faces the stone (the command `0x0069DF20`) and the crush (35) starts, its first
+    /// stroke on this tick (the handler's redo flag). Both arms first end a spell of line
+    /// 0x56 or 0x5D on the figure, as every check handler of the dispatch does; a worker
+    /// figure carries none in practice, but the call is the engine's.
+    fn stone_check(&mut self, index: u16, chain: Chain) {
+        for line in [0x56u16, 0x5Du16] {
+            let slot = self.spell_slot_of_line(index, line, 0);
+            if slot != 0 {
+                self.end_spell(slot);
+            }
+        }
+        let object = self.rts.workers.get(&index).map_or(0, |d| d.target);
+        let kind = self
+            .rts
+            .objects
+            .resources
+            .get(&object)
+            .map_or(0, |o| o.kind);
+        if !(0x100..=0x1FF).contains(&kind) {
+            self.release_reservation(index);
+            self.enter_search(index, chain.search);
+            return;
+        }
+        if let Some(d) = self.rts.workers.get_mut(&index) {
+            d.phase = 0;
+            d.work = 0;
+        }
+        if let Some(at) = self.rts.objects.resources.get(&object).map(|o| o.cell) {
+            if let Some(f) = self.figure_mut(index) {
+                crate::handlers::face(f, at);
+            }
+        }
+        self.enter(
+            index,
+            chain.work,
+            0,
+            self.job_target(index),
+            self.cell_of(index),
+            0,
+            1,
+        );
+        self.work_stroke(index, chain);
+    }
+
+    /// One stroke of the work job (0x006EF1B0). At the top of every stroke, before the work
+    /// phase is read: the object worked (x-data `0x1A`, [`WorkerData::target`]) that is a
+    /// **growing tree** (its row's flag bit 0 set) leaves the tree list by its id
+    /// (0x0071D9C0 -> [`MapObjects::unlist_tree`]) and the bit is cleared, so the tree stops
+    /// growing at the size it has and only the takes lower its amount (RTS-01-16); only the
+    /// first stroke finds the bit. Then: add the kind's work; once it reaches
     /// `rts.work_needed` the next stroke takes [`TAKE`] from the object (a tree left with less
     /// than one take is used up and goes), the worker carries the good and walks home.
-    fn work_stroke(&mut self, index: u16, chain: Chain) {
+    pub(crate) fn work_stroke(&mut self, index: u16, chain: Chain) {
         let Some(f) = self.figure(index) else { return };
         let kind = f.job.task;
         let data = self.rts.workers.get(&index).copied().unwrap_or_default();
+        let object = data.target;
+        if self
+            .rts
+            .objects
+            .resources
+            .get(&object)
+            .is_some_and(|o| o.flags & 1 != 0)
+        {
+            if let Some(o) = self.rts.objects.resources.get_mut(&object) {
+                o.flags &= !1;
+            }
+            self.rts.objects.unlist_tree(object);
+        }
         if data.phase == 0 {
             let work = data.work.saturating_add(stroke_work(kind));
             let d = self.rts.workers.entry(index).or_default();
@@ -955,7 +1115,6 @@ impl World {
             }
             return;
         }
-        let object = data.target;
         self.rts.reserved.remove(&object);
         let took = match self.rts.objects.resources.get_mut(&object) {
             Some(o) if o.amount >= TAKE => {
@@ -980,7 +1139,9 @@ impl World {
         if let Some(f) = self.figure_mut(index) {
             f.good = Resource::carried_from(kind).unwrap_or(chain.resource.carried());
         }
-        self.walk_home(index, chain);
+        if !self.walk_home(index, chain) {
+            self.civilian_idle(index);
+        }
     }
 
     /// A tree used up (0x006BFFB0): listed for regrowth, then out of the table with its anchor
@@ -990,12 +1151,33 @@ impl World {
     }
 
     /// The walk home with the good (0x006F1EF0): a building's worker goes to its building, a
-    /// worker to the nearest monument its player holds (target `{3, monument}`) [trace T-001:
-    /// 27 with target `{3, 1718}`, walk to the monument cell].
-    fn walk_home(&mut self, index: u16, chain: Chain) {
-        let Some(f) = self.figure(index) else { return };
-        let (owner, at, building, race, kind) = (f.owner, f.cell, f.building, f.race, f.job.task);
+    /// worker to the nearest monument of its own race its player holds (target `{3, monument}`) [trace T-001:
+    /// 27 with target `{3, 1718}`, walk to the monument cell]. `false` when there is nowhere to
+    /// go; the caller then ends the job.
+    pub(crate) fn walk_home(&mut self, index: u16, chain: Chain) -> bool {
+        if self.figure(index).is_none() {
+            return false;
+        }
         self.rts.workers.entry(index).or_default().deliver_to = 0;
+        match self.home_of(index, chain) {
+            Some(Home::Building { job, to, door }) => {
+                self.rts.workers.entry(index).or_default().deliver_to = to;
+                self.enter(index, job, 0, building_target(to), door, 0, 1);
+                true
+            }
+            Some(Home::Monument { id, spot }) => {
+                self.enter(index, chain.home, 0, object_target(id), spot, 0, 1);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Where [`World::walk_home`] takes the worker (read only; the hints read it too).
+    pub(crate) fn home_of(&self, index: u16, chain: Chain) -> Option<Home> {
+        let f = self.figure(index)?;
+        let (owner, at, building, race, kind) = (f.owner, f.cell, f.building, f.race, f.job.task);
+        let place = f.board_place;
         if building != 0 && kind != task::WORKER {
             // A refinery of the race within 25 of the worker's own building takes the good
             // instead (0x006F1EF0, 0x006F0C40, 0x006EFE10 -> 0x006D97D0; RTS-01-26).
@@ -1013,24 +1195,40 @@ impl World {
                 None => (chain.home, building),
             };
             if let Some(door) = self.door_of(index, to) {
-                self.rts.workers.entry(index).or_default().deliver_to = to;
-                self.enter(index, job, 0, building_target(to), door, 0, 1);
-                return;
+                return Some(Home::Building { job, to, door });
             }
         }
-        let home = self
+        // The nearest **by the way there** (0x006BB380 -> 0x006CF558, figures ignored); a stone
+        // without a way is none.
+        let (_, id, cell) = self
             .rts
             .monuments
             .values()
-            .filter(|m| m.owner == owner && !m.is_bindstone())
-            .map(|m| (engine_distance(m.cell, at), m.object, m.cell))
-            .min();
-        match home {
-            Some((_, id, cell)) => match self.stand_by(index, cell) {
-                Some(spot) => self.enter(index, chain.home, 0, object_target(id), spot, 0, 1),
-                None => self.civilian_idle(index),
-            },
-            None => self.civilian_idle(index),
+            .filter(|m| m.owner == owner && self.takes_worker_of(m, place))
+            .filter_map(|m| {
+                let steps = crate::path::Search::new(&self.grid, |_| None).steps(at, m.cell)?;
+                (steps < 0xFFFF).then_some((steps, m.object, m.cell))
+            })
+            .min()?;
+        let spot = self.stand_by(index, cell)?;
+        Some(Home::Monument { id, spot })
+    }
+
+    /// Whether the monument `m` takes the load of a plain worker made for the rune-board place
+    /// `place`: its place list holds it (0x006BB380 -> 0x00755520, RTS-01-131), so a human worker
+    /// never walks to an elf monument or the hero monument.
+    ///
+    /// Ours, for two states the original never has: a monument claimed without a bind (our
+    /// computer player's) takes the workers of its own race's place, and a worker without a place
+    /// (a save from before RTS-01-44) goes to any monument.
+    fn takes_worker_of(&self, m: &crate::rts::monument::Monument, place: u8) -> bool {
+        if m.is_bindstone() {
+            return false;
+        }
+        match self.rts.bound_places.get(&m.object) {
+            _ if place == 0 => true,
+            Some(held) if !held.is_empty() => held.contains(&place),
+            _ => crate::rts::monument::race_place(self.engine_monument(m.kind)) == Some(place),
         }
     }
 
@@ -1068,6 +1266,7 @@ impl World {
             .get_mut(owner)
             .add(side_of_race(race), g, DELIVERY);
         self.rts.events.push(RtsEvent::Delivered {
+            figure: index,
             player: owner,
             good: g,
             amount: DELIVERY,
@@ -1132,7 +1331,7 @@ impl World {
     /// and nothing else: unlike job 68 it is not gated on the door types (0x006C7530) - the leave
     /// handlers (0x006E4440 family) start it for every building that still stands, and a type
     /// without a duration comes out in one tick.
-    fn leave_ticks(&self, building: u16) -> u16 {
+    pub(crate) fn leave_ticks(&self, building: u16) -> u16 {
         let Some(rec) = self.rts.records.get(&building) else {
             return 0;
         };
@@ -1152,7 +1351,7 @@ impl World {
     /// fourth argument is the anchor's sector word, not the figure's) and without a figure or a
     /// work mark (the cell word's `0x110`). `None` when no such cell exists; the figure then stays
     /// where it is (ours: the engine's search failing leaves it too).
-    fn door_place(&self, index: u16, anchor: Cell) -> Option<Cell> {
+    pub(crate) fn door_place(&self, index: u16, anchor: Cell) -> Option<Cell> {
         let sector = self.grid.sector(anchor);
         let own = self.figure(index).map(|f| f.cell);
         let occupants = self.occupants(index);
@@ -1241,12 +1440,15 @@ impl World {
             return;
         };
         let figure_race = self.figure(index).map_or(race, |f| f.race);
-        let body = self.engine_race(figure_race);
+        let engine = self.engine_race(figure_race);
+        let body = self.worker_body(figure_race);
         if let Some(f) = self.figure_mut(index) {
             dress_worker(f, body, true);
         }
-        let (hand, ranged) = work_tools(engine_kind, body, self.engine_race(race));
-        self.hold_tools(index, hand, ranged);
+        // No tool call at all leaves the hand tool where it is (0x006EDA00, building 0x52).
+        if let Some((hand, ranged)) = work_tools(engine_kind, engine, self.engine_race(race)) {
+            self.hold_tools(index, hand, ranged);
+        }
         if let Some(d) = self.rts.workers.get_mut(&index) {
             d.deliver_to = 0;
             d.ring = 0;
@@ -1338,12 +1540,13 @@ impl World {
     /// ahead (hitch-final): the plain body, and the employed body with each pair of tools the
     /// building types hand out ([`work_tools`]). Reads the world, changes nothing.
     pub fn worker_dressings(&self, template: &crate::figure::Figure) -> Vec<crate::figure::Figure> {
-        let body = self.engine_race(template.race);
+        let engine = self.engine_race(template.race);
+        let body = self.worker_body(template.race);
         let mut pairs = std::collections::BTreeSet::new();
         pairs.insert((0, 0));
         for building in 0..=u8::MAX {
             for building_race in 1..=6u8 {
-                pairs.insert(work_tools(building, body, building_race));
+                pairs.insert(work_tools(building, engine, building_race).unwrap_or((HAND_TOOL, 0)));
             }
         }
         let mut out = Vec::new();
@@ -1351,12 +1554,12 @@ impl World {
         dress_worker(&mut plain, body, false);
         // A plain worker holds the race's hand tool (index 1, [`HAND_TOOL`]); the template may
         // be a working one, so the tools are set, not kept.
-        give_tools(self.units.as_deref(), &mut plain, body, HAND_TOOL, 0);
+        give_tools(self.units.as_deref(), &mut plain, engine, HAND_TOOL, 0);
         out.push(plain);
         for (hand, ranged) in pairs {
             let mut f = template.clone();
             dress_worker(&mut f, body, true);
-            give_tools(self.units.as_deref(), &mut f, body, hand, ranged);
+            give_tools(self.units.as_deref(), &mut f, engine, hand, ranged);
             // A worker that put its tools down is in its plain body again with the tools'
             // weapon blocks still on it (seen on the retail Eloni save: a plain worker with
             // grip weapon 5 and 1, no tool item): the grip is part of the model's recipe.
@@ -1399,8 +1602,12 @@ impl World {
     /// A production worker's turn (0x006ED7E0 search, 0x006ED900 work, by job pair): waiting
     /// (119 / 62 / 28) it re-arms its time until the building has work, then works (120 / 63 /
     /// 37, the building's flag 4 set: 0x006C85A0); working it carries on while there is work,
-    /// else waits again with the flag cleared (0x006C6170). The smith takes his tools 9 and 10
-    /// to work and puts tool 10 down after (the orcs 0x13 / 0x12; 0x006FD783).
+    /// else waits again with the flag cleared (0x006C6170). Tool changes (0x006FD783, the
+    /// race's row of [`TOOLS`] picks the items): the smith (pair 0) takes tools 9 and 10 to
+    /// work and keeps 9 after (the orcs' row 0x13 / 0x12; the elves none); the club maker
+    /// (pair 2, 0x006E7CD0 / 0x006E7DD0) takes 0x13 and 0x12 to work and puts 0x13 down after,
+    /// keeping 0x12, for every race (no race switch); the priest (pair 1, 0x006ECBC0 /
+    /// 0x006ECCA0) takes none.
     fn production_job(&mut self, index: u16, id: JobId) {
         let Some(f) = self.figure(index) else { return };
         let (building, race) = (f.building, self.engine_race(f.race));
@@ -1421,6 +1628,7 @@ impl World {
         };
         let demand = self.production_demand(building);
         let smith = k == 0;
+        let club_maker = k == 2;
         let next = match (working, demand) {
             (false, false) | (true, true) => id,
             (false, true) => {
@@ -1433,6 +1641,8 @@ impl World {
                         3 => {}
                         _ => self.hold_tools(index, 9, 10),
                     }
+                } else if club_maker {
+                    self.hold_tools(index, 0x13, 0x12);
                 }
                 work
             }
@@ -1446,6 +1656,8 @@ impl World {
                         3 => {}
                         _ => self.hold_tools(index, 9, 0),
                     }
+                } else if club_maker {
+                    self.hold_tools(index, 0, 0x12);
                 }
                 wait
             }
@@ -1471,6 +1683,27 @@ impl World {
     pub fn leave_workplace(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
         if f.building == 0 || !is_civilian(f.job.task) || f.job.task == task::WORKER {
+            // A plain worker has no workplace to leave, but its chosen object is released all
+            // the same (0x006E5B20 clears the chosen cell's mark on every gather-job end; the
+            // death path reaches this leave first, so a plain worker killed on the walk does
+            // not leak its tree or vein). An employed worker's leave releases it at the
+            // corresponding place below.
+            self.release_reservation(index);
+            let released_object = self.rts.workers.get_mut(&index).map_or(0, |d| {
+                d.phase = 0;
+                std::mem::take(&mut d.target)
+            });
+            if released_object != 0 {
+                if let Some(cell) = self
+                    .rts
+                    .objects
+                    .resources
+                    .get(&released_object)
+                    .map(|o| o.cell)
+                {
+                    self.unmark_work(cell);
+                }
+            }
             return;
         }
         let (building, owner, kind) = (f.building, f.owner, f.job.task);
@@ -1481,7 +1714,7 @@ impl World {
             .records
             .get(&building)
             .map_or(0, |r| self.engine_building(r.kind));
-        let body = self.engine_race(f.race);
+        let body = self.worker_body(f.race);
         self.handlers.script.worker_leave(building, index, owner);
         if let Some(rec) = self.rts.records.get_mut(&building) {
             rec.workers = rec.workers.saturating_sub(1);
@@ -1500,7 +1733,17 @@ impl World {
                 }
             }
         }
-        self.rts.hunts.remove(&index);
+        // A hunter's prey and a collector's corpse are free again: the claim goes and with it the
+        // keep flag that held the corpse from rotting (0x006E5870, 0x006E4B10).
+        let claims = [
+            self.rts.hunts.remove(&index),
+            self.rts.corpses.remove(&index),
+        ];
+        for corpse in claims.into_iter().flatten() {
+            if let Some(c) = self.figure_mut(corpse) {
+                c.job.flags &= !crate::loot::KEEP_CORPSE;
+            }
+        }
         self.release_reservation(index);
         // The cells the job held let their Work marks go: the cell of the object recorded in
         // x-data `0x1A` (`WorkerData::target`, the tree/field/deposit the worker was on, cleared
@@ -1546,7 +1789,6 @@ impl World {
                     // start marks one (0x006FA35B; COMBAT-01-40 item 6).
                     f.destination = Cell::default();
                     f.route = None;
-                    f.continuing_goto = None;
                 }
             }
         }
@@ -1593,6 +1835,12 @@ pub(crate) fn building_target(building: u16) -> JobTarget {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
     use super::*;
 
     #[test]
@@ -1603,6 +1851,18 @@ mod tests {
         assert_eq!((strokes(stroke_work(task::WOODCUTTER)) - 1) * 10, 160);
         assert_eq!((strokes(stroke_work(task::STONECUTTER)) - 1) * 8, 128);
         assert_eq!((strokes(stroke_work(task::MINER)) - 1) * 13, 208);
+    }
+
+    /// The buildings without the same tools for every race (0x006EDA00).
+    #[test]
+    fn a_trade_without_a_tool_call_keeps_the_hand_tool() {
+        assert_eq!(work_tools(0x89, 5, 5), Some((0, 0x12)));
+        assert_eq!(tool(5, 0x12), 3294, "the club maker's tool");
+        assert_eq!(work_tools(0x52, 4, 4), None, "the corpse collector");
+        assert_eq!(tool(4, HAND_TOOL), 2689);
+        assert_eq!(work_tools(0x10, 1, 1), Some((0x0F, 0)));
+        assert_eq!(work_tools(0x1B, 3, 3), Some((0, 0)));
+        assert_eq!(work_tools(0x45, 2, 2), None);
     }
 
     #[test]
@@ -1696,6 +1956,190 @@ mod tests {
             Some(0),
             "the object is forgotten"
         );
+    }
+
+    /// FIG-JOB-03 (0x006EE340): job 34 re-searches when the chosen object's kind is no stone
+    /// (outside `0x100..0x1FF`); the wrong target's reservation is released with the job change.
+    #[test]
+    fn the_stone_check_researches_a_non_stone_target() {
+        use crate::figure::Figure;
+        use crate::rts::objects::ResourceObject;
+        use crate::{GridPlanner, JobTable, MapGrid};
+
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        w.rts
+            .objects
+            .resources
+            .insert(7, ResourceObject::placed(0x205, Cell::new(30, 30), 0, 80));
+        let mut miner = Figure {
+            owner: 1,
+            cell: Cell::new(29, 30),
+            race: 1,
+            ..Figure::default()
+        };
+        miner.job.id = JobId(34);
+        miner.job.task = task::STONECUTTER;
+        w.insert(9, miner);
+        w.rts.workers.insert(
+            9,
+            WorkerData {
+                target: 7,
+                ..WorkerData::default()
+            },
+        );
+        w.rts.reserved.insert(7);
+
+        assert!(w.rts_job(9, &mut GridPlanner));
+
+        assert_eq!(
+            w.figure(9).map(|f| f.job.id),
+            Some(JobId(32)),
+            "a non-stone target re-arms the search (job 0x20)"
+        );
+        assert!(
+            !w.rts.reserved.contains(&7),
+            "the wrong stone is choosable again"
+        );
+    }
+
+    /// FIG-JOB-03 (0x006EE340): at a stone the check clears the work fields (x-data 5 and
+    /// 0xE) and starts the crush (35) — a stale "ready to take" phase must not take on the
+    /// first stroke.
+    #[test]
+    fn the_stone_check_starts_the_crush_at_a_stone() {
+        use crate::figure::Figure;
+        use crate::rts::objects::ResourceObject;
+        use crate::{GridPlanner, JobTable, MapGrid};
+
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        w.rts
+            .objects
+            .resources
+            .insert(7, ResourceObject::placed(0x105, Cell::new(30, 30), 0, 100));
+        let mut miner = Figure {
+            owner: 1,
+            cell: Cell::new(29, 30),
+            race: 1,
+            ..Figure::default()
+        };
+        miner.job.id = JobId(34);
+        miner.job.task = task::STONECUTTER;
+        w.insert(9, miner);
+        w.rts.workers.insert(
+            9,
+            WorkerData {
+                target: 7,
+                phase: 1,
+                work: 500,
+                ..WorkerData::default()
+            },
+        );
+        w.rts.reserved.insert(7);
+
+        assert!(w.rts_job(9, &mut GridPlanner));
+
+        assert_eq!(w.figure(9).map(|f| f.job.id), Some(JobId(35)));
+        let d = w.rts.workers.get(&9).copied().unwrap_or_default();
+        assert_eq!(d.work, stroke_work(task::STONECUTTER), "one fresh stroke");
+        assert_eq!(d.phase, 0, "not ready to take yet");
+        assert!(
+            w.rts.reserved.contains(&7),
+            "the stone stays chosen until the take"
+        );
+    }
+
+    /// FIG-JOB-58 (0x006E5B20): a plain worker's leave releases its chosen object
+    /// — the death path reaches the leave first, so a worker killed on the walk to a tree
+    /// no longer leaks the reservation (before, the plain-worker's early return skipped
+    /// the release the employed path has).
+    #[test]
+    fn a_plain_workers_leave_releases_its_object() {
+        use crate::figure::Figure;
+        use crate::rts::objects::ResourceObject;
+        use crate::{JobTable, MapGrid};
+
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        w.rts
+            .objects
+            .resources
+            .insert(7, ResourceObject::placed(0x205, Cell::new(30, 30), 0, 80));
+        let mut worker = Figure {
+            owner: 1,
+            cell: Cell::new(29, 30),
+            race: 1,
+            ..Figure::default()
+        };
+        worker.job.task = task::WORKER;
+        w.insert(9, worker);
+        w.rts.workers.insert(
+            9,
+            WorkerData {
+                area: Cell::new(30, 30),
+                target: 7,
+                ..WorkerData::default()
+            },
+        );
+        w.rts.reserved.insert(7);
+
+        w.leave_workplace(9);
+
+        assert!(!w.rts.reserved.contains(&7), "the tree is choosable again");
+        assert_eq!(w.rts.workers.get(&9).map(|d| d.target), Some(0));
+    }
+
+    /// FIG-JOB-03 (0x006EC620): the civilian idle re-arm adds the sim draw's low bit to the
+    /// dwell, and a previous job 38 in walking mode 2 is restored at once (0x006ECD60,
+    /// reading the previous record) instead of idling.
+    #[test]
+    fn the_civilian_idle_rearms_with_the_draw_and_promotes_a_pending_goto() {
+        use crate::figure::Figure;
+        use crate::job::JobRecord;
+        use crate::{GridPlanner, JobTable, MapGrid};
+
+        let jobs = JobTable::from_millis(&[(JobId(1), 1000)]);
+        let mut w = World::new(MapGrid::flat(48), jobs);
+        let mut worker = Figure {
+            owner: 1,
+            cell: Cell::new(20, 20),
+            race: 1,
+            ..Figure::default()
+        };
+        worker.job.id = JobId(1);
+        worker.job.task = task::WORKER;
+        w.insert(9, worker);
+        let mut probe = w.rng;
+        let expected = w.jobs.dwell(JobId(1)) + (probe.draw(u16::MAX) & 1);
+
+        assert!(w.rts_job(9, &mut GridPlanner));
+        assert_eq!(
+            w.figure(9).map(|f| f.countdown),
+            Some(expected),
+            "the dwell plus the draw's low bit"
+        );
+
+        let mut w = World::new(MapGrid::flat(48), JobTable::from_millis(&[]));
+        let mut worker = Figure {
+            owner: 1,
+            cell: Cell::new(20, 20),
+            race: 1,
+            ..Figure::default()
+        };
+        worker.job.id = JobId(1);
+        worker.job.task = task::WORKER;
+        worker.previous_job = JobRecord {
+            id: JobId::GOTO,
+            walking_mode: 2,
+            ..JobRecord::default()
+        };
+        w.insert(9, worker);
+
+        assert!(w.rts_job(9, &mut GridPlanner));
+        assert_eq!(
+            w.figure(9).map(|f| f.job.id),
+            Some(JobId::GOTO),
+            "the previous goto is restored, not idled away"
+        );
+        assert_eq!(w.figure(9).map(|f| f.countdown), Some(0));
     }
 
     /// FORMATION-01-03 / SIM-28: an order of its own takes a figure out of its formation
@@ -1894,5 +2338,150 @@ mod tests {
         w.order_build(&[9], 5);
         assert_eq!(w.figure(9).map(|f| f.formation), Some(0), "building");
         assert_eq!(w.formations.get(id).map(|f| f.members.len()), Some(2));
+    }
+
+    /// A woodcutter (or, with `kind`, another worker) of hut 5 at (20, 20) in its search, with
+    /// the work area at `area` and no tree on the map.
+    fn searcher(at: Cell, area: Cell, kind: u8) -> World {
+        use crate::figure::Figure;
+        use crate::rts::construction::{building_flags, BuildingRecord};
+        use crate::{JobTable, MapGrid};
+        let jobs = JobTable::from_millis(&[(jobs::NOTHING, 1000), (jobs::WOOD_SEARCH, 5000)]);
+        let mut w = World::new(MapGrid::flat(64), jobs);
+        w.rts.records.insert(
+            5,
+            BuildingRecord {
+                owner: 1,
+                kind: 4,
+                race: 1,
+                cell: Cell::new(20, 20),
+                flags: building_flags::COMPLETE | building_flags::STANDING,
+                max_workers: 3,
+                ..BuildingRecord::default()
+            },
+        );
+        let mut f = Figure {
+            owner: 1,
+            cell: at,
+            building: 5,
+            race: 1,
+            ..Figure::default()
+        };
+        f.job.task = kind;
+        w.insert(9, f);
+        w.enter_search(9, jobs::WOOD_SEARCH);
+        w.rts.workers.entry(9).or_default().area = area;
+        w
+    }
+
+    /// RTS-01-130 (0x006EF320's tail): with nothing found, a woodcutter by its building makes the
+    /// building its work area and waits the search's own time, and is offered as an idle worker.
+    /// The old rule measured from the work area and put it into job 1.
+    #[test]
+    fn a_gatherer_by_its_building_waits_there_with_nothing_to_gather() {
+        let mut w = searcher(Cell::new(28, 20), Cell::new(60, 60), task::WOODCUTTER);
+        let site = Cell::new(30, 30);
+        assert!(
+            w.nearest_idle_workers(1, site, 9).is_empty(),
+            "a search about to run is no wait"
+        );
+        w.search(9, WOOD);
+        let f = w.figure(9).cloned().unwrap_or_default();
+        assert_eq!((f.job.id, f.cell), (jobs::WOOD_SEARCH, Cell::new(28, 20)));
+        assert_eq!(f.countdown, w.jobs.dwell(jobs::WOOD_SEARCH));
+        assert_eq!(
+            w.rts.workers.get(&9).map(|d| d.area),
+            Some(Cell::new(20, 20))
+        );
+        assert_eq!(w.nearest_idle_workers(1, site, 9), vec![9]);
+    }
+
+    /// Nine cells from the building it walks home to a place beside it, however near its work
+    /// area is.
+    #[test]
+    fn a_gatherer_far_from_its_building_walks_home_with_nothing_to_gather() {
+        let at = Cell::new(29, 20);
+        let mut w = searcher(at, at, task::WOODCUTTER);
+        w.search(9, WOOD);
+        let f = w.figure(9).cloned().unwrap_or_default();
+        assert_eq!(f.job.id, WOOD.home);
+        let to = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
+        assert_ne!(to, Cell::new(20, 20), "not the building's own cell");
+        assert!(engine_distance(to, Cell::new(20, 20)) <= gathering::HOME_RINGS);
+    }
+
+    /// A plain worker with nothing to gather goes idle (kind 2, 0x006DF980).
+    #[test]
+    fn a_plain_worker_with_nothing_to_gather_idles() {
+        let at = Cell::new(40, 20);
+        let mut w = searcher(at, at, task::WORKER);
+        w.search(9, WOOD);
+        assert_eq!(w.figure(9).map(|f| f.job.id), Some(jobs::NOTHING));
+    }
+    /// RTS-01-20 (0x006E7CD0 / 0x006E7DD0 -> 0x006FD783): the club maker (jobs 28 / 37) takes
+    /// tools 0x13 and 0x12 when its building has work and puts tool 0x13 down (keeping 0x12)
+    /// when the work is gone; the call is the same for every race (no race switch): the tool
+    /// table's row of the figure's race picks the items (the orc row 5: 3292 hand, 3294 ranged).
+    #[test]
+    fn the_club_maker_takes_its_tools_to_work_and_puts_the_hand_tool_down_after() {
+        use crate::figure::Figure;
+        use crate::rts::construction::{building_flags, BuildingRecord};
+        use crate::rts::workers::tool;
+        use crate::{JobId, JobTable, MapGrid};
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        let at = Cell::new(30, 30);
+        w.rts.records.insert(
+            5,
+            BuildingRecord {
+                owner: 1,
+                kind: 0x89,
+                race: 5,
+                cell: at,
+                flags: building_flags::COMPLETE | building_flags::STANDING,
+                max_workers: 3,
+                ..BuildingRecord::default()
+            },
+        );
+        let mut f = Figure {
+            owner: 1,
+            race: 5,
+            cell: Cell::new(31, 30),
+            building: 5,
+            ..Figure::default()
+        };
+        f.job.task = 19;
+        w.insert(9, f);
+        let melee = crate::units::MELEE_SLOT;
+        let ranged = crate::units::RANGED_SLOT;
+        w.rts.building_data.entry(5).or_default().has_work = true;
+        w.production_job(9, JobId(28));
+        assert_eq!(w.figure(9).map(|f| f.job.id.0), Some(37), "working");
+        assert!(
+            w.rts.records[&5].flags & building_flags::WORKING != 0,
+            "flag 4 set"
+        );
+        let tools = |w: &World, slot: usize| w.figure(9).map(|f| f.equipment[slot]);
+        assert_eq!(
+            (tools(&w, melee), tools(&w, ranged)),
+            (Some(tool(5, 0x13)), Some(tool(5, 0x12))),
+            "tools 0x13 and 0x12 of the race's row"
+        );
+        assert_eq!((tool(5, 0x13), tool(5, 0x12)), (3292, 3294));
+        // Still work: it stays in job 37 with the tools.
+        w.production_job(9, JobId(37));
+        assert_eq!(w.figure(9).map(|f| f.job.id.0), Some(37));
+        // The work is gone: job 28 again, the hand tool is put down, the ranged tool stays.
+        w.rts.building_data.entry(5).or_default().has_work = false;
+        w.production_job(9, JobId(37));
+        assert_eq!(w.figure(9).map(|f| f.job.id.0), Some(28), "waiting");
+        assert!(
+            w.rts.records[&5].flags & building_flags::WORKING == 0,
+            "flag 4 cleared"
+        );
+        assert_eq!(
+            (tools(&w, melee), tools(&w, ranged)),
+            (Some(0), Some(tool(5, 0x12))),
+            "0x13 goes, 0x12 stays"
+        );
     }
 }

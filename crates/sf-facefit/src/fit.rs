@@ -324,7 +324,23 @@ pub fn landmarks(
     };
     let mut eye_plus = refine(eye_plus, plus_placed);
     let mut eye_minus = refine(eye_minus, minus_placed);
-    let any_placed = plus_placed || minus_placed;
+    // FACE-02-53: both eyes found together are the painted eyes; what follows mends finds made
+    // one eye at a time.
+    let pair =
+        features::find_pair(host, grid).filter(|p| p.sure() || !(plus_placed || minus_placed));
+    if let Some(p) = &pair {
+        let hw = host.rig.head_width.max(1e-6);
+        *refined = [(p.eyes[0], eye_plus), (p.eyes[1], eye_minus)]
+            .map(|(position, guess)| features::Eye {
+                position,
+                shift: v3::len(v3::sub(position, guess)) / hw,
+                confidence: f32::INFINITY,
+                paired: true,
+            })
+            .to_vec();
+        [eye_plus, eye_minus] = p.eyes;
+    }
+    let any_placed = plus_placed || minus_placed || pair.is_some();
     // Painted eyes are level (FACE-02-12, ours): a head is painted upright and nearly
     // symmetric, so when the two finds differ in height by more than 2.5 % of a head width the
     // weaker find (Kathai's: confidence 6 against 22, 0.044 head widths high) takes the stronger

@@ -151,6 +151,10 @@ pub const TREE_COUNTDOWN_STEP: u32 = 60;
 /// A grown tree's size (attribute 7): the map loads trees with 100 (0x006C0560 with 100) and a
 /// growing tree leaves the list when it reaches it (0x006BEA50).
 pub const TREE_GROWN: u8 = 100;
+/// The least size a tree is cut at (0x006EF320 the wood search, 0x006F8AFF the order on a tree:
+/// `0x1D < size`). A planted or regrown tree gets there after 29 runs of the tree list, about
+/// seven minutes; the map's own trees stand at [`TREE_GROWN`].
+pub const TREE_CUT_SIZE: u8 = 30;
 /// The highest object id plus one: the allocator wraps at `0x4000` (0x0071C3A0).
 pub const OBJECT_SLOTS: u16 = 0x4000;
 
@@ -169,8 +173,11 @@ pub struct ResourceObject {
     pub size: u8,
     /// The regrowth map's 16-bit fraction (chunk `0x13`) when the object is in it.
     pub regrowth: Option<u16>,
-    /// The object row's flag byte (`+10`; bit 0 set on a tree that grew back, 0x006BEA50; bit
-    /// `0x40` keeps a cut tree from being listed for regrowth, 0x006BFF50).
+    /// The object row's flag byte (`+10`): bit 0 marks a **growing tree** (set when a tree of
+    /// size smaller than 100 is entered into the tree list, 0x0071D920 / 0x006C0560 and after the
+    /// list's grow or the return regrow, 0x006BEA50 / 0x006BC680; cleared at the first work
+    /// stroke on it, 0x006EF1B0); bit `0x40` keeps a cut tree from being listed for regrowth,
+    /// 0x006BFF50, and is the forester's planted tree.
     pub flags: u8,
 }
 
@@ -196,6 +203,18 @@ impl ResourceObject {
 
     pub fn deposit(&self) -> Option<Deposit> {
         Deposit::of_type(self.kind)
+    }
+
+    /// Whether a gatherer's search may choose it by its size (0x006EF320): a tree from
+    /// [`TREE_CUT_SIZE`] on, any other deposit always.
+    pub fn big_enough(&self) -> bool {
+        self.deposit() != Some(Deposit::Tree) || self.size >= TREE_CUT_SIZE
+    }
+
+    /// Whether the cut-tree order and its cursor take it (0x006F8AFF): a tree with a take left
+    /// (`9 < amount`) and of cutting size (`0x1D < size`); any other deposit always.
+    pub fn takes_gather_order(&self) -> bool {
+        self.deposit() != Some(Deposit::Tree) || (self.amount >= 10 && self.size >= TREE_CUT_SIZE)
     }
 }
 
@@ -348,7 +367,40 @@ impl Default for MapObjects {
     }
 }
 
+/// Two deposits of a kind belong together when they are fewer cells than this apart on both axes
+/// (0x00A3E910, UI-01-339).
+const CLUSTER_STEP: u16 = 7;
+
 impl MapObjects {
+    /// What the deposit `id` holds together with every deposit of its class that a chain of
+    /// steps under [`CLUSTER_STEP`] cells reaches from it: the number behind its name under the
+    /// pointer (0x00A3C960, 0x00A3E910). `None` for a tree and a field, which the original does not count,
+    /// and for what is no deposit.
+    pub fn cluster_amount(&self, id: u16) -> Option<u32> {
+        let first = self.resources.get(&id)?;
+        let class = Deposit::of_type(first.kind)
+            .filter(|d| !matches!(d, Deposit::Tree | Deposit::Wheat))?;
+        let mut rest: Vec<&ResourceObject> = self
+            .resources
+            .values()
+            .filter(|o| Deposit::of_type(o.kind) == Some(class))
+            .collect();
+        let mut open = vec![first.cell];
+        let mut sum = 0u32;
+        while let Some(at) = open.pop() {
+            rest.retain(|o| {
+                let near = o.cell.x.abs_diff(at.x) < CLUSTER_STEP
+                    && o.cell.y.abs_diff(at.y) < CLUSTER_STEP;
+                if near {
+                    sum = sum.saturating_add(u32::from(o.amount));
+                    open.push(o.cell);
+                }
+                !near
+            });
+        }
+        Some(sum)
+    }
+
     /// Number the map's objects as the engine does and keep the deposits and the specials.
     pub fn from_map(doc: &sf_map::MapDocument, amounts: &BTreeMap<u16, u16>) -> MapObjects {
         let mut out = MapObjects::default();
@@ -498,22 +550,42 @@ impl MapObjects {
     }
 
     /// Enter a tree into the tree list unless its cell already has an entry (0x0071D920): a cut
-    /// tree with object 0 and a countdown of `(delay + 40) * 600` steps' worth, a new tree with
-    /// its object and countdown 0.
-    pub fn list_tree(&mut self, object: u16, kind: u16, cell: Cell, delay: Option<u16>) {
+    /// tree with object 0 and a countdown of `(delay + 40) * 600` steps' worth, a growing tree
+    /// (`delay` `None`, 0x006C0560) with its object, countdown 0 and its row's **flag bit 0**
+    /// set (the flag argument of 0x0071D920; only when the entry was really added - a cell that
+    /// already has an entry keeps it and the row gets no bit). `true` when the entry was added.
+    pub fn list_tree(&mut self, object: u16, kind: u16, cell: Cell, delay: Option<u16>) -> bool {
         if self.tree_entry(cell).is_some() {
-            return;
+            return false;
         }
-        let (object, countdown) = match delay {
-            Some(d) => (0, (u32::from(d) + 40) * 600),
-            None => (object, 0),
+        let (entry_object, countdown, growing) = match delay {
+            Some(d) => (0, (u32::from(d) + 40) * 600, false),
+            None => (object, 0, true),
         };
+        if growing {
+            if let Some(o) = self.resources.get_mut(&object) {
+                o.flags |= 1;
+            }
+        }
         self.trees.push(TreeRegrowth {
-            object,
+            object: entry_object,
             kind,
             cell,
             countdown,
         });
+        true
+    }
+
+    /// Take a growing tree out of the tree list by its object id (0x0071D9C0 called from the
+    /// work stroke 0x006EF1B0): the first entry whose object word equals `object` leaves and the
+    /// entries after it shift down; a cut tree's entry holds object 0, so a live id never
+    /// matches it. `false` when no entry matched.
+    pub fn unlist_tree(&mut self, object: u16) -> bool {
+        let Some(i) = self.trees.iter().position(|t| t.object == object) else {
+            return false;
+        };
+        self.trees.remove(i);
+        true
     }
 
     /// The amount of a growing tree of `size` percent (0x006BEA50): `max * size / 100` rounded to
@@ -552,6 +624,32 @@ mod tests {
             ..MapObjects::default()
         };
         assert_eq!(objects.next_free_id(), Some(1));
+    }
+
+    /// 0x00A3E910: a deposit counts with its whole chain of the same class; one seven cells off,
+    /// another class and a tree do not count.
+    #[test]
+    fn a_deposit_counts_with_its_cluster() {
+        let mut objects = MapObjects::default();
+        for (id, kind, x, amount) in [
+            (1, 0x104, 10, 100),
+            (2, 0x105, 16, 50),
+            (3, 0x104, 22, 7),
+            (4, 0x104, 29, 1000),
+            (5, 0x602, 11, 30),
+            (6, 0x205, 12, 9),
+        ] {
+            objects.resources.insert(
+                id,
+                ResourceObject::placed(kind, Cell::new(x, 10), 0, amount),
+            );
+        }
+        assert_eq!(objects.cluster_amount(1), Some(157));
+        assert_eq!(objects.cluster_amount(3), Some(157));
+        assert_eq!(objects.cluster_amount(4), Some(1000));
+        assert_eq!(objects.cluster_amount(5), Some(30));
+        assert_eq!(objects.cluster_amount(6), None);
+        assert_eq!(objects.cluster_amount(9), None);
     }
 
     #[test]
@@ -633,5 +731,29 @@ mod tests {
         assert_eq!(MapObjects::growing_amount(80, 50), 40);
         assert_eq!(MapObjects::growing_amount(60, 99), 60);
         assert_eq!(MapObjects::growing_amount(200, 33), 70);
+    }
+
+    /// A tree below cutting size (30) or with no take left (amount < 10) is neither chosen by the
+    /// wood search (0x006EF320) nor takes a cut-tree order (0x006F8AFF); other deposits always do.
+    #[test]
+    fn a_tree_is_wood_only_from_cutting_size_and_with_a_take() {
+        let mut tree = ResourceObject::placed(0x200, Cell::new(5, 5), 0, 100);
+        tree.size = 29;
+        assert!(!tree.big_enough());
+        assert!(!tree.takes_gather_order());
+        tree.size = 30;
+        assert!(tree.big_enough());
+        assert!(tree.takes_gather_order());
+        tree.amount = 9;
+        assert!(tree.big_enough(), "the search still sees it");
+        assert!(
+            !tree.takes_gather_order(),
+            "no take left: the order is refused"
+        );
+        let stone = ResourceObject::placed(0x100, Cell::new(5, 5), 0, 1);
+        assert!(
+            stone.big_enough() && stone.takes_gather_order(),
+            "not a tree"
+        );
     }
 }

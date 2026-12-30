@@ -360,6 +360,9 @@ pub fn empty_state(ui: &mut egui::Ui, hint: &str, button: &str, tooltip: &str) -
     pressed
 }
 
+/// The one "no game folder" sentence every empty section shares (EDAUD-19).
+pub const NO_GAME_FOLDER: &str = "No game folder yet: choose it in Settings (rail, bottom).";
+
 #[cfg(test)]
 mod tests {
     use super::*;

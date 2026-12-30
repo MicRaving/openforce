@@ -582,7 +582,25 @@ fn a_save_taken_while_the_avatar_is_dead_respawns_after_a_load() {
     assert_eq!(again.take_respawn_notices(), vec![1]);
     assert!(again.request_respawn(1));
     again.step(&mut sf_game::GridPlanner);
-    assert_eq!(again.take_respawned().len(), 1, "the avatar is placed");
+    assert_eq!(
+        again.take_respawned().len(),
+        0,
+        "the avatar enters its bindstone first (CAMPAIGN-01-16c)"
+    );
+    let (_, stone_cell) = again
+        .avatar_waits_in(1)
+        .expect("the avatar waits in the bindstone at its active point");
+    assert_eq!(stone_cell, Cell::new(187, 293));
+    let mut placed = 0;
+    for _ in 0..3000 {
+        again.monument_pass();
+        let out = again.take_respawned();
+        if !out.is_empty() {
+            placed += out.len();
+            break;
+        }
+    }
+    assert_eq!(placed, 1, "the avatar is placed");
     let f = again.figure(hero).unwrap();
     assert!(!f.has_flag(sf_game::figure::figure_flags::DEAD));
     assert_eq!(f.stats.life.current(), i32::from(f.stats.life.max()));

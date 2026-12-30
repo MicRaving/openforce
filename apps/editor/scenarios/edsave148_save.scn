@@ -1,0 +1,47 @@
+# apps/editor/scenarios/edsave148_save.scn - the save-first question is a modal (EDAUD-51), and
+# every editor's edit is in it (EDAUD-01).
+#
+# A map edit makes the project dirty; Close then asks "Save your work first?":
+#   save_prompt           - the question as a modal over the dimmed editor: its list names the
+#                           project and the map, and the rail behind it takes no clicks.
+#   save_prompt_cancelled - Cancel: the project is still open and still dirty.
+#   save_prompt_saved     - the second Close answered with Save: everything is written and the
+#                           project closes to the start page.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only edsave148_save --profile dev --no-golden
+# Reference: golden/edsave148_save/ (PENDING: the lead approves the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edsave Guard,@work/project,quest
+wait 5s
+saveproject
+map:@work/project/maps/edsave-guard_sample.map
+wait 8s
+tab:Maps
+brush:raise,2,0.5
+paint:32,34
+stroke
+wait 1s
+expect project.dirty == yes
+
+close
+wait 1s
+capture save_prompt
+expect project.open == yes
+probe status
+
+guard:cancel
+wait 1s
+capture save_prompt_cancelled
+expect project.open == yes
+expect project.dirty == yes
+
+close
+wait 1s
+guard:save
+wait 3s
+capture save_prompt_saved
+expect project.open == no
+probe status

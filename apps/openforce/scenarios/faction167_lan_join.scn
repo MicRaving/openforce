@@ -1,0 +1,48 @@
+# faction167_lan_join: the join side of faction167_lan (the host run spawns it hidden).
+set covers rts,ui
+set retired a child scenario: the run of faction167_lan starts it and it cannot play alone (it waits for the host's game)
+set window 1280 720
+set mp_controls on
+set mp_port 25467
+set mods target/faction167/mods_faction167
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Browse
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Race(1))
+wait 1s
+capture faction167_lan_join_list
+click button Pick(Race(1),6)
+wait_until mp.table == "0/1/6/1 0/2/7/1 2/0/1/0 2/0/2/0 1/0/1/2 1/0/8/2 2/0/6/0 2/0/2/0" within 20s
+click button Box(SeatStart(1))
+wait 1s
+capture faction167_lan_join_start_list
+# Start 2 is a closed seat of team 1: the two change places, the closed seat takes start 1's
+# own race and the Undead go along to start 2.
+click button Pick(SeatStart(1),2)
+wait_until mp.table == "0/1/6/1 2/0/5/0 0/2/7/1 2/0/2/0 1/0/1/2 1/0/8/2 2/0/6/0 2/0/2/0" within 20s
+wait 1s
+capture faction167_lan_join_stage
+click button Ready
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+print rts.rekinds
+expect rts.rekinds.len == 2
+print hero.cell
+wait_until mp.session.tick >= 640 within 600s
+print mp.session.digest.600
+expect mp.session.desync == 0
+expect errors.total == 0
+capture faction167_lan_join_game
+wait 3s

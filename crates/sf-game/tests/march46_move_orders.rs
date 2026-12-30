@@ -18,6 +18,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{corpus_map, install_root, job_table};
+use sf_game::figure::figure_flags;
 use sf_game::units::UnitCatalog;
 use sf_game::{AvatarChoice, BattleRules, Cell, GridPlanner, JobId, MapGrid, StarterKit, World};
 
@@ -46,6 +47,9 @@ fn mirraw(kind: u8, mode: u8) -> Option<(World, u16)> {
     hero.destination = START;
     hero.owner = 1;
     hero.job.task = kind;
+    // The question is whether the walk is left for a fight, not whether a first-level figure
+    // survives a camp of seven: it is given the life to arrive.
+    hero.stats.life.base = 30_000;
     let slot = world.free_slot().unwrap();
     world.insert(slot, hero);
     world.start_idle(slot);
@@ -69,7 +73,12 @@ fn walk_past_the_camp(kind: u8, mode: u8) {
             seen.push((tick, f.cell, f.job.id.0, f.job.target.index));
             break;
         }
-        if f.cell == GOAL {
+        // Arrived: on the goal, or idle beside it while someone else stands on it.
+        let beside = f.cell.x.abs_diff(GOAL.x) <= 1 && f.cell.y.abs_diff(GOAL.y) <= 1;
+        let taken = world
+            .figures()
+            .any(|(i, g)| i != me && g.cell == GOAL && !g.has_flag(figure_flags::DEAD));
+        if f.cell == GOAL || (f.job.id == JobId::WARRIOR_NOTHING && beside && taken) {
             return;
         }
         if f.job.id != JobId::GOTO && tick > 5 {

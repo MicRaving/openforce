@@ -81,9 +81,56 @@ type HashCache = std::collections::HashMap<PathBuf, (u64, String, u64)>;
 /// sf-ui (the layers), so the path is spelled here; keep it in step with `own_text::OVERRIDE_PATH`.
 const MOD_TEXT_OVERRIDE: &str = "ui/text/own_text.json";
 
+/// The options (mod id, key) the program itself reads for the game, bound to no file of the mod:
+/// "Play versus maps solo" (RESTORE-02-33). An option bound to nothing and not listed here changes
+/// nothing in the game (MODREPO-01-162).
+const PROGRAM_OPTIONS: &[(&str, &str)] = &[("restored-content", "versus-solo")];
+
 fn hash_cache() -> &'static std::sync::Mutex<HashCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashCache::new()))
+}
+
+/// `(stamp of the folder's files, gameplay identity)` per mod folder or package file: the
+/// identity reads every gameplay file's bytes, so it is computed once per unchanged source.
+type GameplayCache = std::collections::HashMap<PathBuf, (u64, String)>;
+
+fn gameplay_cache() -> &'static std::sync::Mutex<GameplayCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<GameplayCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(GameplayCache::new()))
+}
+
+/// The gameplay identity of one source (MOD-02-54): the logical key (lower case, `/`) and the
+/// content hash of every file that changes gameplay ([`crate::apply::path_changes_gameplay`]),
+/// sorted, hashed. The container form, the manifest and the converted asset bytes are never part
+/// of it, so a legacy folder and the converted package of the same files answer alike.
+fn gameplay_identity(directory: &Path) -> Result<String, String> {
+    let stamp = tree_stamp(directory);
+    if let Ok(cache) = gameplay_cache().lock() {
+        if let Some((cached, identity)) = cache.get(directory) {
+            if *cached == stamp {
+                return Ok(identity.clone());
+            }
+        }
+    }
+    let files = ModFiles::open(directory)?;
+    let mut lines: Vec<String> = Vec::new();
+    for rel in files.all_files()? {
+        if !crate::apply::path_changes_gameplay(&rel) {
+            continue;
+        }
+        let key = sf_io::vfs::normalise(&rel);
+        let Some(bytes) = files.read_limited(&rel, crate::discover::MAX_HASH_BYTES)? else {
+            continue;
+        };
+        lines.push(format!("{key}\0{:016x}", fnv1a64(&bytes)));
+    }
+    lines.sort();
+    let identity = format!("{:016x}", fnv1a64(lines.join("\n").as_bytes()));
+    if let Ok(mut cache) = gameplay_cache().lock() {
+        cache.insert(directory.to_path_buf(), (stamp, identity.clone()));
+    }
+    Ok(identity)
 }
 
 /// How many times [`ModSet::resolve`] has hashed the files of directory in this process (a cache
@@ -170,12 +217,20 @@ fn content_hash(directory: &Path) -> String {
 }
 
 /// The folder a run reads `mods.json` from: `OPENFORCE_MODS_ROOT` when it is set and non-empty,
-/// else `install` (the mount root, which holds `pak/` and `data/`).
+/// else `install` (the mount root, which holds `pak/` and `data/`). **Absolute**
+/// (MODREPO-01-76): a relative root is made absolute against the working directory here,
+/// once, so every later join is single — the setup canonicalises the same way before it
+/// writes any `.repo` file under the root.
 pub fn mods_root(install: &Path) -> PathBuf {
-    std::env::var_os("OPENFORCE_MODS_ROOT")
+    let raw = std::env::var_os("OPENFORCE_MODS_ROOT")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| install.to_path_buf())
+        .unwrap_or_else(|| install.to_path_buf());
+    if raw.is_absolute() {
+        raw
+    } else {
+        std::path::absolute(&raw).unwrap_or(raw)
+    }
 }
 
 /// The player's stored mod options as the process started with them (`"<mod id>.<key>"`, the
@@ -225,6 +280,21 @@ struct LoadedMod {
     hash: String,
 }
 
+/// One mod as the LAN mod-set identity and the `ModList` see it (MODREPO-01-138, -139): its id,
+/// version and per-mod content hash (the `stream` hash of a package).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModIdentity {
+    pub id: String,
+    pub version: String,
+    pub mod_hash: String,
+    /// The options that change the game, by key in key order, each with its value, on or off
+    /// (MODREPO-01-162).
+    pub options: Vec<(String, i32)>,
+    /// The mod is enabled and changes nothing as its options stand: it is no difference by itself,
+    /// but a peer with one of its options on is told which.
+    pub inert: bool,
+}
+
 /// A run's mod set: the validated plan, the mods and the hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModSet {
@@ -249,6 +319,27 @@ impl ModSet {
     #[must_use]
     pub fn with_option(mut self, mod_id: &str, key: &str, value: i32) -> ModSet {
         self.options.insert(format!("{mod_id}.{key}"), value);
+        self
+    }
+
+    /// This set with the option values the settings file holds now (`"<mod id>.<key>"`), as the next
+    /// map load reads them. An option bound to an overlay folder keeps the process's snapshot: the
+    /// database was merged with that one, and a change of it counts at the next start.
+    #[must_use]
+    pub fn with_current_options(
+        mut self,
+        current: &std::collections::BTreeMap<String, i32>,
+    ) -> ModSet {
+        let merged: Vec<String> = self
+            .overlay_options()
+            .into_iter()
+            .map(|(id, key, _)| format!("{id}.{key}"))
+            .collect();
+        for (key, value) in current {
+            if !merged.contains(key) {
+                self.options.insert(key.clone(), *value);
+            }
+        }
         self
     }
 
@@ -703,23 +794,163 @@ impl ModSet {
         let Ok(all) = files.all_files() else {
             return true;
         };
-        let scripts: Vec<String> = manifest
-            .addons
+        let unbound = unbound_files(&manifest, &all).count();
+        unbound > 0
+    }
+
+    /// Attach extra notes to this set (the boot's transaction-recovery notes, MODREPO-01-88),
+    /// so [`ModSet::notes`] carries them beside the load-order notes.
+    #[must_use]
+    pub fn with_notes(mut self, notes: impl IntoIterator<Item = String>) -> ModSet {
+        self.notes.extend(notes);
+        self
+    }
+
+    /// Whether `m` can change the game at all, and if so whether it does as its options stand
+    /// (`Some(true)`): the **LAN** mod-set identity's rule (owner 2026-12-20, MODREPO-01-160, -162).
+    /// `None` for a pure visual/audio mod: players may differ in those freely. A session layer
+    /// always counts. A mod counts with a gameplay option on, or with a gameplay file
+    /// ([`crate::apply::path_changes_gameplay`]) that no option binds; a presentation option never
+    /// makes it count.
+    fn gameplay_state(&self, m: &LoadedMod) -> Option<bool> {
+        if m.order < self.session_layers {
+            return Some(true);
+        }
+        let Ok(files) = ModFiles::open(&m.directory) else {
+            return Some(true);
+        };
+        let Ok(all) = files.all_files() else {
+            return Some(true);
+        };
+        let manifest = files.manifest().ok().flatten();
+        let kind = manifest.as_ref().map(|man| man.kind).unwrap_or_default();
+        let options = self.gameplay_options(m);
+        let option_on = options.iter().any(|(_, v)| *v != 0);
+        if options.is_empty() && !crate::apply::changes_gameplay(kind, &all) {
+            return None;
+        }
+        let Some(manifest) = manifest else {
+            return Some(true);
+        };
+        let whole = matches!(
+            kind,
+            crate::manifest::ModKind::Campaign | crate::manifest::ModKind::Overhaul
+        );
+        Some(
+            option_on
+                || unbound_files(&manifest, &all)
+                    .any(|rel| whole || crate::apply::path_changes_gameplay(rel)),
+        )
+    }
+
+    fn gameplay_loaded(&self, m: &LoadedMod) -> bool {
+        self.gameplay_state(m) == Some(true)
+    }
+
+    /// The options of `m` that change the game, with their values in force, in key order
+    /// (MODREPO-01-162). Decided by what an option binds, never by a flag the mod declares: an
+    /// add-on script, an overlay folder of database records, or the program's own list
+    /// ([`PROGRAM_OPTIONS`]). Any other option is presentation.
+    fn gameplay_options(&self, m: &LoadedMod) -> Vec<(String, i32)> {
+        let manifest = ModFiles::open(&m.directory)
+            .ok()
+            .and_then(|files| files.manifest().ok().flatten());
+        let Some(manifest) = manifest else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, i32)> = manifest
+            .options
             .iter()
-            .map(|a| sf_io::vfs::normalise(&a.script))
+            .filter(|o| {
+                manifest.addons.iter().any(|a| a.option == o.key)
+                    || manifest.overlays.iter().any(|b| b.option == o.key)
+                    || PROGRAM_OPTIONS.contains(&(m.id.as_str(), o.key.as_str()))
+            })
+            .map(|o| {
+                let value = self.stored(&m.id, &o.key).unwrap_or(o.default);
+                (o.key.clone(), o.clamp(value))
+            })
             .collect();
-        let folders: Vec<String> = manifest
-            .overlays
+        out.sort();
+        out
+    }
+
+    fn per_mod_hash(&self, m: &LoadedMod) -> String {
+        if m.hash.is_empty() {
+            content_hash(&m.directory)
+        } else {
+            m.hash.clone()
+        }
+    }
+
+    /// The per-mod hash of the **gameplay** identity ([`gameplay_identity`], MOD-02-54): the
+    /// files that change gameplay, by logical path and content, never the container form or the
+    /// converted asset bytes. A source whose gameplay files cannot be read falls back to
+    /// [`ModSet::per_mod_hash`] (it is named by the caller's notes, not guessed).
+    fn per_mod_gameplay_hash(&self, m: &LoadedMod) -> String {
+        gameplay_identity(&m.directory).unwrap_or_else(|_| self.per_mod_hash(m))
+    }
+
+    /// The gameplay mods of the set that count, in load order, with their per-mod hash: the base
+    /// for [`ModSet::gameplay_hash`] (MODREPO-01-139, -160).
+    pub fn gameplay_mods(&self) -> Vec<ModIdentity> {
+        let mut mods = self.lan_mods();
+        mods.retain(|m| !m.inert);
+        mods
+    }
+
+    /// Every enabled mod that can change the game, in load order, with its options: the entries a
+    /// host sends in its `ModList`. One that changes nothing as its options stand is `inert`.
+    pub fn lan_mods(&self) -> Vec<ModIdentity> {
+        self.mods
             .iter()
-            .map(|b| format!("{}/", sf_io::vfs::normalise(b.data.trim_end_matches('/'))))
+            .filter_map(|m| {
+                let counts = self.gameplay_state(m)?;
+                Some(ModIdentity {
+                    id: m.id.clone(),
+                    version: m.version.clone(),
+                    mod_hash: self.per_mod_gameplay_hash(m),
+                    options: self.gameplay_options(m),
+                    inert: !counts,
+                })
+            })
+            .collect()
+    }
+
+    /// The gameplay mod-set identity (owner 2026-12-20, MODREPO-01-138, -160): the hash of only
+    /// the mods that change game behaviour, in load order, same canonical form as
+    /// [`ModSet::hash`]; the empty string when no gameplay mod counts (folds to 0 on the LAN).
+    /// Every gameplay option that is not 0 is part of it with its value (MODREPO-01-162).
+    pub fn gameplay_hash(&self) -> String {
+        let counted: Vec<LoadedMod> = self
+            .mods
+            .iter()
+            .filter(|m| self.gameplay_loaded(m))
+            .cloned()
             .collect();
-        all.iter().any(|rel| {
-            let key = sf_io::vfs::normalise(rel);
-            key != "sfmod.json"
-                && key != MOD_TEXT_OVERRIDE
-                && !scripts.contains(&key)
-                && !folders.iter().any(|f| key.starts_with(f))
-        })
+        if counted.is_empty() {
+            return String::new();
+        }
+        let hashes: Vec<String> = counted
+            .iter()
+            .map(|m| self.per_mod_gameplay_hash(m))
+            .collect();
+        let extra: Vec<String> = counted
+            .iter()
+            .map(|m| {
+                self.gameplay_options(m)
+                    .into_iter()
+                    .filter(|(_, value)| *value != 0)
+                    .map(|(key, value)| format!("option:{key}={value}\n"))
+                    .collect()
+            })
+            .collect();
+        let numbered: Vec<LoadedMod> = counted
+            .into_iter()
+            .enumerate()
+            .map(|(order, m)| LoadedMod { order, ..m })
+            .collect();
+        mod_set_hash_with(&numbered, &hashes, &extra)
     }
 
     /// The mount root the set was resolved from.
@@ -1152,6 +1383,31 @@ fn mod_set_hash(mods: &[LoadedMod], hashes: &[String]) -> String {
     mod_set_hash_with(mods, hashes, &[])
 }
 
+/// The files of a mod that no option switches: all but the manifest, the own-text corrections, the
+/// add-on scripts and the bound overlay folders.
+fn unbound_files<'a>(
+    manifest: &crate::manifest::ModManifest,
+    all: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    let scripts: Vec<String> = manifest
+        .addons
+        .iter()
+        .map(|a| sf_io::vfs::normalise(&a.script))
+        .collect();
+    let folders: Vec<String> = manifest
+        .overlays
+        .iter()
+        .map(|b| format!("{}/", sf_io::vfs::normalise(b.data.trim_end_matches('/'))))
+        .collect();
+    all.iter().filter(move |rel| {
+        let key = sf_io::vfs::normalise(rel);
+        key != "sfmod.json"
+            && key != MOD_TEXT_OVERRIDE
+            && !scripts.contains(&key)
+            && !folders.iter().any(|f| key.starts_with(f))
+    })
+}
+
 /// [`mod_set_hash`] with one extra identity text per mod (the bound overlay options' state); an
 /// empty text adds nothing, so a mod without bound overlays hashes as it always did.
 fn mod_set_hash_with(mods: &[LoadedMod], hashes: &[String], extra: &[String]) -> String {
@@ -1210,5 +1466,82 @@ mod tests {
     fn the_rule_names_the_order_the_merge_and_the_plain_default() {
         assert!(RUNTIME_RULE.contains("later mod wins"));
         assert!(RUNTIME_RULE.contains("plain game"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sf-runtime-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// MOD-02-54: the gameplay identity of a legacy folder and of its converted package is the
+    /// same when the gameplay files are the same - the converted textures and the container form
+    /// are not part of it - and a changed script changes it. Both are the session layer of the
+    /// variant `old-overhaul` (an overhaul, the Resurrection case).
+    #[test]
+    fn the_gameplay_identity_ignores_the_form_and_the_converted_assets() {
+        let root = scratch("gameplay");
+        let cff: &[u8] = b"the database";
+        let script: &[u8] = b"x = 1\n";
+        let legacy = root.join("mods").join("Old Overhaul 2.0");
+        write(&legacy, "data/GameData.cff", cff);
+        write(&legacy, "script/p63/a.lua", script);
+        write(&legacy, "texture/a.dds", b"raw texture");
+        let legacy_set = ModSet::resolve_session(&root, Some("old-overhaul"), None);
+        let legacy_identity = legacy_set.gameplay_mods();
+        assert_eq!(legacy_identity.len(), 1, "{:?}", legacy_set.notes());
+        assert_eq!(
+            legacy_identity.first().map(|m| m.id.as_str()),
+            Some("overhaul:old-overhaul")
+        );
+        assert_eq!(
+            legacy_identity.first().map(|m| m.version.as_str()),
+            Some("2.0")
+        );
+        let legacy_hash = legacy_set.gameplay_hash();
+        assert!(!legacy_hash.is_empty());
+
+        std::fs::remove_dir_all(&legacy).unwrap();
+        let pack = |script: &[u8]| {
+            let bytes = crate::package::build(
+                "old-overhaul",
+                "2.0",
+                None,
+                vec![
+                    (
+                        "sfmod.json".to_string(),
+                        br#"{"id":"old-overhaul","name":"Old Overhaul","version":"2.0","kind":"overhaul"}"#
+                            .to_vec(),
+                    ),
+                    ("data/GameData.cff".to_string(), cff.to_vec()),
+                    ("script/p63/a.lua".to_string(), script.to_vec()),
+                    // What the conversion makes of the raw texture: another path, other bytes.
+                    ("textures/a.ktx2".to_string(), b"converted texture".to_vec()),
+                ],
+            )
+            .unwrap();
+            std::fs::write(root.join("mods").join("old-overhaul.ofpak"), bytes).unwrap();
+        };
+        pack(script);
+        let converted = ModSet::resolve_session(&root, Some("old-overhaul"), None);
+        assert_eq!(
+            converted.gameplay_hash(),
+            legacy_hash,
+            "the same gameplay files are the same identity: {:?}",
+            converted.gameplay_mods()
+        );
+
+        // Another script is another identity (the package's stamp changed, so no cache hides it).
+        pack(b"x = 2\n");
+        let changed = ModSet::resolve_session(&root, Some("old-overhaul"), None);
+        assert_ne!(changed.gameplay_hash(), legacy_hash);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

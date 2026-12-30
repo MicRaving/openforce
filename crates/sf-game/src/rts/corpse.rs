@@ -81,7 +81,7 @@ impl World {
     }
 
     /// The collector's search (19, 0x006E8290, every 2000 ms): a collector that remembers a
-    /// corpse walks back to it (16). Else the nearest corpse in the building's sector within
+    /// corpse walks back to it (16). Else the nearest corpse in the sector the collector stands in within
     /// [`SEARCH_RADIUS`] of the building's anchor that no other collector chose, nearest the
     /// building by the engine's estimate; the corpse's cell is marked (`0x100`) and the
     /// collector walks to it (16). Nothing: farther than [`HOME_RANGE`] from the building it
@@ -100,7 +100,7 @@ impl World {
             }
             self.rts.corpses.remove(&index);
         }
-        let sector = self.grid.sector(home);
+        let sector = self.grid.sector(me);
         let taken: std::collections::BTreeSet<u16> = self.rts.corpses.values().copied().collect();
         let mut best: Option<(u16, u16)> = None;
         let candidates: Vec<(u16, Cell)> = self.figures().map(|(i, f)| (i, f.cell)).collect();
@@ -183,8 +183,6 @@ impl World {
     /// building if it is a troll, else home (80) to its building while it has life; with no way
     /// it idles.
     pub(crate) fn corpse_cut(&mut self, index: u16) {
-        let Some(f) = self.figure(index) else { return };
-        let (race, owner, building) = (f.race, f.owner, f.building);
         let d = self.rts.workers.entry(index).or_default();
         d.phase = d.phase.saturating_add(1);
         if d.phase < CUT_STROKES {
@@ -212,6 +210,18 @@ impl World {
             f.good = good::MEAT;
         }
         self.hold_tools(index, 0, 0);
+        if !self.collector_carry(index) {
+            self.civilian_idle(index);
+        }
+    }
+
+    /// The collector's walk with its meat (0x006DF3D0, [`World::collector_drop_target`]);
+    /// `false` when there is nowhere to go.
+    pub(crate) fn collector_carry(&mut self, index: u16) -> bool {
+        let Some(f) = self.figure(index) else {
+            return false;
+        };
+        let (race, owner, building) = (f.race, f.owner, f.building);
         if let Some(to) = self.collector_drop_target(index, race, owner, building) {
             self.rts.workers.entry(index).or_default().deliver_to = to.1;
             self.enter(
@@ -223,9 +233,9 @@ impl World {
                 0,
                 0,
             );
-            return;
+            return true;
         }
-        self.civilian_idle(index);
+        false
     }
 
     /// Where a cut corpse goes (0x006DF3D0): a troll collector takes it to a troll food store
@@ -277,6 +287,7 @@ impl World {
                 FOOD_DELIVERED,
             );
             self.rts.events.push(RtsEvent::Delivered {
+                figure: index,
                 player: owner,
                 good: good::FOOD,
                 amount: FOOD_DELIVERED,
@@ -302,10 +313,7 @@ impl World {
                     let at = self.figure(index).map_or(Cell::default(), |f| f.cell);
                     self.enter(index, jobs::CORPSE_CHECK, 0, target, at, 0, 0);
                 }
-                Walked::NoWay => {
-                    self.rts.corpses.remove(&index);
-                    self.civilian_idle(index);
-                }
+                Walked::NoWay => self.walk_failed(index),
             },
             jobs::CORPSE_CHECK => self.corpse_check(index),
             jobs::CORPSE_CUT => self.corpse_cut(index),

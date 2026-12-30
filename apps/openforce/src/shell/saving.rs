@@ -80,7 +80,7 @@ impl Shell {
         let dir = self.char_save_dir().map_err(|e| e.to_string())?;
         let target = dir.join(&name);
         // The scenario clock under the harness's pin, the system clock in a played game
-        // (SAVE-01-R26-det52-1): the char save's own stamp is what a pinned list shows.
+        // (SAVE-01-79): the char save's own stamp is what a pinned list shows.
         let timestamp = crate::scenario::save_time(game.world_ref().tick);
         let file = sf_gamesave::charbook::character_save(
             bytes,
@@ -348,7 +348,7 @@ impl Shell {
                 let stamp = sf_gamesave::SaveStamp {
                     label: label.to_string(),
                     // The scenario clock under the harness's pin, the system clock in a played
-                    // game (SAVE-01-R26-det52-1): the save list shows this stamp.
+                    // game (SAVE-01-79): the save list shows this stamp.
                     timestamp: crate::scenario::save_time(world.tick),
                     level: world.figure(game.hero()).map_or(1, |f| f.level.max(1)),
                     // The avatar's own words in `0x2F` (SAVE-01-04): bit 11 of its flags (the
@@ -369,6 +369,8 @@ impl Shell {
                     // The live camera (CAM-01-10): the source save's block stays when the view has
                     // not moved, so an untouched resave is the source file byte for byte.
                     Some(&game.camera_save()),
+                    // The player's selection and control groups in the engine's chunks (SAVE-01-T61).
+                    Some(&game.ui_chunks()),
                 ))?
             }
             None => self.fresh_save_bytes_with_label(game, chunks.as_ref(), &dumps, label)?,
@@ -415,8 +417,10 @@ impl Shell {
         }
         let map = game.map_path().to_path_buf();
         let captured = (|| -> R<PlatformDump> {
-            let doc = sf_map::MapDocument::load(&map)
+            let mut doc = sf_map::MapDocument::load(&map)
                 .map_err(|e| err(ErrorKind::Parse, format!("{}: {e}", map.display())))?;
+            // The monuments as the world plays them (FACTION-02-4).
+            sf_game::rts::substitute::apply(&mut doc, &game.world_ref().rts.rekinds);
             let database = self
                 .boot
                 .as_ref()
@@ -459,13 +463,15 @@ impl Shell {
     /// The in-game load of the save list: the running game is replaced by the save's world with
     /// no loading screen (the same rule as the quickload).
     fn load_save_in_game(&mut self, path: &std::path::Path) -> R<()> {
-        // In a multiplayer session a load is the host's, for everyone (MP-01-21).
+        // In a multiplayer session a load is the host's, for everyone (MP-01-21). The window
+        // closes back to the running game first: the checkpoint transfer runs in its frames.
         if self.mp_session_running() {
             self.saveload = None;
             self.mp_load_save(path);
+            self.enter(Phase::InGame);
             return Ok(());
         }
-        let built = self.build_game(Some(path))?;
+        let built = self.build_game(Some(path), super::loading::LoadNotice::Loaded)?;
         let map = built.map.clone();
         // Every step becoming the running game, exactly as the menu's load does them: the
         // prologue hero a save carries, the player's name from the file, the free-game flag a
@@ -555,10 +561,10 @@ impl Shell {
             self.mp_load_save(&path);
             return Ok(());
         }
-        let built = self.build_game(Some(&path))?;
+        let built = self.build_game(Some(&path), super::loading::LoadNotice::Quickload)?;
         // The same phase breakdown a normal load logs (PERF-01): an F9 quickload runs the whole
         // `build_game` on the event thread, so its cost is otherwise invisible in the log.
-        let total: f64 = built.phases.iter().map(|(_, ms)| *ms).sum();
+        let total = super::loading::clock_ms(&built.phases);
         self.note(format!(
             "quickload of {} in {} phases, {} ms: {}",
             built.map.display(),
@@ -988,6 +994,25 @@ impl Shell {
             .then(|| "this savegame belongs to another campaign".to_string())
     }
 
+    /// The line a load of another **version** of the running variant shows (MOD-02-53): the
+    /// save's mod set against the running version. `None` when the ids differ (that is
+    /// [`Shell::other_campaign_refusal`]'s refusal) or the sets match.
+    fn variant_version_warning(&self, i: usize) -> Option<String> {
+        let row = self.saveload.as_ref()?.window.entries().get(i)?;
+        if row.is_char {
+            return None;
+        }
+        let tuning = row.tuning.as_ref()?;
+        let active = self.variant.as_ref()?;
+        sf_mod::variant::version_warning(
+            &tuning.mods,
+            &tuning.mods_hash,
+            Some(&active.id),
+            Some(&active.version),
+            &self.mods_hash(),
+        )
+    }
+
     pub(super) fn save_load_outcome(&mut self, event: SaveLoadEvent) {
         match event {
             SaveLoadEvent::Back => {
@@ -1059,6 +1084,14 @@ impl Shell {
                         game.notice(&reason);
                     }
                 } else {
+                    // Another version of the same variant loads, with a warning line that
+                    // names both (MOD-02-53): the save's mod set and the running version.
+                    if let Some(warning) = self.variant_version_warning(i) {
+                        self.note(format!("load: {warning}"));
+                        if let Some(game) = self.game.as_deref_mut() {
+                            game.notice(&warning);
+                        }
+                    }
                     let path = self.save_row_path(i);
                     if let Some(path) = path {
                         if self.game.is_some() {
@@ -1244,13 +1277,15 @@ impl Shell {
         label: &str,
     ) -> R<Vec<u8>> {
         let map = game.map_path().to_path_buf();
-        let doc = sf_map::MapDocument::load(&map)?;
+        let mut doc = sf_map::MapDocument::load(&map)?;
+        // The save's specials (chunk `0x12` rows) carry the re-kinded monuments (FACTION-02-4).
+        sf_game::rts::substitute::apply(&mut doc, &game.world_ref().rts.rekinds);
         let database = self
             .boot
             .as_ref()
             .and_then(|boot| boot.catalogs.database.as_deref());
         // The scenario clock under the harness's pin, the system clock in a played game
-        // (SAVE-01-R26-det52-1).
+        // (SAVE-01-79).
         let stamp = crate::scenario::save_time(game.world_ref().tick);
         let spec = FreshSpec {
             player: saved_hero_name(&self.hero_name, &self.player),
@@ -1280,6 +1315,7 @@ impl Shell {
         // The live camera (chunk 0xFA1, CAM-01-10): a new game starts at the default view and a
         // save on any map carries where the player is looking, not one fixed block for Greyfell.
         overrides.camera = Some(game.camera_save().encode());
+        overrides.ui = Some(game.ui_chunks());
         sf_gamesave::fresh::build_save_with_dumps(&inputs, &overrides, dumps)
             .map_err(|e| err(ErrorKind::Internal, format!("save: {e}")))
     }
@@ -2164,26 +2200,13 @@ mod save_hash_tests {
             .filter(|(_, item)| *item != 0)
             .collect();
         assert!(!worn.is_empty());
-        assert_eq!(imported.worn, worn);
-        let mut carried: Vec<u16> = imported.bag.entries.iter().map(|e| e.item).collect();
-        // The import leaves the plan board's pages (above 0x14) to the old game.
-        let mut held: Vec<u16> = backpack_view(&shell)
-            .iter()
-            .filter(|r| r.0 <= 0x14)
-            .map(|r| r.2)
-            .collect();
-        // The kit's plans are in the file all the same.
-        let file_bytes = std::fs::read(&file).unwrap();
-        let parsed = sf_save::SaveFile::parse(&file_bytes).unwrap();
-        let plans = parsed
-            .char_save()
-            .unwrap()
-            .items
-            .iter()
-            .filter(|r| r.bytes[0] > 0x18);
-        assert_eq!(
-            plans.count(),
-            backpack_view(&shell).iter().filter(|r| r.0 > 0x18).count()
+        assert_eq!(imported.worn(), worn);
+        // The backpack and the kit's plan board, page by page.
+        let mut carried: Vec<(u8, u16)> = imported.carried().map(|r| (r.kind, r.item)).collect();
+        let mut held: Vec<(u8, u16)> = backpack_view(&shell).iter().map(|r| (r.0, r.2)).collect();
+        assert!(
+            held.iter().any(|(page, _)| *page == 0x1A),
+            "the kit's plans"
         );
         carried.sort_unstable();
         held.sort_unstable();
@@ -2444,8 +2467,12 @@ mod revisit_tests {
     /// record, SAVE-01-13) - so a map reached for the first time starts from its own scripts and
     /// a map reached again reads its own dump. The player database carries the purse, the
     /// inventory, the hero records, the spells and the bind points, never the wood, stone, iron
-    /// or food. The roads: the portal, a bind point on another map, the dev menu's map picker, a
-    /// save/load (also of a save made on another map) and the return visit.
+    /// or food. **Leaving a map resets the player's slot before its dump is written**
+    /// (CAMPAIGN-01-24, 0x007270C0 -> 0x006A1820): a map the player left holds stock 0 and rune
+    /// power 10000/10000, so the revisit finds the reset slot, not what was gathered there. A
+    /// save made on a map keeps that map's slot as it stood. The roads: the portal, a bind point
+    /// on another map, the dev menu's map picker, a save/load (also of a save made on another
+    /// map) and the return visit.
     #[test]
     fn goods_stay_with_the_map_they_were_gathered_on_along_every_road() {
         let _frames = frame_lock();
@@ -2528,13 +2555,14 @@ mod revisit_tests {
         assert_eq!(platform_of(&shell), 63);
         assert_eq!(
             goods(&shell),
-            (250, 33),
-            "the revisit restores Greyfell's own dump: the goods gathered there are back"
+            (0, 0),
+            "leaving Greyfell reset its slot before its dump was written (CAMPAIGN-01-24): the \
+             revisit finds the reset stock, not the 250 wood gathered there"
         );
         assert_eq!(
             power(&shell),
-            (6_000, POWER_MAX),
-            "and Greyfell's own spent rune power, not Liannon's full one"
+            (POWER_MAX, POWER_MAX),
+            "and the slot's fresh rune power, not the 6000 spent there nor Liannon's"
         );
 
         // 4. The dev menu's map picker, the same road the menu takes (`begin_travel_to_start`):
@@ -2546,13 +2574,13 @@ mod revisit_tests {
         assert_eq!(platform_of(&shell), 1);
         assert_eq!(
             goods(&shell),
-            (7, 0),
-            "Liannon's own dump comes back with Liannon's 7 wood; Greyfell's 250 did not"
+            (0, 0),
+            "leaving Liannon reset its slot too: its dump holds the reset stock, not the 7 wood"
         );
         assert_eq!(
             power(&shell),
             (POWER_MAX, POWER_MAX),
-            "Liannon's own full rune power, not Greyfell's spent 6000"
+            "its slot's fresh rune power"
         );
 
         // 5. The in-game load of a save made on **another map**: the Greyfell file, loaded
@@ -2864,59 +2892,38 @@ mod revisit_tests {
             .expect("a game");
         // SAVE-01-T13: the tip the screen showed is in the save and comes back whole.
         assert_eq!(
-            info.shown, "Follow the path further toward the south.",
+            info.shown.text, "Follow the path further toward the south.",
             "the tutorial save carries the shown tip"
         );
-        assert_eq!(info.shown_tag, "TutInfo080");
+        assert_eq!(info.shown.tag, "TutInfo080");
         assert!(
-            info.until > tick,
-            "a text without ClearAfterSpeech sticks (until = u64::MAX), which is what the \
-             chain's IsInfoTextActive gate reads (the shell feeds it, play/sync.rs)"
+            !info.timed && !info.shown.timed,
+            "a text without ClearAfterSpeech stays, which is what the chain's IsInfoTextActive \
+             gate reads (0x00A51A90)"
         );
-        // U4: the HUD's notice row shows it right after the load. The row itself is what is
-        // asked (not the probe's log of notices: that log is per thread in the tests, and the
-        // first put-up of the tip is not always made on the test's own thread).
-        // The tick that puts it up follows the wall clock on a loaded machine: drive up to 30 by
-        // hand, until the row has its text.
-        let row_of = |shell: &Shell| {
+        // The box shows it right after the load, and still does long after (UI-01-361). The tick
+        // that puts it up follows the wall clock on a loaded machine: drive up to 30 by hand.
+        let box_of = |shell: &Shell| {
             shell
                 .game
                 .as_ref()
                 .and_then(|g| g.ui())
-                .and_then(|ui| ui.notice_text().map(str::to_string))
+                .and_then(|ui| ui.info().map(|b| b.text.clone()))
         };
+        let tip = Some("Follow the path further toward the south.".to_string());
         sf_render::set_frame_tick_budget(1);
         for _ in 0..30 {
-            if row_of(&shell).is_some() {
+            if box_of(&shell).is_some() {
                 break;
             }
             frame(&mut shell);
         }
-        sf_render::set_frame_tick_budget(0);
-        let row_now = row_of(&shell);
-        assert_eq!(
-            row_now.as_deref(),
-            Some("Follow the path further toward the south."),
-            "the row shows the loaded tip at the load (tick {tick} -> {})",
-            world_tick(&shell)
-        );
-        // ... and it is put up again while it is the active one, not lost after the row's own
-        // life (U4: the box of the original is a state, not a transient line).
-        sf_render::set_frame_tick_budget(1);
+        assert_eq!(box_of(&shell), tip, "the box shows the loaded tip");
         for _ in 0..120 {
             frame(&mut shell);
         }
         sf_render::set_frame_tick_budget(0);
-        let newest = probe(&shell, "notices")
-            .as_array()
-            .and_then(|a| a.last().cloned())
-            .and_then(|n| n.get("text").cloned())
-            .unwrap_or(Value::Null);
-        assert_eq!(
-            newest,
-            Value::String("Follow the path further toward the south.".into()),
-            "the tip is still on the row 120 ticks later (it is re-shown while active)"
-        );
+        assert_eq!(box_of(&shell), tip, "and 120 frames later");
         // The script's own state of the tip is unchanged by the load: the tip is still the shown
         // one (the chain's own gate), and the tutorial's machine fired nothing by itself - it
         // waits for the player, as it did before the save.
@@ -2926,25 +2933,12 @@ mod revisit_tests {
             tick,
             world_tick(&shell)
         );
-        // The box: this game has one place for a tip, the HUD's notice row (`GameUi::set_notice`;
-        // the engine's `CUiGame` +0x30 only answers `IsInfoTextActive`, which the shell feeds
-        // from the world's text). It is up with the tip right after the load, not only in the log.
-        let row = shell
-            .game
-            .as_ref()
-            .and_then(|g| g.ui())
-            .and_then(|ui| ui.notice_text().map(str::to_string));
-        assert_eq!(
-            row.as_deref(),
-            Some("Follow the path further toward the south."),
-            "the notice row shows the tip"
-        );
         // The chain goes on: the next step (`Tutorial#` after the hero's call, n3358.lua 758-772)
         // waits for `IsGlobalFlagTrue{PlayerInRangeUndeadCity}` and `IsInfoTextActive`. The flag is
         // the script's own gate (its area trigger sets it when the player walks there); with it
         // true, the loaded machine fires the step and `TutInfo081` is shown.
         assert_eq!(
-            world_of(&shell).info_text.shown_tag,
+            world_of(&shell).info_text.shown.tag,
             "TutInfo080",
             "control: without the flag the chain waits on the same tip"
         );
@@ -2961,7 +2955,7 @@ mod revisit_tests {
             let tag = shell
                 .game
                 .as_ref()
-                .map(|g| g.world_ref().info_text.shown_tag.clone())
+                .map(|g| g.world_ref().info_text.shown.tag.clone())
                 .unwrap_or_default();
             if tags.last() != Some(&tag) {
                 tags.push(tag);
@@ -5277,12 +5271,14 @@ mod freegame_seat_tests {
     /// map's own scripts running.
     fn free_game(stem: &str, install: PathBuf, corpus: PathBuf, save_dir: PathBuf) -> Shell {
         let mut shell = Shell::new(ShellOptions {
+            start_map: None,
             install,
             campaign_dir: None,
             corpus: Some(corpus),
             map: None,
             audio: AudioMode::Off,
             mp: Default::default(),
+            join_lan: None,
             border_scroll: false,
             config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
             tuning: TuningSource::None,
@@ -5326,7 +5322,7 @@ mod freegame_seat_tests {
         panel.act(sf_ui::FreeGameAction::Pick(Combo::Seat(1), 0));
         panel.act(sf_ui::FreeGameAction::Box(Combo::Difficulty));
         panel.act(sf_ui::FreeGameAction::Pick(Combo::Difficulty, 0));
-        panel.act(sf_ui::FreeGameAction::PickHero(0));
+        panel.choose_first_ready_made();
         let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start)
         else {
             panic!("the free game starts");
@@ -5477,7 +5473,19 @@ mod freegame_seat_tests {
                         .collect::<Vec<_>>()
                 ),
             ),
-            ("power".into(), format!("{:?}", world.rts.power)),
+            // The explicit full pair (10000, 10000) is the same state as no entry (SAVE-01-T16).
+            (
+                "power".into(),
+                format!(
+                    "{:?}",
+                    world
+                        .rts
+                        .power
+                        .iter()
+                        .filter(|(_, p)| **p != (10_000, 10_000))
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                ),
+            ),
             ("army".into(), format!("{:?}", world.rts.army_level)),
             ("banks".into(), format!("{:?}", world.rts.banks)),
             (
@@ -6048,6 +6056,7 @@ mod freegame_seat_tests {
         let want: Vec<Vec<u16>> = (0..6)
             .map(|s| shell.game.as_ref().unwrap().control_group(s).to_vec())
             .collect();
+        let want_selection = shell.game.as_ref().unwrap().selection().to_vec();
         assert_eq!(
             want.first(),
             Some(&vec![hero]),
@@ -6068,6 +6077,11 @@ mod freegame_seat_tests {
                 .collect()
         };
         assert_eq!(got(&shell), want, "the fresh save's groups come back");
+        assert_eq!(
+            shell.game.as_ref().unwrap().selection(),
+            want_selection.as_slice(),
+            "the engine chunk's selection comes back too"
+        );
         let _ = mate;
         // The next save is the loaded game's own write.
         assert!(shell.game.is_some());

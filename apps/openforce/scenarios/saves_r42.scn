@@ -77,6 +77,8 @@ key f7
 wait 0.3s
 expect ui.notice contains "Quicksaved"
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 1s
 expect formation.count == 1

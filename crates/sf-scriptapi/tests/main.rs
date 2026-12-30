@@ -13,6 +13,8 @@
 //! Regenerate with `python tools/consolidate_tests.py`; `cargo xtask ci` fails when a
 //! `tests/*.rs` file is neither declared here nor its own `[[test]]` target.
 
+#[path = "animal_respawn.rs"]
+mod animal_respawn;
 #[path = "api_inventory.rs"]
 mod api_inventory;
 #[path = "attacktarget_friendly.rs"]
@@ -53,8 +55,12 @@ mod eloni_flood_final;
 mod eloni_owner_waves;
 #[path = "eloni_wave_log.rs"]
 mod eloni_wave_log;
+#[path = "event_script.rs"]
+mod event_script;
 #[path = "face_head_hook.rs"]
 mod face_head_hook;
+#[path = "figure_class_methods.rs"]
+mod figure_class_methods;
 #[path = "freegame_persist_r71.rs"]
 mod freegame_persist_r71;
 #[path = "gap_log.rs"]
@@ -95,6 +101,8 @@ mod liannon_fish;
 mod liannon_gates;
 #[path = "liannon_owner_save.rs"]
 mod liannon_owner_save;
+#[path = "lost_rewards.rs"]
+mod lost_rewards;
 #[path = "lua_faults.rs"]
 mod lua_faults;
 #[path = "map_effects_scripts.rs"]
@@ -103,6 +111,8 @@ mod map_effects_scripts;
 mod messenger_loot;
 #[path = "mod_events.rs"]
 mod mod_events;
+#[path = "mod_require.rs"]
+mod mod_require;
 #[path = "mp_sync.rs"]
 mod mp_sync;
 #[path = "npc_table_r68.rs"]
@@ -133,8 +143,12 @@ mod persist_t001;
 mod platform_flag;
 #[path = "platform_revisit_timing.rs"]
 mod platform_revisit_timing;
+#[path = "quest_book.rs"]
+mod quest_book;
 #[path = "quest_gates_final.rs"]
 mod quest_gates_final;
+#[path = "quest_maps.rs"]
+mod quest_maps;
 #[path = "quest_solve_survey.rs"]
 mod quest_solve_survey;
 #[path = "randolf_walk.rs"]

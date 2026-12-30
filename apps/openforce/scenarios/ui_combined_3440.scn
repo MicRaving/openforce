@@ -1,0 +1,23 @@
+# ui_combined_3440: the combined UI mod at 3440x1440 (21:9, unit 2.0: a 1720x720 logical screen
+# - 440 design units more world between the anchored clusters, not bigger frames). Hovers the
+# minimap's Monument button (the original's `ui_btn_bottom_monument_default`, aligned to the
+# minimap's frame) and reads its tooltip back.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_ui145
+set covers ui
+set window 3440 1440
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 2s
+expect tuning.mods.0 == "ui-combined"
+capture ui_combined_hud_3440
+# The monument button (3076..3116 x 1180..1246 -> canvas 916..927 x 629..665).
+move canvas 921 647
+wait 30f
+expect tip.title == "Monument (M)"
+capture ui_combined_monument_tip_3440

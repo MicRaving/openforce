@@ -1,0 +1,48 @@
+# rest238_overflow: DETAIL-OVERFLOW proof (0x00A48780 mode 4, more than twelve groups shows
+# imgOverflow; 0x00A43510 builds it at the detail view's (142, 152), 24 x 14). Twelve distinct
+# unit types select to twelve groups (mode 3) with no arrow; a thirteenth distinct type gives
+# thirteen groups (mode 4): twelve cells and the small arrow.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup peace
+setup alone
+setup clear_workers
+setup reveal all
+setup hero_at 176 246
+pan_to cell 176 238
+setup spawn 475 171 234 1 1
+setup spawn 483 173 234 1 1
+setup spawn 396 175 234 1 1
+setup spawn 454 177 234 1 1
+setup spawn 362 179 234 1 1
+setup spawn 440 181 234 1 1
+setup spawn 1402 171 236 1 1
+setup spawn 161 173 236 1 1
+setup spawn 1377 175 236 1 1
+setup spawn 2281 177 236 1 1
+setup spawn 2282 179 236 1 1
+setup spawn 2283 181 236 1 1
+wait 2s
+setup select_own
+wait 10f
+expect selection.len == 12
+expect ui.portraits == 12
+expect ui.overflow == false
+capture 01_twelve_groups_no_arrow
+setup spawn 2284 173 238 1 1
+wait 2s
+setup select_own
+wait 10f
+expect selection.len == 13
+expect ui.portraits == 12
+expect ui.overflow == true
+capture 02_thirteen_groups_overflow_arrow

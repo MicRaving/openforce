@@ -2,6 +2,7 @@
 # A forge burns at 30 %, 60 % and 90 % damage, 20 s each (BuildingFire at the building's destroy
 # bones, power = the damage percent, flames rise on the world's vertical), then the same forge at
 # night, then a town hall burning. Motion cannot be judged from stills: watch the flames flicker.
+# owner-review: building fire flicker and rise by damage, day and night
 set covers render
 set windowmode borderless
 set autostart on
@@ -28,15 +29,19 @@ setup work 75
 wait 6s
 setup building_damage 75 30
 wait 20s
-setup building_damage 75 30
+# expect: the damaged forge does not burn; source: header, FX-01 (BuildingFire)
+expect render.effects.named contains BuildingFire
+setup building_damage 75 60
 wait 20s
-setup building_damage 75 30
+setup building_damage 75 90
 wait 20s
 hour 22
 wait 20s
 hour 10
 setup building_damage 2 60
 wait 20s
+# expect: no building fire with the town hall damaged; source: header, FX-01 (BuildingFire)
+expect render.effects.named contains BuildingFire
 hour off
 
 # Greyfell has no campfire or torch prop; its torches are the town gates' (GateTorch, cells 390..392 x 225..254; the view is light_night's): night, 20 s.

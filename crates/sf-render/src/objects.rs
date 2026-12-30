@@ -801,6 +801,23 @@ impl ObjectLibrary {
         self.building_anims.get(&u16::from(kind)).map(Vec::as_slice)
     }
 
+    /// A mod's own object rows over the shipped library's: the project folder is the mod, and
+    /// the game mounts it over the base, so its row wins (`docs/MODS.md` 3a) — the drawing
+    /// shows what the game draws, an overwritten row included (FACTION-01-6). A row whose first
+    /// mesh is not defined is registered but draws nothing, the same rule [`ObjectLibrary::read`]
+    /// applies.
+    pub fn mount_object_rows(&mut self, rows: impl IntoIterator<Item = (u16, Vec<String>)>) {
+        for (id, meshes) in rows {
+            self.rows.insert(id);
+            // The mod's row replaces the shipped one, also when it names no mesh.
+            self.objects.remove(&id);
+            if meshes.first().is_none_or(|m| m.starts_with('<')) {
+                continue;
+            }
+            self.objects.insert(id, ObjectArt { meshes });
+        }
+    }
+
     /// The state clips of an object kind, if its mesh ships them (a chest's lid).
     pub fn state_clips(&self, kind: u16) -> Option<&StateClips> {
         self.states.get(&kind)
@@ -981,7 +998,7 @@ impl BuildingPart {
 /// hovers", B1; it was 12 cm). The ground pipeline is therefore pushed back by a depth bias
 /// counted in the buffer's own resolution (`gpu::TERRAIN_DEPTH_BIAS`, RENDER-05-B1), which
 /// scales with the distance by itself, and the lift stays at a centimetre.
-const DECAL_LIFT: f32 = 0.01;
+pub(crate) const DECAL_LIFT: f32 = 0.01;
 
 /// How far a placed object sinks into the ground, in world units (ours, M-A L8). An object's
 /// base plate is authored at height 0 and the object is planted exactly on the terrain, so the
@@ -1005,6 +1022,20 @@ pub fn terrain_height_at<T: TerrainView + ?Sized>(world: &T, x: f32, z: f32) -> 
             // The drawn ground, not the raw height: the map's void is the sea's floor
             // (`terrain::vertex_drawn_height`, the terrain mesh's own rule).
             crate::terrain::vertex_drawn_height(world.height(Cell::new(cx, cy)))
+        },
+        x,
+        z,
+    )
+}
+
+/// The drawn ground of a height grid at a renderer-space `(x, z)`: [`terrain_height_at`] for the
+/// callers that hold the grid the camera and figures read, not the terrain.
+pub fn grid_height_at(heights: &crate::std_camera::HeightGrid, x: f32, z: f32) -> f32 {
+    plane_height_at(
+        heights.size(),
+        &|cx, cy| {
+            let raw = heights.raw(i32::from(cx), i32::from(cy)).unwrap_or(0);
+            crate::terrain::vertex_drawn_height(raw)
         },
         x,
         z,
@@ -1127,6 +1158,22 @@ fn clip_to_triangle(polygon: Vec<(f32, f32)>, tri: &[(f32, f32); 3]) -> Vec<(f32
     poly
 }
 
+/// A convex renderer-space `(x, z)` polygon cut along the ground's cell edges and diagonals: the
+/// convex pieces, each inside one ground triangle ([`ground_pieces`] for a whole polygon).
+pub(crate) fn ground_cut(polygon: &[(f32, f32)]) -> Vec<Vec<(f32, f32)>> {
+    let min = polygon
+        .iter()
+        .fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.0), m.1.min(p.1)));
+    let max = polygon
+        .iter()
+        .fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p.0), m.1.max(p.1)));
+    ground_triangles(min, max)
+        .iter()
+        .map(|ground| clip_to_triangle(polygon.to_vec(), ground))
+        .filter(|piece| piece.len() >= 3)
+        .collect()
+}
+
 /// Add a decal triangle (world space) to `mesh` (node-local through `back`), laid on the
 /// ground's own triangles. The engine draws a building decal on the terrain's vertices over the
 /// decal's cell rectangle (0x007B7E80 takes the ground patch from 0x008A9440 at `x / 1.4`,
@@ -1139,6 +1186,38 @@ fn clip_to_triangle(polygon: Vec<(f32, f32)>, tri: &[(f32, f32); 3]) -> Vec<(f32
 /// normal are the decal triangle's own, interpolated.
 fn drape_triangle(height: GroundHeight<'_>, tri: [DecalCorner; 3], back: &Mat4, mesh: &mut Mesh) {
     let flat = tri.map(|c| (c.0.x, c.0.z));
+    ground_pieces(flat, |piece| {
+        // The ground is continuous over the shared edges, so a corner's height is that ground
+        // triangle's plane wherever on the piece's rim it lies.
+        let first = mesh.vertices.len() as u32;
+        for &((x, z), w) in piece {
+            let normal = tri[0].1.scale(w[0]) + tri[1].1.scale(w[1]) + tri[2].1.scale(w[2]);
+            let uv = [
+                tri[0].2[0] * w[0] + tri[1].2[0] * w[1] + tri[2].2[0] * w[2],
+                tri[0].2[1] * w[0] + tri[1].2[1] * w[1] + tri[2].2[1] * w[2],
+            ];
+            let y = height(x, z) + DECAL_LIFT;
+            mesh.vertices.push(crate::scene::Vertex {
+                position: back.transform_point(Vec3::new(x, y, z)).to_array(),
+                normal: back.transform_vector(normal).to_array(),
+                uv,
+            });
+        }
+        for k in 1..piece.len() as u32 - 1 {
+            mesh.indices
+                .extend_from_slice(&[first, first + k, first + k + 1]);
+        }
+    });
+}
+
+/// Cut the flat triangle `flat` (renderer-space `(x, z)` corners) along the ground's cell edges
+/// and diagonals and hand each convex piece to `piece`: its corners, each with its barycentric
+/// weights in `flat`. A piece lies inside one ground triangle, so laying its corners on the drawn
+/// ground lays all of it there.
+pub(crate) fn ground_pieces(
+    flat: [(f32, f32); 3],
+    mut piece: impl FnMut(&[((f32, f32), [f32; 3])]),
+) {
     let area = (flat[1].0 - flat[0].0) * (flat[2].1 - flat[0].1)
         - (flat[1].1 - flat[0].1) * (flat[2].0 - flat[0].0);
     if area.abs() < 1e-9 {
@@ -1161,31 +1240,12 @@ fn drape_triangle(height: GroundHeight<'_>, tri: [DecalCorner; 3], back: &Mat4, 
         .iter()
         .fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p.0), m.1.max(p.1)));
     for ground in ground_triangles(min, max) {
-        let piece = clip_to_triangle(flat.to_vec(), &ground);
-        if piece.len() < 3 {
+        let cut = clip_to_triangle(flat.to_vec(), &ground);
+        if cut.len() < 3 {
             continue;
         }
-        // The ground is continuous over the shared edges, so a corner's height is that ground
-        // triangle's plane wherever on the piece's rim it lies.
-        let first = mesh.vertices.len() as u32;
-        for &(x, z) in &piece {
-            let w = weights((x, z));
-            let normal = tri[0].1.scale(w[0]) + tri[1].1.scale(w[1]) + tri[2].1.scale(w[2]);
-            let uv = [
-                tri[0].2[0] * w[0] + tri[1].2[0] * w[1] + tri[2].2[0] * w[2],
-                tri[0].2[1] * w[0] + tri[1].2[1] * w[1] + tri[2].2[1] * w[2],
-            ];
-            let y = height(x, z) + DECAL_LIFT;
-            mesh.vertices.push(crate::scene::Vertex {
-                position: back.transform_point(Vec3::new(x, y, z)).to_array(),
-                normal: back.transform_vector(normal).to_array(),
-                uv,
-            });
-        }
-        for k in 1..piece.len() as u32 - 1 {
-            mesh.indices
-                .extend_from_slice(&[first, first + k, first + k + 1]);
-        }
+        let corners: Vec<_> = cut.into_iter().map(|p| (p, weights(p))).collect();
+        piece(&corners);
     }
 }
 
@@ -1325,7 +1385,7 @@ impl TextureCache {
         loaded
     }
 
-    /// The generated normal map of the texture `name` (ours, RENDER-01-R26-visnorm31-2), when the
+    /// The generated normal map of the texture `name` (ours, RENDER-01-90), when the
     /// normal-map setting is on and the HD tier holds `<stem>_n.ktx2`. Keyed `<name>_n`, so a
     /// kind's map is uploaded once like its colour. A streamed texture joins the scene without
     /// pixels and is filled from its file by the renderer, as every scene texture is.
@@ -1507,6 +1567,7 @@ fn append_part(
     }));
     mesh.indices
         .extend(part.indices.iter().map(|i| i + base_vertex));
+    let mesh_casts = crate::scene::msb_in_shadow_mask(doc);
     for (s, sm) in part.submeshes.iter().enumerate() {
         let block = doc.submeshes.get(s);
         let texture_name = block.and_then(|b| b.material_texture_name());
@@ -1538,6 +1599,8 @@ fn append_part(
             {
                 material.name = Some(name.to_string());
             }
+        } else {
+            material.cast_with_mesh(mesh_casts);
         }
         // The rule reads the texture's stored verdict (PERF-01-RAM): a streamed texture's
         // verdict comes from its file's alpha class, so no texel is read here.
@@ -1554,7 +1617,7 @@ fn append_part(
         // resort (RENDER-01-24).
         material.classify(0, Some(name), texture_name.as_deref());
         // The generated tangent-space normal map beside the colour (ours,
-        // RENDER-01-R26-visnorm31-2): only when the setting asks for it and the HD tier holds
+        // RENDER-01-90): only when the setting asks for it and the HD tier holds
         // `<stem>_n.ktx2`.
         if let Some(map) = texture_name
             .as_deref()
@@ -1988,6 +2051,20 @@ impl PreparedBuilding {
     pub fn kind(&self) -> u8 {
         self.kind
     }
+
+    /// The scene these drawables were built in and its body mesh; none for a kind with a moving
+    /// part.
+    pub fn body(&self) -> Option<(&Scene, usize)> {
+        let key = (PlacedKind::Building(self.kind), BuildingPart::Body.step());
+        Some((&self.scene, (*self.meshes.get(&key)?)?))
+    }
+}
+
+impl PreparedBuilding {
+    /// The body model of a kind with a moving part.
+    pub fn anim_model(&self) -> Option<&FigureModel> {
+        self.anim_model.as_deref()
+    }
 }
 
 /// Build what a plan's click and the placements of `kind` draw: the preview mesh as
@@ -2097,7 +2174,7 @@ impl DrawableCache {
     }
 
     /// The generated normal maps beside an **animated building body's** colour textures (ours,
-    /// `RENDER-01-R26-visnorm31-2`): the body is a looped [`FigureModel`] built by the figure path, so
+    /// `RENDER-01-90`): the body is a looped [`FigureModel`] built by the figure path, so
     /// each of its materials whose scene texture has `<stem>_n.ktx2` in the HD tier gets that map, and
     /// the model's own texture list is extended for it. Off unless the setting is generated.
     fn attach_normal_maps(art: &Art, model: &mut FigureModel) {
@@ -2185,9 +2262,20 @@ impl DrawableCache {
         }
     }
 
+    /// The body model of a kind with a moving part, when this cache has read it.
+    pub fn known_anim_model(&self, kind: u8) -> Option<std::sync::Arc<FigureModel>> {
+        self.anim_models.get(&kind).cloned()
+    }
+
     /// Keep a prototype built elsewhere ([`PreparedBuilding`], the warm-up's worker).
     pub fn keep_anim_model(&mut self, kind: u8, model: std::sync::Arc<FigureModel>) {
         self.anim_models.entry(kind).or_insert(model);
+    }
+
+    /// The scene mesh of a kind's still body, once built.
+    pub fn body_mesh(&self, kind: u8) -> Option<usize> {
+        let key = (PlacedKind::Building(kind), BuildingPart::Body.step());
+        *self.meshes.get(&key)?
     }
 
     /// Merge a kind prepared elsewhere ([`prepare_building`]) into `scene` and this cache:

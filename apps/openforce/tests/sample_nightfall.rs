@@ -102,6 +102,9 @@ fn load(tag: &str) -> Option<Loaded> {
     api.load_with(&[], &[]);
     let mut world = World::new(MapGrid::flat(512), JobTable::from_millis(&[]));
     world.handlers.spells = SpellCatalog::from_database(&db);
+    world.xp.catalog = Some(std::sync::Arc::new(
+        sf_game::experience::XpCatalog::from_database(&db),
+    ));
     // The first pump adopts the registrations the entry script made (the mod jobs and the
     // before handlers) and draws the world.
     api.pump(&mut world);

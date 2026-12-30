@@ -28,6 +28,23 @@ pub(super) struct FreeStart {
     /// A versus map of `map\lan` started alone (the `versus-solo` option): a free game whatever
     /// the map's platform, as a lobby's start of it is.
     pub(super) versus: bool,
+    /// Per seat, the race chosen in place of the seat's own (FACTION-02-4); `None` where the
+    /// seat keeps its own. Only these re-kind a monument at load.
+    pub(super) chosen: Vec<Option<u8>>,
+}
+
+/// One seat of a map as the map list builds it (MAP-01-15): its label and race from the marker,
+/// and its team in a versus section (0 for a free game list).
+fn seat_info(db: Option<&sf_data::Database>, k: &sf_map::Marker, team: u8) -> SeatInfo {
+    SeatInfo {
+        label: db
+            .and_then(|db| db.text(k.label_id, sf_data::language::text_language()))
+            .unwrap_or_default(),
+        race: seat_race(db, k.label_id),
+        one_race: named_race(db, k.label_id).is_some(),
+        cell: (k.x, k.y),
+        team,
+    }
 }
 
 /// What a multiplayer free game builds its world from, the same on every peer (MP-01-20b): the
@@ -47,6 +64,11 @@ pub(super) struct MpStart {
     /// PERF-01-STAGGER-18): every peer builds its world with the host's value, so lockstep stays
     /// in sync whichever way the joiners set their own row.
     pub(super) order_stagger: bool,
+    /// The host's "Formations fight on the way" (`Game.FormationFight`, ours, FORMATION-01-11).
+    pub(super) formation_fight: bool,
+    /// The host's team limit: the lobby's seats are the section of the map for this team limit
+    /// (MAP-01-15, `0x0098FD20`).
+    pub(super) team_limit: u8,
 }
 
 impl MpStart {
@@ -89,6 +111,22 @@ fn solo_versus(mut maps: Vec<MapEntry>) -> Vec<MapEntry> {
 }
 
 impl FreeStart {
+    /// The monument kind each seat's chosen race plays from, in seat order (FACTION-02-4):
+    /// `None` for a seat that keeps its own race, or a closed one.
+    pub(super) fn chosen_kinds(
+        &self,
+        mods: &[sf_game::rts::substitute::ModMonument],
+    ) -> Vec<Option<u16>> {
+        self.chosen
+            .iter()
+            .zip(&self.setup.slots)
+            .map(|(race, kind)| {
+                let race = (*kind != SlotKind::Closed).then_some(*race).flatten()?;
+                sf_game::rts::substitute::monument_of_race(race, mods)
+            })
+            .collect()
+    }
+
     /// The computer players: `(owner, seat)` in seat order, owners from 2.
     pub(super) fn computers(&self) -> Vec<(u16, &SeatInfo)> {
         // A multiplayer game: humans hold owners 1..n (the lobby's), the computer seats take the
@@ -163,6 +201,30 @@ impl FreeStart {
             1 => 0,
             _ => 2,
         }
+    }
+
+    /// A single game on a versus map started alone (solo versus, RESTORE-02-33): each playing
+    /// seat's team as the engine's clan byte (the seat's team - 1, MAP-01-15: the lobby's
+    /// `team_bytes` rule). Empty for a lobby (its clans come from its seats), a co-op map and a
+    /// game without section teams.
+    pub(super) fn solo_clans(&self) -> Vec<(u16, u8)> {
+        if self.mp.is_some() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if let Some(at) = self.setup.slots.iter().position(|k| *k == SlotKind::Human) {
+            if let Some(seat) = self.seats.get(at) {
+                if seat.team >= 1 {
+                    out.push((crate::play::HERO_OWNER, seat.team - 1));
+                }
+            }
+        }
+        for (owner, seat) in self.computers() {
+            if seat.team >= 1 {
+                out.push((owner, seat.team - 1));
+            }
+        }
+        out
     }
 
     /// The human's seat (a multiplayer game: owner 1's, whose avatar the loader's start builds
@@ -309,7 +371,9 @@ fn team_rows(world: &sf_game::World, human: u16) -> Vec<sf_ui::TeamPlayer> {
 
 /// Whether the local player's **team** has won (`0x00593E30`, UI-01-66): at least one other team
 /// took part and every player of another clan is out ([`defeated`], `0x0096780E`, which the
-/// engine's per-player scan applies; a team is out when all its members are, MP-02-04). The
+/// engine's per-player scan applies; a team is out when all its members are, MP-02-04). A player
+/// who left the game holds nothing and is out, so the last one standing has won, as in the engine
+/// (a team slot without a row goes to state 3, `0x00593C40`). The
 /// engine's team routine reads the network's per-player "still in" word (`0x009698B1`: any owned
 /// object or a live figure) and keeps its own latch at `+0x4FC`/`+0x501` (state 1 playing, 2 won,
 /// 3 out); the free game's out test is the one used here, so a team that still holds a bindstone
@@ -362,6 +426,56 @@ fn named_race(db: Option<&sf_data::Database>, label_id: u16) -> Option<u8> {
         .and_then(|race| u8::try_from(race).ok())
 }
 
+/// The text id a race's row of the race table names it by (2022 `StringID` of its `CreoID`).
+fn race_label(db: Option<&sf_data::Database>, race: u8) -> Option<u16> {
+    db?.table(2022)?
+        .iter()
+        .find(|r| r.u8("CreoID") == Some(race))
+        .and_then(|r| r.u16("StringID"))
+        .filter(|id| *id != 0)
+}
+
+/// The enabled mod races that play from a monument of their own (FACTION-02-4), in race order.
+pub(super) fn mod_races(
+    catalogs: &crate::play::Catalogs,
+) -> Vec<sf_game::rts::substitute::ModMonument> {
+    let db = catalogs.database.as_deref();
+    catalogs
+        .rts
+        .as_deref()
+        .map(|c| sf_game::rts::substitute::mod_monuments(c, |race| race_label(db, race)))
+        .unwrap_or_default()
+}
+
+/// The Race column's list (FACTION-02-4): the six shipped races in the engine's numbering, named
+/// by their start-label texts (1048..=1053), then each mod race by its own name.
+pub(super) fn race_choices(
+    db: Option<&sf_data::Database>,
+    mods: &[sf_game::rts::substitute::ModMonument],
+) -> Vec<(u8, String)> {
+    let text = |id: u16| {
+        db.and_then(|db| db.text(id, sf_data::language::text_language()))
+            .unwrap_or_default()
+    };
+    let mut out: Vec<(u8, String)> = (1..=6u8)
+        .map(|race| {
+            let label = (1048..=1053u16)
+                .find(|l| sf_game::rts::substitute::label_race(*l) == Some(race))
+                .unwrap_or(1048);
+            (race, text(label))
+        })
+        .collect();
+    for m in mods {
+        let name = m
+            .label
+            .map(text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("#{}", m.race));
+        out.push((m.race, name));
+    }
+    out
+}
+
 /// Read the list: one entry per `.map` of `dir`, in file-name order.
 fn read_entries(
     dir: &Path,
@@ -387,24 +501,39 @@ fn read_entries(
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         let lightmap = doc.views.lightmap.as_ref();
-        // The seats (MAP-01-15): the free game's list, or a version-4 versus map's per-player
-        // start points.
-        let seats = lightmap
-            .and_then(|l| l.markers.as_ref())
-            .map(|m| {
-                m.seats()
-                    .into_iter()
-                    .map(|k| SeatInfo {
-                        label: db
-                            .and_then(|db| db.text(k.label_id, sf_data::language::text_language()))
-                            .unwrap_or_default(),
-                        race: seat_race(db, k.label_id),
-                        one_race: named_race(db, k.label_id).is_some(),
-                        cell: (k.x, k.y),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let markers = lightmap.and_then(|l| l.markers.as_ref());
+        // The seats (MAP-01-15): a versus map's sections by team limit (key 0, 1, 2 = 2, 3, 4
+        // teams, the groups are the teams), or the free game's list (key 3). The map's own list
+        // is the first section it has (2 teams when present), else the free game's list.
+        let mut teams: [Vec<Vec<SeatInfo>>; 3] = Default::default();
+        if let Some(sections) = markers.and_then(|m| m.sections()) {
+            if sections.free_game.is_empty() {
+                for team_limit in 2..=4usize {
+                    if let Some(section) = sections.section(team_limit) {
+                        if let Some(slot) = teams.get_mut(team_limit - 2) {
+                            *slot = section
+                                .iter()
+                                .enumerate()
+                                .map(|(team, group)| {
+                                    let team = u8::try_from(team + 1).unwrap_or(1);
+                                    group
+                                        .iter()
+                                        .map(|k| seat_info(db, k, team))
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect();
+                        }
+                    }
+                }
+            }
+        }
+        let seats: Vec<SeatInfo> = if let Some(section) = teams.iter().find(|s| !s.is_empty()) {
+            section.iter().flatten().cloned().collect()
+        } else {
+            markers
+                .map(|m| m.seats().into_iter().map(|k| seat_info(db, k, 0)).collect())
+                .unwrap_or_default()
+        };
         // The marker records' two tags are the engine's "Faction" and "LevelRange" strings
         // (the same on every record of a map).
         let tags = lightmap
@@ -437,11 +566,19 @@ fn read_entries(
             side: doc.map_size().unwrap_or(0),
             faction: tags.0,
             level_range: tags.1,
+            // A map with a free game list shows the free game's info (UI-01-66).
+            versus_size: lightmap
+                .and_then(|l| l.markers.as_ref())
+                .and_then(|m| m.sections())
+                .filter(|s| s.free_game.is_empty())
+                .and_then(|s| s.versus_size()),
             seats,
             preview,
             // A map table 2052 does not list runs the coop platform (6666): a coop map
             // (CAMPAIGN-01-03b); the lobby closes its computer seats by default (owner 11-20).
             coop: sf_ui::freegame::is_coop_map(&stem, tables),
+            race_starts: sf_game::rts::substitute::has_race_starts(&doc),
+            teams,
         });
     }
     out
@@ -518,65 +655,14 @@ pub(super) fn free_hero_name(
     number
         .and_then(|i| FREE_HERO_NAME_TEXTS.get(i).copied())
         .zip(db)
-        .and_then(|(id, db)| db.text(id, sf_ui::text::LANGUAGE_ENGLISH))
+        .and_then(|(id, db)| db.text(id, sf_data::language::text_language()))
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// The abbreviation of an attribute in a hero's stats line (ours: the engine's own captions are
-/// the creation screen's full words; this line is a summary).
-fn stat_abbreviation(stat: sf_game::avatar::Stat) -> &'static str {
-    use sf_game::avatar::Stat;
-    match stat {
-        Stat::Agility => "Agi",
-        Stat::Charisma => "Cha",
-        Stat::Dexterity => "Dex",
-        Stat::Intelligence => "Int",
-        Stat::Stamina => "Sta",
-        Stat::Strength => "Str",
-        Stat::Wisdom => "Wis",
-    }
-}
-
-/// The character saves a free game lists beside its predefined avatars (NET-04, FREEGAME-01-03):
-/// one entry per hero the save folders hold a character save of, its **newest** state - the level,
-/// the experience and the seven attributes - and the file that state is in, so a pick imports
-/// exactly what the line shows. The heroes are [`crate::saves::find_importable`]'s (a character
-/// save of that name wins over a map save's player database), in name order.
-pub(super) fn imported_heroes(dirs: &[PathBuf]) -> Vec<sf_ui::freegame::HeroInfo> {
-    let mut names: Vec<String> = crate::saves::rows_from_dirs(dirs)
-        .into_iter()
-        .filter(|row| row.is_char && !row.player.is_empty())
-        .map(|row| row.player)
-        .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    names
-        .into_iter()
-        .filter_map(|name| {
-            let carry = crate::saves::find_importable(dirs, &name)?;
-            let stats: Vec<String> = sf_game::avatar::Stat::ALL
-                .iter()
-                .zip(carry.choice.stats)
-                .map(|(stat, value)| format!("{} {value}", stat_abbreviation(*stat)))
-                .collect();
-            Some(sf_ui::freegame::HeroInfo {
-                name: carry.choice.name.clone(),
-                detail: format!(
-                    "Level {} · {} XP\n{}",
-                    carry.progress.level.max(1),
-                    carry.progress.xp,
-                    stats.join(" · ")
-                ),
-                save: Some(carry.source.to_string_lossy().into_owned()),
-            })
-        })
-        .collect()
-}
-
 /// The script platform of a map table 2052 does not list (0x0066CE80: the lookup falls back to
 /// 0x1A0A): every Coop map of the free game runs `script\p6666\` (FREEGAME-01-02).
-pub(super) const UNLISTED_MAP_PLATFORM: u32 = 6666;
+pub(super) const UNLISTED_MAP_PLATFORM: u32 = sf_scriptapi::loader::UNLISTED_MAP_PLATFORM;
 
 /// The map object type of a creep camp (`SpawnCamp`, the type word 0x9ED that 0x0069AF70 collects).
 const SPAWN_CAMP_OBJECT: u16 = 0x9ED;
@@ -938,7 +1024,7 @@ mod template_tests {
 
 impl Shell {
     /// MainMenu -> free game: the newest character save is the hero and the free-game screen
-    /// opens; without one the creation screen does (owner 2026-12-02, UI-01-R26-netui29).
+    /// opens; without one the creation screen does (owner 2026-12-02, UI-01-327).
     pub(super) fn open_free_game_hero(&mut self) -> R<()> {
         self.free_ui = None;
         self.avatar = None;
@@ -1084,7 +1170,9 @@ impl Shell {
                 format!("{} {}", boot.strings.get(0x1149), a.level),
             )
         }));
-        // Each predefined avatar's name and level, from its `.des`.
+        // Each ready-made hero's name and level, from its `.des` (kept, UI-01-327: the stage
+        // shows the picked ready-made hero's lines when one is picked, `choose_first_ready_made`,
+        // and the dev `--freegame` path and the sim tests pick it).
         let level_word = boot.strings.get(0x1149);
         let info: Vec<sf_ui::freegame::HeroInfo> = panel_templates
             .iter()
@@ -1101,14 +1189,12 @@ impl Shell {
             })
             .collect();
         panel.set_template_info(info);
-        // The character saves the hero can join with, beside the predefined avatars (NET-04):
-        // each hero's newest save, with its last stats and the file a pick imports.
-        let imported = imported_heroes(&self.import_dirs());
-        panel.set_imported(imported);
-        if std::mem::take(&mut self.free_predefined_first) {
-            panel.open_hero_choice();
-        }
         panel.set_levels_built(sf_ai::offered_levels());
+        // The Race column (FACTION-02-4): always there while a faction mod adds a race.
+        panel.set_race_choices(race_choices(
+            boot.catalogs.database.as_deref(),
+            &mod_races(&boot.catalogs),
+        ));
         // A screen opened again (back from the creation screen) keeps the player's choices.
         let kept = self.free_ui.as_ref().map(|ui| ui.panel.choices());
         let preview = match self.free_ui.take().and_then(|ui| ui.preview) {
@@ -1126,6 +1212,21 @@ impl Shell {
             }
             if let Some(ui) = self.free_ui.as_mut() {
                 ui.panel.restore(&kept);
+            }
+        }
+        // The LAN lobby's name field shows the name this side would announce (UI-01-375, UI-01-374):
+        // the stored Net.PlayerName, else OPENFORCE_MP_NAME, else the machine's user name
+        // (`player` in a scenario run). A name typed before the creation screen stays.
+        let shown_name = self.lobby_default_name();
+        if let Some(ui) = self.free_ui.as_mut() {
+            if ui
+                .panel
+                .field(sf_ui::freegame::Field::Name)
+                .trim()
+                .is_empty()
+            {
+                ui.panel
+                    .set_field(sf_ui::freegame::Field::Name, &shown_name);
             }
         }
         self.enter(Phase::FreeGame);
@@ -1423,18 +1524,11 @@ impl Shell {
                 self.start_free_game(setup)
             }
             Some(FreeGameEvent::CreateHero) => {
-                // The setup page's Change avatar and the hero-choice page's Create (`0x1975` "New
-                // Character"): the creation screen over the free game, whose Start comes back to
-                // this screen (UI-01-66, UI-01-R26-netui29). A screen opened on the hero-choice
-                // page comes back to the same page.
-                let pick_first = self
-                    .free_ui
-                    .as_ref()
-                    .is_some_and(|ui| ui.panel.pick_first());
-                self.free_predefined_first = pick_first;
+                // The setup page's Change avatar (`0x1975` "New Character"): the creation
+                // screen over the free game, whose Start comes back to this screen
+                // (UI-01-66, UI-01-327).
                 self.note("free game: create a character");
                 if let Err(e) = self.open_creator() {
-                    self.free_predefined_first = false;
                     self.note(format!("cannot open character creation: {e}"));
                 }
             }
@@ -1488,7 +1582,6 @@ impl Shell {
     /// start code 7, "load the last character", PLAY-01-03): its hero is the hero step's outcome,
     /// so the lobby opens next, as after the creation screen.
     pub(super) fn free_game_character_chosen(&mut self) {
-        self.free_predefined_first = false;
         if let Err(e) = self.open_free_game() {
             self.note(format!("cannot open the free-game screen: {e}"));
         }
@@ -1527,9 +1620,9 @@ impl Shell {
                  map/lanfreegame, or an active mod's)"
             ));
         }
-        // The stage's ready-made avatar (the free game's predefined hero), as the playtest uses
+        // The first ready-made avatar (the free game's predefined hero), as the playtest uses
         // it; the map's own seats stay as the lobby offers them.
-        ui.panel.act(sf_ui::FreeGameAction::PickHero(0));
+        ui.panel.choose_first_ready_made();
         let event = ui.panel.act(sf_ui::FreeGameAction::Start);
         let Some(event @ FreeGameEvent::Start(_)) = event else {
             return Err(format!(
@@ -1542,7 +1635,7 @@ impl Shell {
 
     /// Start a free game, a multiplayer one when `mp` holds the lobby's data (MP-01-20b).
     pub(super) fn start_free_game_with(&mut self, setup: FreeGameSetup, mp: Option<MpStart>) {
-        let seats = self
+        let entry = self
             .free_maps
             .iter()
             .chain(
@@ -1553,8 +1646,26 @@ impl Shell {
                     .flatten(),
             )
             .find(|m| m.stem == setup.map_stem)
-            .map(|m| m.seats.clone())
-            .unwrap_or_default();
+            .cloned();
+        // A lobby's seats are the section of the map for its team limit (MAP-01-15); the single
+        // game uses the map's own list.
+        let seats = match (&mp, entry.as_ref()) {
+            (Some(mp), Some(m)) => m
+                .seats_for(mp.team_limit)
+                .unwrap_or_else(|| m.seats.clone()),
+            (None, Some(m)) => m.seats.clone(),
+            _ => Vec::new(),
+        };
+        // Each seat plays the race the stage chose for it (FACTION-02-4): its computer player,
+        // its workers and the monument the load re-kinds.
+        let mut seats = seats;
+        let mut chosen = vec![None; seats.len()];
+        for ((seat, race), slot) in seats.iter_mut().zip(&setup.races).zip(chosen.iter_mut()) {
+            if *race != 0 && *race != seat.race {
+                seat.race = *race;
+                *slot = Some(*race);
+            }
+        }
         let versus = mp.is_none()
             && !self.free_maps.iter().any(|m| m.stem == setup.map_stem)
             && self
@@ -1567,6 +1678,7 @@ impl Shell {
             seats,
             mp,
             versus,
+            chosen,
         };
         let Some(dir) = self.free_dir.clone() else {
             self.note("free game: no map folder");
@@ -1582,36 +1694,9 @@ impl Shell {
         ));
         self.game_type = GameType::FreeGame;
         self.tutorial = false;
-        // The hero of the hero step may be an imported one: a character save picked on the free
-        // game's pre-load list is the engine's start code 7, whose start mode 3 applies the whole
-        // hero block and its item list (PLAY-01-03/-07; FREEGAME-01-03) - the same imported start
-        // the SotP import panel takes. The hero-choice page's imported avatars (NET-04) are that
-        // same pick, from the list beside the predefined heroes. A ready-made template picked on
-        // the stage replaces the import (the lobby's "Ready-made" avatar), and then none applies.
-        let picked = self
-            .free_ui
-            .as_ref()
-            .and_then(|ui| ui.panel.imported())
-            .and_then(|hero| hero.save.clone());
-        let picked_import = picked
-            .as_deref()
-            .and_then(|path| crate::saves::import_from_file(std::path::Path::new(path)));
-        if picked.is_some() && picked_import.is_none() {
-            self.note(format!(
-                "free game: the character save {} is not read",
-                picked.unwrap_or_default()
-            ));
-        }
-        if let Some(carry) = picked_import {
-            self.note(format!(
-                "free game: the imported hero {} from {}",
-                carry.choice.name,
-                carry.source.display()
-            ));
-            self.avatar = Some(carry.choice.clone());
-            self.imported = true;
-            self.import_carry = Some(std::sync::Arc::new(carry));
-        } else if !start.setup.template.is_empty() {
+        // A ready-made hero picked for the free game replaces the import: the character save
+        // stays out of the start (PLAY-01-03/-07; FREEGAME-01-03, FREEGAME-01-12).
+        if !start.setup.template.is_empty() {
             self.imported = false;
             self.import_carry = None;
         }
@@ -1699,6 +1784,10 @@ impl Shell {
                     }
                 }
             }
+            // A mod faction has no predefined template row (FACTION-01): give its seat the
+            // faction's own complete building and unit board on its engine race's shelf, as the
+            // human's records do (`give_human_records`), so the AI seat can build and train.
+            world.give_faction_plans(owner);
             let race = if seat.race != 0 {
                 seat.race
             } else {
@@ -1708,8 +1797,14 @@ impl Shell {
             // Every seat's player is bound to its own start point, as the human's is and as the
             // engine's `StartGame` fills each player's hero block from the start point it was
             // given (0x00599040, AI-02/F3-6): a death with no claimed stone returns the seat's
-            // avatar to its own start, never to another seat's.
-            world.add_bind_point_for(owner, sf_game::BindPoint::at(world.platform, cell));
+            // avatar to its own start, never to another seat's. The original's computer player has
+            // no avatar and sends no placement, so no bindstone is handed to the seat here.
+            let point = sf_game::BindPoint::at(world.map_number(), cell);
+            world.activate_bind_point_for(owner, point);
+        }
+        // A single game on a versus map: the seats' teams become the players' clans (MAP-01-15).
+        for (owner, clan) in start.solo_clans() {
+            world.set_clan(owner, clan);
         }
         self.add_other_humans(world, boot);
     }
@@ -1727,6 +1822,8 @@ impl Shell {
         let Some(mp) = start.mp.as_ref() else {
             return;
         };
+        // An imported hero brings its rune board, which needs the hero tables.
+        world.heroes.catalog = boot.catalogs.heroes.clone();
         for (owner, seat) in start.other_humans() {
             let Some(card) = mp.heroes.get(&owner) else {
                 continue;
@@ -1867,11 +1964,14 @@ fn give_human_records(
     }
     world.start_player_stats(owner);
     if world.bind_points_of(owner).is_empty() {
-        world.add_bind_point_for(owner, sf_game::BindPoint::at(world.platform, cell));
+        world.bind_at_start(owner, cell);
     }
-    let seat_template = boot.catalogs.predefined.get(FREE_GAME_TEMPLATE);
-    if let Some(kit) = free_game_plans(template, seat_template) {
-        world.apply_plan_kit(owner, kit);
+    // An imported hero brought its own plan board with its item list (FREEGAME-01-04).
+    if progress.is_none() {
+        let seat_template = boot.catalogs.predefined.get(FREE_GAME_TEMPLATE);
+        if let Some(kit) = free_game_plans(template, seat_template) {
+            world.apply_plan_kit(owner, kit);
+        }
     }
     world.give_faction_plans(owner);
     if let Some(hero) = template {
@@ -1891,6 +1991,12 @@ impl Shell {
     /// the card again after a resume (a documented deviation, MP-01-21); owner 1's own are the
     /// save's. Called by the loader on the loaded world, the same on every peer.
     pub(super) fn restore_human_records(&self, world: &mut sf_game::World, boot: &Boot) {
+        // The import checks every item and rune against the tables, which a loaded world gets
+        // only later in the build.
+        if world.loot.catalog.is_none() {
+            world.loot.catalog = boot.catalogs.loot.clone();
+        }
+        world.heroes.catalog = boot.catalogs.heroes.clone();
         for (owner, card) in &self.mp_cards {
             if *owner <= 1 || world.xp.hero(*owner).is_some() {
                 continue;
@@ -2037,10 +2143,10 @@ fn nav_back(stage: bool) -> NavBack {
 }
 
 /// A free game's plan board (R7): the lobby avatar's own `[Plans]` when it has one, else the board
-/// every free-game seat gets (the free-game template's). An imported or created hero plays the
-/// seat's board too: a free game has no campaign kit (PLAY-01-07) and an imported hero carries no
-/// plan board of its own (PLAY-01-10), so without this the Build window never opens on it - the
-/// playtest's R7 (a level-43 import with `rts.plans` empty while the ready-made avatar held 24).
+/// every free-game seat gets (the free-game template's). A created hero plays the seat's board
+/// too: a free game has no campaign kit (PLAY-01-07), so without this the Build window never opens
+/// on it. An imported hero is not asked here: it plays the plans of its own character save
+/// (FREEGAME-01-04, 0x00628A20).
 pub(super) fn free_game_plans<'a>(
     chosen: Option<&'a TemplateHero>,
     seat: Option<&'a TemplateHero>,
@@ -2137,12 +2243,14 @@ impl Shell {
         // lines (UIG-08).
         let mut notices: Vec<(sf_ui::EndKind, Option<u8>)> = Vec::new();
         if mp {
-            // 0x1B90 "Player has left the game": our session's only gone event is the lost watch
-            // (MP-01-22; there is no lobby leave message yet).
+            // 0x1B90 "Player has left the game": a goodbye or the lost watch (MP-01-22).
             if let Some(session) = game.mp_mut() {
                 for _ in session.take_parted() {
                     notices.push((sf_ui::EndKind::PlayerLeft, None));
                 }
+                // Who left is not told as defeated too once the map is without them: the engine
+                // drops the leaver's row (0x00593E30). A lost peer may come back and keeps its own.
+                self.free_fell.extend(session.goodbyes());
             }
             // 0x1B93 "A player has been defeated": the engine walks every player row on each pass
             // and posts for a row that has just become out (the row's own latch +0x1E). The first
@@ -2213,7 +2321,77 @@ impl Shell {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod chosen_race_tests {
+    use super::{race_choices, FreeStart};
+    use sf_game::rts::substitute::ModMonument;
+    use sf_ui::{FreeGameSetup, SeatInfo, SlotKind};
+
+    const UNDEAD: ModMonument = ModMonument {
+        race: 7,
+        kind: 0x1000,
+        label: None,
+    };
+
+    fn seat(race: u8) -> SeatInfo {
+        SeatInfo {
+            label: String::new(),
+            race,
+            cell: (0, 0),
+            one_race: true,
+            team: 0,
+        }
+    }
+
+    /// FACTION-02-4: only a seat whose chosen race differs from its own re-kinds, a closed seat
+    /// never, and a race maps to its monument kind (a shipped race's or the mod race's).
+    #[test]
+    fn a_start_re_kinds_only_the_seats_that_chose_another_race() {
+        let start = FreeStart {
+            setup: FreeGameSetup {
+                map_stem: "Coop_02_dark".into(),
+                slots: vec![SlotKind::Human, SlotKind::Computer, SlotKind::Closed],
+                difficulty: 1,
+                levels: Vec::new(),
+                races: vec![7, 4, 7],
+                template: String::new(),
+            },
+            seats: vec![seat(7), seat(4), seat(5)],
+            mp: None,
+            versus: false,
+            chosen: vec![Some(7), None, Some(7)],
+        };
+        assert_eq!(
+            start.chosen_kinds(&[UNDEAD]),
+            vec![Some(0x1000), None, None]
+        );
+        let mut start = start;
+        start.chosen = vec![Some(1), Some(7), None];
+        assert_eq!(
+            start.chosen_kinds(&[UNDEAD]),
+            vec![Some(0x303), Some(0x1000), None]
+        );
+        // A mod race no longer enabled re-kinds nothing.
+        assert_eq!(start.chosen_kinds(&[]), vec![Some(0x303), None, None]);
+    }
+
+    #[test]
+    fn the_race_list_holds_the_six_races_then_the_mod_races() {
+        let list = race_choices(None, &[UNDEAD]);
+        let races: Vec<u8> = list.iter().map(|(r, _)| *r).collect();
+        assert_eq!(races, vec![1, 2, 3, 4, 5, 6, 7]);
+        // Without a database a mod race is named by its number.
+        assert_eq!(list[6].1, "#7");
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod seat_race_tests {
     use super::{free_game_plans, read_entries, seat_race};
     use crate::play::TemplateHero;
@@ -2454,6 +2632,13 @@ mod seat_race_tests {
         let mut all = read_entries(&lan, db.as_ref(), &tables);
         all.retain(|m| !m.seats.is_empty());
         assert_eq!(all.len(), 26);
+        // The versus maps' info (UI-01-66, 0x009D98A0): Ankbrand is two teams of two players.
+        assert!(all.iter().all(|m| m.versus_size.is_some()));
+        let ankbrand = all
+            .iter()
+            .find(|m| m.stem.ends_with("-Ankbrand"))
+            .expect("SotP-Ankbrand");
+        assert_eq!(ankbrand.versus_size, Some((4, 2)));
         let solo = super::solo_versus(all.clone());
         let left_out: Vec<&str> = all
             .iter()
@@ -2470,6 +2655,86 @@ mod seat_race_tests {
             ]
         );
         assert!(solo.iter().all(|m| m.coop), "computer seats are offered");
+    }
+
+    /// MAP-01-15 (lane versus226): a versus map's map-list entry carries its sections by team
+    /// limit: Ankbrand's 2-team section is 4 starts in teams [1, 1, 2, 2]; The_Pit's 2-team
+    /// section 8 starts (4 + 4) and its 4-team section 8 starts (2 + 2 + 2 + 2), with no 3-team
+    /// section; Ashvale's 2-team section 6 starts (3 + 3); Fallfire_Wastes 2 starts for 2 teams
+    /// and 3 for 3 teams. A free game map has no sections and keeps its list.
+    #[test]
+    fn the_versus_maps_carry_their_section_teams() {
+        let (Some(corpus), Some(install)) = (
+            corpus(),
+            std::env::var_os("SPELLFORCE_INSTALL").map(PathBuf::from),
+        ) else {
+            println!("skip: no corpus/install");
+            return;
+        };
+        let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).ok();
+        let tables = db
+            .as_ref()
+            .map(sf_game::campaign::CampaignTables::from_database)
+            .unwrap_or_default();
+        let lan = sf_mod::MapSources::new(&[install.clone(), corpus.clone()])
+            .folder_of("map/lan")
+            .expect("map/lan");
+        let all = read_entries(&lan, db.as_ref(), &tables);
+        let find = |stem: &str| -> sf_ui::MapEntry {
+            all.iter()
+                .find(|m| m.stem == stem)
+                .unwrap_or_else(|| panic!("{stem}"))
+                .clone()
+        };
+        let teams = |m: &sf_ui::MapEntry, limit: u8| -> Vec<u8> {
+            m.seats_for(limit)
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s.team)
+                .collect()
+        };
+        let ank = find("SotP-Ankbrand");
+        assert_eq!(teams(&ank, 2), [1, 1, 2, 2]);
+        assert_eq!(ank.seats.len(), 4);
+        assert_eq!(ank.seat_team(2, 3), 2);
+        assert_eq!(ank.team_limits(), vec![2]);
+        assert_eq!(
+            ank.lobby_team_limit(4),
+            2,
+            "no 4-team section: the nearest is 2"
+        );
+        let pit = find("The_Pit");
+        assert_eq!(teams(&pit, 2), [1, 1, 1, 1, 2, 2, 2, 2]);
+        assert_eq!(teams(&pit, 4), [1, 1, 2, 2, 3, 3, 4, 4]);
+        assert!(pit.seats_for(3).is_none(), "The_Pit has no 3-team section");
+        assert_eq!(pit.team_limits(), vec![2, 4]);
+        assert_eq!(
+            pit.seats.len(),
+            8,
+            "the map's own list is the 2-team section"
+        );
+        let ash = find("Ashvale");
+        assert_eq!(teams(&ash, 2), [1, 1, 1, 2, 2, 2]);
+        assert_eq!(ash.seats.len(), 6);
+        let fallfire = find("TBoW-Fallfire_Wastes");
+        assert_eq!(teams(&fallfire, 2), [1, 2]);
+        assert_eq!(teams(&fallfire, 3), [1, 2, 3]);
+        assert_eq!(fallfire.team_limits(), vec![2, 3]);
+        assert_eq!(fallfire.lobby_team_limit(4), 3);
+        // A free game map (the co-op list) has no sections: its three starts stay its seats.
+        let free = sf_mod::MapSources::new(&[install, corpus])
+            .folder_of("map/lanfreegame")
+            .expect("map/lanfreegame");
+        let coop = read_entries(&free, db.as_ref(), &tables);
+        let first = coop
+            .iter()
+            .find(|m| m.seats.len() == 3 && !m.has_sections())
+            .expect("a co-op map with three starts");
+        assert!(!first.has_sections());
+        assert_eq!(first.seats.len(), 3);
+        assert!(first.seats.iter().all(|s| s.team == 0));
+        assert_eq!(first.seats_for(2).map(|s| s.len()), Some(3));
+        assert_eq!(first.lobby_team_limit(4), 4);
     }
 
     /// DOC-06: the LAN/versus list takes the mods' `map/lan` maps - a folder mod's and a packed

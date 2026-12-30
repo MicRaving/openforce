@@ -1,6 +1,9 @@
 # hurt_orc_leafshade_visual3: an orc of Leafshade (unit 362) below 26 % life walks by order across open ground;
 # the clip is the library's walk (the orc registers no retreat movie, FIG-JOB-T10) and the frames are the
 # owner's look at it (O2-1). Ten frames, four ticks apart, a fixed close camera over the path.
+# Unit 362 carries its level's spell rows (SPELL-01, 0x0066DE20, spells219): left at one life while
+# idle it casts its self-heal and rises above the 26 % threshold, so the fixture takes its life
+# down just before the walk order and keeps it there while job 38 walks.
 set covers sim,render
 set window 1280 720
 set autostart on
@@ -15,11 +18,12 @@ setup reveal all
 setup hero_at 60 150
 setup spawn 362 100 142 1 1
 let o = nearest ally
+pan_to figure $o
 setup damage figure $o 1000
 print figure.$o
 expect figure.$o.life < @figure.$o.life_max
-pan_to figure $o
 click figure $o
+setup damage figure $o 1000
 rclick cell 100 134
 wait_until figure.$o.clip == Retreat within 10s
 print figure.$o

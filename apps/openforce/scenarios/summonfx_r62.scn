@@ -1,6 +1,8 @@
-# summonfx_r62 (world-r62): the hero monument's summoning effect. The sim's kGdEffectSummonHero
-# record (9) plays the data's `Summon` burst on the monument for the summoning time; captures
-# across the summon window close up, then the appearing hero with its materialize.
+# summonfx_r62 (world-r62): the hero monument's summoning effect. The sim's `HeroMonumentActive`
+# effect (kind 22, EFFECT-01-17) plays the data's summoning fountain on the monument; the old
+# `kGdEffectSummonHero` record 9 was withdrawn (ee81d2c8c), and the appearing hero takes its
+# `MaterializeInMonument` look (kind 10). Captures across the summon window close up, then the
+# appearing hero.
 set covers sim,render
 set window 1280 720
 set autostart on

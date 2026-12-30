@@ -71,6 +71,10 @@ mod march46_move_orders;
 mod melee_contact_m44;
 #[path = "midnight_r25.rs"]
 mod midnight_r25;
+#[path = "mirror_battle.rs"]
+mod mirror_battle;
+#[path = "mod_race_maps.rs"]
+mod mod_race_maps;
 #[path = "monster_t001.rs"]
 mod monster_t001;
 #[path = "monument_data.rs"]

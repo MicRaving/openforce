@@ -59,6 +59,7 @@ pub mod history;
 pub mod lint;
 pub mod map;
 pub mod minimap;
+pub mod new_map;
 pub mod overlay;
 pub mod paint;
 pub mod panels;

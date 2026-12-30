@@ -33,6 +33,7 @@ pub mod jobs;
 pub mod lua;
 pub mod mcp;
 pub mod mods;
+pub mod mods_repo;
 pub mod mp;
 pub mod pack;
 pub mod packwrite;

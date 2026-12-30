@@ -14,11 +14,32 @@ use super::model::{
     Args, Arm, Assign, Block, Body, Call, Expr, Field, Function, If, Item, Kind, Loop, Return, Tree,
 };
 use crate::script::lexer::{tokenize, Token, TokenKind};
+use std::cell::Cell;
+
+/// How deep the parser reads nested calls, table constructors and statement blocks before it
+/// keeps the rest as text. Real scripts nest a few dozen levels at most; the bound is what keeps
+/// a crafted mod script (~100 KB of `f(f(f(…)))` or nested `if`s) from overflowing the stack -
+/// a stack overflow aborts the whole editor, not a catchable panic.
+const MAX_DEPTH: usize = 256;
+
+/// One nesting level of the parser, taken while it is in scope and given back when it drops,
+/// however the parse returns.
+struct Level<'a> {
+    depth: &'a Cell<usize>,
+}
+
+impl Drop for Level<'_> {
+    fn drop(&mut self) {
+        self.depth.set(self.depth.get().saturating_sub(1));
+    }
+}
 
 /// A Lua source and its tokens, parsed statement by statement.
 pub struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
+    /// The nesting levels in scope ([`MAX_DEPTH`] at most).
+    depth: Cell<usize>,
 }
 
 impl<'a> Parser<'a> {
@@ -26,6 +47,7 @@ impl<'a> Parser<'a> {
         Parser {
             src,
             toks: tokenize(src),
+            depth: Cell::new(0),
         }
     }
 
@@ -36,6 +58,17 @@ impl<'a> Parser<'a> {
     }
 
     // ----- token access -------------------------------------------------------------------
+
+    /// One nesting level, or nothing at [`MAX_DEPTH`]: the caller then keeps its text as one raw
+    /// value or code block instead of recursing into it.
+    fn enter(&self) -> Option<Level<'_>> {
+        let depth = self.depth.get();
+        if depth >= MAX_DEPTH {
+            return None;
+        }
+        self.depth.set(depth + 1);
+        Some(Level { depth: &self.depth })
+    }
 
     fn tok(&self, i: usize) -> Option<&Token> {
         self.toks.get(i)
@@ -176,6 +209,25 @@ impl<'a> Parser<'a> {
     /// input. Returns the body, the index of the stopping token (or the token count) and the byte
     /// where the body ends.
     fn body(&self, mut i: usize, mut pos: usize, stop: &[&str]) -> (Body, usize, usize) {
+        let Some(_level) = self.enter() else {
+            // Nested past anything a real script has: the rest is one code block, the escape
+            // hatch, so the recursion ends here instead of on the stack.
+            let end = self.src.len();
+            let text = self.slice(pos, end);
+            let items = if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![Item::new(String::new(), Block::code(text))]
+            };
+            return (
+                Body {
+                    items,
+                    tail: String::new(),
+                },
+                self.toks.len(),
+                end,
+            );
+        };
         let mut items: Vec<Item> = Vec::new();
         loop {
             let Some(j) = self.code(i) else {
@@ -668,6 +720,10 @@ impl<'a> Parser<'a> {
             return Expr::Raw(String::new());
         };
         let text = self.slice(self.start(first), self.end(last));
+        let Some(_level) = self.enter() else {
+            // Nested past anything a real script has: the range is kept as one raw value.
+            return Expr::Raw(text.trim().to_string());
+        };
         if self.is_punct(first, "{") && self.balanced(first) == last + 1 {
             return Expr::List(self.fields(first, last));
         }
@@ -756,16 +812,23 @@ impl<'a> Parser<'a> {
     }
 
     fn scan_unary(&self, i: usize) -> usize {
-        let Some(k) = self.code(i) else {
-            return self.toks.len();
-        };
-        if self.kind(k) == Some(TokenKind::Operator) && matches!(self.text(k), "-" | "#" | "~") {
-            return self.scan_unary(k + 1);
+        // A loop, not a recursion: a long run of unary operators (`----…x`) is one value.
+        let mut i = i;
+        loop {
+            let Some(k) = self.code(i) else {
+                return self.toks.len();
+            };
+            if self.kind(k) == Some(TokenKind::Operator) && matches!(self.text(k), "-" | "#" | "~")
+            {
+                i = k + 1;
+                continue;
+            }
+            if self.is_kw(k, "not") {
+                i = k + 1;
+                continue;
+            }
+            return self.scan_primary(k);
         }
-        if self.is_kw(k, "not") {
-            return self.scan_unary(k + 1);
-        }
-        self.scan_primary(k)
     }
 
     fn scan_primary(&self, k: usize) -> usize {
@@ -1133,6 +1196,36 @@ end
         }
     }
 
+    /// A script nested far deeper than any real one is kept as text, never read by a recursion
+    /// that could overflow the stack. The editor opens untrusted mod scripts, and a stack
+    /// overflow aborts the whole editor - every staged edit gone - it is not a catchable panic.
+    /// The thread's small stack makes the overflow certain on the unbounded code.
+    #[test]
+    fn a_deeply_nested_script_degrades_instead_of_overflowing() {
+        fn parse_on_a_small_stack(src: String) {
+            std::thread::Builder::new()
+                .stack_size(1 << 20)
+                .spawn(move || {
+                    let tree = Parser::new(&src).chunk();
+                    assert!(!tree.items.is_empty(), "the text comes back as blocks");
+                })
+                .expect("thread")
+                .join()
+                .expect("the parser returns");
+        }
+        parse_on_a_small_stack(format!("{}{}", "f(".repeat(100_000), ")".repeat(100_000)));
+        parse_on_a_small_stack(format!(
+            "x = {}{}",
+            "{".repeat(100_000),
+            "}".repeat(100_000)
+        ));
+        parse_on_a_small_stack(format!(
+            "{}x{}",
+            "if x then ".repeat(10_000),
+            " end".repeat(10_000)
+        ));
+    }
+
     #[test]
     fn signatures_list_the_scripts_own_calls() {
         let src = "OnOneTimeEvent{Conditions = {}, Actions = {}}\nOnOneTimeEvent{}\nQuestState{QuestId = 1}\n";
@@ -1224,9 +1317,10 @@ end
                 all_blocks += 1;
             } else {
                 println!(
-                    "mixed: {} ({} code block(s))",
+                    "mixed: {} ({} code block{})",
                     path.strip_prefix(&script_root).unwrap_or(path).display(),
-                    census.code
+                    census.code,
+                    crate::ui::widgets::plural_suffix(census.code)
                 );
             }
             // A terminator that ended up as a code block means a block was closed too early and

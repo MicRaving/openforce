@@ -1,0 +1,95 @@
+# xlight62_hill (lane xlight62; owner's extreme_lightglitch2.png): Greyfell's hero monument hill
+# by day at Lighting Extreme - the hard horizontal line over the tree crowns. 1280 x 720, noon,
+# clear, the fixed clock. The bisection, one Extreme part off at a time:
+#   b0/b1  Extreme, High;  b2 the HDR chain off;  b3 the global illumination off;
+#   b4     the contact shadows off;  b5 the ambient occlusion setting off;  b6 Bloom on;
+#   b7/b8  the weather's fog, Extreme then High (the shafts stop at the crowns);
+#   f1..f5 the hero's face (helmet on) beside the claimed bindstone: noon High, Extreme, Extreme
+#          without lantern shadows; 16:00 Extreme, High.
+set covers render
+set retired a lane's measurement pairs for the eye
+set lighting extreme
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 12
+set timeout 1200
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+wait 2s
+
+setup hero_at 69 272
+key space
+wait 3s
+view 96.6,30,330,96.6,26,380
+wait 2s
+capture b0_extreme
+xlight off
+wait 2s
+capture b1_high
+xlight on
+xtune xgi.hdr 0
+wait 2s
+capture b2_no_hdr
+xtune reset
+xtune xgi.gi 0
+wait 2s
+capture b3_no_gi
+xtune reset
+xtune xgi.contact 0
+wait 2s
+capture b4_no_contact
+xtune reset
+ao off
+wait 2s
+capture b5_no_ao
+ao on
+bloom on
+wait 2s
+capture b6_bloom_on
+bloom off
+print render.xlight
+weather fog
+wait 6s
+capture b7_fog_extreme
+xlight off
+wait 2s
+capture b8_fog_high
+xlight on
+weather clear
+wait 6s
+
+# The hero's face (helmet on) beside the claimed bindstone's light, noon.
+setup wear 0 625
+setup wear 1 626
+setup bindstone 1721 for 1
+setup hero_at 188 297
+view off
+key space
+wait 3s
+setup face_view 0 1.4
+wait 3s
+xlight off
+wait 2s
+capture f1_face_high
+xlight on
+wait 2s
+capture f2_face_extreme
+xtune xgi.lantern_shadows 0
+wait 2s
+capture f3_face_extreme_no_lantern_shadows
+xtune reset
+hour 16
+wait 2s
+capture f4_face_extreme_1600
+xlight off
+wait 2s
+capture f5_face_high_1600
+xlight on
+print render.effects.light_summary

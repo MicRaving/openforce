@@ -26,6 +26,7 @@
 #                   a snowbound map's air stays under freezing, so the old thaw never opened).
 #   LAVA          - The Rift (its cells carry 0.176 lava): `weather rain` and `weather snow` are
 #                   asked for and the map plays an overcast instead - no drop, no flake, ever.
+# owner-review: wind strength on crowns and water, rain, wetness, snow and melt
 set covers render
 set windowmode borderless
 set daylight on
@@ -80,6 +81,8 @@ weather rain
 wait 28s
 print weather
 capture r44_rain_start
+# expect: rain does not start; source: header (RAIN START)
+expect weather contains kind rain
 wait 2s
 
 # RAIN FALLING: the storm, and a slow look over the bank and the lake.
@@ -87,6 +90,9 @@ weather storm
 wait 20s
 print weather
 capture r44_rain_falling
+# expect: the storm draws no drops; source: header (RAIN FALLING)
+expect weather contains kind storm
+expect render.rain.slots > 0
 wait 2s
 hold down 0.25s
 wait 1s
@@ -156,6 +162,9 @@ weather snow
 wait 28s
 print weather
 capture r44_snow
+# expect: no flake falls on Icegate Marsh; source: header (SNOW)
+expect weather contains kind snow
+expect render.rain.slots > 0
 wait 2s
 
 # SNOW SETTLED.
@@ -192,11 +201,15 @@ weather rain
 wait 24s
 print weather
 capture r44_lava_rain
+# expect: a drop falls on the lava map; source: header (LAVA), RENDER-09
+expect render.rain.slots == 0
 wait 2s
 weather snow
 wait 24s
 print weather
 capture r44_lava_snow
+# expect: a flake falls on the lava map; source: header (LAVA), RENDER-09
+expect render.rain.slots == 0
 wait 2s
 weather clear
 wait 20s

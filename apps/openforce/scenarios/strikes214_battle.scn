@@ -1,0 +1,45 @@
+# strikes214_battle: a large battle of fourteen kinds of figure, eight of each, for the load time and the memory of the
+# clips (FIG-JOB-T4a). Only fixtures an older build has too, so the same file plays on batch27 for the comparison.
+# The kinds are new to the map, so their models are read when they appear: the "slow frame" lines name it.
+# measurement: the numbers are read from the run's log and the process's counters, not judged here.
+set retired a measurement, run by name
+set covers perf
+set window 1920 1080
+set speed 3
+set timeout 900
+set wallclock on
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup vip
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+wait 10s
+print hero.cell
+setup spawn 475 180 284 1 8
+setup spawn 476 200 284 1 8
+setup spawn 1176 180 298 1 8
+setup spawn 1236 200 298 1 8
+setup spawn 1237 186 281 1 8
+setup spawn 456 194 281 1 8
+setup spawn 1247 183 286 0 8
+setup spawn 1249 203 286 0 8
+setup spawn 428 183 300 0 8
+setup spawn 349 203 300 0 8
+setup spawn 344 189 283 0 8
+setup spawn 348 197 283 0 8
+setup spawn 259 179 293 0 8
+setup spawn 777 207 293 0 8
+wait 40s
+print hero.cell
+capture battle

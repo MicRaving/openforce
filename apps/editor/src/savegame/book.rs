@@ -164,6 +164,8 @@ pub struct QuestSave {
     original: QuestBook,
     /// The books before each edit, newest last (one snapshot per edit, [`UNDO_LIMIT`] kept).
     history: Vec<QuestBook>,
+    /// The books an undo took back, newest last: redo restores them (EDAUD-02).
+    redo: Vec<QuestBook>,
     /// The book payload as read; a write must keep its length.
     payload: Vec<u8>,
     /// What the save reader did not decode, and why (D21c: kept, never dropped).
@@ -245,6 +247,7 @@ impl QuestSave {
             original: book.clone(),
             book,
             history: Vec::new(),
+            redo: Vec::new(),
             payload,
             notes,
             file,
@@ -283,9 +286,16 @@ impl QuestSave {
         &self.book.rows
     }
 
-    /// Whether anything was edited since the read.
+    /// Whether anything was edited since the read (or since the last write, [`QuestSave::mark_written`]).
     pub fn is_dirty(&self) -> bool {
         self.book != self.original
+    }
+
+    /// Take the edited book as written: after it, [`QuestSave::is_dirty`] is about edits made
+    /// since this write, and a second write compares against what is now on disk.
+    pub fn mark_written(&mut self) {
+        self.original = self.book.clone();
+        self.payload = self.book.encode();
     }
 
     /// What the save reader did not decode, and why.
@@ -432,11 +442,27 @@ impl QuestSave {
         }
     }
 
-    /// The last edit undone; `false` when there is nothing to undo.
+    /// The last edit undone; `false` when there is nothing to undo. The undone edit moves to the
+    /// redo stack (EDAUD-02), and a new edit drops it, as every editor's redo does.
     pub fn undo(&mut self) -> bool {
         match self.history.pop() {
             Some(book) => {
+                let current = self.book.clone();
                 self.book = book;
+                Self::push_bounded(&mut self.redo, current);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The last undone edit brought back; `false` when there is nothing to redo (EDAUD-02).
+    pub fn redo(&mut self) -> bool {
+        match self.redo.pop() {
+            Some(book) => {
+                let current = self.book.clone();
+                self.book = book;
+                Self::push_bounded(&mut self.history, current);
                 true
             }
             None => false,
@@ -446,6 +472,11 @@ impl QuestSave {
     /// Whether an edit can be undone.
     pub fn can_undo(&self) -> bool {
         !self.history.is_empty()
+    }
+
+    /// Whether an undone edit can be brought back.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     /// How many undo steps are kept.
@@ -460,10 +491,17 @@ impl QuestSave {
     }
 
     fn push_history(&mut self, book: QuestBook) {
-        if self.history.len() >= UNDO_LIMIT {
-            self.history.remove(0);
+        // A new edit after an undo drops the redo branch, exactly as the buffer's does.
+        self.redo.clear();
+        Self::push_bounded(&mut self.history, book);
+    }
+
+    /// Push onto a bounded stack: the oldest entry falls off past [`UNDO_LIMIT`].
+    fn push_bounded(stack: &mut Vec<QuestBook>, book: QuestBook) {
+        if stack.len() >= UNDO_LIMIT {
+            stack.remove(0);
         }
-        self.history.push(book);
+        stack.push(book);
     }
 
     /// The file an unedited copy is written to by default: `<save>_edited.<ext>` beside the

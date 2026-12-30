@@ -1,0 +1,11 @@
+# The offline state: the cached list, installs waiting.
+set window 1100 940
+set timeout 300s
+set:content=hide
+repo:refresh
+repo:wait:refresh
+wait:90
+repo:offline
+repo:tab:browse
+wait:10
+capture:offline

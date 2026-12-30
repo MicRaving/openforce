@@ -383,7 +383,7 @@ pub fn exe_dir() -> Option<PathBuf> {
 /// Whether `dir` is the program folder of a package that must not be written into: the Flatpak's
 /// `/app/bin` (read-only) or a macOS bundle's `<name>.app/Contents/MacOS` (writing there breaks
 /// the signature, and a quarantined bundle is read-only). Such a copy keeps its settings, logs and
-/// conversion in the player's per-user folders (`SETUP-01-R26-pack29-1`).
+/// conversion in the player's per-user folders (`SETUP-01-21`).
 pub fn is_package_dir(dir: &Path) -> bool {
     if dir == Path::new("/app/bin") {
         return true;

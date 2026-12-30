@@ -1,0 +1,162 @@
+# headmesh194_figures: review captures (not a golden) of the smooth surface (FACE-02-71) and of the
+# cloth that hangs on the file's polygons (RENDER-10-L), HD models and cloth on: a robed woman (1308),
+# a deathknight (1380, the body of 564 whose CreoID is 0) and the dryad boss (2838), none of which had
+# cloth on HD models before. They stand, walk past a pinned camera and fight goblins (no `setup peace`,
+# so the monsters fight). After them the elf siege unit (2238), Bonecrusher (592) and Soulforger
+# (1044), which get cloth for the first time: close, standing, running and hit (their life falls in
+# the hit captures). Every world click scrolls the game camera onto its cell first (`pan_to`); the
+# pinned `view` cameras are for the pictures only.
+# owner-review: the smooth surface of the six figures (FACE-02-71) and the cloth of 2238, 592, 1044
+# (RENDER-10-L), standing, walking, hit; the proof is the tests named there, these are the pictures.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 900s
+set hdmodels on
+set hdtextures on
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup reveal all
+weather clear
+hour 12
+setup hero_at 196 296
+setup spawn 1308 186 288 1
+setup spawn 1380 188 288 1
+setup spawn 2838 190 288 1
+cloth full
+key space
+wait 2s
+speed 1
+
+# Standing: from the north, from the south, from the side (renderer space: cell * 1.4, y up).
+view 263.2,26.5,396.2,263.2,25.0,403.2
+wait 3s
+capture stand_north
+view 263.2,26.5,410.2,263.2,25.0,403.2
+wait 1s
+capture stand_south
+view 270.0,26.5,398.0,263.2,25.0,403.2
+wait 1s
+capture stand_side
+view 263.2,25.8,399.6,263.2,25.2,403.2
+wait 1s
+capture stand_near
+
+# Walking: ten cells to the west (cell 176, 288). The click is a world target: the game camera is
+# scrolled onto the cell first (as a player would); the pinned capture camera below is the picture.
+view off
+setup select_own
+pan_to cell 176 288
+rclick cell 176 288
+view 256.2,27.5,394.7,256.2,25.0,403.2
+wait 1s
+capture walk_a
+wait 400ms
+capture walk_b
+wait 400ms
+capture walk_c
+wait 400ms
+capture walk_d
+wait 5s
+
+# Fight: goblins at their side; a hit is short, so there are many pictures.
+view 246.4,27.5,394.7,246.4,25.0,403.2
+setup spawn 161 174 286 0
+setup spawn 161 176 286 0
+setup spawn 161 178 286 0
+setup spawn 161 174 290 0
+setup spawn 161 176 290 0
+setup spawn 161 178 290 0
+wait 600ms
+capture hit_a
+wait 250ms
+capture hit_b
+wait 250ms
+capture hit_c
+wait 250ms
+capture hit_d
+wait 250ms
+capture hit_e
+wait 250ms
+capture hit_f
+wait 500ms
+capture hit_g
+wait 500ms
+capture hit_h
+expect render.cloth_figures.running > 0
+
+# The three that never had cloth: elf siege unit (2238), Bonecrusher (592), Soulforger (1044),
+# spawned at cells 200, 204 and 207 on the row 288 (figures 57, 58, 59).
+view off
+setup spawn 2238 200 288 1
+setup spawn 592 204 288 1
+setup spawn 1044 207 288 1
+view 286.0,26.9,395.1,286.0,25.8,403.2
+wait 3s
+capture first_cloth_stand_north
+view 286.0,26.9,411.3,286.0,25.8,403.2
+wait 1s
+capture first_cloth_stand_south
+view 279.6,25.3,397.9,279.6,24.8,403.2
+wait 1s
+capture first_cloth_stand_siege
+view 288.3,27.0,395.9,288.3,25.9,403.2
+wait 1s
+capture first_cloth_stand_two
+
+# Walking east to cell 216, 288. The three new figures only (the first three still stand at cell 176):
+# the 2238 selected, the other two Shift-clicked, on the game camera scrolled onto cell 204, 288 first.
+view off
+pan_to cell 204 288
+setup select_unit 2238
+keydown shift
+click figure 58
+click figure 59
+keyup shift
+pan_to cell 216 288
+rclick cell 216 288
+# From the north: the three together, then each one close as it runs, then the three together again.
+view 290.0,26.9,391.7,290.0,25.9,403.2
+wait 500ms
+capture first_cloth_walk_a
+view 284.6,25.2,397.6,284.6,24.8,403.2
+capture first_cloth_walk_siege
+view 290.2,25.5,396.4,290.2,25.0,403.2
+capture first_cloth_walk_bone
+view 294.6,26.3,394.8,294.6,25.5,403.2
+capture first_cloth_walk_soul
+view 290.0,26.9,391.7,290.0,25.9,403.2
+wait 300ms
+capture first_cloth_walk_b
+wait 400ms
+capture first_cloth_walk_c
+wait 5s
+
+# Arrived at cell 216, 288; goblins from their side. The blows land during the captures (the life of
+# 2238 and of 1044 falls in them).
+view 303.0,27.0,394.2,303.0,26.0,403.2
+setup spawn 161 213 286 0
+setup spawn 161 215 286 0
+setup spawn 161 217 286 0
+setup spawn 161 213 290 0
+setup spawn 161 215 290 0
+setup spawn 161 217 290 0
+wait 600ms
+capture first_cloth_hit_a
+wait 250ms
+capture first_cloth_hit_b
+wait 250ms
+capture first_cloth_hit_c
+wait 250ms
+capture first_cloth_hit_d
+wait 400ms
+capture first_cloth_hit_e
+wait 400ms
+capture first_cloth_hit_f
+expect render.cloth_figures.running > 0

@@ -196,11 +196,19 @@ fn base_assert(_st: &mut State, args: &[Value]) -> R<Vec<Value>> {
     }
 }
 
+/// The array part of `t` for a consumer that will allocate it: the script-written `n` is
+/// validated and its values are charged to the memory budget before the slice exists.
+fn array_slice_charged(st: &mut State, t: &Rc<RefCell<Table>>) -> R<Vec<Value>> {
+    let n = t.borrow().array_len_checked()?;
+    st.charge_alloc((n as u64).saturating_mul(std::mem::size_of::<Value>() as u64))?;
+    Ok(t.borrow().array_slice_of(n))
+}
+
 /// `call(f, args_table)` — the reference's shape: argument #2 is a table of arguments.
 fn base_call(st: &mut State, args: &[Value]) -> R<Vec<Value>> {
     let f = fn_arg(args, 0, "call")?;
     let t = table_arg(args, 1, "call")?;
-    let list = t.borrow().array_slice();
+    let list = array_slice_charged(st, &t)?;
     crate::interp::call_value(st, &f, list)
 }
 
@@ -274,7 +282,7 @@ fn base_foreach(st: &mut State, args: &[Value]) -> R<Vec<Value>> {
 fn base_foreachi(st: &mut State, args: &[Value]) -> R<Vec<Value>> {
     let t = table_arg(args, 0, "foreachi")?;
     let f = fn_arg(args, 1, "foreachi")?;
-    let n = t.borrow().array_len();
+    let n = t.borrow().array_len_checked()?;
     for i in 1..=n {
         let v = t.borrow().raw_get(&Value::Number(i as f64));
         let ret = crate::interp::call_value(st, &f, vec![Value::Number(i as f64), v])?;
@@ -427,7 +435,7 @@ fn base_sort(st: &mut State, args: &[Value]) -> R<Vec<Value>> {
         Some(Value::Function(_)) => arg(args, 1),
         _ => Value::Nil,
     };
-    let mut items = t.borrow().array_slice();
+    let mut items = array_slice_charged(st, &t)?;
     let mut scratch: Vec<Value> = Vec::with_capacity(items.len());
     let mut width = 1usize;
     while width < items.len() {
@@ -506,7 +514,7 @@ fn less_default(a: &Value, b: &Value) -> bool {
 /// nothing contributes no argument at all, so it lands here.
 fn base_tinsert(_st: &mut State, args: &[Value]) -> R<Vec<Value>> {
     let t = table_arg(args, 0, "tinsert")?;
-    let n = t.borrow().array_len().max(0) as usize;
+    let n = t.borrow().array_len_checked()?;
     // Which form was used is decided by the argument COUNT, not by the type of argument 1:
     // tinsert(t, 1) appends the value 1, while tinsert(t, 1, 99) inserts 99 at 1.
     let (pos, value) = match args.len() {
@@ -535,7 +543,7 @@ fn base_tinsert(_st: &mut State, args: &[Value]) -> R<Vec<Value>> {
 /// `tremove(t [, pos])` — returns the removed value.
 fn base_tremove(_st: &mut State, args: &[Value]) -> R<Vec<Value>> {
     let t = table_arg(args, 0, "tremove")?;
-    let n = t.borrow().array_len().max(0) as usize;
+    let n = t.borrow().array_len_checked()?;
     let pos = match args.get(1) {
         Some(Value::Number(p)) => to_integer(*p).max(1) as usize,
         _ => n,

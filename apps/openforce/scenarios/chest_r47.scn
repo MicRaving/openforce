@@ -2,6 +2,7 @@
 # Chest handle 887, object 1011 at (132,260): the install's static mesh is the `_close` clip's end
 # pose. `chest_r47_open` takes the same camera through the opening.
 set covers render
+set retired suite243, covered elsewhere: chest_r47_open lines 11-19: same view, same expect, byte-identical golden 01_closed_closeup == 01_closed_review
 set window 1280 720
 set autostart on
 set speed 6

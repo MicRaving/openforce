@@ -29,11 +29,13 @@
 //!
 //! Exact (read from the executable): the window rectangle, the toggle column, the close button,
 //! the page's rectangles (border, tabs, both lists, both scrollbars), the art names, the colours
-//! (palette entries 0x11B, 0x11D, 0x11E, 0x11F, 0x120) and the listing rules above. Draft: the
-//! order of the six toggles (taken from the manual's screenshot caption and the art names), the
-//! indent of steps, the fonts, wrapping, scrolling by wheel and arrows, the thumb drawing and the
-//! selected-row highlight. A step's hover text is its row's hint, drawn by the shell's tooltip. The `U+208A` / `U+208B` marker
-//! characters the original puts before a step are drawn as the font's cells 0x8A / 0x8B.
+//! (palette entries 0x11B, 0x11D, 0x11E, 0x11F, 0x120), the listing rules above, the quest row
+//! indent (11 px), the step indent (from the marker's measured width), the detail heading label
+//! (`<>lbHeadDetailGrid`: x 640, baseline 71, font 6, colour 0x11B, auto-size, the clicked row's
+//! title in upper case) and the `U+208A` / `U+208B` step markers (UI-01-380). Draft: the order
+//! of the six toggles (taken from the manual's screenshot caption and the art names), the fonts
+//! of the lists, wrapping, scrolling by wheel and arrows, the thumb drawing and the selected-row
+//! highlight. A step's hover text is its row's hint, drawn by the shell's tooltip.
 
 use std::collections::BTreeMap;
 
@@ -136,10 +138,14 @@ const DETAIL_GRID: Area = (640, 79, 248, 285);
 /// own offsets are [`crate::scrollbar::ScrollBarParts::tall`] (`0x009B87A0`).
 const MAIN_SCROLL: (i32, i32) = (588, 74);
 const DETAIL_SCROLL: (i32, i32) = (886, 74);
-/// Where the selected quest's title goes (draft: above the detail grid).
-const DETAIL_HEAD: (i32, i32) = (640, 52);
-/// Step indent per nesting level, in pixels (draft).
-const STEP_INDENT: i32 = 10;
+/// The detail heading label `<>lbHeadDetailGrid` (0x009B87A0, UI-01-380), window-local: its x
+/// (640.0) and its **baseline** (71.0, scaled with the screen; the label is auto-size, width 0,
+/// font face 6, palette colour 0x11B, no wrap bit).
+const DETAIL_HEAD_X: i32 = 640;
+const DETAIL_HEAD_BASELINE: i32 = 71;
+/// How far above a label's baseline its 16-px rectangle starts (the label widget centres a line
+/// in its rectangle; `freegame.rs` `BASELINE_UP`).
+const LABEL_BASELINE_UP: i32 = 13;
 /// The indent of a quest row under its heading (exact: 11.0).
 const ROW_INDENT: i32 = 11;
 const FONT: u8 = 6;
@@ -193,6 +199,8 @@ pub struct QuestEntry {
     pub solved: u16,
     /// The running index the quest entered the book at.
     pub order: u32,
+    /// The table's sort order (chunk 2061, `OrderIndex`), by which the steps are listed.
+    pub sort: u32,
 }
 
 /// The page's fixed words, from the UI string table (ids 0x1150 .. 0x1154, exact).
@@ -244,6 +252,8 @@ pub struct QuestbookData {
     /// question 2); a script quest cannot be removed from the world, so the deletion hides the
     /// row for this book only.
     pub hidden: std::collections::BTreeSet<u32>,
+    /// Where the next step of an open quest is (ours, HINTS-01-04); `None` shows no line.
+    pub maps: Option<std::sync::Arc<crate::quest_maps::QuestMaps>>,
 }
 
 impl QuestbookData {
@@ -252,6 +262,7 @@ impl QuestbookData {
             quests: entries.into_iter().map(|e| (e.id, e)).collect(),
             texts,
             hidden: std::collections::BTreeSet::new(),
+            maps: None,
         }
     }
 
@@ -340,23 +351,30 @@ impl QuestbookData {
     /// children whose state is not unknown; under an unknown parent, the children solved at least
     /// once. A child the query leaves out is not entered, so a step the script has not reached
     /// yet is not shown (`Screenshots/questbook_original.png`: the solved and the active steps
-    /// only). Children come in id order, at most 100 a level; the UI colours each by state
-    /// (0x009C7750).
+    /// only). A level asks for at most 100 children; the UI colours each by state (0x009C7750).
+    ///
+    /// The rows are ordered by their chains (0x009BC6A0 builds one per row: the table's sort order
+    /// of every step from the one under `root` down to the row itself; 0x009C0CD0 compares two
+    /// chains number by number, the shorter first): a step stands by its sort order, its own steps
+    /// follow it.
     pub fn steps(&self, root: u32) -> Vec<(&QuestEntry, usize)> {
-        let mut out = Vec::new();
+        let mut rows = Vec::new();
         let root_unknown = self.quests.get(&root).is_none_or(|e| e.state == 0);
-        self.collect_steps(root, root_unknown, 0, &mut out);
-        out
+        self.collect_steps(root, root_unknown, &[], &mut rows);
+        rows.sort_by(|a, b| a.1.cmp(&b.1));
+        rows.into_iter()
+            .map(|(e, chain)| (e, chain.len().saturating_sub(1)))
+            .collect()
     }
 
     fn collect_steps<'a>(
         &'a self,
         parent: u32,
         parent_unknown: bool,
-        depth: usize,
-        out: &mut Vec<(&'a QuestEntry, usize)>,
+        above: &[u32],
+        out: &mut Vec<(&'a QuestEntry, Vec<u32>)>,
     ) {
-        if depth > 16 || out.len() > 400 {
+        if above.len() > 16 || out.len() > 400 {
             return;
         }
         let children = self
@@ -372,8 +390,10 @@ impl QuestbookData {
             })
             .take(100);
         for child in children {
-            out.push((child, depth));
-            self.collect_steps(child.id, child.state == 0, depth + 1, out);
+            let mut chain = above.to_vec();
+            chain.push(child.sort);
+            out.push((child, chain.clone()));
+            self.collect_steps(child.id, child.state == 0, &chain, out);
         }
     }
 }
@@ -416,8 +436,36 @@ pub fn wrap(text: &str, max: u32, width: &dyn Fn(&str) -> u32) -> Vec<String> {
     lines
 }
 
+/// `text` in the capitals the page shows its headings in (`0x007847A0`: every character through
+/// `towupper` on its own, so one without a single capital - the German sharp s - stays).
+pub fn heading_capitals(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(one), None) => one,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// An empty line of a list. The original writes it as a line break inside the text of a row
+/// (`0x009C7BD0`, `0x009C7750`); `step` is the step whose row it belongs to.
+fn empty_line(step: Option<u32>) -> ListLine {
+    ListLine {
+        text: String::new(),
+        colour: HEADER,
+        indent: 0,
+        quest: None,
+        step,
+    }
+}
+
 /// The centre list of a tab (`0x009C7BD0`): the heading, then the main quests, then the side
-/// quests under their own heading, or *No Entries*.
+/// quests under their own heading, or *No Entries*. The headings stand in capitals; the main
+/// one ends in a line break (an empty line under it, over *No Entries* too), the side one has
+/// one on either side.
 pub fn main_lines(
     data: &QuestbookData,
     tab: Tab,
@@ -425,13 +473,16 @@ pub fn main_lines(
     width: &dyn Fn(&str) -> u32,
 ) -> Vec<ListLine> {
     let (main, side) = data.top_level(tab);
-    let mut out = vec![ListLine {
-        text: data.texts.main_heading.clone(),
-        colour: HEADER,
-        indent: 0,
-        quest: None,
-        step: None,
-    }];
+    let mut out = vec![
+        ListLine {
+            text: heading_capitals(&data.texts.main_heading),
+            colour: HEADER,
+            indent: 0,
+            quest: None,
+            step: None,
+        },
+        empty_line(None),
+    ];
     if main.is_empty() && side.is_empty() {
         out.push(ListLine {
             text: data.texts.none.clone(),
@@ -458,28 +509,50 @@ pub fn main_lines(
     };
     rows(&main, &mut out);
     if !side.is_empty() {
+        out.push(empty_line(None));
         out.push(ListLine {
-            text: data.texts.side_heading.clone(),
+            text: heading_capitals(&data.texts.side_heading),
             colour: HEADER,
             indent: 0,
             quest: None,
             step: None,
         });
+        out.push(empty_line(None));
         rows(&side, &mut out);
     }
     out
 }
 
-/// The right column for quest `root` (`0x009C7750`): one wrapped row group per step.
+/// The right column for quest `root` (`0x009C7750`): one wrapped row group per step. A step
+/// directly under the chosen quest (its parent, the record's +0x28, is the chosen id +0xE37C the
+/// row click `0x009C2030` stores) leads with a line break, so an empty line stands before it; the
+/// steps below a step follow without one. The empty line is part of the step's row: the pointer
+/// over it shows that step's text.
 pub fn detail_lines(
     data: &QuestbookData,
     root: u32,
     max: u32,
     width: &dyn Fn(&str) -> u32,
 ) -> Vec<ListLine> {
+    // 0x009C7750 sets each step row's text offset through 0x00931380 from the length of the
+    // step's ancestor chain (the vector 0x009BC6A0 fills, `local_30`) and W = the measured width
+    // (0x00AFEFF0) of the solved marker U+208A in the plain face: chain <= 1 gives 2*W, else
+    // round((chain + 1) * (W + 2)). Our `depth` is chain - 1 (0 = a direct child of the chosen
+    // quest), so the first level sits at 2*W, the next at 3*(W + 2), then 4*(W + 2), ... The
+    // same call passes -W as its second float; what that second text-layout offset does is not
+    // settled (the rows are drawn top-aligned here as before).
+    let marker_w = i32::try_from(width("\u{8a}")).unwrap_or(0);
     let mut out = Vec::new();
     for (e, depth) in data.steps(root) {
-        let indent = STEP_INDENT * i32::try_from(depth).unwrap_or(0);
+        if e.parent == root {
+            out.push(empty_line(Some(e.id)));
+        }
+        let chain = i32::try_from(depth).unwrap_or(0).saturating_add(1);
+        let indent = if chain <= 1 {
+            2 * marker_w
+        } else {
+            (chain + 1) * (marker_w + 2)
+        };
         // The step's marker leads its text (0x009C7750 builds U+208A for a solved step and
         // U+208B for the others); the font's cells 0x8A / 0x8B hold the two circles, the low
         // byte of those code points, so the scalars U+008A / U+008B select them here.
@@ -500,6 +573,18 @@ pub fn detail_lines(
                 indent,
                 quest: None,
                 step: Some(e.id),
+            });
+        }
+    }
+    // The map of the next step, under the steps (ours, HINTS-01-04).
+    if let Some(line) = data.maps.as_ref().and_then(|m| m.line(data, root)) {
+        for text in wrap(&line, max, width) {
+            out.push(ListLine {
+                text,
+                colour: TOOLTIP,
+                indent: 0,
+                quest: None,
+                step: None,
             });
         }
     }
@@ -556,6 +641,13 @@ pub fn tab_tip(tab: Tab) -> (u16, u16) {
 /// The inventory window: art, page and the quest page's state.
 pub struct QuestWindow {
     leather: Skin,
+    /// `ui_bgr_inv_border_transparency`: the container's alpha pass (CUiMain 0x009E7550 places
+    /// `<Cont>Inventory` with both meshes through the shared layout 0x0090FD30), drawn under
+    /// the leather as authored: its material is mode 6 (`ONE_INVSRCALPHA`, RENDER-01-03) at
+    /// opacity 249 (material +0x0B, measured) and its texels are solid black. The leather
+    /// covers it (the original's interior is leather, `Screenshots/inventory_original.png`);
+    /// the pass is what the leather's ragged semi-transparent edges blend against.
+    shade: Skin,
     frame: Skin,
     toggles: Vec<(Skin, Skin)>,
     selected: Skin,
@@ -597,6 +689,7 @@ impl QuestWindow {
         }
         Ok(QuestWindow {
             leather: Skin::load(loader, "ui_bgr_inv_border_leather")?,
+            shade: Skin::load(loader, "ui_bgr_inv_border_transparency")?,
             frame: Skin::load(loader, "ui_bgr_inv_border")?,
             toggles,
             selected: Skin::load(loader, "ui_btn_inv_selectedscreen_38x39")?,
@@ -675,22 +768,28 @@ impl QuestWindow {
         self.pointer = at;
     }
 
-    /// The quest step whose long text the page shows for the pointer now (the step under it in
-    /// the detail column), if any: all the pointer changes in the page's picture.
+    /// The quest whose long text the page shows for the pointer now - the quest under it in the
+    /// list (0x009C7BD0) or the step in the detail column (0x009C7750) - if any: all the pointer
+    /// changes in the page's picture.
     pub fn hover_step(&self, data: &QuestbookData, fonts: &FontSet) -> Option<u32> {
         if self.page != Page::Questbook {
             return None;
         }
         let (px, py) = self.pointer?;
-        let grid = at_window(DETAIL_GRID);
-        if !inside(grid, px, py) {
+        let (main, detail) = (at_window(MAIN_GRID), at_window(DETAIL_GRID));
+        let in_list = inside(main, px, py);
+        if !in_list && !inside(detail, px, py) {
             return None;
         }
         let face = fonts.get(FONT)?;
         let line = i32::from(face.table().line_height()).max(1);
-        let (_, detail) = self.lists(data, fonts);
-        let row = usize::try_from((py - grid.1) / line).unwrap_or(0) + self.detail_scroll.top;
-        let id = detail.get(row)?.step?;
+        let (quests, steps) = self.lists(data, fonts);
+        let row = |top: i32| usize::try_from((py - top) / line).unwrap_or(0);
+        let id = if in_list {
+            quests.get(row(main.1) + self.main_scroll.top)?.quest?
+        } else {
+            steps.get(row(detail.1) + self.detail_scroll.top)?.step?
+        };
         data.quests
             .get(&id)
             .is_some_and(|e| !e.text.is_empty())
@@ -796,7 +895,8 @@ impl QuestWindow {
                         *slot = Some((y, scroll.top));
                     }
                 } else {
-                    scroll.top = scrollbar::step(hit, scroll.top, total, visible);
+                    // A string grid: a groove click steps one row (0x009275F0).
+                    scroll.top = scrollbar::step_grid(hit, scroll.top, total, visible);
                     scroll.clamp(total, visible);
                 }
             }
@@ -883,6 +983,9 @@ impl QuestWindow {
     /// The frame without the page toggles: leather, border and close button. The merchant page
     /// shows no toggle column (UI-01-90).
     pub fn draw_frame_bare(&self, p: &mut Paint) {
+        // The container's alpha pass under the leather, as authored (mode 6 at opacity 249,
+        // RENDER-01-03; CUiMain 0x009E7550).
+        p.skin_veiled(&self.shade, WINDOW_POS.0, WINDOW_POS.1, 249);
         p.skin(&self.leather, WINDOW_POS.0, WINDOW_POS.1);
         p.skin(&self.frame, WINDOW_POS.0, WINDOW_POS.1);
         p.skin(&self.close, CLOSE_AREA.0, CLOSE_AREA.1);
@@ -932,17 +1035,22 @@ impl QuestWindow {
             self.detail_scroll,
             false,
         );
-        // The chosen quest's title above the steps (draft).
+        // The chosen quest's title in the detail heading label `<>lbHeadDetailGrid` (0x009B87A0
+        // builds it, 0x009C2030 sets it on a row click): window-local x 640, baseline 71 (scaled
+        // with the screen), font face 6, palette colour 0x11B, auto-size single line (no wrap
+        // bit), the clicked row's text in upper case (0x007847A0). Empty until a row is clicked.
         if let Some(entry) = self
             .chosen
             .filter(|q| data.shown(*q))
             .and_then(|q| data.quests.get(&q))
         {
-            let (hx, hy) = (DETAIL_HEAD.0 + WINDOW_POS.0, DETAIL_HEAD.1 + WINDOW_POS.1);
-            let wrapped = wrap(&entry.title, DETAIL_GRID.2, &|s| p.text_width(FONT, s));
-            if let Some(first) = wrapped.first() {
-                p.text(FONT, hx, hy, first, HEADER, TextAlign::Left);
-            }
+            let (hx, hy) = (
+                WINDOW_POS.0 + DETAIL_HEAD_X,
+                WINDOW_POS.1 + DETAIL_HEAD_BASELINE - LABEL_BASELINE_UP,
+            );
+            // In capitals, as the row click sets it (0x009C2030, 0x007847A0).
+            let title = heading_capitals(&entry.title);
+            p.text(FONT, hx, hy, &title, HEADER, TextAlign::Left);
         }
         // Scrollbars: each bar's own picture (both arrow heads included) and the thumb sized to
         // the visible share and placed by the scroll.
@@ -1014,6 +1122,7 @@ mod tests {
             state,
             solved,
             order,
+            sort: id,
         }
     }
 
@@ -1063,6 +1172,42 @@ mod tests {
         assert_eq!(steps, vec![19]);
     }
 
+    /// UI-01-380 / 0x009C7750: the step row indent follows the ancestor chain and the measured
+    /// width W of the solved marker (2W for the first level, (chain + 1) * (W + 2) below it).
+    #[test]
+    fn a_step_rows_indent_follows_the_ancestor_chain_width() {
+        let mut d = data();
+        // 14 -> 15 -> 18 (depth 1, chain 2): 3 * (W + 2) with W = 6 -> 24; 15 (depth 0) -> 12.
+        d.quests.insert(18, q(18, 15, false, 3, 0, 6));
+        let lines = detail_lines(&d, 14, 400, &fixed);
+        let indent_of = |id: u32| {
+            lines
+                .iter()
+                .find(|l| l.step == Some(id) && !l.text.is_empty())
+                .map(|l| l.indent)
+                .unwrap()
+        };
+        assert_eq!(indent_of(15), 12, "direct child: 2 * 6");
+        assert_eq!(indent_of(16), 12);
+        assert_eq!(indent_of(18), 24, "grandchild: (2 + 1) * (6 + 2)");
+    }
+
+    #[test]
+    fn steps_stand_in_the_tables_sort_order() {
+        // 0x009C0CD0 over the chains of 0x009BC6A0: "The path to Eloni" (14) lists its steps
+        // 15, 65, 16 by their sort order 1, 2, 4, each followed by its own steps.
+        let mut d = data();
+        for (id, sort) in [(15, 1), (16, 4)] {
+            d.quests.get_mut(&id).unwrap().sort = sort;
+        }
+        let mut late = q(65, 14, false, 3, 0, 8);
+        late.sort = 2;
+        d.quests.insert(65, late);
+        d.quests.insert(18, q(18, 15, false, 3, 0, 6));
+        let steps: Vec<(u32, usize)> = d.steps(14).iter().map(|(e, n)| (e.id, *n)).collect();
+        assert_eq!(steps, vec![(15, 0), (18, 1), (65, 0), (16, 0)]);
+    }
+
     #[test]
     fn a_step_row_leads_with_its_marker() {
         // 0x009C7750: U+208A before a solved step, U+208B before the others.
@@ -1070,7 +1215,8 @@ mod tests {
         d.quests.insert(18, q(18, 15, false, 3, 0, 6));
         let lines = detail_lines(&d, 14, 400, &fixed);
         assert!(!lines.is_empty());
-        for l in &lines {
+        // The empty line before a direct step is that row's leading line break, not a text row.
+        for l in lines.iter().filter(|l| !l.text.is_empty()) {
             let e = d.quests.get(&l.step.unwrap_or(0)).unwrap();
             let want = if e.state == STATE_SOLVED {
                 '\u{8a}'
@@ -1093,14 +1239,59 @@ mod tests {
         let d = data();
         let lines = main_lines(&d, Tab::Active, 200, &fixed);
         let text: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-        assert_eq!(text, vec!["Main Quests", "Quest 14"]);
+        // 0x009C7BD0 (read for mapinfo223, `Screenshots/questbook_original.png`): capitals and an
+        // empty line under the heading; before that reading this test held the two rows alone.
+        assert_eq!(text, vec!["MAIN QUESTS", "", "Quest 14"]);
         assert_eq!(lines[0].colour, HEADER);
-        assert_eq!(lines[1].colour, UNSOLVED);
+        assert_eq!(lines[1].quest, None, "the empty line chooses nothing");
+        assert_eq!(lines[2].quest, Some(14));
+        assert_eq!(lines[2].colour, UNSOLVED);
+        // Main and side quests: an empty line on either side of the second heading.
         let solved = main_lines(&d, Tab::Solved, 200, &fixed);
-        assert_eq!(solved[1].colour, SOLVED);
+        let text: Vec<&str> = solved.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            text,
+            vec![
+                "MAIN QUESTS",
+                "",
+                "Quest 12",
+                "",
+                "SIDE QUESTS",
+                "",
+                "Quest 1"
+            ]
+        );
+        assert_eq!(solved[2].colour, SOLVED);
         let empty = main_lines(&QuestbookData::default(), Tab::Active, 200, &fixed);
-        assert_eq!(empty.len(), 2);
-        assert_eq!(empty[1].text, "No Entries");
+        let text: Vec<&str> = empty.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(text, vec!["MAIN QUESTS", "", "No Entries"]);
+    }
+
+    #[test]
+    fn an_empty_line_stands_before_each_direct_step_only() {
+        // 0x009C7750: the line break leads a row whose parent is the chosen quest;
+        // `Screenshots/questbook_original.png` shows the steps of a step without one.
+        let mut d = data();
+        d.quests.insert(18, q(18, 15, false, 3, 0, 6));
+        let lines = detail_lines(&d, 14, 400, &fixed);
+        let rows: Vec<(Option<u32>, bool)> =
+            lines.iter().map(|l| (l.step, l.text.is_empty())).collect();
+        assert_eq!(
+            rows,
+            vec![
+                (Some(15), true),
+                (Some(15), false),
+                (Some(18), false),
+                (Some(16), true),
+                (Some(16), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn headings_are_capitals_character_by_character() {
+        assert_eq!(heading_capitals("Nebenaufträge"), "NEBENAUFTRÄGE");
+        assert_eq!(heading_capitals("Straße"), "STRAßE");
     }
 
     #[test]
@@ -1191,6 +1382,55 @@ mod tests {
         assert_eq!(tab_tip(Tab::Solved), (0x41, 0x1154));
     }
 
+    #[test]
+    fn a_quest_under_the_pointer_gives_its_text_in_both_lists() {
+        // The quest list (0x009C7BD0) and the detail column (0x009C7750) both answer the entry
+        // under the pointer; a heading, a quest without a text and an empty row answer none.
+        let sheet = 512u32;
+        let cell = sheet / 16;
+        let mut px = vec![0u8; (sheet * sheet * 4) as usize];
+        for index in 0..224u32 {
+            let (x0, y0) = ((index % 16) * cell, (index / 16) * cell);
+            for row in 2..4 {
+                px[(((y0 + row) * sheet + x0 + 2) * 4 + 3) as usize] = 200;
+            }
+            for step in 0..6u32 {
+                px[(((y0 + cell - 1) * sheet + x0 + step) * 4 + 3) as usize] = 255;
+            }
+        }
+        let mut fonts = FontSet::new();
+        fonts.insert(
+            FONT,
+            FontAtlas::from_rgba("quest", sheet, sheet, &px).expect("sheet"),
+        );
+        let mut d = data();
+        let mut w = QuestWindowForTest::new().0;
+        w.choose(Some(14));
+        let (quests, steps) = w.lists(&d, &fonts);
+        let quest_row = quests.iter().position(|l| l.quest == Some(14)).unwrap();
+        let step_row = steps.iter().position(|l| l.step.is_some()).unwrap();
+        let step = steps[step_row].step;
+        let at = |w: &mut QuestWindow, detail: bool, row: usize| {
+            let a = w.row_area(detail, row, &fonts).unwrap();
+            w.pointer_move(Some((a.0 + 4, a.1 + 1)));
+        };
+        at(&mut w, false, quest_row);
+        assert_eq!(w.hover_step(&d, &fonts), Some(14));
+        at(&mut w, true, step_row);
+        assert_eq!(w.hover_step(&d, &fonts), step);
+        // The heading above the quest, and the first row under the list's end.
+        at(&mut w, false, 0);
+        assert_eq!(quests[0].quest, None);
+        assert_eq!(w.hover_step(&d, &fonts), None);
+        at(&mut w, false, quests.len());
+        assert_eq!(w.hover_step(&d, &fonts), None);
+        at(&mut w, false, quest_row);
+        d.quests.get_mut(&14).unwrap().text.clear();
+        assert_eq!(w.hover_step(&d, &fonts), None, "a quest without a text");
+        w.pointer_move(None);
+        assert_eq!(w.hover_step(&d, &fonts), None);
+    }
+
     /// A quest window with no art, for the press tests (`build` loads meshes).
     struct QuestWindowForTest(QuestWindow);
 
@@ -1198,6 +1438,7 @@ mod tests {
         fn new() -> QuestWindowForTest {
             QuestWindowForTest(QuestWindow {
                 leather: crate::skin::Skin::empty(),
+                shade: crate::skin::Skin::empty(),
                 frame: crate::skin::Skin::empty(),
                 toggles: Vec::new(),
                 selected: crate::skin::Skin::empty(),

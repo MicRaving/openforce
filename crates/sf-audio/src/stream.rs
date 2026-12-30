@@ -700,6 +700,37 @@ impl StreamLibrary {
             .unwrap_or(&[])
     }
 
+    /// The region the avatar stands in, as its `(OpenerId, LoopId)` pair: the engine's
+    /// `SndGetLocationTrack` (`SndSystemInit.lua:180-206`) over `SndAvatarInCircle`
+    /// (`:131-149`), fed by `SndSetAvatarPosition(map, x, y)` (`:390-392`, called per frame
+    /// from `CAppSound::Trigger` through `0x005BCEA0`, SOUND-01-28). A region matches when
+    /// the squared distance from the avatar's cell to its centre is at most the squared
+    /// radius; a region whose opener or loop is the track playing now matches with its
+    /// radius grown by 10 cells (the script's hysteresis). When several regions match, the
+    /// last one in file order wins (the script's `foreachi` overwrites its return value).
+    /// Which of the pair plays - the opener, or the loop once the region's own track runs -
+    /// is [`StreamLibrary::select`]'s rule, as in the script (`:196-200`).
+    pub fn location_track(
+        &self,
+        map: &str,
+        x: i32,
+        y: i32,
+        current_track: Option<u32>,
+    ) -> Option<(u32, u32)> {
+        let mut found = None;
+        for region in self.regions_for(map) {
+            let grown =
+                current_track == Some(region.opener_id) || current_track == Some(region.loop_id);
+            let radius = i128::from(region.radius) + if grown { 10 } else { 0 };
+            let dx = i128::from(x) - i128::from(region.x);
+            let dy = i128::from(y) - i128::from(region.y);
+            if dx * dx + dy * dy <= radius * radius {
+                found = Some((region.opener_id, region.loop_id));
+            }
+        }
+        found
+    }
+
     /// Whether a type may interrupt another (`StreamTrackTypes[new].Interrupts[current]`).
     pub fn interrupts(&self, new_type: &str, current_type: &str) -> bool {
         self.types

@@ -1,0 +1,22 @@
+# ui_combined_menu: the combined UI mod's main-menu document applied by the real main menu at
+# 2560x1440: Continue first over the original gold buttons' art, the side card with the newest
+# save the shell knows (the same save Quickload would load), and the document's anchored layout
+# over the menu picture. The mod is the editor's example project (apps/editor/examples/ui-combined).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_ui145
+set covers ui
+set window 2560 1440
+set intro off
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+wait 20f
+capture ui_combined_main_menu_1440
+# The document replaces the menu (`replaces: ["main-menu"]`): the original buttons are hidden and
+# a click is the document's. Its buttons sit in the picture's own frames (`scale: fixed`, the
+# engine's slots); Settings (menu.settings, the seventh: canvas 109..336 x 404..440) opens the
+# options dialog.
+click canvas 222 422
+wait 30f
+# expect: the document's Settings button (menu.settings) opens the options dialog; source: header.
+expect options.open == true
+capture ui_combined_menu_settings_1440

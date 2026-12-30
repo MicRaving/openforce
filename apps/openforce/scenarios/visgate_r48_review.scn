@@ -3,6 +3,7 @@
 # gatebroken.png framing, then close from the town side and from the field side), then the
 # guard's flag opens it while the camera holds on the town side: the two leaves slide into the
 # masonry over 5 s; then open from the field side and the owner's framing.
+# owner-review: the Liannon gate's leaves shut, sliding and open from both sides
 set covers render
 set windowmode borderless
 set hdmodels on
@@ -31,9 +32,13 @@ view 667,66,469,645,52,448
 wait 250t
 view 624,66,427,645,52,448
 wait 30t
+# expect: the gate is not shut for the first states; source: header; SCRIPT-02-12
+expect object.461.320.kind == 2114
 setup flag GreyfellLiannonGateOpen on
 wait 250t
 view 667,66,469,645,52,448
 wait 250t
+# expect: the flag did not open the gate; source: header; SCRIPT-02-12
+expect object.461.320.kind == 2014
 view 614,100,404,645,55,448
 wait 250t

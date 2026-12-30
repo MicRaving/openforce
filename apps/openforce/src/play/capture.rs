@@ -14,7 +14,10 @@ impl Game {
         let mut canvas = sf_render::hud::Surface::new(1024, 768)?;
         canvas.fill([28, 40, 34, 255]);
         let mut backdrop = backdrop;
-        if let (Some(frame), Some(marks)) = (backdrop.as_mut(), self.marks_overlay((1024, 768))) {
+        if let (Some(frame), Some(marks)) = (
+            backdrop.as_mut(),
+            self.marks_overlay((1024, 768), super::marks::SETTLED),
+        ) {
             marks.over(frame);
         }
         if let Some(frame) = backdrop {
@@ -27,7 +30,7 @@ impl Game {
                 canvas.blend(x, y, [r, g, b, 255]);
             }
         }
-        if let Some(ui) = self.ui.as_ref() {
+        if let Some(ui) = self.ui.as_mut() {
             ui.draw_canvas(&mut canvas, &self.world, self.hero);
         }
         self.lay_devmenu(&mut canvas);
@@ -67,8 +70,10 @@ impl Game {
         out.fill([28, 40, 34, 255]);
         self.hover = self.hover_target((width, height));
         let mut backdrop = backdrop;
-        if let (Some(frame), Some(marks)) = (backdrop.as_mut(), self.marks_overlay((width, height)))
-        {
+        if let (Some(frame), Some(marks)) = (
+            backdrop.as_mut(),
+            self.marks_overlay((width, height), super::marks::SETTLED),
+        ) {
             marks.over(frame);
         }
         if let Some(frame) = backdrop {
@@ -144,6 +149,14 @@ impl Game {
         }
         let camera = self.view.render_camera(width, height);
         let mut transforms = self.live.base_transforms.clone();
+        // The cut birds (BIRDS-01): placed at the tick, as the window places them.
+        let bird_clock = crate::scenario::animation_seconds_at(
+            self.started,
+            self.sim_tick(),
+            0.0,
+            self.speed.offset(),
+        );
+        self.live.bird_transforms(bird_clock, &mut transforms);
         for fig in &self.live.figures {
             let invisible = self.script.as_ref().is_some_and(|s| {
                 s.cutscene()
@@ -195,7 +208,7 @@ impl Game {
         };
         let pass = art.as_deref().zip(effects.as_ref()).map(|(a, fx)| {
             let mut batch = fx.batch.clone();
-            batch.push_rings(&rings);
+            batch.push_rings(&rings, self.view.eye.to_array());
             (a, batch, fx.fades.as_slice())
         });
         sf_render::render_live_offscreen_with(

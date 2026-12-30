@@ -131,7 +131,7 @@ elsewhere, or `<exe>/gamedata` beside a portable copy; the Flatpak and the macOS
 
 * **`NOTICE`** lists the third-party Rust crates' licence expressions (generated from
   `cargo metadata`), what the setup downloads on demand (Real-ESRGAN, the 4x LSDIR Compact C3 upscale
-  model, ICT-FaceKit) and SFSF (GPL-3.0), whose adapted code carries per-file attribution headers
+  model, ICT-FaceKit), the extra recordings inside the setup (CC0, CC BY 4.0) and SFSF (GPL-3.0), whose adapted code carries per-file attribution headers
   (`docs/ATTRIBUTION.md`). Regenerate the crate list when dependencies change. A full per-crate
   licence text collection (`cargo about`) would be better than the licence expressions and is not
   done.

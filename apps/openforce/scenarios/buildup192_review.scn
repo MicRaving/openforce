@@ -1,0 +1,314 @@
+# buildup192 live review (owner 2026-12-24: buildings put together part by part). Borderless, wall
+# clock, about six minutes, the camera still:
+#   1. the woodcutter's hut by one worker, from the play camera (about 60 s);
+#   2. the same hut again, close, three quarter view (about 60 s);
+#   3. the tower by four workers: play camera, then close from half its work on (about 50 s);
+#   4. the large headquarters by all that find room: play camera, then close (about 60 s);
+#   5. the hut the original way, rising from the ground, from the play camera, to compare.
+# Judge: ground up, walls before the roof, nothing in the air, no jump when the finished house
+# takes over, the small dust at each landing, what the open house looks like from above.
+# owner-review: a house assembled in parts against the original's rise (DESTRUCT-01-BUILDUP)
+set covers rts,render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1500
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 6
+setup peace
+setup reveal all
+buildparts on
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+setup hero_at 184 304
+weather clear
+# No raid may tear a house down in the middle of the look.
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+hour 11
+
+# 1. the hut, play camera
+setup worker 1 1 196 290
+wait 1s
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+setup building 4 200 288
+wait 1s
+speed 1
+setup select_own
+pan_to building 4
+wait 1s
+rclick building 4
+move px 60 330
+print rts.construction
+view 267.4,43.0,375.1,267.4,24.5,394.1
+wait 5s
+capture hut_start
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.complete.4 >= 1 within 200s
+wait 4s
+capture hut_done
+view off
+
+# 2. the hut again, close
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+setup building 4 188 292
+wait 1s
+speed 1
+setup select_own
+pan_to building 4
+wait 1s
+rclick building 4
+move px 60 330
+print rts.construction
+view 245.4,30.0,393.5,253.4,25.0,402.5
+wait 5s
+capture close_start
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.complete.4 >= 2 within 200s
+wait 4s
+capture close_done
+view off
+
+# 3. the tower
+setup worker 1 1 197 290
+setup worker 1 1 198 290
+setup worker 1 1 199 290
+wait 1s
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+setup building 13 212 288
+wait 1s
+speed 1
+setup select_own
+pan_to building 13
+wait 1s
+rclick building 13
+move px 60 330
+print rts.construction
+view 301.0,47.0,379.6,301.0,24.5,401.6
+wait 5s
+capture tower_start
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.construction.2.risen >= 50 within 200s
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 1s
+capture tower_half
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.complete.13 >= 1 within 200s
+wait 4s
+capture tower_done
+view off
+
+# 4. the large headquarters
+setup worker 1 1 200 290
+setup worker 1 1 201 290
+setup worker 1 1 202 290
+setup worker 1 1 196 291
+setup worker 1 1 197 291
+setup worker 1 1 198 291
+setup worker 1 1 199 291
+setup worker 1 1 200 291
+setup worker 1 1 201 291
+setup worker 1 1 202 291
+setup worker 1 1 196 292
+setup worker 1 1 197 292
+wait 1s
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+setup building 3 200 270
+wait 1s
+speed 1
+setup select_own
+pan_to building 3
+wait 1s
+rclick building 3
+move px 60 330
+print rts.construction
+view 280.0,50.0,359.5,280.0,24.5,384.5
+wait 5s
+capture hq_start
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.construction.3.risen >= 50 within 200s
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 1s
+capture hq_half
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.complete.3 >= 1 within 300s
+wait 4s
+capture hq_done
+view off
+
+# 5. the hut as the original builds it. Only one worker: the others are sent off.
+buildparts off
+setup select_own
+pan_to cell 176 300
+rclick cell 176 300
+wait 6s
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+setup building 4 212 276
+wait 1s
+let w = nearest free_worker
+pan_to figure $w
+wait 1s
+click figure $w
+pan_to cell 212 276
+print rts.construction
+wait 1s
+rclick cell 212 276
+move px 60 330
+view 296.8,43.0,370.9,296.8,24.5,389.9
+wait 5s
+capture original_start
+setup clear cell 160 255
+setup clear cell 160 280
+setup clear cell 160 305
+setup clear cell 185 255
+setup clear cell 185 280
+setup clear cell 185 305
+setup clear cell 210 255
+setup clear cell 210 280
+setup clear cell 210 305
+setup clear cell 235 255
+setup clear cell 235 280
+setup clear cell 235 305
+wait_until rts.complete.4 >= 3 within 200s
+wait 4s
+capture original_done

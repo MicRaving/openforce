@@ -1,0 +1,131 @@
+# hoverlabel175: the name over what the pointer marks (UI-01-339; 0x00A3F050, 0x00888B50). A
+# building, a figure, the monument and the portal carry their name, a deposit its name with what its
+# cluster holds; a tree, a chest and the open ground carry none. The box beside the pointer leaves
+# its title to the name (UI-01-343) and keeps off it, also at the window's top.
+# `hoverlabel177_4k` is the same at 3840 x 2160.
+set covers ui,rts
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1200
+set daylight on
+set hour 12
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+
+setup building 1 200 288 complete
+setup hero_at 205 294
+key space
+wait 1s
+pan_to building 1
+wait 1s
+move building_body 1
+wait 20f
+print rts.hover_label
+expect rts.hover_label != null
+expect rts.hover_label contains "Headquarter"
+expect ui.world_tip == ""
+# The description comes without its own heading: it begins with "Allows".
+print ui.world_tip_body
+expect ui.world_tip_body contains "Life: "
+expect ui.world_tip_on_name == false
+expect hud.mismatches == 0
+capture label_building
+
+# The label also stands over a building the click selected.
+click building_body 1
+wait 20f
+expect rts.hover_label contains "Headquarter"
+
+key space
+wait 1s
+move hero
+wait 20f
+print rts.hover_label
+expect rts.hover_label contains "Hero"
+# The hero's name is over the hero; the level stays in the box.
+expect ui.world_tip == ""
+expect ui.world_tip_body contains "Level 1"
+expect ui.world_tip_on_name == false
+capture label_figure
+
+# The building at the window's top edge: the name stops at the margin, under the pointer.
+pan_to cell 200 272
+wait 1s
+move building_body 1
+wait 20f
+expect ui.world_tip == ""
+expect ui.world_tip_on_name == false
+capture label_top
+# The hero low in the window. (The box that opens upwards: `the_box_stays_off_the_name`, sf-ui.)
+pan_to cell 205 301
+wait 1s
+move hero
+wait 20f
+expect rts.hover_label contains "Hero"
+expect ui.world_tip == ""
+expect ui.world_tip_on_name == false
+capture label_bottom
+
+pan_to cell 194 293
+wait 20f
+move monument
+wait 20f
+print rts.hover_label
+expect rts.hover_label != null
+# The box had the title only.
+expect ui.world_tip == null
+capture label_monument
+
+# Two stone deposits added to the 2100 of the rocks around them: the label counts the cluster.
+setup deposit 256 212 296 50
+setup deposit 256 215 296 70
+pan_to cell 212 296
+wait 1s
+move cell 212 296
+wait 20f
+print rts.hover_label
+expect rts.hover_label contains "(2220)"
+expect ui.world_tip == ""
+expect ui.world_tip_body == "Amount: 50"
+expect ui.world_tip_on_name == false
+capture label_deposit
+
+pan_to resource tree
+wait 20f
+move resource tree
+wait 20f
+expect rts.hover_label == null
+# No name over a tree: its box keeps the title.
+print ui.world_tip
+expect ui.world_tip != ""
+capture label_tree
+
+setup hero_at 466 340
+key space
+wait 1s
+pan_to cell 470 340
+wait 1s
+move cell 470 340
+wait 20f
+print rts.hover_label
+expect rts.hover_label != null
+expect ui.world_tip == null
+capture label_portal
+
+setup hero_at 178 226
+key space
+wait 1s
+pan_to cell 166 224
+wait 20f
+move cell 166 224
+wait 20f
+expect rts.hover_label == null

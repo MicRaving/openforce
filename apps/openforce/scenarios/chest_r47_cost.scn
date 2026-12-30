@@ -1,6 +1,8 @@
 # chest_r47_cost: the CPU frame in the RPG close-up at the chest, shut and while the lid moves
 # (SCRIPT-02-13). `frame.recent_max_ms` is the probe's recent worst frame.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers render
+set retired suite243, timing measurement, play it by name on a quiet machine: only print frame lines with setup-state expects
 set window 960 540
 set autostart on
 set speed 1
@@ -16,6 +18,9 @@ wait 3s
 print frame
 wait 5s
 print frame
+# expect: the chest starts shut (lid down), so the frames around the opening measure the lid's
+# movement; source: SCRIPT-02-13.
+expect chest.132.260.lid == false
 setup empty_chest 132 260
 wait 0.2s
 print frame
@@ -23,3 +28,7 @@ wait 1s
 print frame
 wait 3s
 print frame
+# expect: the chest was emptied, and this look has no lid clip so it stays shut; source:
+# O5-29 / OBJECT-01-11 (as chest_r47_list asserts for the same chest).
+expect chest.132.260.open == true
+expect chest.132.260.lid == false

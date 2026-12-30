@@ -93,7 +93,8 @@ impl Game {
                                 ActionIcon::Upgrade(d.id)
                             }),
                             caption: name.chars().take(4).collect(),
-                            tip: format!("{name} ({})", self.rts.texts.cost_text(&d.cost)),
+                            // The tooltip adds the state and the cost line (`command_facts`).
+                            tip: name,
                             enabled: !running && !held && alerts.is_empty(),
                             alerts,
                             ext: (d.tip_id != 0).then_some(d.tip_id),
@@ -135,20 +136,22 @@ impl Game {
         let food = sf_game::rts::goods::good::FOOD;
         let stock = w.rts.stocks.get(player);
         let afford = stock.affords(side, &[(food, price)]);
-        let word = if self.rts.texts.upgrade.is_empty() {
-            "Upgrade"
+        // The hint is the whole title; the units and the food stand in the extended text
+        // (0x119). Without the install's words ours names both.
+        let tip = if self.rts.texts.upgrade.is_empty() {
+            format!(
+                "Upgrade {next}: {}",
+                self.rts.texts.cost_text(&[(food, price)])
+            )
         } else {
-            self.rts.texts.upgrade.as_str()
+            self.rts.texts.upgrade.clone()
         };
         Some(RtsButton {
             portrait: None,
             icon: None,
             action_icon: None,
             caption: "Lv".into(),
-            tip: format!(
-                "{word} {next}: {}",
-                self.rts.texts.cost_text(&[(food, price)])
-            ),
+            tip,
             enabled: afford,
             alerts: if afford {
                 Vec::new()
@@ -160,7 +163,7 @@ impl Game {
                     price
                 )]
             },
-            ext: None,
+            ext: Some(sf_ui::tipdata::rts::ARMY_LEVEL),
             count: Some(u16::from(next)),
             action: RtsAction::ArmyLevel {
                 side: u8::try_from(side).unwrap_or(0),

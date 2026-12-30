@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The lobby's network box (OURS, MP-01-R26-netui29): what a hosting player has to pass on
+//! The lobby's network box (OURS, MP-01-33): what a hosting player has to pass on
 //! and to do - the join code, this PC's addresses, the router's refusal with the manual forward,
 //! the router's kind - in a fixed order that is never cut. The join code stays at the top beside
 //! its Copy button; the rows under it that do not fit go to further pages behind a More button,

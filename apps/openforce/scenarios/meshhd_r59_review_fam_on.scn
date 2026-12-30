@@ -1,6 +1,7 @@
 # meshhd_r59_review_fam_on: live review of the per-family HD models (lane meshhd-r59), hdmodels on. Part 1: the hero from behind between conifer trunks (figure smoothing, round trunks and branches), then a rock and a stone well base (rocks not blobby, straight stone stays straight); 20 s each.
 # Borderless at the monitor's resolution; the preamble and the station order are the captured ones (the camera depends on them), only the holds are longer.
 # Needs OPENFORCE_GAMEDATA with models_hd. Review scenario: no golden references.
+# owner-review: HD shapes: smooth figures and trunks, rocks not blobby, stone straight
 set covers render
 set windowmode borderless
 set hdmodels on
@@ -33,6 +34,8 @@ wheel 6
 wait 500ms
 wheel 6
 wait 500ms
+# expect: no HD figure model is loaded; source: header (hdmodels on, figure smoothing)
+expect settings_game.hd_figure_triangles > 0
 wait 20s
 
 setup hero_at 190 291

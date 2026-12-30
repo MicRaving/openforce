@@ -310,17 +310,21 @@ impl Game {
             // where the mesh's own ground plan parts from its footprint. It is the scene's
             // torus (0x00887F30), so the body hides it where it stands in front.
             let centre = self.building_ring_at(r.kind, r.cell, r.angle);
-            marks.rings.push(self.building_ring_mark(Circle {
-                at: centre,
-                // The ring's radius is the building's select size, the same rule the hover's
-                // ring follows (`SetSelectSize(selectionscaling)`, 0x00887F30; round-61 item
-                // 49a: one circle for hover and click).
-                radius: sf_render::objects::building_select_ring_radius(u16::from(
-                    self.world.engine_building(r.kind),
-                )),
-                side: self.building_ring_side(r.owner, r.race),
-                hover: false,
-            }));
+            let id = self.rts.building.map_or(0, u32::from);
+            marks.rings.push(self.building_ring_mark(
+                (super::marks::NAME_BUILDING, id),
+                Circle {
+                    at: centre,
+                    // The ring's radius is the building's select size, the same rule the hover's
+                    // ring follows (`SetSelectSize(selectionscaling)`, 0x00887F30; round-61 item
+                    // 49a: one circle for hover and click).
+                    radius: sf_render::objects::building_select_ring_radius(u16::from(
+                        self.world.engine_building(r.kind),
+                    )),
+                    side: self.building_ring_side(r.owner, r.race),
+                    hover: false,
+                },
+            ));
         }
     }
 }

@@ -29,8 +29,9 @@ pub enum Category {
     Building,
     /// Nature: 30-degree creases keep rock/leaf faces while trunks round.
     Nature,
-    /// Figures: Phong patches on the artist's normals, joined across material seams, a 95-degree
-    /// fold limit and four segments per edge, so low-poly limbs and heads round (ASSETS-03-17).
+    /// Figures: one smooth surface through all submeshes ([`crate::smooth`], FACE-02-71). Where that
+    /// has no answer, Phong patches on the artist's normals, joined across material seams, with a
+    /// 95-degree fold limit (ASSETS-03-17).
     Figure,
     /// Trees (`nature_tree*`): a 95-degree crease, so a trunk or branch of four or more sides
     /// (90 degrees between neighbouring facets at four) rounds into a tube wherever the artist
@@ -225,6 +226,9 @@ pub struct HdStats {
     /// Why a skinned source was written static (a `.bsi` id the `.bor` does not have, a
     /// submesh count the `.bsi` does not describe); `None` when the skin carried through.
     pub skin_gap: Option<String>,
+    /// Whether a figure got the smooth surface (FACE-02-71); `false` for one that fell back to
+    /// patches and for everything else.
+    pub smooth: bool,
 }
 
 /// The `.bsi` palettes of every submesh as **skeleton indices** (the `.bor` file order the
@@ -400,6 +404,38 @@ pub fn build(
     };
 
     let source_box = welded_box(&welded);
+    // A figure is one smooth surface, unless a caller asks for patches of a certain kind.
+    let plain = opts.pn_max_level.is_none() && opts.pn_patch.is_none() && opts.pn_control.is_none();
+    let smooth = (category == Category::Figure
+        && scheme == Scheme::Pn
+        && plain
+        && numbered.is_none())
+    .then(|| crate::smooth::refine(&msb.submeshes, &palettes, segments, &Default::default()))
+    .flatten();
+    if let Some(submeshes) = smooth {
+        let stats = HdStats {
+            source_triangles,
+            output_triangles: submeshes.iter().map(|sm| sm.indices.len() / 3).sum(),
+            output_vertices: submeshes.iter().map(|sm| sm.vertices.len()).sum(),
+            submeshes: submeshes.len(),
+            level,
+            segments,
+            bbox_ratio: box_ratio(source_box, submesh_box(&submeshes)),
+            scheme: Some(scheme),
+            skin_gap,
+            smooth: true,
+        };
+        let bones = bones_of(bor, submeshes.iter().any(|sm| sm.skin.is_some()));
+        let bounds = msb.bounding_box;
+        return (
+            HdMesh {
+                submeshes,
+                bones,
+                bounds,
+            },
+            stats,
+        );
+    }
     let mut submeshes: Vec<HdSubMesh> = Vec::with_capacity(msb.submeshes.len());
     let mut output_triangles = 0usize;
     let mut output_vertices = 0usize;
@@ -448,20 +484,11 @@ pub fn build(
             indices,
             texture,
             skin,
+            file: None,
         });
     }
 
-    let bones: Vec<HdBone> = if any_skin {
-        bor.map(|b| {
-            b.bones()
-                .into_iter()
-                .map(|bone| HdBone { name: bone.name })
-                .collect()
-        })
-        .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let bones = bones_of(bor, any_skin);
 
     let output_box = submesh_box(&submeshes);
     let bounds = msb.bounding_box;
@@ -476,6 +503,7 @@ pub fn build(
         bbox_ratio: box_ratio(source_box, output_box),
         scheme: Some(scheme),
         skin_gap,
+        smooth: false,
     };
 
     (
@@ -486,6 +514,18 @@ pub fn build(
         },
         stats,
     )
+}
+
+/// The skeleton's bones in file order, for a mesh that is skinned.
+fn bones_of(bor: Option<&BorDocument>, skinned: bool) -> Vec<HdBone> {
+    bor.filter(|_| skinned)
+        .map(|b| {
+            b.bones()
+                .into_iter()
+                .map(|bone| HdBone { name: bone.name })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The model-level decision for every submesh's boundary edges (ASSETS-03-17). A figure is split
@@ -763,7 +803,7 @@ fn pack(mesh: &CornerMesh, normals: &[[f32; 3]]) -> (Vec<HdVertex>, Vec<u32>, Op
     (vertices, indices, skin)
 }
 
-fn to_hd_skin(skin: Skin4) -> HdSkin {
+pub(crate) fn to_hd_skin(skin: Skin4) -> HdSkin {
     HdSkin {
         bone: skin.bone.map(|b| u8::try_from(b).unwrap_or(u8::MAX)),
         weight: skin.weight,

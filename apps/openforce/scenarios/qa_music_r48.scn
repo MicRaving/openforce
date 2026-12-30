@@ -1,5 +1,7 @@
 # qa_music_r48: the music director's state on the Greyfell start (a quick probe). Prints music.track
 # at the cutscene and after the map loads.
+# owner-review: which music plays at the Greyfell cutscene and after it
+# no check: neither header nor spec names the expected track; the run only prints it.
 set covers audio
 set window 1280 720
 set windowmode borderless

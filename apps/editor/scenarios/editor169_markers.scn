@@ -1,0 +1,69 @@
+# apps/editor/scenarios/editor169_markers.scn - the maps have named places, in the window
+# (EDAUD-49 review: the named-place picker, a saved marker drawn on its map, and Remove).
+#
+# The quest template seeds its quest with a Reach objective on the first campaign platform's
+# book. The scenario re-aims it at the platform map's middle (the cell the map view's camera
+# opens on), names the place and saves it as a marker (`quests:marker=`, the save-as row's
+# ask): the quest form's marker combo offers it, and the map view draws it over its own map as
+# a ring of the reach, a dot and the name. The Remove takes it back: the map draws no marker.
+#   picker       - the quest form's Reach row with the marker combo offering the saved marker.
+#   objective_rows / objective_row_click - the objective cards before and after the Remove
+#                  button inside the first row was clicked (the drag hit stays behind them).
+#   marker_drawn - the map view with the marker's ring, dot and name over the viewport.
+#   removed      - the same view after the Remove: no marker.
+#
+# Run: cargo xtask editor-scenarios --only editor169_markers --profile dev --no-golden
+# Reference: golden/editor169_markers/ (PENDING: the lead approves the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edmarkers Places,@work/project,quest
+wait 5s
+saveproject
+campaign:@install
+wait 2s
+quests:map=1
+quests:new=The Gate Watch
+quests:objective=reach
+quests:reach=128,128,6
+wait 1s
+quests:marker=The old bridge
+wait 1s
+capture picker
+probe status
+expect tab == Campaign
+expect campaign.view == Quests
+expect quests.count >= 1
+
+# The objective row's own Remove, clicked like a person's press (EDAUD-49 review): egui 0.37's
+# hit-test must give the press to the button, not the row's drag hit. A second objective goes
+# in (the capture shows both rows), the probe names the Remove button's centre, the click takes
+# it back: one objective left. One expect per key: the runner pairs each expect with the i-th
+# line its key printed, so a second expect on `quests.objectives` would read the first's value.
+quests:objective=talk
+wait 1s
+capture objective_rows
+probe quests.objective-remove
+# The centre the probe above names (the first objective row's Remove button).
+click:876,571
+wait 1s
+expect quests.objectives == 1
+capture objective_row_click
+
+map:@install/map/campaign/001_liannon.map
+wait 15s
+tab:Maps
+wait 2s
+capture marker_drawn
+expect tab == Maps
+
+tab:Campaign
+wait 1s
+quests:marker-remove=The old bridge
+wait 1s
+tab:Maps
+wait 2s
+capture removed
+expect tab == Maps
+probe status

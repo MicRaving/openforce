@@ -1,0 +1,252 @@
+# face166_review: the modelled faces to judge live (lane face166; the owner has not judged the
+# motion yet), borderless at the monitor's resolution, every state held 20 s or more, the capture
+# camera in front of the face. Five heads, each: a. facial animation off (the shipped head),
+# b. the modelled head at rest with its idle life, c. blinks and gaze one after the other,
+# d. speaking lines of its own voice:
+#   1. the preselected avatar (bearded, figure_hero_male_head_beard_brown);
+#   2. an orc worker (unit 1611, figure_orc_worker_cold2);
+#   3. the halite dwarves' chief (unit 903, figure_dwarf_clan_halite_chief);
+#   4. an elf warder (unit 454, figure_elf_warder_cold2);
+#   5. a paladin (unit 495, figure_human_paladin_cold2).
+# The refitted assets are read from the review folder (OPENFORCE_FACE_HEADS); without it the
+# game folder's own heads show, and the heads this lane released keep the shipped face.
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 12
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 1611 72 268 1
+setup spawn 903 76 268 1
+setup spawn 454 72 272 1
+setup spawn 495 72 264 1
+wait 2s
+
+# 1. The avatar.
+setup facial off
+setup face_view 0 0.75
+wait 4s
+capture 1a_avatar_off
+wait 16s
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 1b_avatar_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 1c_avatar_blink
+setup face_force off
+wait 3s
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 1c_avatar_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 3s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 3s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say cutmainchargrf001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 1d_avatar_talk
+wait 10s
+setup face_say cutmainchargrf001
+wait 10s
+setup face_head 0 off
+wait 1s
+
+# 2. The orc.
+setup facial off
+setup face_view unit 1611 1.3 0.25
+wait 4s
+capture 2a_orc_off
+wait 16s
+setup facial full
+setup face_head unit 1611 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 2b_orc_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 2c_orc_blink
+setup face_force off
+wait 3s
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 2c_orc_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 3s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 3s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say ashgorksumpf2101_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 2d_orc_talk
+wait 10s
+setup face_say ashgorksumpf2101_001
+wait 10s
+setup face_head unit 1611 off
+wait 1s
+
+# 3. The dwarf.
+setup facial off
+setup face_view unit 903 0.8 0.08
+wait 4s
+capture 3a_dwarf_off
+wait 16s
+setup facial full
+setup face_head unit 903 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 3b_dwarf_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 3c_dwarf_blink
+setup face_force off
+wait 3s
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 3c_dwarf_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 3s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 3s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say zwergenchef109_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 3d_dwarf_talk
+wait 10s
+setup face_say zwergenchef109_001
+wait 10s
+setup face_head unit 903 off
+wait 1s
+
+# 4. The elf.
+setup facial off
+setup face_view unit 454 0.75
+wait 4s
+capture 4a_elf_off
+wait 16s
+setup facial full
+setup face_head unit 454 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 4b_elf_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 4c_elf_blink
+setup face_force off
+wait 3s
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 4c_elf_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 3s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 3s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say eiselfe105_001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 4d_elf_talk
+wait 10s
+setup face_say eiselfe105_001
+wait 10s
+setup face_head unit 454 off
+wait 1s
+
+# 5. The paladin.
+setup facial off
+setup face_view unit 495 0.6 0.34
+wait 4s
+capture 5a_paladin_off
+wait 16s
+setup facial full
+setup face_head unit 495 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 5b_paladin_rest
+wait 17s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.4s
+capture 5c_paladin_blink
+setup face_force off
+wait 3s
+setup face_force eyeLookIn_L 0.8 eyeLookOut_R 0.8
+wait 2s
+capture 5c_paladin_gaze_side
+wait 2s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 4s
+setup face_force eyeLookUp_L 0.7 eyeLookUp_R 0.7
+wait 3s
+setup face_force eyeLookDown_L 0.7 eyeLookDown_R 0.7
+wait 3s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 0.3s
+setup face_force off
+wait 3s
+setup face_say craighicegate001
+wait_until settings_game.face.speaking == true within 10s
+wait 0.5s
+wait_until settings_game.face.jaw > 0.05 within 10s
+expect settings_game.face.speaking == true
+capture 5d_paladin_talk
+wait 10s
+setup face_say craighicegate001
+wait 10s
+setup face_head unit 495 off
+wait 1s
+setup face_view off

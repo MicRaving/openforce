@@ -4,6 +4,7 @@
 # so the captures compare run for run (`--twice`). The live review is weather_r44_live.scn
 # (preview-weather-r44.bat live).
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: checks nothing: no expect, no active golden
 set windowmode windowed
 set window 1280 720
 set daylight on

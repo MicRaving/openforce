@@ -59,6 +59,8 @@ pub fn judge(
         exe_hash,
         gamedata_hash,
         jobdata_hash,
+        sync_check,
+        sync_steps,
         ..
     } = hello
     else {
@@ -68,6 +70,19 @@ pub fn judge(
         return refuse(
             Refusal::Version,
             format!("the game runs protocol {PROTOCOL_VERSION}, this is {version}"),
+        );
+    }
+    // The sync-check setting and its steps, as the lobby's connect compares them (MP-01-15).
+    if *sync_check != crate::proto::SYNC_CHECK {
+        return refuse(
+            Refusal::SyncCheck,
+            "this install runs another sync-check setting",
+        );
+    }
+    if *sync_steps != crate::proto::SYNC_STEPS {
+        return refuse(
+            Refusal::SyncCheckSteps,
+            "this install runs another sync-check interval",
         );
     }
     if *rules_hash != expect.rules_hash {
@@ -150,6 +165,10 @@ mod tests {
             exe_hash: 0xE1,
             gamedata_hash: 0xDA7A,
             jobdata_hash: 0x10B,
+            sync_check: crate::proto::SYNC_CHECK,
+            sync_steps: crate::proto::SYNC_STEPS,
+            mods_hash: 0,
+            mods_override: false,
         }
     }
 

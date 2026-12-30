@@ -47,7 +47,8 @@ pub struct GroundRing {
 }
 
 impl GroundRing {
-    /// The torus's triangles, game space.
+    /// The torus's triangles, game space, each wound so that `(b - a) x (c - a)` points out of
+    /// the tube.
     pub fn triangles(&self) -> Vec<[f32; 3]> {
         let round = ring_segments(self.radius);
         let point = |i: usize, j: usize| {
@@ -77,28 +78,39 @@ impl GroundRing {
 }
 
 impl EffectBatch {
-    /// Add the frame's selection rings: one alpha-blended run after the effects, in the white
-    /// layer, tested against the scene's depth like every effect piece.
-    pub fn push_rings(&mut self, rings: &[GroundRing]) {
+    /// Add the frame's selection rings, seen from `eye` (game space): one run after the effects,
+    /// in the white layer. The torus is a z-buffered body as every mesh part with the engine's
+    /// default material is (UI-01-299): it is tested against the scene's depth **and** writes
+    /// its own, its faces turned away from the eye are not drawn, and its colour is blended with
+    /// its alpha - so each pixel takes the ring's tint once.
+    pub fn push_rings(&mut self, rings: &[GroundRing], eye: [f32; 3]) {
+        let eye = Vec3::from_array(eye);
         let first = self.vertices.len() as u32;
         for ring in rings {
             let linear = |c: u8| (f32::from(c) / 255.0).powf(crate::math::DISPLAY_GAMMA);
             let [r, g, b, a] = ring.rgba;
             let colour = [linear(r), linear(g), linear(b), f32::from(a) / 255.0];
-            self.vertices.extend(ring.triangles().into_iter().map(|p| {
+            let points = ring.triangles();
+            let (faces, _) = points.as_chunks::<3>();
+            for face in faces {
+                let [a, b, c] = face.map(Vec3::from_array);
+                if (b - a).cross(c - a).dot(eye - a) <= 0.0 {
+                    continue;
+                }
                 // Render space: x, height, y (as the effects' own vertices).
-                FxVertex {
-                    position: to_render(Vec3::from_array(p)).to_array(),
+                self.vertices.extend([a, b, c].map(|p| FxVertex {
+                    position: to_render(p).to_array(),
                     uv: [0.5, 0.5],
                     colour,
                     layer: 0.0,
                     fog: 0.0,
-                }
-            }));
+                }));
+            }
         }
         let count = self.vertices.len() as u32 - first;
         if count > 0 {
-            self.runs.push((Blend::Alpha, first, count));
+            // The effect pass's solid run: alpha-blended, depth tested and written.
+            self.runs.push((Blend::Opaque, first, count));
         }
     }
 }
@@ -166,12 +178,16 @@ mod tests {
     }
 
     #[test]
-    fn the_rings_join_the_batch_as_one_alpha_run_in_the_white_layer() {
+    fn the_rings_join_the_batch_as_one_depth_writing_run_of_their_near_faces() {
         let mut batch = EffectBatch::default();
-        batch.push_rings(&[]);
+        let eye = [10.0, 20.0, 103.0];
+        batch.push_rings(&[], eye);
         assert!(batch.runs.is_empty());
-        batch.push_rings(&[ring(0.5), ring(0.9)]);
-        assert_eq!(batch.runs, vec![(Blend::Alpha, 0, (20 + 21) * 48)]);
+        batch.push_rings(&[ring(0.5), ring(0.9)], eye);
+        // From straight above, the upper half of each tube: four of its eight strips.
+        assert_eq!(batch.runs, vec![(Blend::Opaque, 0, (20 + 21) * 24)]);
+        let middle = 3.0 + RING_LIFT - 1e-4;
+        assert!(batch.vertices.iter().all(|v| v.position[1] >= middle));
         assert!(batch
             .vertices
             .iter()

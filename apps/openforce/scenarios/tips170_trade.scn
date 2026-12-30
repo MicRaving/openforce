@@ -1,0 +1,71 @@
+# tips170_trade (UI-01-135 round 9, UI-01-333): the tooltips away from the inventory. A corpse's loot
+# window names a plan and a weapon, the merchant's window a plan and a weapon of the bag: the same
+# lines as in the bag (conditions red when short, the wearer's damage in brackets, the effect with
+# its chance, the plan's count, requirement and cost).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+key space
+wait 1s
+# 265 is the human sawmill's plan, 2253 Crimson Wrath: two-handed, an effect, a condition.
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait 2s
+setup corpse_loot figure $m 265 2253
+rclick figure $m
+wait_until ui.loot == true within 30s
+move loot slot 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Requires: [red Small Headquarters]
+expect ui.tip_lines contains Resources: [red Wood 80,] [red Stone 20]
+capture loot_plan
+move loot slot 1
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Crimson Wrath (2H)
+expect ui.tip_lines contains Conditions: [red Heavy Combat Arts - Large Blade Weapons 7]
+expect ui.tip_lines contains Damage 12-22 (9-17)
+expect ui.tip_lines contains Effect: Fireburst (7.7%)
+capture loot_weapon
+click loot all
+wait 1s
+
+let v = nearest merchant
+setup hero_beside figure $v at 5
+key space
+wait 1s
+rclick figure $v
+wait_until trade.open == true within 30s
+click trade tab sell 3
+wait 1s
+move trade stack sell item 265
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Requires: [red Small Headquarters]
+expect ui.tip_lines contains Resources: [red Wood 80,] [red Stone 20]
+capture merchant_plan
+click trade tab sell 0
+wait 1s
+move trade stack sell item 2253
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Crimson Wrath (2H)
+expect ui.tip_lines contains Conditions: [red Heavy Combat Arts - Large Blade Weapons 7]
+expect ui.tip_lines contains Damage 12-22 (9-17)
+capture merchant_weapon
+expect errors.total == 0

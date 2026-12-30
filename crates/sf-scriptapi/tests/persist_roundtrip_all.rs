@@ -344,9 +344,7 @@ fn summarise(platform: u32, r: &Report, all: &mut Kinds) {
 /// * `DbVariable` arguments 3 and 4 the script left out: the record's defaults (operator
 ///   `IsEqual` 0, which the test reads for a missing argument too; the propagate flag the host
 ///   never reads);
-/// * `SetEffect` length: the record holds it in hundredths (`Hs`), 1550 comes back as 1500;
-/// * `TransferItem{Flag = Exchange}` without a give item: the record's access byte says "take
-///   only", which acts the same.
+/// * `SetEffect` length: the record holds it in hundredths (`Hs`), 1550 comes back as 1500.
 fn is_known_equivalent(d: &Diff) -> bool {
     let (class, field) = (d.class.as_str(), d.field.as_str());
     match (class, field) {
@@ -358,12 +356,6 @@ fn is_known_equivalent(d: &Diff) -> bool {
                 d.imported.parse::<f64>().unwrap_or(0.0),
             );
             (a - b).abs() < 100.0
-        }
-        ("CGdsTransferItem", "arg2") => {
-            // Exchange without a give item acts as Take; `TransferItem{GiveItem = 4145, Flag =
-            // Take}` (P108 `n0.lua:354`, a script slip: a Take that names only a give item) is
-            // all the record's access byte can say, a Give after a load.
-            (d.built == "3" && d.imported == "1") || (d.built == "1" && d.imported == "2")
         }
         // The logical conditions' own interval is never read (their operands poll).
         ("CGdsConditionLogicalAnd" | "CGdsConditionLogicalOr", "interval") => true,

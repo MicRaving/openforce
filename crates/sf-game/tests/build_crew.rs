@@ -534,3 +534,56 @@ fn a_placement_command_places_the_site_and_the_rows_mark_keeps_the_top_up_off() 
         "the row's site keeps the crew the command sent"
     );
 }
+
+/// The builders stand against the building, each on an entry cell of its own (0x006E4240 claims
+/// the nearest free one): no rows behind each other, nobody hammering from afar (owner
+/// 2026-12-25, RTS-01-37).
+#[test]
+fn every_builder_stands_on_an_entry_cell_of_its_own() {
+    let Some((mut world, workers)) = world_with_idle_workers(8) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let site = free_site(&world, 4);
+    let placed = world
+        .place_building(1, 4, site, 0, &workers)
+        .expect("place");
+    // Work for longer than the slowest one's way there.
+    let rec = world.rts.records.get_mut(&placed).expect("the site");
+    rec.build_up = 60_000;
+    rec.build_max = 60_000;
+    let solid: Vec<(i32, i32)> = world
+        .building_cells(4, 0)
+        .iter()
+        .map(|(x, y, _)| (i32::from(site.x) + x, i32::from(site.y) + y))
+        .collect();
+    let mut planner = sf_game::GridPlanner;
+    let mut most = 0;
+    // The bare test figures walk slowly: about sixty ticks a cell.
+    for _ in 0..3000 {
+        world.step(&mut planner);
+        let at: Vec<Cell> = workers
+            .iter()
+            .filter_map(|w| world.figure(*w))
+            .filter(|f| f.building == placed && f.job.id.0 == 18)
+            .map(|f| f.cell)
+            .collect();
+        let own: std::collections::BTreeSet<Cell> = at.iter().copied().collect();
+        assert_eq!(own.len(), at.len(), "two builders on one cell: {at:?}");
+        for c in &at {
+            let gap = solid
+                .iter()
+                .map(|(x, y)| (x - i32::from(c.x)).abs().max((y - i32::from(c.y)).abs()))
+                .min();
+            assert!(
+                gap.is_some_and(|g| g <= 1),
+                "builder at {c:?} is {gap:?} cells away"
+            );
+        }
+        most = most.max(at.len());
+        if most == 8 {
+            break;
+        }
+    }
+    assert_eq!(most, 8, "the whole crew builds at the same time");
+}

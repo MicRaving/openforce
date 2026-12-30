@@ -16,6 +16,68 @@ pub(super) fn selection_key(avatar: bool, summoned_hero: bool, slot: u16, unit_i
     }
 }
 
+/// What a left click on a portrait does, by the held modifiers (0x00A47CE0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PortraitEffect {
+    /// Plain: this group alone is the active part, or no part when it already was active.
+    Activate,
+    /// Shift: this group's active flag turns.
+    Toggle,
+    /// Shift + Ctrl (Alt is not looked at): every group of the type gets the clicked one's other
+    /// state.
+    ToggleType,
+    /// Ctrl, with or without Alt: the groups of the type are the active part, or none of them
+    /// when they all were.
+    TakeType,
+    /// Shift + Alt: the selection is this group's figures.
+    KeepOnly,
+    /// Alt: this group's figures leave the selection.
+    Remove,
+}
+
+pub(super) fn portrait_effect(shift: bool, ctrl: bool, alt: bool) -> PortraitEffect {
+    match (shift, ctrl, alt) {
+        (true, true, _) => PortraitEffect::ToggleType,
+        (true, false, true) => PortraitEffect::KeepOnly,
+        (true, false, false) => PortraitEffect::Toggle,
+        (false, true, _) => PortraitEffect::TakeType,
+        (false, false, true) => PortraitEffect::Remove,
+        (false, false, false) => PortraitEffect::Activate,
+    }
+}
+
+/// Whether a group of key `other` is of the clicked group's type. The runed heroes share one key
+/// in the original (0xFFFE; ours tells them apart, [`selection_key`]), and Ctrl on the avatar's
+/// portrait (0xFFFF) takes the heroes with it (`with_heroes`, 0x00A47CE0).
+fn same_type(clicked: u32, other: u32, with_heroes: bool) -> bool {
+    let hero = |k: u32| k >> 16 == 1;
+    clicked == other
+        || (hero(clicked) && hero(other))
+        || (with_heroes && clicked == 0 && hero(other))
+}
+
+/// The active flags after a click on group `i` of `groups` (key, active).
+pub(super) fn active_after(groups: &[(u32, bool)], i: usize, effect: PortraitEffect) -> Vec<bool> {
+    let Some((key, was)) = groups.get(i).copied() else {
+        return groups.iter().map(|g| g.1).collect();
+    };
+    let taken = groups
+        .iter()
+        .filter(|g| same_type(key, g.0, true))
+        .all(|g| g.1);
+    groups
+        .iter()
+        .enumerate()
+        .map(|(n, (k, active))| match effect {
+            PortraitEffect::Activate => n == i && !was,
+            PortraitEffect::Toggle if n == i => !was,
+            PortraitEffect::ToggleType if same_type(key, *k, false) => !was,
+            PortraitEffect::TakeType => same_type(key, *k, true) && !taken,
+            _ => *active,
+        })
+        .collect()
+}
+
 /// One portrait of the multi-selection panel.
 pub(super) struct SubGroup {
     pub(super) members: Vec<u16>,
@@ -29,9 +91,17 @@ pub(super) struct SubGroup {
 /// own, more are clustered by unit type (the original builds them in 0x00A27F60). Groups are
 /// ordered by key, figures keep the order they were picked in. Fewer than two figures have no
 /// panel (the single detail view).
+#[cfg(test)]
 pub(super) fn build_groups(figures: &[(u16, u32)]) -> Vec<(u32, Vec<u16>)> {
+    build_groups_with_overflow(figures).0
+}
+
+/// The groups of the multi-selection panel and whether there are **more than twelve** of them:
+/// the original's mode 4 (`0x00A48780`), which shows the twelve-cell grid and the small overflow
+/// arrow `imgOverflow`; the groups past twelve keep their figures selected without a cell.
+pub(super) fn build_groups_with_overflow(figures: &[(u16, u32)]) -> (Vec<(u32, Vec<u16>)>, bool) {
     if figures.len() < 2 {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut groups: Vec<(u32, Vec<u16>)> = Vec::new();
     for (slot, key) in figures {
@@ -44,8 +114,9 @@ pub(super) fn build_groups(figures: &[(u16, u32)]) -> Vec<(u32, Vec<u16>)> {
         groups.push((*key, vec![*slot]));
     }
     groups.sort_by_key(|g| g.0);
+    let overflow = groups.len() > sf_ui::hud::MULTI_MAX;
     groups.truncate(sf_ui::hud::MULTI_MAX);
-    groups
+    (groups, overflow)
 }
 
 /// Whether `f` is the free worker an empty slot takes (0x0096764F -> 0x006FD9C1): the player's,
@@ -88,7 +159,8 @@ impl Game {
                 Some((*slot, key))
             })
             .collect();
-        self.groups = build_groups(&figures)
+        let (groups, overflow) = build_groups_with_overflow(&figures);
+        self.groups = groups
             .into_iter()
             .map(|(key, members)| SubGroup {
                 members,
@@ -111,6 +183,18 @@ impl Game {
                 let picture = figure
                     .filter(|_| !missing)
                     .and_then(sf_ui::rtspanel::unit_picture);
+                let bust = first
+                    .filter(|_| picture.is_none())
+                    .and_then(|s| self.bust_of(s))
+                    .map(|b| if missing { b.as_head_crop() } else { b });
+                // A figure whose node was built without a model has no head to crop: the engine's
+                // own picture for it, never an empty cell (UICOMB-5). One that waits for its node
+                // is asked for again when the node is there (`refresh_selection_busts`).
+                let modelless = missing
+                    && bust.is_none()
+                    && first.is_some_and(|s| self.drawn_as.contains_key(&s));
+                let picture =
+                    picture.or_else(|| modelless.then_some(sf_ui::rtspanel::UnitPicture::Dummy));
                 crate::ingame::Portrait {
                     picture,
                     members: g.members.clone(),
@@ -118,19 +202,19 @@ impl Game {
                     race: first.and_then(|s| self.figure(s)).map_or(0, |f| f.race),
                     worker: first.is_some_and(|s| self.world.is_worker(s)),
                     hero: first == Some(self.hero),
-                    title: first.and_then(|s| crate::ingame::GameUi::hero_title(&self.world, s)),
+                    title: first.and_then(|s| {
+                        let ui = self.ui.as_ref()?;
+                        ui.given_name(&self.world, s, self.hero)
+                    }),
                     active: false,
-                    bust: first
-                        .filter(|_| picture.is_none())
-                        .and_then(|s| self.bust_of(s))
-                        .map(|b| if missing { b.as_head_crop() } else { b }),
+                    bust,
                 }
             })
             .collect();
         if let Some(ui) = self.ui.as_mut() {
             // The avatar button's held `_selected` face (0x009E4AA0) follows the selection.
             ui.set_avatar_selected(self.selection.contains(&self.hero));
-            ui.set_portraits(portraits);
+            ui.set_portraits(portraits, overflow);
         }
         self.refresh_control_groups();
     }
@@ -241,15 +325,7 @@ impl Game {
     /// its female bit (figure flag 0x800, the record's `+0x16` bit 11) picks 1.0..1.97 over
     /// 1.285..2.135. Every other figure is framed by its model's `camera.des` row.
     pub(super) fn figure_class(&self, slot: u16) -> sf_ui::bust::FigureClass {
-        let figure = self.figure(slot);
-        let female = figure.is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::FEMALE));
-        // The player's own avatar is hero-class whatever its job record holds at the moment.
-        let kind = if slot == self.hero {
-            sf_game::figure::KIND_AVATAR
-        } else {
-            figure.map_or(0, |f| f.job.task)
-        };
-        sf_ui::bust::FigureClass::of_kind(kind, figure.map_or(0, |f| f.race), female)
+        crate::ingame::figure_class(&self.world, slot, self.hero)
     }
 
     /// `[hero-class, female]` of every selected figure (the scenario probe).
@@ -263,13 +339,10 @@ impl Game {
             .collect()
     }
 
-    /// The portrait bust of a figure, told which camera it frames by.
-    pub(super) fn bust_of(&self, slot: u16) -> Option<sf_ui::Bust> {
-        let art = self.figure_art.as_ref().map(|(a, _)| a);
-        // The detail views' per-model cameras (data/camera.des, UI-01-111) are in the install's
-        // paks. The HUD reads its art from the corpus when one is set, which has no copy - every
-        // figure that is not a hero was then framed whole - so the scene's art (the install's
-        // paks) gives the table, once, before the first bust looks a row up.
+    /// The install's per-model camera table (data/camera.des, UI-01-111) into the bust module,
+    /// once, from the scene's own art: the HUD's art may be the corpus, which has no copy, so
+    /// every figure that is not a hero was then framed whole.
+    fn install_camera_rows(&self, art: Option<&sf_render::Art>) {
         if let Some(art) = art {
             static FROM_ART: std::sync::Once = std::sync::Once::new();
             FROM_ART.call_once(|| {
@@ -282,8 +355,39 @@ impl Game {
                 }
             });
         }
+    }
+
+    /// The portrait bust of a figure, told which camera it frames by.
+    pub(super) fn bust_of(&self, slot: u16) -> Option<sf_ui::Bust> {
+        let art = self.figure_art.as_ref().map(|(a, _)| a);
+        self.install_camera_rows(art);
         crate::ingame::figure_bust(&self.live, art, slot)
             .map(|b| b.with_class(self.figure_class(slot)))
+    }
+
+    /// The cutscene portrait's bust (CUTSCENE-01-05b): [`Game::bust_of`] with the headroom fit.
+    /// The engine's cutscene view is the same 141 x 113 detail view as the dialog square and
+    /// cuts a speaker whose head rises above the camera row's frame (Rohen, 7.7 canvas px over
+    /// his talk clip); the cutscene portrait lifts its camera just enough to keep the posed head
+    /// `PORTRAIT_HEAD_MARGIN` inside, and a speaker that already fits keeps lift 0 and the
+    /// engine's own framing. Dialog, HUD and selection portraits are untouched.
+    pub(super) fn cutscene_bust_of(&self, slot: u16) -> Option<sf_ui::Bust> {
+        let art = self.figure_art.as_ref().map(|(a, _)| a);
+        self.install_camera_rows(art);
+        let bust =
+            crate::ingame::figure_bust(&self.live, art, slot)?.with_class(self.figure_class(slot));
+        let figure = self.live.figures.iter().find(|f| f.index == slot)?;
+        let model = self.live.models.get(figure.model?)?;
+        let aspect = crate::cutscene::PORTRAIT.2 as f32 / crate::cutscene::PORTRAIT.3 as f32;
+        let view = bust.framing(aspect, crate::ingame::DETAIL_VIEW);
+        Some(bust.with_cutscene_headroom(
+            model,
+            crate::ingame::BUST_YAW,
+            view,
+            aspect,
+            (crate::cutscene::PORTRAIT.2, crate::cutscene::PORTRAIT.3),
+            crate::cutscene::PORTRAIT_HEAD_MARGIN,
+        ))
     }
 
     /// Cut the detail view's busts again for the selected figures in `changed` (their live model
@@ -331,56 +435,45 @@ impl Game {
         }
     }
 
-    /// A click on portrait `i` (0x00A47CE0): a plain left click makes that group the only active
-    /// one (or clears the activity when it already was); shift toggles it; control takes every
-    /// group of its type; control with shift toggles the type; a right click centres the view.
+    /// A click on portrait `i` (0x00A47CE0, UI-01-371): the left click by its modifiers
+    /// ([`portrait_effect`]), the right click centres the view on the group.
     pub(super) fn portrait_click(&mut self, i: usize, right: bool) {
-        let Some(key) = self.groups.get(i).map(|g| g.key) else {
+        let Some(group) = self.groups.get(i) else {
             return;
         };
+        let members = group.members.clone();
+        let shift = self.held.is(LiveKey::Shift);
+        let ctrl = self.held.is(LiveKey::Ctrl);
+        let alt = self.held.is(LiveKey::Alt);
         if right {
-            let cell = self
-                .groups
-                .get(i)
-                .and_then(|g| g.members.first())
-                .and_then(|s| self.figure(*s))
-                .map(|f| f.cell);
-            if let Some(cell) = cell {
-                self.camera.target = [
-                    f32::from(cell.x) * sf_render::std_camera::CELL_SIZE,
-                    f32::from(cell.y) * sf_render::std_camera::CELL_SIZE,
-                ];
+            // Only without a modifier; the member nearest the group's mean (0x00968142).
+            if !(shift || ctrl || alt) {
+                self.centre_on_nearest_mean(&members);
             }
             return;
         }
-        let shift = self.held.is(LiveKey::Shift);
-        let ctrl = self.held.is(LiveKey::Ctrl);
-        let was = self.groups.get(i).is_some_and(|g| g.active);
-        // Ctrl: whether every group of the type is active already (then they all go inactive).
-        let all_of_type = self
-            .groups
-            .iter()
-            .filter(|g| g.key == key)
-            .all(|g| g.active);
-        for (n, g) in self.groups.iter_mut().enumerate() {
-            g.active = match (shift, ctrl) {
-                (false, false) => n == i && !was,
-                (true, false) => {
-                    if n == i {
-                        !was
-                    } else {
-                        g.active
-                    }
+        match portrait_effect(shift, ctrl, alt) {
+            PortraitEffect::KeepOnly => {
+                self.select_many(members);
+                return;
+            }
+            PortraitEffect::Remove => {
+                let rest = self
+                    .selection
+                    .iter()
+                    .copied()
+                    .filter(|s| !members.contains(s))
+                    .collect();
+                self.select_many(rest);
+                return;
+            }
+            effect => {
+                let was: Vec<(u32, bool)> = self.groups.iter().map(|g| (g.key, g.active)).collect();
+                let now = active_after(&was, i, effect);
+                for (g, active) in self.groups.iter_mut().zip(now) {
+                    g.active = active;
                 }
-                (false, true) => g.key == key && !all_of_type,
-                (true, true) => {
-                    if g.key == key {
-                        !all_of_type
-                    } else {
-                        g.active
-                    }
-                }
-            };
+            }
         }
         let flags: Vec<bool> = self.groups.iter().map(|g| g.active).collect();
         if let Some(ui) = self.ui.as_mut() {
@@ -405,7 +498,63 @@ impl Game {
 
 #[cfg(test)]
 mod tests {
-    use super::build_groups;
+    use super::{
+        active_after, build_groups, build_groups_with_overflow, portrait_effect, PortraitEffect,
+    };
+
+    /// The modifier table of 0x00A47CE0.
+    #[test]
+    fn a_portraits_modifiers_pick_the_effect() {
+        use PortraitEffect::*;
+        for (keys, want) in [
+            ((false, false, false), Activate),
+            ((true, false, false), Toggle),
+            ((false, true, false), TakeType),
+            ((false, true, true), TakeType),
+            ((true, true, false), ToggleType),
+            ((true, true, true), ToggleType),
+            ((true, false, true), KeepOnly),
+            ((false, false, true), Remove),
+        ] {
+            assert_eq!(portrait_effect(keys.0, keys.1, keys.2), want, "{keys:?}");
+        }
+    }
+
+    /// The avatar's portrait takes the heroes along with Ctrl, never with Shift + Ctrl; a type
+    /// that is all active goes inactive.
+    #[test]
+    fn a_portrait_click_marks_its_type() {
+        let hero = |n: u32| (1 << 16) | n;
+        let unit = |n: u32| (2 << 16) | n;
+        let g = [
+            (0, false),
+            (hero(4), false),
+            (hero(9), true),
+            (unit(7), true),
+        ];
+        assert_eq!(
+            active_after(&g, 0, PortraitEffect::TakeType),
+            [true, true, true, false]
+        );
+        assert_eq!(
+            active_after(&g, 1, PortraitEffect::TakeType),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            active_after(&g, 0, PortraitEffect::ToggleType),
+            [true, false, true, true]
+        );
+        assert_eq!(
+            active_after(&g, 2, PortraitEffect::ToggleType),
+            [false, false, false, true]
+        );
+        assert_eq!(active_after(&g, 3, PortraitEffect::TakeType), [false; 4]);
+        assert_eq!(active_after(&g, 3, PortraitEffect::Activate), [false; 4]);
+        assert_eq!(
+            active_after(&g, 0, PortraitEffect::Toggle),
+            [true, false, true, true]
+        );
+    }
 
     #[test]
     fn a_small_selection_has_a_portrait_per_figure() {
@@ -442,5 +591,23 @@ mod tests {
     fn one_figure_has_no_panel() {
         assert!(build_groups(&[(1, 2)]).is_empty());
         assert!(build_groups(&[]).is_empty());
+    }
+
+    /// UI-01-46 / 0x00A48780: more than twelve groups (thirteen distinct unit types) set the
+    /// overflow flag that shows imgOverflow; twelve groups do not, and thirteen figures of one
+    /// type cluster into one group without it.
+    #[test]
+    fn more_than_twelve_groups_set_the_overflow_flag() {
+        let thirteen: Vec<(u16, u32)> = (0..13u16).map(|i| (i + 1, u32::from(100 + i))).collect();
+        let (groups, overflow) = build_groups_with_overflow(&thirteen);
+        assert_eq!(groups.len(), sf_ui::hud::MULTI_MAX);
+        assert!(overflow, "13 groups: the overflow arrow shows");
+        let twelve = thirteen.get(..12).unwrap_or(&thirteen);
+        let (_, overflow) = build_groups_with_overflow(twelve);
+        assert!(!overflow, "12 groups: no arrow");
+        let same_type: Vec<(u16, u32)> = (0..13u16).map(|i| (i + 1, 7)).collect();
+        let (groups, overflow) = build_groups_with_overflow(&same_type);
+        assert_eq!(groups.len(), 1, "one type: one group");
+        assert!(!overflow);
     }
 }

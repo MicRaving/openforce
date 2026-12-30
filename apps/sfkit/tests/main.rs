@@ -21,6 +21,8 @@ mod cli;
 mod fronts;
 #[path = "mods.rs"]
 mod mods;
+#[path = "mods_repo.rs"]
+mod mods_repo;
 #[path = "parity_perf.rs"]
 mod parity_perf;
 #[path = "render.rs"]

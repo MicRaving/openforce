@@ -11,6 +11,7 @@
 //! path under the mod. The copy is written atomically, like a save.
 
 use super::buffer::write_atomic;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -18,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 const SCAN_DEPTH: usize = 4;
 
 /// Which folder a script comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Origin {
     /// The mod's folder (or an extra folder): editable.
     Mod,
@@ -390,8 +391,7 @@ pub fn tree_of(files: &[ScriptFile]) -> Vec<TreeSection> {
     [Origin::Mod, Origin::Base]
         .into_iter()
         .map(|origin| {
-            let mut folders: std::collections::BTreeMap<String, Vec<ScriptFile>> =
-                std::collections::BTreeMap::new();
+            let mut folders: BTreeMap<String, Vec<ScriptFile>> = BTreeMap::new();
             for file in files.iter().filter(|file| file.origin == origin) {
                 let (folder, _) = split_label(&file.label);
                 folders.entry(folder).or_default().push(file.clone());
@@ -410,6 +410,192 @@ pub fn tree_of(files: &[ScriptFile]) -> Vec<TreeSection> {
         .collect()
 }
 
+/// One row the script tree draws, resolved by index: it borrows the tree's file, never a copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeRow<'a> {
+    /// A section's heading with how many scripts it holds.
+    Heading { origin: Origin, count: usize },
+    /// A section with nothing in it: the hint to show.
+    Empty { origin: Origin },
+    /// A folder's row: its name, how many scripts the filter leaves and whether it is open.
+    Folder {
+        origin: Origin,
+        name: &'a str,
+        matching: usize,
+        open: bool,
+    },
+    /// One script.
+    File {
+        origin: Origin,
+        file: &'a ScriptFile,
+    },
+}
+
+/// A script tree counted once and drawn by index (EDAUD-43).
+///
+/// The tree is borrowed, never cloned, and only the rows on screen are resolved (`ScrollArea::
+/// show_rows` asks for a range): a list of the install's ten thousand scripts costs its folders'
+/// counts, not ten thousand file copies, every frame. A folder is open by default for the mod's
+/// tree, and for the game's when a filter is typed or the mod overrides one of its scripts; a
+/// click's choice ([`ScriptEditState`](crate::script::view::ScriptEditState) keeps them) wins.
+pub struct TreeRows<'a> {
+    tree: &'a [TreeSection],
+    /// The filter, lower case.
+    filter: String,
+    /// The folders the user opened or closed against the default: origin, name, open.
+    toggles: &'a [(Origin, String, bool)],
+    /// Every folder the filter leaves, in tree order: section, folder, matching files.
+    folders: Vec<(usize, usize, usize)>,
+}
+
+impl<'a> TreeRows<'a> {
+    /// Count the rows of `tree` under `filter`, with the user's open/closed choices.
+    pub fn new(
+        tree: &'a [TreeSection],
+        filter: &str,
+        toggles: &'a [(Origin, String, bool)],
+    ) -> Self {
+        let filter = filter.trim().to_ascii_lowercase();
+        let mut folders = Vec::new();
+        for (section_at, section) in tree.iter().enumerate() {
+            for (folder_at, folder) in section.folders.iter().enumerate() {
+                let matching = folder
+                    .files
+                    .iter()
+                    .filter(|file| matches_filter(&file.label, &filter))
+                    .count();
+                if matching > 0 {
+                    folders.push((section_at, folder_at, matching));
+                }
+            }
+        }
+        Self {
+            tree,
+            filter,
+            toggles,
+            folders,
+        }
+    }
+
+    /// The filter the rows were counted with, lower case.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Whether a folder draws open: the user's choice, else the default rule.
+    fn open(&self, origin: Origin, folder: &FolderGroup) -> bool {
+        if let Some((_, _, open)) = self
+            .toggles
+            .iter()
+            .rev()
+            .find(|(at, name, _)| *at == origin && name == &folder.name)
+        {
+            return *open;
+        }
+        match origin {
+            Origin::Mod => true,
+            Origin::Base => {
+                !self.filter.is_empty() || folder.files.iter().any(|file| file.shadowed)
+            }
+        }
+    }
+
+    /// How many rows the tree draws: a heading per section, a hint for an empty one, a row
+    /// per folder the filter leaves (its header when it has a name) and its files when open.
+    pub fn total(&self) -> usize {
+        let mut total = self.tree.len();
+        total += self
+            .tree
+            .iter()
+            .filter(|section| section.is_empty())
+            .count();
+        for (section_at, folder_at, matching) in &self.folders {
+            let Some(section) = self.tree.get(*section_at) else {
+                continue;
+            };
+            let Some(folder) = section.folders.get(*folder_at) else {
+                continue;
+            };
+            if !folder.name.is_empty() {
+                total += 1;
+            }
+            if self.open(section.origin, folder) {
+                total += matching;
+            }
+        }
+        total
+    }
+
+    /// The row at `index`, or `None` past the end.
+    pub fn row(&self, index: usize) -> Option<TreeRow<'a>> {
+        let mut at = 0usize;
+        for (section_at, section) in self.tree.iter().enumerate() {
+            if at == index {
+                return Some(TreeRow::Heading {
+                    origin: section.origin,
+                    count: section.len(),
+                });
+            }
+            at += 1;
+            // The hint of an empty section: the view draws it after the heading.
+            let empty = section.is_empty();
+            if empty {
+                if at == index {
+                    return Some(TreeRow::Empty {
+                        origin: section.origin,
+                    });
+                }
+                at += 1;
+            }
+            for (folder_at, matching) in self
+                .folders
+                .iter()
+                .filter(|(s, _, _)| *s == section_at)
+                .map(|(_, f, m)| (*f, *m))
+            {
+                let folder = section.folders.get(folder_at)?;
+                let open = self.open(section.origin, folder);
+                if !folder.name.is_empty() {
+                    if at == index {
+                        return Some(TreeRow::Folder {
+                            origin: section.origin,
+                            name: &folder.name,
+                            matching,
+                            open,
+                        });
+                    }
+                    at += 1;
+                }
+                if open {
+                    for file in folder
+                        .files
+                        .iter()
+                        .filter(|file| matches_filter(&file.label, &self.filter))
+                    {
+                        if at == index {
+                            return Some(TreeRow::File {
+                                origin: section.origin,
+                                file,
+                            });
+                        }
+                        at += 1;
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Whether a label matches a lower-case filter; an empty filter leaves everything.
+fn matches_filter(label: &str, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    // The shared rule (EDAUD-15): every word, any order, case-insensitive.
+    crate::ui::widgets::search_matches(filter, label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +606,99 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// EDAUD-43: the tree is drawn by index, so a folded game section costs its headings, and a
+    /// filter or an opened folder resolves exactly the rows the tree would draw.
+    #[test]
+    fn the_tree_rows_count_only_what_is_open_and_resolve_by_index() {
+        let file = |label: &str, origin, shadowed| ScriptFile {
+            path: PathBuf::from(format!(
+                "{}/{}",
+                if origin == Origin::Mod { "mod" } else { "base" },
+                label
+            )),
+            origin,
+            label: label.to_string(),
+            shadowed,
+            overrides: false,
+        };
+        // The mod has two scripts in one folder; the game has three in two folders.
+        let tree = tree_of(&[
+            file("p1/mine.lua", Origin::Mod, false),
+            file("p1/other.lua", Origin::Mod, false),
+            file("p1/a.lua", Origin::Base, true),
+            file("p1/b.lua", Origin::Base, false),
+            file("p2/c.lua", Origin::Base, false),
+        ]);
+        // Folded: the mod's folder open, the game's two folders closed (p1 is shadowed, so open).
+        let rows = TreeRows::new(&tree, "", &[]);
+        let all: Vec<TreeRow<'_>> = (0..rows.total()).filter_map(|i| rows.row(i)).collect();
+        assert_eq!(all.len(), rows.total());
+        assert!(matches!(
+            all[0],
+            TreeRow::Heading {
+                origin: Origin::Mod,
+                count: 2
+            }
+        ));
+        assert!(matches!(
+            all[1],
+            TreeRow::Folder {
+                name: "p1",
+                matching: 2,
+                open: true,
+                ..
+            }
+        ));
+        assert!(matches!(all[2], TreeRow::File { file, .. } if file.label == "p1/mine.lua"));
+        assert!(matches!(all[3], TreeRow::File { file, .. } if file.label == "p1/other.lua"));
+        assert!(matches!(
+            all[4],
+            TreeRow::Heading {
+                origin: Origin::Base,
+                count: 3
+            }
+        ));
+        assert!(matches!(
+            all[5],
+            TreeRow::Folder {
+                name: "p1",
+                matching: 2,
+                open: true,
+                ..
+            }
+        ));
+        assert!(matches!(all[6], TreeRow::File { file, .. } if file.label == "p1/a.lua"));
+        assert!(matches!(
+            all[8],
+            TreeRow::Folder {
+                name: "p2",
+                matching: 1,
+                open: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            rows.total(),
+            9,
+            "two headings, three folder headers, four files"
+        );
+        assert!(rows.row(9).is_none());
+
+        // A click closes the mod's folder, and a filter opens every folder with a hit.
+        let toggles = vec![(Origin::Mod, "p1".to_string(), false)];
+        let rows = TreeRows::new(&tree, "", &toggles);
+        assert_eq!(rows.total(), 7, "two files hidden");
+        let filtered = TreeRows::new(&tree, "B.LUA", &toggles);
+        let labels: Vec<String> = (0..filtered.total())
+            .filter_map(|i| filtered.row(i))
+            .filter_map(|row| match row {
+                TreeRow::File { file, .. } => Some(file.label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["p1/b.lua"], "the game's folder opens for a filter");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# meshhd_o542_off: O5-42 review - the same six figure kinds close up, HD models off (the shipped meshes). No golden references.
+# meshhd_o542_off: O5-42 review - the same six figure kinds close up, HD models off (the shipped meshes). Active goldens: b_female, c_dwarf, d_orc; a_hero_male, e_troll, f_golem pending (camera defects).
 set hdmodels off
 set covers render
 set window 1600 900

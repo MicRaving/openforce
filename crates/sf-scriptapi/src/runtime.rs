@@ -57,6 +57,10 @@ pub struct Shared {
     pub sfsf_inbox: Vec<crate::sfsf::Registration>,
     /// The write buffer of the spelljob handler call in flight.
     pub sfsf_pending: crate::sfsf::Pending,
+    /// `CGdFigure:AddAction` edits not yet applied to the world (SPELL-01-50): the resulting
+    /// action slots by figure; the pump applies them to the world after the scripts ran.
+    pub pending_figure_actions:
+        std::collections::BTreeMap<u16, [sf_game::spells::actions::FigureAction; 15]>,
     /// The spell tags the registrations declared (`tags = {..}`), by line: what
     /// `SFSF.Toolbox.HasSpellTag` answers.
     pub sfsf_tags: std::collections::BTreeMap<u16, Vec<u16>>,
@@ -68,6 +72,9 @@ pub struct Shared {
     /// head for the figure with this npc id is wanted (`on`) or released (FACE-02-36). Never
     /// read by the sim.
     pub face_heads: Vec<(u32, bool)>,
+    /// `Atmosphere:WeatherActivate(kind, transition, rearm)` calls in order; the pump hands them to
+    /// the world ([`sf_game::world::World::activate_weather`]).
+    pub weather: Vec<(u32, i32, bool)>,
     /// The console's report of failed Lua calls: one message per place, repeats counted
     /// (`crate::faults`, owner item scripts-r70).
     pub faults: crate::faults::Faults,
@@ -296,12 +303,114 @@ pub fn build_state(sh: &Sh) -> R<State> {
         }
     }
 
+    // The figure class's world-reading method: `UiDebugInfo.lua` calls
+    // `Figure:IsCivilian(id)` (the tolua wrapper 0x006842B4 -> 0x00679CC0, true exactly for the
+    // plain worker kind 2), so the first argument is the class table itself and the second the
+    // figure id. The world is the step's (`with_current_world`), as for the SFSF read families.
+    if let Value::Table(table) = st.get_global("CGdFigure") {
+        table.borrow_mut().raw_set(
+            Value::str("IsCivilian"),
+            bound(sh, "CGdFigure.IsCivilian", |_, _, args| {
+                let id = num_arg(args, 1).unwrap_or(0.0) as u16;
+                let civilian = sf_game::script_events::with_current_world(|world| {
+                    world
+                        .figure(id)
+                        .is_some_and(|f| sf_game::rts::engine_is_civilian(f.job.task))
+                })
+                .unwrap_or(false);
+                let answer = if civilian { 1.0 } else { 0.0 };
+                Ok(vec![Value::num(answer)])
+            }),
+        )?;
+    }
+
+    // `CGdFigure:AddAction(id, SGtFigureAction)` (tolua 0x0067C955 -> 0x006AE0B0) and
+    // `CGdFigure:GetAction(id, slot)` (0x0067CECF -> 0x006B19C0, SPELL-01-50). The action table's
+    // fields are `iType` and `iID` (the SGtFigureAction registration 0x006905C5); an action takes
+    // the first empty slot (type 0xFFFF) of the figure's fifteen. AddAction's edit is queued on
+    // the shared host and applied to the world by the pump (or `apply_pending_figure_actions`);
+    // GetAction answers the queued slots when there are any, else the world's.
+    if let Value::Table(table) = st.get_global("CGdFigure") {
+        table.borrow_mut().raw_set(
+            Value::str("AddAction"),
+            bound(sh, "CGdFigure.AddAction", |host, _, args| {
+                let figure = num_arg(args, 1).unwrap_or(0.0) as u16;
+                let Some(Value::Table(actions)) = args.get(2) else {
+                    return Ok(vec![Value::num(0.0)]);
+                };
+                let read = |name: &str| {
+                    actions
+                        .borrow()
+                        .raw_get(&Value::str(name))
+                        .as_number()
+                        .unwrap_or(0.0) as u16
+                };
+                let (kind, id) = (read("iType"), read("iID"));
+                let added = sf_game::script_events::with_current_world(|world| {
+                    use sf_game::spells::actions::{FigureAction, EMPTY};
+                    let pending = host.borrow().pending_figure_actions.get(&figure).copied();
+                    let slots = match pending {
+                        Some(mut slots) => match slots.iter_mut().find(|a| a.kind == EMPTY) {
+                            Some(slot) => {
+                                *slot = FigureAction {
+                                    kind,
+                                    id,
+                                    self_until: 0,
+                                    other_until: 0,
+                                };
+                                Some(slots)
+                            }
+                            None => None,
+                        },
+                        None => world.preview_add_action(figure, kind, id),
+                    };
+                    if let Some(slots) = slots {
+                        host.borrow_mut()
+                            .pending_figure_actions
+                            .insert(figure, slots);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+                Ok(vec![Value::num(if added { 1.0 } else { 0.0 })])
+            }),
+        )?;
+        table.borrow_mut().raw_set(
+            Value::str("GetAction"),
+            bound(sh, "CGdFigure.GetAction", |host, _, args| {
+                let figure = num_arg(args, 1).unwrap_or(0.0) as u16;
+                let slot = num_arg(args, 2).unwrap_or(0.0) as u16;
+                let action = sf_game::script_events::with_current_world(|world| {
+                    let pending = host.borrow().pending_figure_actions.get(&figure).copied();
+                    match pending {
+                        Some(slots) => slots.get(usize::from(slot)).copied(),
+                        None => world.figure_action(figure, slot),
+                    }
+                })
+                .flatten()
+                .unwrap_or_else(sf_game::spells::actions::FigureAction::empty);
+                let out = Table::shared();
+                out.borrow_mut()
+                    .raw_set(Value::str("iType"), Value::num(f64::from(action.kind)))?;
+                out.borrow_mut()
+                    .raw_set(Value::str("iID"), Value::num(f64::from(action.id)))?;
+                Ok(vec![Value::Table(out)])
+            }),
+        )?;
+    }
+
     objects::install_tag_methods(sh, &mut st)?;
     install_bindings(sh, &mut st);
     crate::events::install(sh, &mut st)?;
     crate::sfsf::install(sh, &mut st)?;
     st.set_global("GdsMain", object(Obj::Main));
     st.set_global("GdsDebug", object(Obj::Debug));
+    // The console's start script asks the view for its atmosphere (`consysteminit.lua:22`); that
+    // script draws and does not run here, so its global is set for it.
+    st.set_global("GameView", object(Obj::GameView));
+    st.set_global("Atmosphere", object(Obj::Atmosphere));
     st.set_global("PlatformID", Value::num(f64::from(sh.borrow().platform)));
     // `LoadAll` sets `SkillLevel` to the game's skill byte in a single-player session (0x008D13D0,
     // SCRIPT-01-02); a campaign game carries 0 (0x00591010: "We are not in FreeGame, so
@@ -389,21 +498,36 @@ pub fn run_file(sh: &Sh, st: &mut State, name: &str) -> R<Option<Vec<Value>>> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
+    run_source(sh, st, name, &bytes).map(Some)
+}
+
+/// [`run_file`] on bytes the caller already holds, under the name the console shows for them.
+pub(crate) fn run_source(sh: &Sh, st: &mut State, name: &str, bytes: &[u8]) -> R<Vec<Value>> {
     if std::env::var_os("SFSA_TRACE").is_some() {
         eprintln!("run {name} ({} bytes)", bytes.len());
     }
-    install_classes_named_in(sh, st, &bytes);
+    install_classes_named_in(sh, st, bytes);
     let chunk = format!("file `{name}'");
     // The call site a gap line names: the file whose chunk is running (r63, item 5).
     let previous = std::mem::replace(&mut sh.borrow_mut().current_file, name.to_string());
+    // Every file gets a finite budget unless a tighter one is already in force (a handler's
+    // HANDLER_STEP_BUDGET is never reset by a file it loads): a mod script cannot hang the
+    // game. The budget is only set when none is, so a nested load cannot refill it.
+    let budgeted = st.step_budget() == u64::MAX;
+    if budgeted {
+        st.set_step_budget(Some(crate::events::MOD_LOAD_STEP_BUDGET));
+    }
     let out = if bytes.first() == Some(&0x1B) {
-        sf_lua::run_bytecode(st, &chunk, &bytes)
+        sf_lua::run_bytecode(st, &chunk, bytes)
     } else {
-        sf_lua::run(st, &chunk, &bytes)
+        sf_lua::run(st, &chunk, bytes)
     };
+    if budgeted {
+        st.set_step_budget(None);
+    }
     sh.borrow_mut().current_file = previous;
     match out {
-        Ok(values) => Ok(Some(values)),
+        Ok(values) => Ok(values),
         Err(mut e) => {
             // The console's one message for this failure, with the file, line, traceback and
             // what was running (scripts-r70); the caller still decides what the load means. A

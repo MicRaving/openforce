@@ -237,6 +237,12 @@ fn every_campaign_portal_travels_from_inside_its_circle() {
                     if world.portal_in_ring(cell) != Some(portal) {
                         continue;
                     }
+                    // FIG-JOB-24 (parity212): the order asks the figure's walk sector, so a cell
+                    // outside the portal's sector (blocked cells and other components inside the
+                    // ring) is refused and not part of this walk test.
+                    if world.grid.sector(cell) != world.grid.sector(portal_cell) {
+                        continue;
+                    }
                     let Some(hero) = world.spawn_figure(0, cell, 1) else {
                         continue;
                     };
@@ -265,6 +271,7 @@ fn every_campaign_portal_travels_from_inside_its_circle() {
             );
             // And from outside: a free cell 6-8 cells away walks in and travels there, never
             // before it stands in the circle.
+            let sector = world.grid.sector(portal_cell);
             let mut walked = false;
             'search: for d in 6..=8i32 {
                 for dx in -d..=d {
@@ -274,7 +281,13 @@ fn every_campaign_portal_travels_from_inside_its_circle() {
                         let (Ok(x), Ok(y)) = (u16::try_from(x), u16::try_from(y)) else {
                             continue;
                         };
-                        let Some(hero) = world.spawn_figure(0, Cell::new(x, y), 1) else {
+                        let cell = Cell::new(x, y);
+                        // FIG-JOB-24: the order asks the walk sector; a cell in another sector
+                        // (blocked ground, a walled-off pocket) is refused and not a walk test.
+                        if world.grid.sector(cell) != sector {
+                            continue;
+                        }
+                        let Some(hero) = world.spawn_figure(0, cell, 1) else {
                             continue;
                         };
                         assert!(world.order_use_portal(hero, portal));
@@ -315,10 +328,12 @@ fn every_campaign_portal_travels_from_inside_its_circle() {
     );
 }
 
-/// Claiming Liannon's bindstone appends `{1, 131, 116}` to the player's bind points — the save
-/// evidence of CAMPAIGN-01-15 — and a second claim does not duplicate it.
+/// Binding to Liannon's bindstone appends `{1, 131, 116}` to the player's bind points - the save
+/// evidence of CAMPAIGN-01-15 - takes the free stone, and a second bind does not duplicate it.
+/// (Until 2026-12-26 this test pinned the claim as the source of the entry; 0x006B9D30 writes
+/// none, the Bind button 0x00627BF0 does.)
 #[test]
-fn a_claimed_bindstone_becomes_a_bind_point() {
+fn a_bound_bindstone_becomes_a_bind_point() {
     let Some(install) = common::install_root() else {
         eprintln!("skipped: no install");
         return;
@@ -344,8 +359,10 @@ fn a_claimed_bindstone_becomes_a_bind_point() {
         .spawn_figure(0, Cell::new(128, 116), 1)
         .expect("a free slot");
     let dead = world.figure(hero).is_some_and(|f| !f.is_free());
-    assert!(dead, "the avatar stands for the claim");
-    world.claim_monument(1, stone).expect("the claim");
+    assert!(dead, "the avatar stands for the bind");
+    world.bind_stone(1, Cell::new(131, 116));
+    assert_eq!(world.rts.monuments.get(&stone).map(|m| m.owner), Some(1));
+    world.bind_stone(1, Cell::new(131, 116));
     assert_eq!(
         world.bind_points,
         vec![BindPoint {
@@ -361,10 +378,10 @@ fn a_claimed_bindstone_becomes_a_bind_point() {
     );
 }
 
-/// The avatar comes back on the claimed stone's cell with its life filled (CAMPAIGN-01-16, the
+/// The avatar comes back on the bound stone's cell with its life filled (CAMPAIGN-01-16, the
 /// placement rule is the lane's draft; the cell is the engine's free-place search).
 #[test]
-fn the_avatar_respawns_on_the_claimed_stone() {
+fn the_avatar_respawns_on_the_bound_stone() {
     let Some(install) = common::install_root() else {
         eprintln!("skipped: no install");
         return;
@@ -385,9 +402,9 @@ fn the_avatar_respawns_on_the_claimed_stone() {
         .values()
         .find(|m| m.is_bindstone())
         .unwrap()
-        .object;
+        .cell;
     let hero = world.spawn_figure(0, Cell::new(128, 116), 1).unwrap();
-    world.claim_monument(1, stone).unwrap();
+    world.bind_stone(1, stone);
     world.deal_damage(0, hero, 0x7FFF);
     assert!(world
         .figure(hero)

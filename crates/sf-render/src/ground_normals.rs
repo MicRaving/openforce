@@ -16,7 +16,7 @@
 //! SF1's lit terrain pass has no normal term at all (`RENDER-01-74`: the `ps_1_4` bytecode
 //! `0x00BED640` mixes the light maps, the shadow and the fog of war), and the ground picture names
 //! no normal map (`VEC_Material::Parse_Diffuse` `0x005F71C0`), so this whole rule is **ours**: the
-//! map comes from [`sf_convert::normal`] (`RENDER-01-R26-visnorm31-2`) and the switch is the
+//! map comes from [`sf_convert::normal`] (`RENDER-01-90`) and the switch is the
 //! `NormalMaps` row (`[Graphic] NormalMaps`, the Mods tab's "Surface relief").
 //!
 //! This module is the rule in Rust so it is unit-tested; the terrain shader

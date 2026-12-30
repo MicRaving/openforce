@@ -54,6 +54,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
         PartKind::Mouth => HeadPartKind::Mouth,
         PartKind::Lashes => HeadPartKind::Lashes,
         PartKind::Brows => HeadPartKind::Brows,
+        PartKind::Lid => HeadPartKind::Lid,
     };
     let parts = asset
         .primitives
@@ -117,6 +118,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
             },
         },
         parts,
+        cut: None,
         textures: asset
             .textures
             .into_iter()
@@ -129,10 +131,12 @@ fn head_input(asset: HeadAsset) -> HeadInput {
 /// The avatar heads whose modelled face comes through a hair piece, so they get the treatment
 /// (FACE-02-43). The rule finds them from the geometry; this is its measured result on the 64
 /// heads, pinned so a change in the rule or the assets shows. Names are `figure_hero_*`.
-const TREATED: [&str; 27] = [
+// 26 since facepolish79: `female_head_blacktail`'s asset was removed from the pack in
+// round 26 (INSERT_REJECTS, FACE-02-48), so the head is skipped by this measurement
+// (no asset to append) and cannot be treated.
+const TREATED: [&str; 26] = [
     "female_head_blacklonghair",
     "female_head_blacklonghair2",
-    "female_head_blacktail",
     "female_head_blacktail2",
     "female_head_blondlonghair",
     "female_head_blondlonghair2",
@@ -261,6 +265,92 @@ fn height_over(p: [f32; 3], t: &[Vertex; 3]) -> Option<f32> {
         .iter()
         .all(|(from, to)| (*to - *from).cross(foot - *from).dot((b - a).cross(c - a)) >= 0.0)
         .then_some(h)
+}
+
+/// How many of `tris` (host triangles, indices into the headed model's vertices) are jaw
+/// riders (facepolish79): within the rider distance (3 mm, `RIDER_DIST`) of the modelled
+/// skin in bind space - the space and bound the rider rule in `append` uses (posed
+/// distances part from bind at the jaw hinge, where the skeleton pose and the morphs
+/// move the same skin point differently).
+fn count_jaw_riders(
+    headed: &FigureModel,
+    head: &sf_render::face_head::FaceHead,
+    tris: &[[u32; 3]],
+) -> usize {
+    use sf_render::math::Vec3;
+    fn closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+        let ab = b - a;
+        let ac = c - a;
+        let ap = p - a;
+        let d1 = ab.dot(ap);
+        let d2 = ac.dot(ap);
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return a;
+        }
+        let bp = p - b;
+        let d3 = ab.dot(bp);
+        let d4 = ac.dot(bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            return b;
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            return a + ab.scale(d1 / (d1 - d3));
+        }
+        let cp = p - c;
+        let d5 = ab.dot(cp);
+        let d6 = ac.dot(cp);
+        if d6 >= 0.0 && d5 <= d6 {
+            return c;
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            return a + ac.scale(d2 / (d2 - d6));
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            return b + (c - b).scale((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        }
+        let denom = 1.0 / (va + vb + vc);
+        a + ab.scale(vb * denom) + ac.scale(vc * denom)
+    }
+    let skin_bind: Vec<[Vec3; 3]> = headed
+        .mesh
+        .submeshes
+        .iter()
+        .filter(|s| {
+            head.part_materials
+                .iter()
+                .any(|(m, k)| *m == s.material && *k == HeadPartKind::Skin)
+        })
+        .flat_map(|s| {
+            headed.mesh.indices[s.first_index..s.first_index + s.index_count]
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .copied()
+        })
+        .map(|t| t.map(|i| Vec3::from_array(headed.mesh.vertices[i as usize].position)))
+        .collect();
+    tris.iter()
+        .filter(|t| {
+            let c: Vec3 = t
+                .iter()
+                .map(|i| Vec3::from_array(headed.mesh.vertices[*i as usize].position))
+                .fold(Vec3::ZERO, |a, b| a + b)
+                .scale(1.0 / 3.0);
+            // 5 mm, not the rider's 3: the rider measured against the second fit's skin,
+            // this against the final fitted skin in the headed model, and the refit
+            // after hiding the riders moves that skin by millimetres near the jaw.
+            // Hair flaps hang further than 5 mm in front of the skin, so a lost flap
+            // still fails here.
+            skin_bind
+                .iter()
+                .map(|s| (c - closest(c, s[0], s[1], s[2])).length())
+                .fold(f32::INFINITY, f32::min)
+                <= 0.005
+        })
+        .count()
 }
 
 #[test]
@@ -398,6 +488,7 @@ fn the_hair_of_every_avatar_head_is_drawn_while_the_head_asset_shows() {
 
             let list = &assets[&stem].1;
             let (mut n_layers, mut n_listed, mut n_lost) = (0, 0, 0);
+            let mut lost_tris: Vec<[u32; 3]> = Vec::new();
             for (local, is_layer) in layer.iter().enumerate() {
                 if !*is_layer {
                     continue;
@@ -413,16 +504,31 @@ fn the_hair_of_every_avatar_head_is_drawn_while_the_head_asset_shows() {
                 let k = at[local];
                 if headed.mesh.indices.as_chunks::<3>().0[k] != tris[local] {
                     n_lost += 1;
+                    lost_tris.push(tris[local]);
                 }
             }
+            // Facepolish79: a layer triangle may be lost only as a jaw rider - hide-listed,
+            // within the rider distance of the modelled skin in bind space over skin that
+            // moves (hidden by the rider pass in `append`, FACE-02-50). Every other lost
+            // layer is hair vanishing while the head shows.
+            let mut n_riders = 0usize;
+            if !lost_tris.is_empty() {
+                n_riders = count_jaw_riders(&headed, face, &lost_tris);
+            }
             eprintln!(
-                "HAIR {stem}: {n_layers} layer triangles of {}; {n_listed} on the asset's hide list; {n_lost} lost while talking",
+                "HAIR {stem}: {n_layers} layer triangles of {}; {n_listed} on the asset's hide list; {n_lost} lost while talking ({n_riders} of them jaw riders)",
                 tris.len()
+            );
+            assert_eq!(
+                n_lost,
+                n_riders,
+                "{stem}: {} layer triangles lost that are not jaw riders",
+                n_lost - n_riders
             );
             heads += 1;
             layers_total += n_layers;
             listed_layers += n_listed;
-            lost += n_lost;
+            lost += n_lost - n_riders;
         }
     }
     eprintln!("HAIR total: {heads} heads, {layers_total} layer triangles, {listed_layers} on the lists, {lost} lost");

@@ -424,6 +424,18 @@ impl Director {
     /// `weather.hold_seconds` key): priority 2. Under a standing dev pin it is remembered and takes
     /// over when the pin lets go.
     pub fn force_script(&mut self, kind: WeatherKind, now: f32, hold: f32) {
+        self.force_script_transition(kind, now, 1.0, hold);
+    }
+
+    /// [`Director::force_script`] with the atmosphere setter `0x00879330`'s third argument: a
+    /// transition below 1 snaps to the kind (the previous kind becomes the new one, no blend).
+    pub fn force_script_transition(
+        &mut self,
+        kind: WeatherKind,
+        now: f32,
+        transition: f32,
+        hold: f32,
+    ) {
         let hold = if hold > 0.0 {
             hold
         } else {
@@ -431,7 +443,7 @@ impl Director {
         };
         self.script = Some((kind, now + hold));
         if self.dev_pinned.is_none() {
-            self.weather.set(kind, now, hold);
+            self.weather.set_transition(kind, now, transition, hold);
         }
     }
 

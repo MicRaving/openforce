@@ -409,6 +409,12 @@ fn play(
         .args(["--capture-dir"])
         .arg(&run_dir)
         .env("OPENFORCE_EDITOR_SETTINGS", &settings)
+        // The publisher folder (author key) lives in the run's own work folder: a scenario never
+        // reads or writes the machine's %APPDATA%/OpenForce/publisher.
+        .env(
+            "OPENFORCE_PUBLISHER_DIR",
+            run_dir.join("work").join("publisher"),
+        )
         .env("SPELLFORCE_INSTALL", install)
         .arg("--script")
         .arg(&script)

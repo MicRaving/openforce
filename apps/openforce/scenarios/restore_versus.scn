@@ -1,7 +1,8 @@
 # restore_versus: the restored-content option `versus-solo` (RESTORE-02-33): the
 # single player's free game also offers the shipped versus maps of map\lan, which the original
-# lists only in a network lobby. The scenario picks The_Pit, a four-seat map, opens
-# seat 2 as a computer player and starts it from the single game.
+# lists only in a network lobby. The scenario picks The_Pit (its 2-team section: 8 starts,
+# seats 0..3 team 1 and 4..7 team 2, MAP-01-15), opens seat 5 (the first start of team 2) as a
+# computer player and starts it from the single game.
 # env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
 set covers rts,ui
 set window 1280 720
@@ -22,8 +23,8 @@ expect lobby.maps > 100
 capture versus_list
 key enter
 wait 2s
-click button Box(Seat(1))
-click button Pick(Seat(1),0)
+click button Box(Seat(4))
+click button Pick(Seat(4),0)
 wait 1s
 print lobby
 capture versus_stage
@@ -39,6 +40,8 @@ capture versus_in_game
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 expect map.stem == The_Pit

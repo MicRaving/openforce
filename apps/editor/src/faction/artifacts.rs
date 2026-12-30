@@ -7,6 +7,7 @@
 //! writes them into the mod's own shadowing Lua files on Save.
 
 use crate::dbedit::model::TableDoc;
+use crate::faction::model::BUILDING_EXTENSION;
 use crate::faction::wizard::{NewFactionReport, OutlineRow};
 use crate::luadata::value::{self, Table, Value};
 use crate::luadata::{patch, sources};
@@ -119,7 +120,21 @@ impl ScriptArtifacts {
             self.lua_root = other.lua_root.take();
         }
         for (path, rows) in other.rows {
-            self.rows.entry(path).or_default().extend(rows);
+            let ours = self.rows.entry(path).or_default();
+            for (id, value) in rows {
+                if let Some(slot) = ours.iter_mut().find(|(old, _)| *old == id) {
+                    slot.1 = value;
+                } else {
+                    ours.push((id, value));
+                }
+            }
+        }
+        // Replace a building's whole outline group when `other` carries rows for it, keeping every
+        // row of the incoming group: a kit building may have more than one outline row (35 and 218
+        // do), and dropping all but the last would lose its first polygon.
+        for (chunk, _, new, _) in &other.outlines {
+            self.outlines
+                .retain(|(c, _, n, _)| !(*c == *chunk && *n == *new));
         }
         self.outlines.append(&mut other.outlines);
         self.warnings.append(&mut other.warnings);
@@ -129,6 +144,148 @@ impl ScriptArtifacts {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.outlines.is_empty()
     }
+
+    /// An empty artifact set aimed at the document's install, for model edits on a project that
+    /// was opened rather than created in this session.
+    pub fn from_doc(doc: &TableDoc) -> Self {
+        Self {
+            lua_root: install_root(doc),
+            ..Self::default()
+        }
+    }
+
+    fn ensure_root(&mut self, doc: &TableDoc) -> Result<PathBuf, String> {
+        if self.lua_root.is_none() {
+            self.lua_root = install_root(doc);
+        }
+        self.lua_root.clone().ok_or_else(|| {
+            "the database path does not name an install; the Lua model rows \
+                             cannot be read"
+                .to_string()
+        })
+    }
+
+    /// Point `building`'s Lua model row at the shipped building row `source` and give it
+    /// `source`'s 2030 footprint; when `source` has no footprint, the footprint of the building
+    /// whose engine role `building` plays (2033 `EngineBuilding`) is used, and when neither has
+    /// one the staged/current outline stays. Returns how many outline rows the building has now.
+    pub fn set_building_model(
+        &mut self,
+        doc: &TableDoc,
+        building: u16,
+        source: u16,
+    ) -> Result<usize, String> {
+        let root = self.ensure_root(doc)?;
+        let rows = read_table(&root, sources::SQL_BUILDING, None)?;
+        let row = rows.get_index(i64::from(source)).cloned().ok_or_else(|| {
+            format!(
+                "{} has no building model row {source}",
+                sources::SQL_BUILDING
+            )
+        })?;
+        let entries = self.rows.entry(sources::SQL_BUILDING).or_default();
+        if let Some(slot) = entries
+            .iter_mut()
+            .find(|(id, _)| *id == i64::from(building))
+        {
+            slot.1 = row;
+        } else {
+            entries.push((i64::from(building), row));
+        }
+        let copies = |kind: u16| -> Vec<Vec<u8>> {
+            let Some(table) = doc.baseline().table(2030) else {
+                return Vec::new();
+            };
+            table
+                .iter()
+                .filter(|record| record.u16("BuildingID") == Some(kind))
+                .map(|record| {
+                    let mut bytes = record.bytes().to_vec();
+                    if let Some(key) = bytes.get_mut(..2) {
+                        key.copy_from_slice(&building.to_le_bytes());
+                    }
+                    bytes
+                })
+                .collect()
+        };
+        let mut replacement = copies(source);
+        if replacement.is_empty() {
+            let role = doc
+                .value_of(BUILDING_EXTENSION, i64::from(building), "EngineBuilding")
+                .and_then(|v| v.as_i64())
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0);
+            if role != 0 && role != source {
+                replacement = copies(role);
+            }
+        }
+        if !replacement.is_empty() {
+            self.outlines
+                .retain(|(chunk, _, new, _)| !(*chunk == 2030 && *new == building));
+            for bytes in replacement {
+                self.outlines.push((2030, source, building, bytes));
+            }
+        }
+        Ok(self
+            .outlines
+            .iter()
+            .filter(|(chunk, _, new, _)| *chunk == 2030 && *new == building)
+            .count())
+    }
+}
+
+/// One model row of the game's building art library (`script/sql_building.lua`): the building
+/// kind the row belongs to and its mesh stems.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelChoice {
+    pub kind: u16,
+    pub meshes: String,
+}
+
+/// The building models the game's `script/sql_building.lua` ships (plus the project's own copy),
+/// by kind: `sql_building` rows 1..=255 with a mesh list. The picker shows them by the
+/// building's name when the database has a 2029 row for that kind.
+pub fn building_models(install: &str, mod_dir: Option<&Path>) -> Vec<ModelChoice> {
+    if install.is_empty() {
+        return Vec::new();
+    }
+    let root = sources::root(Path::new(install));
+    let Ok(table) = read_table(&root, sources::SQL_BUILDING, mod_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, value) in table.indexed() {
+        let Ok(kind) = u16::try_from(key) else {
+            continue;
+        };
+        if kind == 0 || kind > u16::from(u8::MAX) {
+            continue;
+        }
+        let Some(row) = value.as_table() else {
+            continue;
+        };
+        let mut meshes = Vec::new();
+        match row.get("mesh") {
+            Some(Value::Table(list)) => {
+                for (_, value) in list.indexed() {
+                    if let Some(stem) = value.as_str() {
+                        meshes.push(stem.to_string());
+                    }
+                }
+            }
+            Some(Value::Str(stem)) => meshes.push(stem.clone()),
+            _ => {}
+        }
+        if meshes.is_empty() {
+            continue;
+        }
+        out.push(ModelChoice {
+            kind,
+            meshes: meshes.join(", "),
+        });
+    }
+    out.sort_by_key(|choice| choice.kind);
+    out
 }
 
 /// The copied outline records as the shared loader's `outline_sets` overlays (`docs/MODS.md` 3a),
@@ -183,7 +340,15 @@ pub fn outline_overlays(rows: &[OutlineRow]) -> BTreeMap<u16, String> {
         .collect()
 }
 
-fn patch_rows(relative: &str, src: &[u8], rows: &[(i64, Value)]) -> Result<Vec<u8>, String> {
+/// Replace or append rows in a Lua source table (`relative`, `src`): each `(key, value)` pair
+/// replaces the key's row span with `value` written inline, a key the table does not carry is
+/// appended before the closing brace. The wizard's Save writes the copied model rows with it; the
+/// monument repair moves a row of the mod's own `sql_object.lua` with it.
+pub(crate) fn patch_rows(
+    relative: &str,
+    src: &[u8],
+    rows: &[(i64, Value)],
+) -> Result<Vec<u8>, String> {
     let tokens = patch::scan(src)?;
     let (open, close) = patch::returned_table(&tokens)
         .ok_or_else(|| format!("{relative} does not return a table"))?;
@@ -249,7 +414,9 @@ fn read_table(root: &Path, relative: &str, mod_dir: Option<&Path>) -> Result<Tab
     value::read(relative, &bytes)
 }
 
-fn install_root(doc: &TableDoc) -> Option<PathBuf> {
+/// The install root the document's database was loaded from: the folder above its `data`, the
+/// one whose `script/` carries the official Lua tables.
+pub(crate) fn install_root(doc: &TableDoc) -> Option<PathBuf> {
     let path = Path::new(&doc.baseline().path);
     let data = path.parent()?;
     let parent = data.parent()?;
@@ -303,6 +470,37 @@ mod tests {
         assert_eq!(rows[0]["points"].as_array().unwrap().len(), 4);
         assert_eq!(rows[0]["points"][0][0], -140);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absorbing_artifacts_keeps_every_outline_row_of_a_building_and_replaces_a_group_whole() {
+        let two = |first: u8, second: u8| ScriptArtifacts {
+            outlines: vec![
+                (2030, 35, 42, vec![first; 4]),
+                (2030, 35, 42, vec![second; 4]),
+                (2030, 35, 43, vec![9; 4]),
+            ],
+            ..ScriptArtifacts::default()
+        };
+        let mut all = ScriptArtifacts::default();
+        all.absorb(two(1, 2));
+        let rows_for = |artifacts: &ScriptArtifacts, new: u16| -> Vec<u8> {
+            artifacts
+                .outlines
+                .iter()
+                .filter(|(chunk, _, id, _)| *chunk == 2030 && *id == new)
+                .map(|(_, _, _, bytes)| bytes[0])
+                .collect()
+        };
+        assert_eq!(rows_for(&all, 42), vec![1, 2], "both outlines of 42 stay");
+        assert_eq!(rows_for(&all, 43), vec![9]);
+        all.absorb(two(3, 4));
+        assert_eq!(
+            rows_for(&all, 42),
+            vec![3, 4],
+            "the new group replaces the old one whole, never half"
+        );
+        assert_eq!(rows_for(&all, 43), vec![9]);
     }
 
     #[test]

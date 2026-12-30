@@ -1,0 +1,109 @@
+# rtsjobs117_workers (lane rtsjobs117): the corrected worker job chains in the real window, on
+# Greyfell. A cattle breeder hired at the cattle farm (6, a door type) feeds (135), carries the
+# meat to the food store (9 -> 11), walks home (15) and goes in at the farm door (68) before
+# feeding again (134/135) — the 15 -> 68 arrival the walk-step table names (0x007693A0), which
+# ours used to skip straight into the search. Then a plain worker ordered onto a stone pile
+# walks (33), checks the stone (34) and crushes (35). The food store stands within the
+# breeder's 25-cell search radius of the farm (0x006DEC50), or it never walks anywhere; the
+# breeder runs first, while the monument road is still quiet.
+set covers rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+speed 20
+wait_until rts.workers >= 3 within 900s
+speed 6
+wait 3s
+key space
+
+setup building 6 170 292 complete
+setup building 8 186 296 complete
+setup deposit 256 186 300 500
+wait 10f
+
+# The breeder: hired at the cattle farm, it feeds, then carries meat to the food store.
+let b = nearest free_worker
+pan_to figure $b
+wait 10f
+click figure $b
+pan_to building 6
+wait 10f
+rclick building 6
+wait 12s
+speed 12
+wait_until figure.$b.job == 135 within 600s
+speed 1
+pan_to building 6
+wheel 3
+wait 2s
+capture breeder_feeding
+wheel -3
+print figure.$b.job
+
+# The drop pays the owner 10 food; then it walks home (15) and goes in at the door (68)
+# before the search (134) and the next feed (135). Slow right after the drop: at speed 20
+# the walk home and the 30-tick door dwell pass between two probe polls.
+speed 20
+wait_until rts.stock.food >= 10 within 1200s
+speed 2
+wait_until figure.$b.job == 68 within 1200s
+print figure.$b.job
+speed 1
+pan_to figure $b
+wheel 3
+wait 500ms
+capture breeder_at_door
+wheel -3
+speed 12
+wait_until figure.$b.job == 135 within 600s
+capture breeder_back_at_work
+print figure.$b.job
+print rts.stock.food
+
+# The stone gather: a plain worker ordered onto a stone pile walks (33), checks it (34)
+# and crushes (35). (A quarry's own search found no stone within its radius of the fixture
+# cell on the first run, and Greyfell carries no map stone piles, so the pile is placed by
+# fixture at monsel31_neutral's open-ground cell and ordered onto directly.)
+let s = nearest free_worker
+pan_to figure $s
+wait 10f
+click figure $s
+expect figure.$s.selected == true
+pan_to cell 188 302
+wait 10f
+rclick cell 188 302
+wait_until figure.$s.job == 38 within 120s
+wait_until figure.$s.job == 1 within 300s
+pan_to cell 186 300
+wait 10f
+rclick cell 186 300
+wait 2s
+speed 12
+wait_until figure.$s.job == 35 within 600s
+speed 1
+pan_to figure $s
+wheel 4
+pan_to figure $s
+wait 5f
+capture stonecutter_at_stone
+wheel -4
+print figure.$s.job

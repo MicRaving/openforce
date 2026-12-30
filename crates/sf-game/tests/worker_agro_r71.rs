@@ -103,6 +103,13 @@ fn a_workers_race_never_flees() {
     );
 }
 
+/// Figure 9's look around (0x007635D3), which fills the list of enemies the check reads.
+fn look_around(w: &mut World) {
+    w.tick = 9;
+    w.sight_pass();
+    assert_eq!(w.ai.sight.seen_by(9), &[5], "the worker sees the elf");
+}
+
 /// An elf out of the worker's reach: the worker stands down and keeps gathering (0x007607A7).
 /// The may-move word is 0 - kind 2 is no `bWarrior` (0x005C1510) - and, with no base point, the
 /// stand-down starts no walk home, so the gathering job survives (COMBAT-01-40).
@@ -115,6 +122,7 @@ fn a_worker_does_not_chase_an_enemy_out_of_reach() {
     w.insert(9, worker(Cell::new(20, 20)));
     // Four cells away: out of the melee band (1..1), inside its sight.
     w.insert(5, elf(Cell::new(24, 20)));
+    look_around(&mut w);
     assert_eq!(
         w.battle_check(9),
         BattleOutcome::StandDown,
@@ -144,6 +152,7 @@ fn a_worker_fights_back_what_stands_in_its_reach() {
     };
     w.insert(9, worker(Cell::new(20, 20)));
     w.insert(5, elf(Cell::new(21, 20)));
+    look_around(&mut w);
     assert_eq!(w.battle_check(9), BattleOutcome::Attack(5));
     assert_eq!(
         w.figure(9).expect("the worker").job.id,

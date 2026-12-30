@@ -1,0 +1,31 @@
+# portrait_light175 (lane ui175, UI-01-337): the face in the portraits as bright as the original's
+# (`Screenshots/characterinfo_original.png`: the start hero in the robe, the hero button and the
+# character page's doll). The material's colour reaches the light at half (0x00946A80) and the
+# object stage doubles it, so a texel is texture x (0.6 + facing).
+set covers ui,render
+set window 1920 1080
+set autostart on
+set avatar_head male 1
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set timeout 400
+
+wait_until phase == InGame within 180s
+# The cap of the original picture's hero (head 1, item 625 on slot 0, as his save says).
+setup wear 0 625
+setup select_hero
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page charinfo
+wait_until ui.doll != null within 20s
+wait 2s
+print ui.doll
+# Neither the flat light from before hud173 (0.62 to 1) nor a doubled one: the means of the doll's
+# left and right third, measured with the picture beside the original's.
+expect ui.doll.left_light >= 110
+expect ui.doll.left_light <= 140
+expect ui.doll.right_light >= 75
+expect ui.doll.right_light <= 100
+capture character_page

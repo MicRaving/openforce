@@ -706,7 +706,16 @@ mod tests {
     fn a_truncated_archive_is_refused() {
         let bytes = sample();
         assert!(Archive::open_bytes(bytes[..10].to_vec()).is_err());
-        assert!(Archive::open_bytes(bytes[..bytes.len() - 3].to_vec()).is_err());
+        // Cutting into the payloads is refused. Cutting only the ZIP trailer that follows
+        // them (`crate::polyglot`) is not an OFPACK truncation: the entries are whole, the
+        // pack opens, and only its ZIP side is gone.
+        let archive = Archive::open_bytes(bytes.clone()).unwrap();
+        let last = archive.entries().last().unwrap();
+        let payload_end = (last.payload_offset + last.stored_size) as usize;
+        assert!(Archive::open_bytes(bytes[..payload_end - 1].to_vec()).is_err());
+        let without_trailer = Archive::open_bytes(bytes[..payload_end].to_vec()).unwrap();
+        assert_eq!(without_trailer.entries().len(), 2);
+        assert!(!crate::polyglot::has_zip_directory(&bytes[..payload_end]));
     }
 
     #[test]

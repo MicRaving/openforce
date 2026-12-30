@@ -62,6 +62,8 @@ capture 01_eloni_loaded
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 setup peace
@@ -148,6 +150,8 @@ capture 04_liannon_after_portal
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 expect settings_game.facial_animation == 0

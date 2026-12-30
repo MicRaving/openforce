@@ -8,7 +8,7 @@
 //! The rules are MP-01-13's: dedupe by `(player, seq)`, contiguity per player, stamps
 //! monotone per player, `take_for` drains one tick's commands in stream order.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sf_game::Command;
 
@@ -100,6 +100,14 @@ impl SendLog {
         out
     }
 
+    /// A peer left the session: nothing waits for its ack any more.
+    pub fn forget(&mut self, peer: PeerId) {
+        self.unacked.retain(|_, (_, _, waiting)| {
+            waiting.remove(&peer);
+            !waiting.is_empty()
+        });
+    }
+
     /// How many messages still wait for at least one ack (the "waiting for" line's load).
     pub fn pending(&self) -> usize {
         self.unacked.len()
@@ -110,6 +118,11 @@ impl SendLog {
 fn wire_seq(count: u64) -> u16 {
     (count & 0xFFFF) as u16
 }
+
+/// How many of a stream's last messages a receiver keeps after they were applied, to hand them to a
+/// peer that lacks them when the stream's player leaves (MP-01-34). No peer can be further behind:
+/// a player sends one message a tick and runs at most `WINDOW` ticks ahead of the slowest peer.
+const KEPT: usize = 64;
 
 /// The receiver's half of one player's stream: dedupe by seq, contiguity, stamps monotone.
 ///
@@ -128,6 +141,8 @@ pub struct RecvLog {
     held: BTreeMap<u64, (u64, Vec<Command>)>,
     /// Received beyond a gap: they wait for the missing predecessors.
     ahead: BTreeMap<u64, (u64, Vec<Command>)>,
+    /// The last [`KEPT`] messages of the contiguous prefix, applied or not.
+    recent: VecDeque<(u64, u64, Vec<Command>)>,
 }
 
 impl RecvLog {
@@ -141,6 +156,7 @@ impl RecvLog {
         let seq = self.have + u64::from(distance.unsigned_abs());
         if seq == self.have + 1 {
             // In order: into the held map, then promote whatever the gaps held back.
+            self.keep(seq, tick, &commands);
             self.held.insert(seq, (tick, commands));
             if tick > self.top_tick {
                 self.top_tick = tick;
@@ -151,6 +167,7 @@ impl RecvLog {
                 let stamp = *stamp;
                 next += 1;
                 if let Some(item) = self.ahead.remove(&next) {
+                    self.keep(next, item.0, &item.1);
                     self.held.insert(next, item);
                 }
                 if stamp > self.top_tick {
@@ -163,6 +180,33 @@ impl RecvLog {
             self.ahead.insert(seq, (tick, commands));
         }
         true
+    }
+
+    fn keep(&mut self, seq: u64, tick: u64, commands: &[Command]) {
+        self.recent.push_back((seq, tick, commands.to_vec()));
+        if self.recent.len() > KEPT {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The number of the last message received without a gap before it (0: none yet).
+    pub fn have(&self) -> u16 {
+        wire_seq(self.have)
+    }
+
+    /// The messages after number `seq` that this log still has, in stream order: what a peer that
+    /// holds the stream up to `seq` lacks.
+    pub fn since(&self, seq: u16) -> Vec<(u16, u64, Vec<Command>)> {
+        self.recent
+            .iter()
+            .filter(|(at, _, _)| wire_seq(*at).wrapping_sub(seq) as i16 > 0)
+            .map(|(at, tick, commands)| (wire_seq(*at), *tick, commands.clone()))
+            .collect()
+    }
+
+    /// Forget what waits beyond a gap.
+    pub fn drop_ahead(&mut self) {
+        self.ahead.clear();
     }
 
     /// Whether the stream has passed `tick` (its contiguous prefix saw a stamp `>= tick`).

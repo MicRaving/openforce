@@ -171,6 +171,8 @@ fn memorising_runs_the_equip_check_and_fills_the_bar() {
     );
     assert_eq!(r.world.spell_memory(OWNER, 0)[0], SPELL);
     assert_eq!(r.world.spellbook(r.hero), &[14], "Pain's spell id (T-000)");
+    // SPELL-01-53 (0x0062AB90 case 10): its recast runs from the memorising, 2000 ms for Pain.
+    assert_eq!(r.world.own_recharge_left(r.hero, 14), 20);
     // Onto slot 3 it moves (the slots swap); the bar keeps the gap.
     assert_eq!(
         r.world

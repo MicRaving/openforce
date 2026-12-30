@@ -674,11 +674,13 @@ impl TerrainEditor {
         let report = map.save_to(path).map_err(|e| e.to_string())?;
         self.saved_path = Some(report.path.clone());
         self.notice = Some(format!(
-            "Saved {} ({} height cell(s), {} tile cell(s){}{}{}; {} byte(s) differ from the \
-             source, {} block(s) re-encoded)",
+            "Saved {} ({} height cell{}, {} tile cell{}{}{}{}; {} byte{} differ from the \
+             source, {} block{} re-encoded)",
             report.path.display(),
             report.height_cells,
+            crate::ui::widgets::plural_suffix(report.height_cells),
             report.tile_cells,
+            crate::ui::widgets::plural_suffix(report.tile_cells),
             if report.buildings {
                 ", the starting buildings"
             } else {
@@ -691,7 +693,9 @@ impl TerrainEditor {
             },
             if report.minimap { ", the minimap" } else { "" },
             report.differing_bytes,
-            report.reencoded
+            crate::ui::widgets::plural_suffix(report.differing_bytes),
+            report.reencoded,
+            crate::ui::widgets::plural_suffix(report.reencoded)
         ));
         Ok(())
     }
@@ -751,8 +755,11 @@ impl TerrainEditor {
             EditKind::Heights => match self.history.take_undo() {
                 Some(stroke) => {
                     self.replay(&stroke, true);
-                    self.notice =
-                        Some(format!("Undid a height stroke of {} cell(s)", stroke.len()));
+                    self.notice = Some(format!(
+                        "Undid a height stroke of {} cell{}",
+                        stroke.len(),
+                        crate::ui::widgets::plural_suffix(stroke.len())
+                    ));
                     true
                 }
                 None => false,
@@ -763,7 +770,11 @@ impl TerrainEditor {
                         map.replay_tiles(&stroke, true);
                     }
                     self.after_tile_change();
-                    self.notice = Some(format!("Undid a tile stroke of {} cell(s)", stroke.len()));
+                    self.notice = Some(format!(
+                        "Undid a tile stroke of {} cell{}",
+                        stroke.len(),
+                        crate::ui::widgets::plural_suffix(stroke.len())
+                    ));
                     true
                 }
                 None => false,
@@ -820,8 +831,11 @@ impl TerrainEditor {
             EditKind::Heights => match self.history.take_redo() {
                 Some(stroke) => {
                     self.replay(&stroke, false);
-                    self.notice =
-                        Some(format!("Redid a height stroke of {} cell(s)", stroke.len()));
+                    self.notice = Some(format!(
+                        "Redid a height stroke of {} cell{}",
+                        stroke.len(),
+                        crate::ui::widgets::plural_suffix(stroke.len())
+                    ));
                     true
                 }
                 None => false,
@@ -832,7 +846,11 @@ impl TerrainEditor {
                         map.replay_tiles(&stroke, false);
                     }
                     self.after_tile_change();
-                    self.notice = Some(format!("Redid a tile stroke of {} cell(s)", stroke.len()));
+                    self.notice = Some(format!(
+                        "Redid a tile stroke of {} cell{}",
+                        stroke.len(),
+                        crate::ui::widgets::plural_suffix(stroke.len())
+                    ));
                     true
                 }
                 None => false,
@@ -975,9 +993,11 @@ impl TerrainEditor {
                     false,
                 );
                 self.notice = Some(format!(
-                    "Not changed: that level would flood {} building(s) or start point(s), the \
+                    "Not changed: that level would flood {} building{} or start point{}, the \
                      first at ({x}, {y}). Lower the level or move them first.",
-                    blockers.len()
+                    blockers.len(),
+                    crate::ui::widgets::plural_suffix(blockers.len()),
+                    crate::ui::widgets::plural_suffix(blockers.len())
                 ));
                 return;
             }
@@ -1200,7 +1220,11 @@ impl TerrainEditor {
                     body.seed.1,
                     body.level,
                     if body.deep > 0 {
-                        format!(", {} deep cell(s) blocked", body.deep)
+                        format!(
+                            ", {} deep cell{} blocked",
+                            body.deep,
+                            crate::ui::widgets::plural_suffix(body.deep)
+                        )
                     } else {
                         String::new()
                     }
@@ -1756,14 +1780,19 @@ impl TerrainEditor {
                 let stroke = std::mem::take(&mut self.stroke);
                 let cells = stroke.len();
                 self.notice = Some(format!(
-                    "{}: {cells} cell(s) changed",
-                    self.brush.kind.label()
+                    "{}: {cells} cell{} changed",
+                    self.brush.kind.label(),
+                    crate::ui::widgets::plural_suffix(cells)
                 ));
                 self.history.push(stroke);
                 self.want.water_mesh = true;
                 self.note_edit(
                     EditKind::Heights,
-                    format!("{}: {cells} cell(s)", self.brush.kind.label()),
+                    format!(
+                        "{}: {cells} cell{}",
+                        self.brush.kind.label(),
+                        crate::ui::widgets::plural_suffix(cells)
+                    ),
                 );
                 self.edited_frame = true;
                 self.stroke_start = None;
@@ -1776,7 +1805,8 @@ impl TerrainEditor {
                 if steps.is_empty() {
                     if refused > 0 {
                         self.notice = Some(format!(
-                            "Not painted: {refused} cell(s) under placed things keep their ground"
+                            "Not painted: {refused} cell{} under placed things keep their ground",
+                            crate::ui::widgets::plural_suffix(refused)
                         ));
                     }
                     return;
@@ -1786,14 +1816,26 @@ impl TerrainEditor {
                     return;
                 }
                 let kept = if refused > 0 {
-                    format!(", {refused} cell(s) under placed things kept their ground")
+                    format!(
+                        ", {refused} cell{} under placed things kept their ground",
+                        crate::ui::widgets::plural_suffix(refused)
+                    )
                 } else {
                     String::new()
                 };
                 let cells = stroke.len();
-                self.notice = Some(format!("Paint: {cells} tile cell(s) changed{kept}"));
+                self.notice = Some(format!(
+                    "Paint: {cells} tile cell{} changed{kept}",
+                    crate::ui::widgets::plural_suffix(cells)
+                ));
                 self.paint_history.push(stroke);
-                self.note_edit(EditKind::Tiles, format!("paint: {cells} tile cell(s)"));
+                self.note_edit(
+                    EditKind::Tiles,
+                    format!(
+                        "paint: {cells} tile cell{}",
+                        crate::ui::widgets::plural_suffix(cells)
+                    ),
+                );
                 self.edited_frame = true;
                 self.after_tile_change();
             }
@@ -2470,11 +2512,13 @@ mod tests {
             !options.iter().any(|line| line.contains("Shift+click")),
             "the click help is not repeated: {options:?}"
         );
-        // The view switch moved to the map settings, where it belongs.
+        // The view switch draws in the tab's toolbar alone: one view toggle (EDAUD-38 — it
+        // stood in the tool options once (edfix27), then in the map settings beside the
+        // toolbar's own).
         let settings = text(&mut editor, true);
         assert!(
-            settings.iter().any(|line| line == "Textured"),
-            "the view switch draws in the map settings: {settings:?}"
+            !settings.iter().any(|line| line == "Textured"),
+            "the view switch stays in the toolbar, not the map settings: {settings:?}"
         );
     }
 
@@ -2510,7 +2554,11 @@ mod tests {
         let steps = editor.steps.take();
         assert_eq!(steps.len(), 1, "one stroke, one step");
         assert_eq!(steps[0].owner(), crate::ui::history::Owner::MapTerrain);
-        assert!(steps[0].name().contains("cell(s)"), "{}", steps[0].name());
+        assert!(
+            steps[0].name().contains("cell") && !steps[0].name().contains("cell(s)"),
+            "{}",
+            steps[0].name()
+        );
         let after = editor
             .map
             .as_ref()
@@ -3154,10 +3202,16 @@ mod tests {
         let text = text_of(&output);
         output.textures_delta.clear();
         assert!(
-            text.iter().any(|line| line.contains("ground(s)")),
+            text.iter()
+                .any(|line| line.contains("ground") && !line.contains("ground(s)")),
             "{text:?}"
         );
-        assert!(text.iter().any(|line| line == "Search"), "{text:?}");
+        // The one search field's hint stands in for the old "Search" label (EDAUD-13).
+        assert!(
+            text.iter()
+                .any(|line| line == "Name, ground row or tile id"),
+            "{text:?}"
+        );
         // Five grounds in, the grid is still the same panel: a search with no match names it.
         editor.ground_search = "zzzz-not-a-ground".to_string();
         let mut output = context.run_ui(input(), |ui| {

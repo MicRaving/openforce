@@ -1,0 +1,92 @@
+# apps/editor/scenarios/uieditor145_ui.scn - the whole-UI editor: a mod's own screens.
+#
+# Opens the combined UI example project (apps/editor/examples/ui-combined: the same mod folder
+# the game scenario ui_combined loads) on Assets -> Interface layouts -> Whole UI, and captures:
+#   ui_doc_hud_1080      - the HUD screen at 1920x1080: the canvas with the top strip, hero
+#                          column, quest tracker, bottom bar (hero block, group tabs, 2x12
+#                          action grid, minimap), event feed and portrait grid, and the
+#                          scripted "Pause + objectives" button.
+#   ui_doc_hud_picked    - the hero block picked: its fields (anchor bottom-left, 128x114)
+#                          below the canvas.
+#   ui_doc_hud_3440      - the same screen at 3440x1440: the anchored blocks keep their sizes,
+#                          the centre grid stays centred and the window is wider.
+#   ui_doc_menu_1080     - the main menu screen: Continue first, the side card, the gold buttons.
+#   ui_doc_load_save     - the load/save screen.
+#   ui_doc_settings      - the settings screen.
+#   ui_doc_escape        - the Escape overlay screen.
+#   ui_doc_edited        - a label added to the HUD and its name field, after the edit.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only uieditor145_ui --profile dev
+# Reference: golden/uieditor145_ui/ (PENDING: the lead looks at the captures and approves).
+
+set window 1600 1000
+set timeout 300s
+
+open:apps/editor/examples/ui-combined/ui-combined.sfedit
+confirm
+wait 2s
+probe tab
+tab:Assets
+wait 1s
+probe tab
+assets:page=layouts
+wait 1s
+probe assets.page
+layout:doc.open
+layout:doc.screen=hud
+layout:doc.res=1920x1080
+wait 1s
+capture ui_doc_hud_1080
+expect layout.doc.screens == 5
+expect layout.doc.screen == hud
+expect layout.doc.resolution == 1920x1080
+expect layout.doc.handlers == 15
+# The canvas is drawn over a picture the install ships (the loading-screen art), not black:
+# its mean brightness (0..255, before the canvas dims it) is well above a black frame's.
+probe layout.doc.backdrop
+expect layout.doc.backdrop >= 20
+
+layout:doc.pick=hero-block
+wait 1s
+capture ui_doc_hud_picked
+expect layout.doc.selected == hero-block
+
+layout:doc.res=3440x1440
+wait 1s
+capture ui_doc_hud_3440
+expect layout.doc.resolution == 3440x1440
+
+layout:doc.screen=main-menu
+layout:doc.res=1920x1080
+wait 1s
+capture ui_doc_menu_1080
+expect layout.doc.screen == main-menu
+
+layout:doc.screen=load-save
+wait 1s
+capture ui_doc_load_save
+
+layout:doc.screen=settings
+wait 1s
+capture ui_doc_settings
+
+layout:doc.screen=escape
+wait 1s
+capture ui_doc_escape
+
+# An edit through the editor's own vocabulary, then undo: the document is back as it was.
+layout:doc.screen=hud
+layout:doc.add=label
+layout:doc.text=label,Edited
+layout:doc.anchor=label,bottom-left
+layout:doc.pick=label
+wait 1s
+capture ui_doc_edited
+expect layout.doc.selected == label
+layout:doc.undo
+layout:doc.undo
+layout:doc.undo
+expect layout.doc.dirty == yes
+layout:doc.save
+wait 1s
+expect layout.doc.saved == yes

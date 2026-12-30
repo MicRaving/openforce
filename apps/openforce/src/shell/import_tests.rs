@@ -46,12 +46,14 @@ fn free_game_from_char_save(
     stem: &str,
 ) -> Shell {
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install: install.to_path_buf(),
         campaign_dir: None,
         corpus,
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -226,6 +228,10 @@ fn a_free_game_from_a_character_save_keeps_the_whole_hero() {
     };
     let figure = world.figure(slot).expect("the avatar's figure");
     let owner = figure.owner;
+    assert_eq!(
+        world.avatar_type, 7,
+        "an imported hero's block word +0xD2 is 7 (0x0058A140)"
+    );
     println!(
         "{} from {}: level {} xp {} purse {} worn {} bag {} skills {:?} bar {:?}",
         hero.name,
@@ -338,89 +344,59 @@ fn a_free_game_from_a_character_save_keeps_the_whole_hero() {
         hero.copper
     );
     // the worn set, slot by slot
-    for (slot, item) in &carry.worn {
+    for (slot, item) in &carry.worn() {
         assert_eq!(
             figure.equipment.get(usize::from(*slot)),
             Some(item),
             "worn slot {slot} holds the char save's item {item}"
         );
     }
-    if let Some((slot, item)) = carry.worn.iter().find(|(s, _)| *s == 2) {
+    if let Some((slot, item)) = carry.worn().into_iter().find(|(s, _)| *s == 2) {
         assert_ne!(
-            figure.equipment.get(usize::from(*slot)),
+            figure.equipment.get(usize::from(slot)),
             Some(&0),
             "the body slot {slot} wears item {item}"
         );
     }
-    // the bag, page and position
-    assert!(
-        carry.bag.entries.iter().all(|e| e.page <= 0x14),
-        "the plan board's pages (0x19..0x26) are not carried by an import (PLAY-01-10): {:?}",
-        carry
-            .bag
-            .entries
-            .iter()
-            .filter(|e| e.page > 0x14)
-            .collect::<Vec<_>>()
-    );
+    // Every item page, page and position: the bag, the spells, the runes and the hero's own plan
+    // board (0x00628A20 takes them all; FREEGAME-01-04). No seat plan is mixed in.
     let bag = world.loot.inventory(owner).expect("the imported bag");
-    let missing: Vec<_> = carry
-        .bag
-        .entries
-        .iter()
-        .filter(|entry| {
-            !bag.entries
-                .iter()
-                .any(|e| e.page == entry.page && e.slot == entry.slot && e.item == entry.item)
-        })
-        .collect();
-    if !missing.is_empty() {
-        let page = missing[0].page;
-        println!(
-            "missing {missing:?}; the world's page {page}: {:?}",
-            bag.entries
-                .iter()
-                .filter(|e| e.page == page)
-                .map(|e| (e.slot, e.item))
-                .collect::<Vec<_>>()
-        );
-    }
-    for entry in &carry.bag.entries {
+    for entry in carry.carried() {
         assert!(
             bag.entries
                 .iter()
-                .any(|e| e.page == entry.page && e.slot == entry.slot && e.item == entry.item),
-            "bag page {} slot {} holds item {} like the char save",
-            entry.page,
-            entry.slot,
+                .any(|e| e.page == entry.kind && e.slot == entry.position && e.item == entry.item),
+            "page {} place {} holds item {} like the char save",
+            entry.kind,
+            entry.position,
             entry.item
         );
     }
-    // The free game's own plan board fills the plan pages (0x19..0x26, R7); the *bag* pages
-    // (1, 8, 9, 0x10) hold exactly the char save's records.
-    let world_bag: Vec<_> = bag.entries.iter().filter(|e| e.page <= 0x14).collect();
     assert_eq!(
-        world_bag.len(),
-        carry.bag.entries.len(),
-        "the bag holds exactly the char save's carried records (pages 1, 8, 9, 0x10)"
+        bag.entries.len(),
+        carry.carried().count(),
+        "the pages hold exactly the char save's carried records"
     );
+    assert_board_like_the_list(world, owner, &carry);
     // the spell book (page 9) and the bar (the memorised scrolls)
     let book: Vec<u16> = world.known_spell_items(owner);
-    for item in &carry.spellbook {
+    for item in carry.page(9).map(|row| &row.item) {
         assert!(
             book.contains(item),
             "the spell book knows the char save's scroll {item}"
         );
     }
     let memory = world.spell_memory(owner, 0);
+    for row in carry.page(10) {
+        assert_eq!(
+            memory[usize::from(row.position)],
+            row.item,
+            "the bar is the char save's memorised scrolls, in their slots"
+        );
+    }
     assert_eq!(
-        &memory[..carry.memory.len()],
-        carry.memory.as_slice(),
-        "the bar is the char save's memorised scrolls, in their slots"
-    );
-    assert_eq!(
-        world.spellbook(slot).len(),
-        carry.memory.len(),
+        world.spellbook(slot).iter().filter(|s| **s != 0).count(),
+        carry.page(10).count(),
         "the hero's bar names one spell per memorised scroll"
     );
     // name, head and sex: the block carries the head (+0x9F) and never the sex (male, FIG-STAT-07)
@@ -434,6 +410,257 @@ fn a_free_game_from_a_character_save_keeps_the_whole_hero() {
         !figure.has_flag(super::figure_flags::FEMALE),
         "a character save carries no sex; the import starts male (FIG-STAT-07)"
     );
+}
+
+/// The rune board of `carry`'s item list is the world's: each hero place and worker place holds the
+/// list's item (a rune of a character save as its board item, vtable `+0xD0`), each hero place has its creature's record, and each companion wears what the list
+/// dresses him in (0x00628A20, kinds 3..=7 and 0x11..=0x17).
+fn assert_board_like_the_list(
+    world: &sf_game::World,
+    owner: u16,
+    carry: &crate::saves::ImportedAvatar,
+) {
+    let board = world.heroes.board(owner);
+    let catalog = world.heroes.catalog.as_ref().expect("the hero tables");
+    let on_board = |item: u16| catalog.board_item_of(item).unwrap_or(item);
+    for row in carry.page(0x11) {
+        let place = u8::try_from(row.position).unwrap();
+        assert_eq!(
+            board.heroes[usize::from(place)],
+            on_board(row.item),
+            "hero {place}"
+        );
+        assert_eq!(
+            world.heroes.records.get(&(owner, place)).map(|r| r.creo),
+            catalog.item(row.item).map(|i| i.creo),
+            "the hero record of place {place}"
+        );
+    }
+    assert_eq!(
+        board.heroes.iter().filter(|item| **item != 0).count(),
+        carry.page(0x11).count(),
+        "no other hero is on the board"
+    );
+    for (place, kind) in (0x12u8..=0x17).enumerate() {
+        assert_eq!(
+            board.workers[place],
+            carry.page(kind).next().map_or(0, |row| on_board(row.item)),
+            "worker place {place}"
+        );
+    }
+    for character in 1u8..=5 {
+        let worn = world.heroes.equipment.get(&(owner, character));
+        for row in carry.page(2 + character) {
+            assert_eq!(
+                worn.map(|w| w[usize::from(row.position)]),
+                Some(row.item),
+                "companion {character} wears item {} at {}",
+                row.item,
+                row.position
+            );
+        }
+    }
+}
+
+/// SAVE-01-81: a savegame picked on the Shadow of the Phoenix's import panel (0x0058A140). The
+/// hero keeps his sheet, worn set, spell book and bar, rune board and dressed companions; his
+/// experience is capped at 350000 and his purse is 500 gold; his bag stays behind but for the
+/// start map's quest item, and the plan board is the import's own fixed set. The list's pass
+/// picks the start map: P201 with the Phoenix Stone, P202 with the Shadow Blade.
+#[test]
+fn an_imported_savegame_gives_what_the_engines_import_takes() {
+    let Some(install) = install() else {
+        return;
+    };
+    let path = install
+        .join("save")
+        .join("campaign3")
+        .join("MicRaving~AUTOSAVE.sav");
+    if !path.is_file() {
+        println!("skip: no {}", path.display());
+        return;
+    }
+    let hero = sf_save::SaveFile::parse(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .player_db()
+        .and_then(|db| db.player_main.clone())
+        .expect("the player database's hero block");
+    // The Phoenix Stone lies on the quest item page (store +0x67C), the Shadow Blade in the bag
+    // (store +0x554).
+    for (addon, stem, quest_page, quest_item) in [
+        (false, "P201_Blackwater_Coast", 0x26u8, 2814u16),
+        (true, "P202_City_Of_Souls", 1, 3764),
+    ] {
+        let carry = crate::saves::import_from_savegame(&path, addon).expect("the hero reads");
+        println!("{}", carry.summary());
+        let mut shell = crate::shell::tests::bare_shell(None);
+        shell.options.install = install.clone();
+        shell.boot().expect("the install's catalogs");
+        shell.game_type = GameType::ShadowOfThePhoenix;
+        shell.import_avatar(sf_ui::ImportEntry {
+            name: carry.choice.name.clone(),
+            level: u32::from(carry.choice.level),
+            second: addon,
+            path: path.display().to_string(),
+            ..sf_ui::ImportEntry::default()
+        });
+        shell.load_game().expect("the start map builds");
+        assert_eq!(
+            shell
+                .map_path()
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .as_deref(),
+            Some(stem)
+        );
+        let world = shell.game.as_deref().expect("a game").world_ref();
+        let slot = world.avatar().expect("the avatar");
+        let figure = world.figure(slot).unwrap();
+        let owner = figure.owner;
+        assert_eq!(
+            world.avatar_type, 7,
+            "an imported savegame's block word +0xD2 is 7 (0x0058A140)"
+        );
+        assert_eq!(figure.level, hero.level);
+        assert!(hero.xp > 350_000, "the save's hero is over the cap");
+        assert_eq!(world.xp.hero(owner).map(|p| p.xp), Some(350_000), "the cap");
+        assert_eq!(world.loot.copper(owner), 5_000_000, "exactly 500 gold");
+        assert!(!carry.worn().is_empty());
+        for (at, item) in carry.worn() {
+            assert_eq!(figure.equipment[usize::from(at)], item, "worn slot {at}");
+        }
+        assert_eq!(
+            world.heroes.equipment.get(&(owner, 0)),
+            Some(&figure.equipment),
+            "the character sheet's set is the figure's"
+        );
+        assert_eq!(carry.page(0x11).count(), 5, "five companions");
+        assert!(carry.page(3).next().is_some(), "a dressed companion");
+        assert_board_like_the_list(world, owner, &carry);
+
+        let bag = world.loot.inventory(owner).expect("the pages");
+        let page = |page: u8| -> Vec<u16> {
+            let mut rows: Vec<(u16, u16)> = bag
+                .entries
+                .iter()
+                .filter(|e| e.page == page)
+                .map(|e| (e.slot, e.item))
+                .collect();
+            rows.sort_unstable();
+            rows.into_iter().map(|(_, item)| item).collect()
+        };
+        assert!(!figure.equipment.contains(&quest_item), "not worn here");
+        assert_eq!(page(quest_page), [quest_item], "the quest item");
+        let other = if quest_page == 1 { 0x26 } else { 1 };
+        assert!(page(other).is_empty(), "nothing else came along");
+        assert!(page(8).is_empty() && page(0x10).is_empty(), "left behind");
+        assert_eq!(page(9).len(), carry.page(9).count(), "the spell book");
+        // The fixed plans, each as its board item, in the list's order: every one is accepted.
+        let plans = &world.rts.catalog.as_ref().expect("the tables").plans;
+        for kind in 0x1Au8..=0x25 {
+            let want: Vec<u16> = carry
+                .page(kind)
+                .map(|row| plans.board_item(row.item).expect("a plan"))
+                .collect();
+            assert!(!want.is_empty());
+            assert_eq!(page(kind), want, "plan page {kind:#x}");
+        }
+        assert!(world.building_plans(owner, 1).len() > 15);
+    }
+}
+
+/// The cursor slot's record (kind `0x18`) and the other characters' spell memory (11..=15) have no
+/// arm in the item import, a wrong category is refused, a plan is on its page once, and a rune or
+/// scroll lands as the item it installs (0x00628A20).
+#[test]
+fn the_item_import_takes_what_the_engines_handler_takes() {
+    use sf_game::heroimport::ImportItem;
+    let Some(install) = install() else {
+        return;
+    };
+    let catalogs = crate::play::Catalogs::load(Some(&install)).unwrap();
+    let Some(heroes) = catalogs.heroes.clone() else {
+        return;
+    };
+    let mut world = sf_game::World::new(
+        sf_game::map::MapGrid::flat(16),
+        sf_game::job::JobTable::from_millis(&[]),
+    );
+    world.loot.catalog = catalogs.loot.clone();
+    world.heroes.catalog = Some(heroes.clone());
+    let row = |kind: u8, position: u16, item: u16| ImportItem {
+        kind,
+        position,
+        item,
+        count: 1,
+    };
+    // Kind 0x18 is empty in every shipped file; the same with an item on it is still no page.
+    let got = world.import_hero_items(1, &[row(0x18, 0, 0), row(0x18, 0, 2814), row(11, 0, 3207)]);
+    assert_eq!(got.refused, [row(0x18, 0, 2814), row(11, 0, 3207)]);
+    assert!(world.loot.inventory(1).is_none_or(|i| i.entries.is_empty()));
+
+    // A plan scroll goes onto its race's page as the board item, once; on another race's page or
+    // on the bag's it is refused.
+    let got = world.import_hero_items(
+        1,
+        &[
+            row(0x1A, 4, 279),
+            row(0x1A, 5, 280),
+            row(0x1B, 0, 279),
+            row(0x20, 0, 279),
+            row(1, 0, 279),
+            row(0x19, 2, 279),
+        ],
+    );
+    assert_eq!(
+        got.refused,
+        [
+            row(0x1A, 5, 280),
+            row(0x1B, 0, 279),
+            row(0x20, 0, 279),
+            row(1, 0, 279)
+        ]
+    );
+    let pages: Vec<_> = world
+        .loot
+        .inventory(1)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| (e.page, e.slot, e.item))
+        .collect();
+    assert_eq!(pages, [(0x19, 2, 279), (0x1A, 4, 280)]);
+
+    // The human worker rune 781 becomes board item 796 and only the human page takes it.
+    let got = world.import_hero_items(1, &[row(0x12, 0, 781), row(0x17, 0, 781)]);
+    assert_eq!(got.refused, [row(0x17, 0, 781)]);
+    assert_eq!(world.heroes.board(1).workers, [796, 0, 0, 0, 0, 0]);
+
+    // One creature sits on one hero place.
+    let hero = heroes
+        .items
+        .values()
+        .find(|i| {
+            i.is_hero()
+                && heroes.board_item_of(i.id).is_some()
+                && world
+                    .loot
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|c| c.items.requirements(i.id).is_empty())
+        })
+        .map(|i| i.id);
+    if let Some(rune) = hero {
+        let got = world.import_hero_items(1, &[row(0x11, 0, rune), row(0x11, 1, rune)]);
+        assert_eq!(got.refused, [row(0x11, 1, rune)]);
+        assert_eq!(
+            world.heroes.board(1).heroes[0],
+            heroes.board_item_of(rune).unwrap()
+        );
+        assert!(world.heroes.records.contains_key(&(1, 0)));
+    } else {
+        println!("no hero rune without a requirement");
+    }
 }
 
 /// The lobby's "Ready-made" avatar replaces the hero step's one: a free game on a predefined
@@ -451,12 +678,14 @@ fn a_ready_made_avatar_replaces_the_imported_hero() {
     }
     let hero = hero_block(&path);
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install: install.clone(),
         campaign_dir: None,
         corpus: dir("SPELLFORCE_CORPUS"),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -494,7 +723,7 @@ fn a_ready_made_avatar_replaces_the_imported_hero() {
     let panel = &mut shell.free_ui.as_mut().unwrap().panel;
     assert!(panel.select_stem("Coop_02_light"));
     // The stage's "predefined Avatar" button cycles to the ready-made templates.
-    panel.act(sf_ui::FreeGameAction::Template);
+    panel.choose_first_ready_made();
     let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
         panic!("the free game starts");
     };
@@ -515,9 +744,9 @@ fn a_ready_made_avatar_replaces_the_imported_hero() {
 }
 
 /// The written-down rule of `crate::saves::import` covers the original's *saves* too: a map
-/// save's player database carries the same hero block, and the import fallback reads it (level,
-/// experience, the attributes, the ability slots, the purse). The worn set and the spell pages of
-/// such a save are not in that item list (the database holds the bag page only).
+/// save's player database carries the same hero block, and the import fallback reads it as the
+/// savegame import does (level, attributes and ability slots; experience capped, purse 500 gold:
+/// SAVE-01-81).
 #[test]
 fn a_map_saves_player_database_gives_its_hero_block() {
     let Some(install) = install() else {
@@ -551,7 +780,11 @@ fn a_map_saves_player_database_gives_its_hero_block() {
     };
     assert_eq!(carry.choice.name, hero.name);
     assert_eq!(carry.progress.level, hero.level, "the database's level");
-    assert_eq!(carry.progress.xp, hero.xp, "the database's experience");
+    assert_eq!(
+        carry.progress.xp,
+        hero.xp.min(350_000),
+        "the database's experience, capped"
+    );
     assert_eq!(
         carry.base_words[..7],
         hero.base_stats[..7],
@@ -562,120 +795,6 @@ fn a_map_saves_player_database_gives_its_hero_block() {
         hero.ability_slots.to_vec(),
         "the database's ten ability slots"
     );
-    assert_eq!(
-        carry.copper,
-        hero.gold
-            .saturating_mul(10_000)
-            .saturating_add(hero.silver.saturating_mul(100))
-            .saturating_add(hero.copper),
-        "the database's purse"
-    );
-    println!(
-        "player database: level {}, xp {}, {} bag records, {} worn (the database carries none)",
-        carry.progress.level,
-        carry.progress.xp,
-        carry.bag.entries.len(),
-        carry.worn.len()
-    );
-}
-
-/// NET-04 (UI-01-66): the hero-choice page's imported character - the list beside the predefined
-/// multiplayer heroes - is the stage's start import, exactly as a pre-load character save is:
-/// the save's sheet, level, experience, purse and bag land in the world.
-#[test]
-fn a_picked_imported_avatar_in_the_hero_list_is_the_start_import() {
-    let Some(install) = install() else {
-        return;
-    };
-    let mut shell = crate::shell::tests::bare_shell(None);
-    shell.options.install = install.clone();
-    shell.settings.set("Game", "AvatarAutoAttack", 0);
-    shell.boot().expect("the install's catalogs");
-    shell.game_type = GameType::FreeGame;
-    shell.menu_action(MenuAction::FreeGame);
-    shell.pregame_action(sf_ui::PregameAction::PredefinedCharacter);
-    let templates = {
-        let boot = shell.boot.as_ref().expect("boot");
-        super::freegame::free_game_templates(
-            boot.catalogs.predefined.keys().map(String::as_str),
-            boot.addons.addon2,
-        )
-        .len()
-    };
-    // The page's own controls (UI-01-232): the imported entry after the predefined pictures and
-    // the Create button.
-    let page_actions: Vec<String> = shell
-        .free_game_tree()
-        .map(|tree| {
-            tree.buttons()
-                .filter_map(|b| b.action().map(|a| format!("{a:?}")))
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        page_actions.contains(&format!("PickHero({templates})")),
-        "the imported entry is on the page: {page_actions:?}"
-    );
-    assert!(
-        page_actions.contains(&"CreateHero".to_string()),
-        "the Create button is on the page: {page_actions:?}"
-    );
-    let panel = &mut shell
-        .free_ui
-        .as_mut()
-        .expect("the hero-choice page is up")
-        .panel;
-    let heroes = panel.imported_all().to_vec();
-    eprintln!("imported heroes: {heroes:?}");
-    assert!(
-        !heroes.is_empty(),
-        "the install's character saves are listed"
-    );
-    let first = heroes.first().expect("one hero");
-    let path = first.save.clone().expect("a character save path");
-    let carry = crate::saves::import_from_file(std::path::Path::new(&path)).expect("readable");
-    assert_eq!(carry.choice.name, first.name);
-    assert_eq!(
-        first.detail.lines().next(),
-        Some(format!("Level {} · {} XP", carry.progress.level, carry.progress.xp).as_str())
-    );
-    eprintln!("templates: {templates}, pick: {templates}");
-    assert_eq!(
-        panel.act(sf_ui::FreeGameAction::PickHero(templates)),
-        None,
-        "the pick returns to the map list without an event"
-    );
-    assert_eq!(
-        panel.imported().map(|h| h.name.clone()),
-        Some(first.name.clone()),
-        "the imported hero is the stage's"
-    );
-    assert!(panel.select_stem("Coop_02_light"));
-    let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
-        panic!("the free game starts");
-    };
-    assert!(setup.template.is_empty(), "{setup:?}");
-    shell.start_free_game(setup);
-    shell.load_game().expect("the free game's map builds");
-    let game = shell.game.as_deref().expect("a game");
-    let hero = game.hero();
-    let world = game.world_ref();
-    let figure = world.figure(hero).expect("the hero");
-    eprintln!(
-        "hero level {} xp {:?} copper {}",
-        figure.level,
-        world.xp.hero(figure.owner).map(|p| p.xp),
-        world.loot.copper(figure.owner)
-    );
-    assert_eq!(figure.level, carry.progress.level, "the save's level");
-    assert_eq!(
-        world.xp.hero(figure.owner).map(|p| p.xp),
-        Some(carry.progress.xp),
-        "the save's experience"
-    );
-    assert_eq!(
-        world.loot.copper(figure.owner),
-        carry.copper,
-        "the save's purse"
-    );
+    assert_eq!(carry.copper, 5_000_000, "the import's purse");
+    assert!(!carry.worn().is_empty(), "the worn set (0x7DA slot 0)");
 }

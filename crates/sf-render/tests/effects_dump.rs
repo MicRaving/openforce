@@ -167,3 +167,63 @@ fn scan_every_effect_for_invisible_or_broken_draws() {
     }
     println!("{report}");
 }
+
+/// The saved effects that draw an alpha-blended billboard or a decal (EFFECT-02-17, -18), with
+/// what each draws and the strongest alpha it reaches. Prints; `FX_PICTURES=1` turns it on.
+#[test]
+fn list_the_effects_that_blend_a_picture_on_the_screen_value() {
+    let Some(install) = std::env::var_os("SPELLFORCE_INSTALL").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    if std::env::var_os("FX_PICTURES").is_none() {
+        return;
+    }
+    let install = std::path::PathBuf::from(install);
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let art = Art::open(&install, &db).unwrap();
+    let lib = EffectLibrary::load(&|p: &str| art.read(p)).unwrap();
+    let fx = sf_render::effects::EffectArt::load(&art, &lib);
+    let floor = |_: f32, _: f32| 5.0;
+    let place = |x: f32| {
+        Placement::Figure(Box::new(Anchor::standing(
+            Frame::turned([x, 100.0, 5.0], 0.3),
+            1.9,
+        )))
+    };
+    for (object, name) in lib.saved_names() {
+        let mut seen = std::collections::BTreeMap::<String, f32>::new();
+        for k in 0..30 {
+            let inst = EffectInstance {
+                object,
+                key: 7,
+                begin: 0.0,
+                end: 3.0,
+                power: 1.0,
+                alpha: 1.0,
+                kind: 0,
+                line: 0,
+                target: place(100.0),
+                source: Some(place(90.0)),
+            };
+            let mut out = Emitted::default();
+            evaluate(&lib, &inst, k as f32 * 0.1, &floor, &mut out);
+            for d in &out.draws {
+                let (what, mesh, alpha) = match d {
+                    Draw::Billboard { mesh, colour, .. } => ("billboard", mesh, colour[3]),
+                    Draw::Decal { mesh, colour, .. } => ("decal", mesh, colour[3]),
+                    Draw::Mesh { .. } => continue,
+                };
+                let blends = fx.mesh_info(mesh).map(|m| m.0).unwrap_or_default();
+                let over = blends.iter().any(|p| p.0 == sf_render::scene::Blend::Alpha);
+                if alpha > 0.02 && (over || what == "decal") {
+                    let kind = if over { "alpha" } else { "other blend" };
+                    let most = seen.entry(format!("{what} {mesh} ({kind})")).or_default();
+                    *most = most.max(alpha);
+                }
+            }
+        }
+        for (what, alpha) in seen {
+            println!("PIC {name}: {what} {alpha:.2}");
+        }
+    }
+}

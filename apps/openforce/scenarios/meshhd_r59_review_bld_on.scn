@@ -1,6 +1,7 @@
 # meshhd_r59_review_bld_on: live review of the per-family HD models (lane meshhd-r59), hdmodels on. Part 2: the farmhouse, wall tower and an apple tree (straight walls and roof edges, rounder arches), then the town gate with its dome roof; 20 s each.
 # Borderless at the monitor's resolution; the preamble and the station order are the captured ones (the camera depends on them), only the holds are longer.
 # Needs OPENFORCE_GAMEDATA with models_hd. Review scenario: no golden references.
+# owner-review: HD buildings and tree: straighter walls and roof edges, rounder arches and dome
 set covers render
 set windowmode borderless
 set hdmodels on
@@ -14,6 +15,8 @@ wait_until cutscene == true within 120s
 speed 12
 wait_until cutscene == false within 240s
 speed 1
+# expect: the run draws without HD models; source: header (hdmodels on), ASSETS-03
+expect settings_game.hd_models_setting == true
 wait 1s
 setup peace
 weather clear

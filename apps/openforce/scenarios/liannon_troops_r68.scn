@@ -7,6 +7,7 @@
 # it, 0x008D3E00) and raises the figure event those machines missed, so the troops respawn on
 # their own scripts and march (SCRIPT-01-45). Base (r67, b30fc515): live 0, gone 5.
 # Needs the owner's save (xtask recipe owner_greyfell); skips cleanly without it.
+set retired the owner's Aaargh~000_Greyfell save it plays on no longer exists; every run skipped it
 set covers campaign,save
 set window 1280 720
 set speed 6

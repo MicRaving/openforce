@@ -262,6 +262,96 @@ fn tables_and_the_length() {
     assert_prints("local t = {} print(next(t))", "nil\n");
 }
 
+/// Clearing a field during traversal is allowed by the Lua 4.0 manual: the walk must
+/// resume after the cleared key instead of ending early, and a re-added key reuses its
+/// cell rather than growing the table (audit 2026-12-12, value.rs raw_set/raw_next).
+#[test]
+fn clearing_a_field_during_traversal_does_not_stop_the_walk() {
+    assert_prints(
+        "t={a=1,b=2,c=3} for k in t do t[k]=nil end print(next(t))",
+        "nil\n",
+    );
+    // Every key is still visited once when each visit clears its own key.
+    assert_prints(
+        "t={a=1,b=2,c=3} n=0 for k in t do n=n+1 t[k]=nil end print(n)",
+        "3\n",
+    );
+    // next(t, k) after clearing k goes on to the following pair.
+    assert_prints("t={a=1,b=2} k=next(t) t[k]=nil print(next(t,k))", "b\t2\n");
+}
+
+/// Churn is not growth: a re-added key reuses its cell, tombstones compact away, and a
+/// live cursor still resumes when compaction moved its cell.
+#[test]
+fn table_churn_reuses_cells_and_compaction_keeps_cursors() {
+    // 100,000 delete/re-add cycles on one key: one cell, not 100,000.
+    let t = sf_lua::Table::shared();
+    for i in 0..100_000 {
+        t.borrow_mut()
+            .raw_set(
+                sf_lua::Value::Number(1.0),
+                sf_lua::Value::Number(f64::from(i)),
+            )
+            .unwrap();
+        t.borrow_mut()
+            .raw_set(sf_lua::Value::Number(1.0), sf_lua::Value::Nil)
+            .unwrap();
+    }
+    assert!(
+        t.borrow().len() <= 2,
+        "cells after churn: {}",
+        t.borrow().len()
+    );
+
+    // Distinct keys churned through a table of bounded live size compact instead of
+    // growing without bound.
+    let t = sf_lua::Table::shared();
+    for i in 0..100_000 {
+        t.borrow_mut()
+            .raw_set(
+                sf_lua::Value::Number(f64::from(i)),
+                sf_lua::Value::Number(1.0),
+            )
+            .unwrap();
+        if i > 0 {
+            t.borrow_mut()
+                .raw_set(sf_lua::Value::Number(f64::from(i - 1)), sf_lua::Value::Nil)
+                .unwrap();
+        }
+    }
+    assert!(
+        t.borrow().len() <= 8,
+        "cells after distinct-key churn: {}",
+        t.borrow().len()
+    );
+
+    // A live cursor still resumes after compaction moved its cell.
+    let t = sf_lua::Table::shared();
+    for k in ["a", "b", "c"] {
+        t.borrow_mut()
+            .raw_set(sf_lua::Value::str(k), sf_lua::Value::Number(1.0))
+            .unwrap();
+    }
+    let cursor = sf_lua::Value::str("b");
+    t.borrow_mut()
+        .raw_set(sf_lua::Value::str("a"), sf_lua::Value::Nil)
+        .unwrap();
+    t.borrow_mut()
+        .raw_set(sf_lua::Value::str("c"), sf_lua::Value::Nil)
+        .unwrap();
+    // Two tombstones in three cells: this insert compacts first (b moves to 0) and then
+    // appends d, so a stale index would send the cursor past the end.
+    t.borrow_mut()
+        .raw_set(sf_lua::Value::str("d"), sf_lua::Value::Number(4.0))
+        .unwrap();
+    let (k, v) = t.borrow().raw_next(Some(&cursor)).unwrap().unwrap();
+    assert!(
+        sf_lua::value::values_equal(&k, &sf_lua::Value::str("d")),
+        "{k:?}"
+    );
+    assert_eq!(v.as_number(), Some(4.0));
+}
+
 #[test]
 fn patterns_match_the_reference() {
     assert_prints("print(strfind('hello world','o'))", "5\t5\n");

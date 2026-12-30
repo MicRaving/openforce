@@ -601,6 +601,23 @@ fn load_head(stem: &str) -> Option<HeadInput> {
     Some(head_input(asset))
 }
 
+/// Morph targets as entries per vertex (`n` of them).
+fn morph_entries(targets: &[sf_face::head_asset::HeadTarget], n: usize) -> Vec<Vec<MorphEntry>> {
+    let mut out: Vec<Vec<MorphEntry>> = vec![Vec::new(); n];
+    for t in targets {
+        for d in &t.deltas {
+            if let Some(list) = out.get_mut(d.vertex as usize) {
+                list.push(MorphEntry {
+                    shape: t.shape as u32,
+                    position: d.position,
+                    normal: d.normal,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The renderer's form of a head asset: morph targets as per-vertex entries indexed by
 /// [`synth::SHAPES`].
 fn head_input(asset: sf_face::head_asset::HeadAsset) -> HeadInput {
@@ -614,23 +631,13 @@ fn head_input(asset: sf_face::head_asset::HeadAsset) -> HeadInput {
         PartKind::Mouth => HeadPartKind::Mouth,
         PartKind::Lashes => HeadPartKind::Lashes,
         PartKind::Brows => HeadPartKind::Brows,
+        PartKind::Lid => HeadPartKind::Lid,
     };
     let parts = asset
         .primitives
         .into_iter()
         .map(|p| {
-            let mut morph: Vec<Vec<MorphEntry>> = vec![Vec::new(); p.positions.len()];
-            for t in &p.targets {
-                for d in &t.deltas {
-                    if let Some(list) = morph.get_mut(d.vertex as usize) {
-                        list.push(MorphEntry {
-                            shape: t.shape as u32,
-                            position: d.position,
-                            normal: d.normal,
-                        });
-                    }
-                }
-            }
+            let morph = morph_entries(&p.targets, p.positions.len());
             HeadPartInput {
                 kind: kind(p.part),
                 vertices: p
@@ -677,6 +684,24 @@ fn head_input(asset: sf_face::head_asset::HeadAsset) -> HeadInput {
             },
         },
         parts,
+        cut: asset.cut.map(|c| sf_render::face_head::cut::HeadCut {
+            host_hash: c.host_hash,
+            jaw: synth::shape_index("jawOpen").unwrap_or(0) as u32,
+            skins: c
+                .skins
+                .into_iter()
+                .map(|s| sf_render::face_head::cut::CutSkin {
+                    submesh: s.submesh,
+                    corners: s
+                        .corners
+                        .iter()
+                        .map(|c| (c.triangle, c.weights()))
+                        .collect(),
+                    morph: morph_entries(&s.targets, s.corners.len()),
+                    indices: s.indices,
+                })
+                .collect(),
+        }),
         textures: asset
             .textures
             .into_iter()
@@ -1597,7 +1622,7 @@ impl Game {
             || self.script.as_ref().is_some_and(|s| s.cutscene().active());
         self.face_collect_loads();
         for &slot in &wanted {
-            if self.face.live.swaps.contains_key(&slot) {
+            if self.live.has_pending_figure(slot) || self.face.live.swaps.contains_key(&slot) {
                 continue;
             }
             let Some(at) = self.live.figures.iter().position(|f| f.index == slot) else {
@@ -1646,6 +1671,9 @@ impl Game {
         }
         let slots: Vec<u16> = self.face.live.swaps.keys().copied().collect();
         for slot in slots {
+            if self.live.has_pending_figure(slot) {
+                continue;
+            }
             let at = self.live.figures.iter().position(|f| f.index == slot);
             let want = wanted.contains(&slot);
             let basic_rest = self
@@ -1814,6 +1842,7 @@ mod tests {
                 joints: Vec::new(),
                 inverse_bind: Vec::new(),
                 hide: HeadHide::HeadWeight(0.5),
+                cut: None,
                 parts: Vec::new(),
                 textures: Vec::new(),
                 targets: 0,

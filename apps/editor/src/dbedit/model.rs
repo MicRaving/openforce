@@ -94,6 +94,10 @@ const HISTORY_LIMIT: usize = 256;
 pub const TEXT: u16 = 2016;
 /// The `spells` chunk (76-byte rows, key `SpellID`).
 pub const SPELLS: u16 = 2002;
+/// The `units` chunk: a unit's rows own a copy of its creature when duplicated.
+const UNITS: u16 = 2024;
+/// The `creatures` chunk a unit's stats live in.
+const CREATURES: u16 = 2005;
 /// The `spell_lines` chunk a spell's name comes from (`spells.SpellLine` → `StringID` → text).
 pub const SPELL_LINES: u16 = 2054;
 /// The display language when none is chosen: **1**, the game's own (`sf_ui::text::
@@ -314,6 +318,17 @@ fn record_value(record: &Record, field: &Field) -> Option<Value> {
     }
 }
 
+/// A record's whole field map (the baseline's own values), for readers outside this module that
+/// address one record of a multi-record key (a text row's language records) directly.
+pub(crate) fn record_fields(record: &Record, fields: &[Field]) -> FieldEdits {
+    fields
+        .iter()
+        .filter_map(|field| {
+            record_value(record, field).map(|value| (field.name.to_string(), value))
+        })
+        .collect()
+}
+
 /// A row's key, read from the front of its record, little-endian.
 fn read_key(record: &Record, width: KeyWidth) -> Option<i64> {
     let bytes = record.bytes().get(..width.bytes())?;
@@ -472,6 +487,25 @@ impl TableDoc {
     /// The tables that can be edited (decoded, with an integer identity field), ascending.
     pub fn chunks(&self) -> Vec<u16> {
         self.index.keys().copied().collect()
+    }
+
+    /// Every table that needs an overlay written or removed on Save: the baseline's tables plus
+    /// any table the edits or the saved state name, including an extension chunk (2033/2034/
+    /// 2035/2037) the shipped `GameData.cff` has no table for.
+    pub fn touched_chunks(&self) -> Vec<u16> {
+        let mut chunks: Vec<u16> = self.chunks();
+        chunks.extend(
+            self.state
+                .rows
+                .keys()
+                .chain(self.state.row_sets.keys())
+                .chain(self.saved.rows.keys())
+                .chain(self.saved.row_sets.keys())
+                .map(|(chunk, _)| *chunk),
+        );
+        chunks.sort_unstable();
+        chunks.dedup();
+        chunks
     }
 
     /// The selected table.
@@ -740,6 +774,45 @@ impl TableDoc {
         }
         self.revision = self.revision.wrapping_add(1);
         Ok(count)
+    }
+
+    /// Fold a finished operation's edits into the document without an undo step of its own: the
+    /// state takes `edits`' keys and drops `dropped`'s, every undo snapshot takes the same fold,
+    /// and the keys count as on disk (`saved`). The monument repair's one operation (FACTION-01-6):
+    /// its maps, its Lua rows and its data are written together, so no undo state may go back
+    /// behind the move — the confirmation says so, and this keeps the document at it.
+    pub fn fold_saved(&mut self, edits: &DocEdits, dropped: &[(u16, i64)]) {
+        let fold = |set: &mut DocEdits| {
+            for key in dropped {
+                set.rows.remove(key);
+                set.row_sets.remove(key);
+            }
+            for (key, row) in &edits.rows {
+                set.rows.insert(*key, row.clone());
+            }
+            for (key, rows) in &edits.row_sets {
+                set.row_sets.insert(*key, rows.clone());
+            }
+        };
+        let mut next = self.draft();
+        fold(&mut next);
+        for snapshot in &mut self.undo {
+            fold(snapshot);
+        }
+        for snapshot in &mut self.redo {
+            fold(snapshot);
+        }
+        self.state = next;
+        fold(&mut self.saved);
+        // A snapshot the fold made equal to the document is no step (the repair's own commits
+        // all folded into it): undoing it would do nothing, so it does not wait as one.
+        while self.undo.last().is_some_and(|top| *top == self.state) {
+            self.undo.pop();
+        }
+        while self.redo.last().is_some_and(|top| *top == self.state) {
+            self.redo.pop();
+        }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Whether the row has any edit (or is new).
@@ -1235,11 +1308,19 @@ impl TableDoc {
                     .map(|(_, k)| self.display_name(key, *k))
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| "one row".to_string());
-                format!("{row}: {fields} value(s)")
+                format!(
+                    "{row}: {fields} value{}",
+                    crate::ui::widgets::plural_suffix(fields)
+                )
             }
             _ => {
                 let tables: Vec<String> = chunks.iter().map(|chunk| table(*chunk)).collect();
-                format!("{}: {keys} row(s), {fields} value(s)", tables.join(" + "))
+                format!(
+                    "{}: {keys} row{}, {fields} value{}",
+                    tables.join(" + "),
+                    crate::ui::widgets::plural_suffix(keys),
+                    crate::ui::widgets::plural_suffix(fields)
+                )
             }
         }
     }
@@ -1631,8 +1712,15 @@ impl TableDoc {
     /// Every language's words of a text id, ascending by language: the text table's effective row
     /// set (the project's edit first, else the baseline), so a language a project added shows too.
     pub fn text_languages(&self, id: u16) -> Vec<(u8, String)> {
+        // The baseline lookup reads the prebuilt text map: scanning the 176k-row text table per
+        // id made the names check and the Look tab take seconds per frame.
+        let Some(rows) = self.state.row_sets.get(&(TEXT, i64::from(id))) else {
+            let mut out = self.texts.get(&id).cloned().unwrap_or_default();
+            out.sort_by_key(|(language, _)| *language);
+            out.dedup_by_key(|(language, _)| *language);
+            return out;
+        };
         let field = self.text_field();
-        let rows = self.current_row_set(TEXT, i64::from(id));
         let mut out: Vec<(u8, String)> = rows
             .iter()
             .filter_map(|row| {
@@ -1701,6 +1789,73 @@ impl TableDoc {
         Ok(())
     }
 
+    /// Set **every** language's words of a text id in one undo step: every row the id carries
+    /// and every language the database carries whose code page can store the words. Returns the
+    /// languages written. A language the id lacks gains a row when the database has the column.
+    pub fn set_text_all(&mut self, id: u16, words: &str) -> Result<Vec<u8>, EditError> {
+        let field = self.text_field();
+        let f = self
+            .resolve(TEXT, field)
+            .ok_or_else(|| EditError::new(TEXT, Some(i64::from(id)), None, EditProblem::NoField))?;
+        let mut languages: Vec<u8> = self.languages();
+        if languages.is_empty() {
+            languages.push(self.language);
+        }
+        for (language, _) in self.text_languages(id) {
+            if !languages.contains(&language) {
+                languages.push(language);
+            }
+        }
+        languages.sort_unstable();
+        languages.dedup();
+        let mut rows = self.current_row_set(TEXT, i64::from(id));
+        let mut written = Vec::new();
+        for language in languages {
+            if sf_data::language::encode_text(words, language).is_none() {
+                continue;
+            }
+            let value = validate_value_in(f.kind, &Value::String(words.to_string()), language)
+                .map_err(|p| EditError::new(TEXT, Some(i64::from(id)), Some(f.name), p))?;
+            match rows
+                .iter_mut()
+                .find(|r| r.get("Language").and_then(Value::as_u64) == Some(u64::from(language)))
+            {
+                Some(row) => {
+                    row.insert(field.to_string(), value);
+                }
+                None => {
+                    let mut row = FieldEdits::new();
+                    for f in self.fields(TEXT) {
+                        let value = if f.name == field {
+                            value.clone()
+                        } else if f.name == "Language" {
+                            Value::from(i64::from(language))
+                        } else if sf_mod::identity_field(TEXT) == Some(f.name) {
+                            Value::from(i64::from(id))
+                        } else {
+                            default_value(f.kind)
+                        };
+                        row.insert(f.name.to_string(), value);
+                    }
+                    rows.push(row);
+                }
+            }
+            written.push(language);
+        }
+        if written.is_empty() {
+            return Err(EditError::new(
+                TEXT,
+                Some(i64::from(id)),
+                Some(f.name),
+                EditProblem::Unencodable,
+            ));
+        }
+        let mut next = self.draft();
+        self.put_row_set(&mut next, TEXT, i64::from(id), rows);
+        self.commit(next);
+        Ok(written)
+    }
+
     /// Delete a keyed row: the edit is an empty row set, which the overlay writes as the key's
     /// rows being replaced by none. A row that exists only in the edits is dropped from them.
     /// The rows that name the deleted key (a reference field elsewhere) are the author's to fix;
@@ -1717,8 +1872,100 @@ impl TableDoc {
         }
         let mut next = self.draft();
         self.put_row_set(&mut next, chunk, key, Vec::new());
+        // A row that lives only in the edits (a copied or added row) has no baseline to delete:
+        // drop its per-field edit so the row is gone.
+        if self.baseline_rows(chunk, key).is_empty() {
+            next.rows.remove(&(chunk, key));
+        }
         self.commit(next);
         Ok(())
+    }
+
+    /// Delete a row the mod added (a key with no record in the game's data) in **one** undo
+    /// step, together with what creating it wrote: its child tables under the same key, the
+    /// name text it made (when that text is new too) and, for a unit, the copy of its creature
+    /// no other unit names. A row of the game's own data is left alone (reset it instead) and
+    /// `false` is returned.
+    pub fn delete_added_row(&mut self, chunk: u16, key: i64) -> bool {
+        if self.has_baseline_row(chunk, key) || !self.row_exists(chunk, key) {
+            return false;
+        }
+        let mut next = self.draft();
+        self.drop_added_key(&mut next, chunk, key);
+        self.commit(next);
+        true
+    }
+
+    /// Take an added row out of `next` (see [`Self::delete_added_row`]). The row's values are
+    /// read from `next` first, then from the document, because `next` is where its edits are.
+    fn drop_added_key(&self, next: &mut DocEdits, chunk: u16, key: i64) {
+        let value = |name: &str| -> Option<i64> {
+            next.rows
+                .get(&(chunk, key))
+                .and_then(|row| row.get(name))
+                .and_then(Value::as_i64)
+                .or_else(|| {
+                    next.row_sets
+                        .get(&(chunk, key))
+                        .and_then(|rows| rows.first())
+                        .and_then(|row| row.get(name))
+                        .and_then(Value::as_i64)
+                })
+                .or_else(|| self.value_of(chunk, key, name).and_then(|v| v.as_i64()))
+        };
+        let text = value("StringID").and_then(|t| u16::try_from(t).ok());
+        let creature = if chunk == UNITS {
+            value("CreoID").filter(|creature| *creature != 0)
+        } else {
+            None
+        };
+        next.rows.remove(&(chunk, key));
+        next.row_sets.remove(&(chunk, key));
+        for child in super::presets::children_of(chunk) {
+            next.rows.remove(&(child.chunk, key));
+            next.row_sets.remove(&(child.chunk, key));
+        }
+        // The name text a duplicate made is new; the game's own text is never touched.
+        if let Some(id) = text {
+            if !self.has_baseline_row(TEXT, i64::from(id)) {
+                next.rows.remove(&(TEXT, i64::from(id)));
+                next.row_sets.remove(&(TEXT, i64::from(id)));
+            }
+        }
+        // A duplicated unit owns a copy of its creature: it goes when no other unit names it.
+        if let Some(creature) = creature {
+            let named_elsewhere = self.keys(UNITS).into_iter().any(|other| {
+                other != key
+                    && self
+                        .value_of(UNITS, other, "CreoID")
+                        .and_then(|v| v.as_i64())
+                        == Some(creature)
+            });
+            if !named_elsewhere && !self.has_baseline_row(CREATURES, creature) {
+                self.drop_added_key(next, CREATURES, creature);
+            }
+        }
+    }
+
+    /// Delete several keyed rows as **one** undo step: a key with baseline rows becomes an empty
+    /// row set, a key that lives only in the edits is dropped. Returns how many keys went.
+    pub fn remove_rows(&mut self, keys: &[(u16, i64)]) -> usize {
+        let mut next = self.draft();
+        let mut removed = 0usize;
+        for &(chunk, key) in keys {
+            if self.identity_of(chunk).is_err() || !self.row_exists(chunk, key) {
+                continue;
+            }
+            self.put_row_set(&mut next, chunk, key, Vec::new());
+            if self.baseline_rows(chunk, key).is_empty() {
+                next.rows.remove(&(chunk, key));
+            }
+            removed += 1;
+        }
+        if removed > 0 {
+            self.commit(next);
+        }
+        removed
     }
 
     // ---- a key whose rows are a set --------------------------------------------------------
@@ -2162,6 +2409,26 @@ pub(crate) mod testutil {
         .concat();
         let db = Database::parse(&cff(&[(2026, 1, payload)])).expect("fixture parses");
         TableDoc::new(db)
+    }
+
+    /// One record of a table's field map, with the named integer values laid in.
+    pub fn row(chunk: u16, values: &[(&str, i64)]) -> Vec<u8> {
+        let spec = sf_data::fields::spec(chunk).expect("fixture table has a field map");
+        let mut out = vec![0u8; usize::from(spec.record_size)];
+        let mut at = 0usize;
+        for field in spec.fields {
+            if let Some((_, value)) = values.iter().find(|(n, _)| *n == field.name) {
+                let size = field.kind.size();
+                let bytes = (*value as u64).to_le_bytes();
+                if let Some(slot) = out.get_mut(at..at.saturating_add(size)) {
+                    for (dst, src) in slot.iter_mut().zip(bytes) {
+                        *dst = src;
+                    }
+                }
+            }
+            at = at.saturating_add(field.kind.size());
+        }
+        out
     }
 }
 
@@ -2725,5 +2992,77 @@ mod tests {
         );
         assert!(doc.merge_row_sets(&bad).is_err());
         assert!(doc.row_sets().is_empty());
+    }
+
+    /// EDAUD-11: a row the mod added is deleted with what creating it wrote (its child rows, its
+    /// new name text), in one undo step; a row of the game's own data is left alone.
+    #[test]
+    fn deleting_an_added_row_takes_its_children_and_text_and_undoes() {
+        let units = row(2024, &[("UnitID", 7), ("StringID", 5)]);
+        let texts = row(2016, &[("ID", 5), ("Language", 1)]);
+        let db =
+            Database::parse(&cff(&[(2024, 1, units), (2016, 1, texts)])).expect("fixture parses");
+        let mut doc = TableDoc::new(db);
+        doc.add_row(2024, 9).unwrap();
+        doc.set_text_in(100, 1, "Goblin").unwrap();
+        doc.set_field(2024, 9, "StringID", json!(100)).unwrap();
+        doc.add_child_row(2026, 9).unwrap();
+        doc.take_steps();
+
+        assert!(doc.delete_added_row(2024, 9));
+        assert!(!doc.row_exists(2024, 9));
+        assert!(
+            !doc.row_sets().contains_key(&(2026, 9)),
+            "its child rows go too"
+        );
+        assert!(
+            doc.text_languages(100).is_empty(),
+            "its new name text goes too"
+        );
+        assert_eq!(doc.take_steps().len(), 1, "one undo step");
+        // The game's own row stays, and is never deleted.
+        assert!(doc.row_exists(2024, 7));
+        assert!(
+            !doc.delete_added_row(2024, 7),
+            "a game row is reset, not deleted"
+        );
+        assert!(doc.row_exists(2024, 7));
+
+        assert!(doc.undo());
+        assert!(doc.row_exists(2024, 9));
+        assert!(doc.row_sets().contains_key(&(2026, 9)));
+        assert_eq!(doc.text_languages(100), vec![(1, "Goblin".to_string())]);
+    }
+
+    /// EDAUD-10: the Russian and Polish rows of the text table read in their own code page
+    /// (Windows-1251, 1250), never as Windows-1252 mojibake, and a write goes back into the
+    /// row's page. Corpus test: skipped without the install.
+    #[test]
+    fn russian_and_polish_text_rows_read_and_write_in_their_code_page() {
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL") else {
+            println!("skip: no install");
+            return;
+        };
+        let Ok(mut doc) = TableDoc::load_install(std::path::Path::new(&install)) else {
+            println!("skip: the install's database is not readable");
+            return;
+        };
+        // "Player data is invalid" (30727) has a row in all seven languages of the shipped table.
+        let rows: std::collections::BTreeMap<u8, String> =
+            doc.text_languages(30727).into_iter().collect();
+        let russian = rows.get(&5).cloned().unwrap_or_default();
+        let polish = rows.get(&6).cloned().unwrap_or_default();
+        assert!(
+            russian.contains('Н'),
+            "Russian reads as Cyrillic, not Latin-1: {russian:?}"
+        );
+        assert!(polish.contains('ą'), "Polish reads as CP1250: {polish:?}");
+        // A write goes back into the row's own code page and reads the same.
+        doc.set_text_in(30727, 5, "Проверка").unwrap();
+        let written = doc
+            .text_languages(30727)
+            .into_iter()
+            .find(|(language, _)| *language == 5);
+        assert_eq!(written, Some((5, "Проверка".to_string())));
     }
 }

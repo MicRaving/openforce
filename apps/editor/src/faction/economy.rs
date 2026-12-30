@@ -144,10 +144,9 @@ pub fn show(
                         badge(ui, BadgeTone::Neutral, &format!("0x{:03X}", monument.kind));
                         ui.label(egui::RichText::new(&monument.name).color(theme.text));
                         ui.label(
-                            egui::RichText::new(format!(
-                                "{} ground outline(s)",
+                            egui::RichText::new(format!("{} ground outline{}", 
                                 monument.outline_rows
-                            ))
+                            ,  crate::ui::widgets::plural_suffix(monument.outline_rows)))
                             .small()
                             .color(theme.mute),
                         );
@@ -263,6 +262,124 @@ pub fn show(
                         state.open_row = Some((ITEM_UI, i64::from(rune.item)));
                     }
                 });
+            }
+            // The worker body: the engine's six are hard-coded; chunk 2038 lets a race name its
+            // own body items (plain / employed) from the shipped figure-part library.
+            let engine_race = doc
+                .value_of(RACE_EXTENSION, i64::from(faction.race), "EngineRace")
+                .and_then(|v| v.as_i64())
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| (1..=6).contains(n))
+                .unwrap_or(faction.race);
+            let default_body = sf_game::rts::workers::worker_body(engine_race);
+            let current_body = faction.worker_body.or(default_body);
+            if let Some((plain, employed)) = current_body {
+                let mut bodies: Vec<(u16, String)> = doc
+                    .keys(ITEMS)
+                    .into_iter()
+                    .filter_map(|key| {
+                        let item = u16::try_from(key).ok()?;
+                        let type1 = doc
+                            .value_of(ITEMS, key, "ItemType1")
+                            .and_then(|v| v.as_i64())?;
+                        let type2 = doc
+                            .value_of(ITEMS, key, "ItemType2")
+                            .and_then(|v| v.as_i64())?;
+                        if type1 != 1 || !matches!(type2, 11 | 13) {
+                            return None;
+                        }
+                        let name = doc.display_name(ITEMS, key);
+                        let lower = name.to_ascii_lowercase();
+                        let wanted = lower.contains("worker")
+                            || [
+                                "skeleton", "zombie", "ghoul", "spectre", "wraith", "undead",
+                            ]
+                            .iter()
+                            .any(|word| lower.contains(word));
+                        wanted.then(|| (item, name.trim().to_string()))
+                    })
+                    .collect();
+                for item in [plain, employed] {
+                    if !bodies.iter().any(|(id, _)| *id == item) {
+                        bodies.push((item, doc.display_name(ITEMS, i64::from(item)).trim().to_string()));
+                    }
+                }
+                bodies.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                let label_of = |item: u16| {
+                    bodies
+                        .iter()
+                        .find(|(id, _)| *id == item)
+                        .map_or_else(|| format!("#{item}"), |(id, name)| format!("#{id} {name}"))
+                };
+                let mut picked_plain = plain;
+                let mut picked_employed = employed;
+                ui.add_space(style::SPACE_2);
+                let default_label = default_body.map_or_else(
+                    || "none".to_string(),
+                    |(plain, employed)| format!("#{plain}/#{employed}"),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Worker body")
+                            .strong()
+                            .color(theme.text),
+                    );
+                    ui.label(
+                        egui::RichText::new(if faction.worker_body.is_some() {
+                            format!(
+                                "chunk 2038 (engine race {engine_race} default: {default_label})"
+                            )
+                        } else {
+                            format!(
+                                "engine race {engine_race} default {default_label} (chunk 2038 overrides it)"
+                            )
+                        })
+                        .small()
+                        .color(theme.mute),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Plain").small().color(theme.dim));
+                    egui::ComboBox::from_id_salt("faction_worker_body_plain")
+                        .selected_text(label_of(picked_plain))
+                        .width(210.0)
+                        .show_ui(ui, |ui| {
+                            for (item, name) in &bodies {
+                                ui.selectable_value(
+                                    &mut picked_plain,
+                                    *item,
+                                    format!("#{item} {name}"),
+                                );
+                            }
+                        });
+                    ui.label(egui::RichText::new("Employed").small().color(theme.dim));
+                    egui::ComboBox::from_id_salt("faction_worker_body_employed")
+                        .selected_text(label_of(picked_employed))
+                        .width(210.0)
+                        .show_ui(ui, |ui| {
+                            for (item, name) in &bodies {
+                                ui.selectable_value(
+                                    &mut picked_employed,
+                                    *item,
+                                    format!("#{item} {name}"),
+                                );
+                            }
+                        });
+                });
+                if picked_plain != plain || picked_employed != employed {
+                    match super::edits::set_worker_body(
+                        doc,
+                        faction.race,
+                        picked_plain,
+                        picked_employed,
+                    ) {
+                        Ok(line) => {
+                            edited = true;
+                            *notice = Some((false, line));
+                        }
+                        Err(error) => *notice = Some((true, error)),
+                    }
+                }
             }
             if faction.worker_runes.is_empty() {
                 ui.label(

@@ -1,0 +1,84 @@
+# figs203: the variety of figures (ours, IMPROVE-C2; RENDER-06-VAR, FIG-JOB-60/-61) through the Graphics
+# page's own row. Off by default: a talking troll stands in its idle and no figure has a look of its own.
+# On: the troll gestures, goblins differ, a group dies in more than one way; thrown bodies come to rest.
+set covers render,ui
+set window 1280 720
+set speed 3
+set timeout 900s
+set wallclock off
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+# The troll alone, talking, with the setting off: the shipped library has no talk movie.
+setup spawn 449 190 287 0
+wait 1s
+let t = nearest hostile
+setup talking 449 on
+wait 1s
+expect settings_game.figure_variety == false
+expect figure.$t.clip == Idle
+expect figure.$t.look.bits == 0
+
+# On through the Graphics page (foot slot 26, under the first column).
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 5f
+click options mode 1
+wait 5f
+expect options.value.Graphic.FigureVariety == 0
+click options row 26
+wait 5f
+expect options.value.Graphic.FigureVariety == 1
+capture options_variety_row
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.figure_variety == true
+wait 1s
+expect figure.$t.clip == Talk
+# A troll's body is one of the side-coloured ones (_cold/_warm): it keeps its unit's
+# shade and differs in size only.
+expect figure.$t.look.bits == 0
+expect figure.$t.look.grow != 0
+print figure.$t
+capture troll_talks
+
+# It dies by one blow and lies at rest; a dead troll is quiet.
+setup talking 449 off
+setup ragdolls on
+setup slay 449
+wait 1s
+expect figure.$t.dead == true
+expect figure.$t.clip == Die
+print figure.$t
+wait 4s
+expect figure.$t.resting == true
+
+# A group of goblins, then the same group fallen.
+setup spawn 268 184 288 0 10
+wait 1s
+let g = nearest hostile
+expect figure.$g.look.bits > 0
+print figure.$g
+capture goblins_differ
+setup slay 268
+wait 5s
+expect figure.$g.resting == true
+print figure.$g
+capture goblins_fallen

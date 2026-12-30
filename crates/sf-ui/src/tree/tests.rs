@@ -350,6 +350,33 @@ fn sync_follows_a_rebuilt_screen_through_setters() {
 }
 
 #[test]
+fn a_rebuild_keeps_the_pressed_button_until_its_release() {
+    let fonts = FontSet::new();
+    let scale = UiScale::IDENTITY;
+    let mut s = legacy();
+    let mut t = Tree::from_screen(&s);
+    let _ = t.take_damage(&fonts, scale);
+    // Press a button on the tree; a rebuild of the same screen (a changed label elsewhere, as a
+    // lobby update does) must keep the press so the release still fires its action.
+    let (rect, action) = s
+        .widgets()
+        .iter()
+        .find_map(|w| match w {
+            Widget::Button(b) if b.enabled && b.action != 0 => Some((b.rect, b.action)),
+            _ => None,
+        })
+        .expect("a button");
+    let (x, y) = (rect.x + 2, rect.y + 2);
+    t.pointer_move(x, y);
+    t.pointer_down(x, y);
+    assert!(t.pressed().is_some(), "the button is pressed");
+    assert!(s.set_label_text("Title", "Other"));
+    t.sync_from_screen_keeping_pressed(&s);
+    assert!(t.pressed().is_some(), "the rebuild kept the press");
+    assert_eq!(t.pointer_up(x, y), Some(action));
+}
+
+#[test]
 fn every_pixel_hits_what_the_legacy_screen_hits() {
     let s = legacy();
     let t = Tree::from_screen(&s);

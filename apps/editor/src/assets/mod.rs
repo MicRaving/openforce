@@ -6,9 +6,10 @@
 //!
 //! # The rules this module keeps
 //!
-//! * **One section, four pages.** [`Page::Browse`] lists the assets, [`Page::Import`] takes new
+//! * **One section, five pages.** [`Page::Browse`] lists the assets, [`Page::Import`] takes new
 //!   ones, [`Page::Skins`] and [`Page::Layouts`] are the two UI tools (their panels are
-//!   `crate::uiskin` and `crate::uilayout`, moved, not rewritten).
+//!   `crate::uiskin` and `crate::uilayout`, moved, not rewritten), and [`Page::Packs`] browses
+//!   and edits one `.ofpak` at a time (`super::pack`).
 //! * **A licence and an author before anything is written.** No file enters the mod without them
 //!   ([`crate::import`]'s rule). The hub asks once for a batch ([`LicenceGate`]) and remembers the
 //!   answer **per asset**: a file whose import record already carries a licence is not asked
@@ -23,6 +24,7 @@
 
 pub mod art;
 pub mod browse;
+pub mod pack;
 pub mod usages;
 pub mod view;
 
@@ -59,9 +61,11 @@ pub enum TileArt<'a> {
     Waveform(&'a art::Waveform),
     /// A movie's first picture.
     Movie(&'a egui::TextureHandle),
+    /// A raw `.bik`'s container facts (edkit26).
+    Bik(&'a art::BikFacts),
 }
 
-/// The hub's four pages, in the order the left pane lists them.
+/// The hub's five pages, in the order the left pane lists them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     /// The tiles and the inspector.
@@ -73,11 +77,19 @@ pub enum Page {
     Skins,
     /// The HUD's buttons and what they do (`crate::uilayout`).
     Layouts,
+    /// One `.ofpak` browsed and edited (`super::pack`).
+    Packs,
 }
 
 impl Page {
     /// Every page, top to bottom.
-    pub const ALL: [Page; 4] = [Page::Browse, Page::Import, Page::Skins, Page::Layouts];
+    pub const ALL: [Page; 5] = [
+        Page::Browse,
+        Page::Import,
+        Page::Skins,
+        Page::Layouts,
+        Page::Packs,
+    ];
 
     /// The page's word in the left pane and its header.
     pub fn title(self) -> &'static str {
@@ -86,6 +98,7 @@ impl Page {
             Page::Import => "Import",
             Page::Skins => "Interface skins",
             Page::Layouts => "Interface layouts",
+            Page::Packs => "Packs (.ofpak)",
         }
     }
 
@@ -96,6 +109,7 @@ impl Page {
             Page::Import => "import",
             Page::Skins => "skins",
             Page::Layouts => "layouts",
+            Page::Packs => "packs",
         }
     }
 
@@ -110,6 +124,7 @@ impl Page {
                 "imports" | "new" => Some(Page::Import),
                 "skins" | "ui skins" | "ui" => Some(Page::Skins),
                 "layouts" | "ui layouts" | "hud" => Some(Page::Layouts),
+                "pack" | "packs" | "ofpak" => Some(Page::Packs),
                 _ => None,
             })
     }
@@ -121,6 +136,7 @@ impl Page {
             Page::Import => Icon::Plus,
             Page::Skins => Icon::Layers,
             Page::Layouts => Icon::Grid,
+            Page::Packs => Icon::Folder,
         }
     }
 
@@ -140,6 +156,10 @@ impl Page {
                  the shipped file's name."
             }
             Page::Layouts => "Where the HUD's and the menus' buttons sit, and what each one does.",
+            Page::Packs => {
+                "One .ofpak at a time: its entries with sizes, compression and hashes, a text \
+                 preview, extraction, and removals and replacements saved to a new pack."
+            }
         }
     }
 }
@@ -322,7 +342,31 @@ impl BatchLicence {
     }
 }
 
-/// The Assets section's state.
+/// The Assets hub's Problems-dock rows (EDAUD-33): a file this mod holds without a licence or
+/// author in `imports.json` (the hub's own promise is that nothing enters without them). An
+/// adapter only - the licence rule stays in [`crate::import`] and the catalogue.
+pub fn problems(state: &AssetsState) -> Vec<crate::ui::problems::Problem> {
+    use crate::ui::problems::{Jump, Problem, Severity, Source};
+    state
+        .assets()
+        .iter()
+        .filter(|asset| asset.from_mod && asset.licence.trim().is_empty())
+        .map(|asset| {
+            Problem::new(
+                Severity::Warning,
+                Source::Asset,
+                asset.name.clone(),
+                "this mod's file has no licence or author recorded in imports.json",
+            )
+            .going_to(Jump::Asset {
+                name: Some(asset.name.clone()),
+                import: false,
+            })
+        })
+        .collect()
+}
+
+/// The Assets hub's state.
 pub struct AssetsState {
     pub page: Page,
     /// The kind filter; `None` is every kind.
@@ -330,6 +374,8 @@ pub struct AssetsState {
     /// The source filter: the mod alone, or the mod and the game (`This mod` / `Game files`).
     pub mod_only: bool,
     pub search: String,
+    /// A Find command asked to focus the search field (EDAUD-29).
+    focus_search: bool,
     /// The batch licence answer.
     pub gate: LicenceGate,
     /// The licence and author an asset already has, by its import target stem: the answer is
@@ -396,6 +442,19 @@ pub struct AssetsState {
     pub layout_screen: Option<String>,
     /// Every sound and movie this section started, in order (the log and a scenario's evidence).
     pub started: Vec<String>,
+    /// The Packs page's own state: the opened pack, the choice and the staged changes.
+    pub pack: pack::PackPanel,
+    /// The import records before each licence write, with the mod folder they were read from:
+    /// the undo restores them (EDAUD-06).
+    licence_undo: Vec<(std::path::PathBuf, Vec<ImportRecord>)>,
+    /// The import records an undo took back (EDAUD-06).
+    licence_redo: Vec<(std::path::PathBuf, Vec<ImportRecord>)>,
+    /// Bumped when [`Self::ensure_catalogue`] drops the licence stacks for a real mod-folder
+    /// change: the shell forgets the History's Assets steps with the same bump, so no step
+    /// outlives its stack.
+    folder_serial: u64,
+    /// The project History's hook: one step per licence write (EDAUD-06).
+    steps: crate::ui::history::Hook,
 }
 
 impl Default for AssetsState {
@@ -412,6 +471,7 @@ impl AssetsState {
             category: None,
             mod_only: false,
             search: String::new(),
+            focus_search: false,
             gate: LicenceGate::default(),
             accepted: BTreeMap::new(),
             assets: Vec::new(),
@@ -444,12 +504,52 @@ impl AssetsState {
             skin_screen: None,
             layout_screen: None,
             started: Vec::new(),
+            pack: pack::PackPanel::new(),
+            licence_undo: Vec::new(),
+            licence_redo: Vec::new(),
+            folder_serial: 0,
+            steps: crate::ui::history::Hook::new(),
         }
     }
 
     /// Show a page, keeping the filters and the choice.
     pub fn open_page(&mut self, page: Page) {
         self.page = page;
+    }
+
+    /// Whether the catalogue has been read at least once (the Problems feed waits for it).
+    pub fn has_catalogue(&self) -> bool {
+        self.seen.is_some()
+    }
+
+    /// EDAUD-29: the Find command shows the browser and focuses its search field.
+    pub fn request_find(&mut self) {
+        self.page = Page::Browse;
+        self.focus_search = true;
+    }
+
+    /// EDAUD-29: the Delete command on the selected import. The first press asks (sets the
+    /// confirmation the inspector shows), the second removes it - the same two-step safety as
+    /// the Remove… button, because deleting an import is not undoable.
+    pub fn delete_selected(&mut self, import: &mut ImportState) -> Result<String, String> {
+        let Some(asset) = self.selected().cloned() else {
+            return Err("no asset is selected".to_string());
+        };
+        if !asset.from_mod
+            || !import
+                .finished
+                .iter()
+                .any(|record| record.target == asset.name)
+        {
+            return Err("only an import of this mod can be removed".to_string());
+        }
+        if self.removing.as_deref() == Some(asset.name.as_str()) {
+            self.remove_asset(import, &asset)?;
+            Ok(format!("removed {}", asset.name))
+        } else {
+            self.removing = Some(asset.name.clone());
+            Ok(format!("press Delete again to remove {}", asset.name))
+        }
     }
 
     /// Every asset read, in the browser's order.
@@ -467,35 +567,35 @@ impl AssetsState {
 
     /// The assets the filters leave, in the browser's order, at most [`MAX_TILES`].
     pub fn visible(&self) -> Vec<&Asset> {
-        let needle = self.search.trim().to_ascii_lowercase();
         self.assets
             .iter()
             .filter(|asset| self.category.is_none_or(|kind| asset.category == kind))
             .filter(|asset| !self.mod_only || asset.from_mod)
             .filter(|asset| self.keep(asset))
-            .filter(|asset| {
-                needle.is_empty()
-                    || asset.name.to_ascii_lowercase().contains(&needle)
-                    || asset.detail.to_ascii_lowercase().contains(&needle)
-            })
+            .filter(|asset| Self::matches_search(self.search.as_str(), asset))
             .take(MAX_TILES)
             .collect()
     }
 
     /// How many assets the filters leave, before the [`MAX_TILES`] cap.
     pub fn visible_count(&self) -> usize {
-        let needle = self.search.trim().to_ascii_lowercase();
         self.assets
             .iter()
             .filter(|asset| self.category.is_none_or(|kind| asset.category == kind))
             .filter(|asset| !self.mod_only || asset.from_mod)
             .filter(|asset| self.keep(asset))
-            .filter(|asset| {
-                needle.is_empty()
-                    || asset.name.to_ascii_lowercase().contains(&needle)
-                    || asset.detail.to_ascii_lowercase().contains(&needle)
-            })
+            .filter(|asset| Self::matches_search(self.search.as_str(), asset))
             .count()
+    }
+
+    /// The one search rule (`widgets::search_matches`): every word in the name or the detail.
+    fn matches_search(needle: &str, asset: &Asset) -> bool {
+        let needle = needle.trim();
+        needle.is_empty()
+            || crate::ui::widgets::search_matches(
+                needle,
+                &format!("{} {}", asset.name, asset.detail),
+            )
     }
 
     /// The chosen asset, when it is still in the list (the primary of a multi-selection).
@@ -693,6 +793,7 @@ impl AssetsState {
             return Err("save the project first: the licences live in its mod folder".to_string());
         };
         let mut manifest = ImportManifest::load(&mod_dir).map_err(|e| e.to_string())?;
+        let before_imports = manifest.imports.clone();
         let mut changed: Vec<String> = Vec::new();
         for asset in &chosen {
             let Some(record) = manifest
@@ -719,19 +820,93 @@ impl AssetsState {
             );
         }
         manifest.save(&mod_dir).map_err(|e| e.to_string())?;
+        // One licence write is one undo step (EDAUD-06): the records before it wait on the
+        // stack, the redo branch is dropped, and the step is named for the project History.
+        self.licence_undo.push((mod_dir.clone(), before_imports));
+        if self.licence_undo.len() > 64 {
+            self.licence_undo.remove(0);
+        }
+        self.licence_redo.clear();
+        self.steps.note(
+            crate::ui::history::Owner::Assets,
+            format!(
+                "licence set on {} file{}: {}",
+                changed.len(),
+                if changed.len() == 1 { "" } else { "s" },
+                provenance.licence
+            ),
+        );
         for name in &changed {
             if let Ok(stem) = target_stem(&crate::import::file_name(Path::new(name))) {
                 self.accepted.insert(stem, provenance.clone());
             }
         }
         let line = format!(
-            "licence set on {} file(s): {} · {} (written by the one Save)",
+            "licence set on {} file{}: {} · {} (written by the one Save)",
             changed.len(),
+            crate::ui::widgets::plural_suffix(changed.len()),
             provenance.licence,
             provenance.author
         );
         self.note = Some(line.clone());
         Ok(line)
+    }
+
+    /// Undo the last licence write (EDAUD-06): the manifest's records go back to what they
+    /// were, and the catalogue re-reads them. `true` when a step was undone.
+    pub fn undo_licence(&mut self) -> bool {
+        let Some((dir, imports)) = self.licence_undo.pop() else {
+            return false;
+        };
+        let current = ImportManifest::load(&dir)
+            .map(|manifest| manifest.imports)
+            .unwrap_or_default();
+        if self.write_licence_records(&dir, imports).is_err() {
+            return false;
+        }
+        self.licence_redo.push((dir, current));
+        true
+    }
+
+    /// Bring the last undone licence write back (EDAUD-06); the mirror of [`Self::undo_licence`].
+    pub fn redo_licence(&mut self) -> bool {
+        let Some((dir, imports)) = self.licence_redo.pop() else {
+            return false;
+        };
+        let current = ImportManifest::load(&dir)
+            .map(|manifest| manifest.imports)
+            .unwrap_or_default();
+        if self.write_licence_records(&dir, imports).is_err() {
+            return false;
+        }
+        self.licence_undo.push((dir, current));
+        true
+    }
+
+    /// Write a restored record list into the manifest and drop what read it: the catalogue
+    /// re-reads the records, and the licence gate asks again where an answer was undone.
+    fn write_licence_records(
+        &mut self,
+        dir: &std::path::Path,
+        imports: Vec<ImportRecord>,
+    ) -> Result<(), ()> {
+        let mut manifest = ImportManifest::load(dir).map_err(|_| ())?;
+        manifest.imports = imports;
+        manifest.save(dir).map_err(|_| ())?;
+        self.seen = None;
+        self.accepted.clear();
+        Ok(())
+    }
+
+    /// Take the steps the licence writes committed since the shell last drained them (EDAUD-06).
+    pub fn take_steps(&mut self) -> Vec<crate::ui::history::Step> {
+        self.steps.take()
+    }
+
+    /// The mod-folder serial: it moves when the catalogue dropped the licence stacks for a real
+    /// folder change, and the shell forgets the History's Assets steps with it (EDAUD-06).
+    pub fn folder_serial(&self) -> u64 {
+        self.folder_serial
     }
 
     /// The shortlist filter for a tile list: `visible` plus the favourites' own switch.
@@ -746,7 +921,7 @@ impl AssetsState {
         if all > shown {
             format!("{shown} of {all} — narrow the search to see the rest")
         } else {
-            format!("{all} asset(s)")
+            format!("{all} asset{}", crate::ui::widgets::plural_suffix(all))
         }
     }
 
@@ -764,6 +939,18 @@ impl AssetsState {
         );
         if self.seen.as_ref() == Some(&key) {
             return;
+        }
+        // Another mod folder's licence records are not this one's undo steps (EDAUD-06): the
+        // stacks drop only when the mod folder itself changed. A re-read of the same folder (a
+        // licence write, an import, a removal) keeps them, so undo and redo survive it.
+        if self
+            .seen
+            .as_ref()
+            .is_some_and(|(_, folder)| folder != &key.1)
+        {
+            self.licence_undo.clear();
+            self.licence_redo.clear();
+            self.folder_serial = self.folder_serial.wrapping_add(1);
         }
         self.seen = Some(key);
         let records: Vec<ImportRecord> = mod_dir
@@ -966,9 +1153,16 @@ impl AssetsState {
         if added > 0 {
             self.page = Page::Import;
             self.note = Some(if problems.is_empty() {
-                format!("{added} file(s) queued: confirm the licence and import")
+                format!(
+                    "{added} file{} queued: confirm the licence and import",
+                    crate::ui::widgets::plural_suffix(added)
+                )
             } else {
-                format!("{added} file(s) queued; {}", problems.join("; "))
+                format!(
+                    "{added} file{} queued; {}",
+                    crate::ui::widgets::plural_suffix(added),
+                    problems.join("; ")
+                )
             });
         } else if !problems.is_empty() {
             self.note = Some(problems.join("; "));
@@ -1039,6 +1233,30 @@ impl AssetsState {
                     },
                     stem: stem.clone(),
                 },
+                // A movie only the original .bik names cannot be decoded (Bink is transcoded,
+                // never decoded in-tree — docs/DECISIONS.md D7/D21a), but its container's own
+                // header makes the tile's facts (edkit26).
+                None if asset.category == Category::Videos => {
+                    let bytes = art::movie_origin(&asset.file)
+                        .and_then(|origin| {
+                            let stem = asset.name.strip_prefix("videos/").unwrap_or(&asset.name);
+                            origin.read(stem, "bik")
+                        })
+                        .or_else(|| {
+                            // A loose videos/ folder: the asset's file is the .bik itself.
+                            std::fs::read(&asset.file).ok()
+                        });
+                    match bytes {
+                        Some(bytes) if bytes.starts_with(b"BIK") => art::Job::Bik {
+                            key: key.clone(),
+                            bytes,
+                        },
+                        _ => {
+                            self.art_failed.insert(key.clone());
+                            return None;
+                        }
+                    }
+                }
                 None => return None,
             };
             if self.decoder.is_none() {
@@ -1059,6 +1277,7 @@ impl AssetsState {
         }
         match self.art.get(&key)? {
             art::Art::Waveform(waveform) => Some(TileArt::Waveform(waveform)),
+            art::Art::Bik(facts) => Some(TileArt::Bik(facts)),
             art::Art::Movie(frame) => {
                 if !self.movie_textures.contains_key(&key) {
                     if frame.width == 0
@@ -1087,7 +1306,7 @@ impl AssetsState {
     pub fn sound_seconds(&self, asset: &Asset) -> Option<u32> {
         match self.art.get(&Self::key(asset))? {
             art::Art::Waveform(waveform) => Some(waveform.seconds),
-            art::Art::Movie(_) => None,
+            art::Art::Movie(_) | art::Art::Bik(_) => None,
         }
     }
 
@@ -1389,7 +1608,7 @@ impl AssetsState {
         match verb {
             "page" => {
                 self.page = Page::from_id(value).ok_or_else(|| {
-                    format!("no Assets page '{value}': browse, import, skins, layouts")
+                    format!("no Assets page '{value}': browse, import, skins, layouts, packs")
                 })?;
             }
             "kind" | "category" => {
@@ -1557,6 +1776,42 @@ impl AssetsState {
                     Some(value.to_string())
                 };
             }
+            "pack" => {
+                self.page = Page::Packs;
+                self.pack.open_pack(Path::new(value))?;
+            }
+            "packselect" => {
+                self.page = Page::Packs;
+                let index: usize = value
+                    .parse()
+                    .map_err(|_| format!("assets packselect '{value}' is not a whole number"))?;
+                if !self.pack.select_visible(index) {
+                    return Err(format!("no pack entry at position {index}"));
+                }
+            }
+            "packremove" => {
+                self.page = Page::Packs;
+                self.pack.toggle_remove_selected()?;
+            }
+            "packreplace" => {
+                self.page = Page::Packs;
+                self.pack.stage_replace_selected(Path::new(value))?;
+            }
+            "packadd" => {
+                self.page = Page::Packs;
+                let (name, file) = value
+                    .split_once(',')
+                    .ok_or_else(|| format!("assets packadd needs NAME,FILE: '{step}'"))?;
+                self.pack.stage_add(name.trim(), Path::new(file.trim()))?;
+            }
+            "packextract" => {
+                self.page = Page::Packs;
+                self.pack.extract_selected(Path::new(value))?;
+            }
+            "packsave" => {
+                self.page = Page::Packs;
+                self.pack.save_as(Path::new(value))?;
+            }
             "remove" => {
                 self.page = Page::Browse;
                 let asset = self
@@ -1571,7 +1826,9 @@ impl AssetsState {
                 return Err(format!(
                     "unknown assets step '{other}'; known: page=, kind=, source=, search=, \
                      select=, choose=, extend=, favourite, favonly=, licence=, applylicence, \
-                     usage, jump=, gate=, accept, add=, import, skins=, layouts=, remove="
+                     usage, jump=, gate=, accept, add=, import, skins=, layouts=, remove=, \
+                     pack=, packselect=, packremove, packreplace=, packadd=, packextract=, \
+                     packsave="
                 ))
             }
         }
@@ -2045,13 +2302,96 @@ mod tests {
         let line = state
             .apply_batch_licence(&mut import)
             .expect("the batch licence is written");
-        assert!(line.contains("2 file(s)"), "{line}");
+        assert!(line.contains("2 files"), "{line}");
         let manifest = ImportManifest::load(&mod_dir).unwrap();
         for record in &manifest.imports {
             assert_eq!(record.licence, "CC-BY-4.0", "{}", record.target);
             assert_eq!(record.author, "Someone Else");
             assert_eq!(record.attribution, "Art by Someone Else");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The licence steps survive the shell's re-reads (EDAUD-06): the catalogue re-reads after a
+    /// licence write or an import are the same mod folder, so both stacks stay armed, and only
+    /// a real folder change drops them.
+    #[test]
+    fn licence_steps_survive_the_catalogue_rereads() {
+        let dir = scratch("licence-undo");
+        let mod_dir = dir.join("mod");
+        let first = dir.join("sword_ember.png");
+        let second = dir.join("shield_ember.png");
+        std::fs::write(&first, texture::tests::synthetic_png(8, 8, false)).unwrap();
+        std::fs::write(&second, texture::tests::synthetic_png(8, 8, true)).unwrap();
+        let mut state = AssetsState::new();
+        let mut import = ImportState::for_mod(mod_dir.clone());
+        state.gate = LicenceGate {
+            licence: "Gate Licence".to_string(),
+            author: "First Author".to_string(),
+            attribution: String::new(),
+            accepted: true,
+        };
+        state.drop_files(&[first, second], &mut import);
+        state.run_import(&mut import).expect("the batch imports");
+        // The shell reads the catalogue every frame: between every step below, once more.
+        let reread = |state: &mut AssetsState| state.ensure_catalogue(None, Some(&mod_dir), None);
+        reread(&mut state);
+        let shown: Vec<Asset> = state.visible().into_iter().cloned().collect();
+        assert_eq!(shown.len(), 2);
+        state.click(&shown[0], false, false);
+        state.click(&shown[1], true, false);
+        let write = |state: &mut AssetsState, licence: &str, import: &mut ImportState| {
+            state.batch = BatchLicence {
+                licence: licence.to_string(),
+                author: "Someone Else".to_string(),
+                attribution: String::new(),
+            };
+            state
+                .apply_batch_licence(import)
+                .unwrap_or_else(|why| panic!("the batch licence is written: {why}"));
+            reread(state);
+        };
+        let licences = |dir: &Path| {
+            ImportManifest::load(dir)
+                .unwrap()
+                .imports
+                .iter()
+                .map(|record| record.licence.clone())
+                .collect::<Vec<_>>()
+        };
+
+        write(&mut state, "First Batch", &mut import);
+        write(&mut state, "Second Batch", &mut import);
+        assert_eq!(licences(&mod_dir), vec!["Second Batch"; 2]);
+        assert_eq!(state.take_steps().len(), 2, "one step per write");
+
+        // Two undos reach the import's own records; the re-reads kept every step.
+        assert!(state.undo_licence(), "the first undo");
+        reread(&mut state);
+        assert_eq!(licences(&mod_dir), vec!["First Batch"; 2]);
+        assert!(state.undo_licence(), "the second undo");
+        reread(&mut state);
+        assert_eq!(licences(&mod_dir), vec!["Gate Licence"; 2]);
+        assert!(!state.undo_licence(), "the stack is empty");
+        reread(&mut state);
+
+        // Two redos walk back up, through the same re-reads.
+        assert!(state.redo_licence(), "the first redo");
+        reread(&mut state);
+        assert_eq!(licences(&mod_dir), vec!["First Batch"; 2]);
+        assert!(state.redo_licence(), "the second redo");
+        reread(&mut state);
+        assert_eq!(licences(&mod_dir), vec!["Second Batch"; 2]);
+        assert!(!state.redo_licence(), "the stack is empty");
+
+        // A real folder change drops both stacks: the other folder's records are not this one's
+        // steps, and the serial tells the shell to forget the History's Assets steps.
+        let serial = state.folder_serial();
+        let other = dir.join("other-mod");
+        std::fs::create_dir_all(&other).unwrap();
+        state.ensure_catalogue(None, Some(&other), None);
+        assert_eq!(state.folder_serial(), serial + 1, "the serial moved");
+        assert!(!state.undo_licence(), "the steps are gone with the folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

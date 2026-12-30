@@ -1,0 +1,50 @@
+# birds155_review (lane birds155; BIRDS-01, restored content): the cut bird's flocks over
+# Greyfell, borderless, live, each state held 25 s or more, ending in handover.
+#   1  birds off (the default: the engine never flew them)
+#   2  birds on, the standard camera over the town square
+#   3  birds on, the camera zoomed out (several flocks circling, wings beating)
+#   4  birds off again
+#   5  birds on, left on for play after the hand-over
+#
+# One command:
+#   $env:OPENFORCE_GAMEDATA="<game folder>"; $env:OPENFORCE_HANDOVER="play"; target\openforce-birds155.exe run --scenario birds155_review
+set retired a review for the eye, run by name
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set autostart on
+set scripts off
+set wallclock on
+set speed 12
+set timeout 1800
+
+wait 30s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+hour 11
+setup hero_at 403 214
+key space
+wait 2s
+# 1  off
+birds off
+wait 25s
+print render.birds
+# 2  on, standard camera
+birds on
+wait 25s
+print render.birds
+# 3  on, zoomed out
+wheel -6
+wait 30s
+print render.birds
+# 4  off again
+birds off
+wait 25s
+print render.birds
+# 5  on for play
+birds on
+wheel 3
+wait 25s
+handover

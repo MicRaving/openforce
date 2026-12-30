@@ -10,6 +10,8 @@
 # What to look for: helmet plates, rivets and weapon edges catching the sun as relief (leaning
 # with the face, not an outline), seams where an atlas border joins a piece, and the ground
 # under the figures as it follows the row.
+# owner-review: surface relief on worn equipment and ground, High against Off
+# no check: surface relief is a shading difference in the picture.
 set covers render
 set windowmode borderless
 set wallclock on

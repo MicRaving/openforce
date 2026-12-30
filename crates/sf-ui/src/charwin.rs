@@ -76,7 +76,17 @@ const SORT: Area = (285, 374, 40, 35);
 const TRASH: Area = (29, 378, 32, 33);
 const HERO_BTN: (i32, i32) = (902, 68);
 const HERO_STEP: i32 = 45;
-const TITLE_X: i32 = 487;
+/// The page title `<>lbMode` (0x009B4870): x 482.0, baseline 27.0 through slot 0x2C, font 6,
+/// palette 0x100, centred, upper-cased by the mode switch (`0x009C97A0`).
+const TITLE_X: i32 = 482;
+const TITLE_BASELINE: i32 = 27;
+const TITLE_FONT: u8 = 6;
+const TITLE_INK: [u8; 3] = [232, 186, 76];
+/// The equipment page's hero name `<Ctrl>lbFigureName` (0x009B4870): x 696.0, baseline 65.0
+/// through slot 0x2C, font 6, palette 0x100, centred; shown on the equipment page alone and
+/// filled as-is from the character record's name (`0x009BF480`, no upper-casing).
+const FIGURE_NAME_X: i32 = 696;
+const FIGURE_NAME_BASELINE: i32 = 65;
 const FONT: u8 = 7;
 const FONT_NEG: u8 = 7;
 
@@ -120,45 +130,6 @@ pub fn left_page(page: Page) -> Option<u8> {
         Page::Plans => Some(0x19),
         Page::Questbook => Some(0x26),
         Page::CharInfo => None,
-    }
-}
-
-/// Sort **one page** of a player's bag the way the inventory's sort button (`<>btSort`, command
-/// 0x1FC7) asks: the page the window's item container shows ([`left_page`]; the engine's handler
-/// 0x0062A9C0 has one sorter each for the pages 0x01, 0x08, 0x10, 0x19 and 0x26, and each reads
-/// and writes its own page only, e.g. 0x0062ED80). Every other entry keeps its page and slot -
-/// above all the race boards' pages 0x1A..0x25, whose slot order is the worker's plan row
-/// (sorting the whole bag put the plan boards into the alphabetical order of their localized
-/// names). The page's items are ordered by `ItemType1`, `ItemType2`, name and item id and its
-/// slots refilled from 0; the engine's comparator was not read, so that order is ours (UI-01).
-/// `page_of` gives an entry's page when the entry itself does not carry one.
-pub fn sort_inventory(
-    entries: &mut [sf_game::loot::InventoryEntry],
-    shown: u8,
-    page_of: impl Fn(u16) -> u8,
-    kind_of: impl Fn(u16) -> (u8, u8),
-    name_of: impl Fn(u16) -> String,
-) {
-    let mut rows: Vec<(u8, u8, u8, String, u16, usize)> = entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let page = if entry.page == 0 {
-                page_of(entry.item)
-            } else {
-                entry.page
-            };
-            let (kind, kind2) = kind_of(entry.item);
-            (page, kind, kind2, name_of(entry.item), entry.item, index)
-        })
-        .filter(|row| row.0 == shown)
-        .collect();
-    rows.sort();
-    for (slot, (row_page, _, _, _, _, index)) in (0u16..).zip(rows) {
-        if let Some(entry) = entries.get_mut(index) {
-            entry.page = row_page;
-            entry.slot = slot;
-        }
     }
 }
 
@@ -273,10 +244,26 @@ pub struct StatLine {
     pub current: i32,
 }
 
+/// What stands between an ability line and its next level: the detail lines of the original's
+/// ability tooltip (0x009A95D0). The avatar's lines alone have it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AbilityAsk {
+    /// The line sits at the hero level's cap: the first level whose cap is another (the walk up
+    /// chunk 2048); `None` below the cap.
+    pub next_cap_level: Option<u8>,
+    /// Every base attribute the next level of the school asks for, met or not, with the needed
+    /// and the current value (chunk 2062, 0x009A8490: rows of 0 are left out).
+    pub attributes: Vec<(sf_game::stats::AttributeId, u16, u16)>,
+    /// The school's level is above the specialisation's (a specialisation only).
+    pub school_leads: bool,
+}
+
 /// One ability line of the character info page.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AbilityLine {
     pub name: String,
+    /// The name of its school (the line's own name for a school).
+    pub school: String,
     pub points: u8,
     /// A specialisation is drawn indented under its school.
     pub sub: bool,
@@ -284,11 +271,9 @@ pub struct AbilityLine {
     pub slot: usize,
     /// The ability table's `(ability, specialisation)`, for the tooltip.
     pub ability: (u8, u8),
-    /// The base attributes the raise still waits for, with the needed and the current value
-    /// (`FIG-STAT`: the ability's condition, chunk 2062). Empty when none is missing.
-    pub missing: Vec<(sf_game::stats::AttributeId, u16, u16)>,
-    /// A specialisation waits for its school to lead: `(the level it needs, the school's level)`.
-    pub school_need: Option<(u8, u8)>,
+    /// What its next level asks for; `None` for a summoned or waiting hero, whose tooltip has
+    /// no detail lines (the window's `+0xE368` is not the avatar).
+    pub ask: Option<AbilityAsk>,
     /// The raise is refused for any reason (points, cap, school, attributes): the `+` is not
     /// drawn and a click spends nothing.
     pub blocked: bool,
@@ -318,6 +303,9 @@ pub struct CharView {
     /// The worn items' `SetID` (chunk 2003), 0 for none: three or more pieces of one set mark
     /// their slots blue (0x009BD7F0, ITEM-01-13).
     pub worn_sets: [u16; 7],
+    /// The `EquipMode` of the shown character's creature (0x009C06B0; the avatar 1): 3 grounds
+    /// every slot of the doll red, 2 the helm, chest and leg slots (0x009C5350).
+    pub equip_mode: u8,
     /// How many specialisation lines of each school the hero has learned (index = the ability id
     /// 1..7). The new-ability picker greys a school once its count reaches the table 0x00BFFD2E
     /// (4, 4, 2, 3, 3, 3, 3; 0x009AA020) - FIG-STAT-T10.
@@ -342,6 +330,10 @@ pub struct CharView {
     /// new-ability button, and `btAutoSet` shows while a point is left. Everyone else has the
     /// arrows and the picker and no auto-set.
     pub autoset_only: bool,
+    /// The game is in the tutorial: the mode byte `+0xE64B` is set, so the page lists only the
+    /// first ability line and draws no ability arrows until the hero owns a school-1 line
+    /// (0x009AA960, UI-01-312).
+    pub tutorial: bool,
     /// A free ability point and a free slot: the unbought lines are listed (the picker);
     /// without one the page shows the owned lines only, as the original does.
     pub learn_open: bool,
@@ -356,6 +348,9 @@ pub struct CharView {
     /// The memorised spell items, slot by slot (0 = empty; the spell book page's top row and the
     /// HUD's command row, SPELL-01-25).
     pub memory: [u16; 10],
+    /// A hero is the shown character: only its three memory places exist, the rest are the
+    /// blocked slots (`0x009B2EC0`, text 0x19; UI-01-365).
+    pub hero_memory: bool,
     /// The tooltips of the runes that sit on the rune board, by board item id (O3-2): an occupied
     /// place shows its rune's tip, not the empty place's.
     pub rune_tips: BTreeMap<u16, crate::tooltip::Tip>,
@@ -909,6 +904,11 @@ impl ItemArt {
         p.skin_in(base, doll_icon_rect(slot, base.size()));
     }
 
+    /// Whether the item has a picture. A rune creature's natural weapon and armour have none.
+    pub fn has_picture(&self, item: u16) -> bool {
+        self.icons.get(&item).is_some_and(|i| i.base.is_some())
+    }
+
     /// Draw an item's picture in the item slot `slot` (the backpack's and the merchant's cells):
     /// the slot filler 0x00979560's own two shapes. An item of type 1, 2 or 10 takes scale mode 2
     /// with the default layer rect (4, 4, -4, -4 of 0x00543450): scaled **uniformly** into the
@@ -1218,6 +1218,12 @@ struct Art {
     races: Vec<Skin>,
     coins: [Skin; 3],
     loot_border: Skin,
+    /// `ui_cnt_loot_transparency`: the loot container's alpha pass (CUiMain 0x009E7550 places
+    /// the container with both meshes through the shared layout 0x0090FD30), drawn under the
+    /// border as authored: its material is mode 6 (`ONE_INVSRCALPHA`, RENDER-01-03) at opacity
+    /// 249 (material +0x0B, measured), and its texels are the black slot grounds. Without it
+    /// the scene shows through the slots.
+    loot_shade: Skin,
     loot_cancel: Skin,
     loot_all: Skin,
     /// `ui_btn_standardgold_*`: the new-ability and train buttons.
@@ -1253,7 +1259,7 @@ pub struct CharWindow {
     pointer: Option<(i32, i32)>,
     dirty: Cell<bool>,
     /// The dressed hero for the equipment page's detail view, rendered by the app at
-    /// [`hero_view_pixels`].
+    /// [`hero_pixels_of`].
     hero_picture: Option<Surface>,
     /// The hero's face in the avatar button at the window's top right (equipment and
     /// character info pages only), sized by [`hero_avatar_pixels`].
@@ -1367,26 +1373,23 @@ pub fn hero_area_of(page: Page) -> Option<Area> {
     }
 }
 
-/// The hero view's size in pixels on a surface the canvas is stretched over by `scale`, for
-/// the page's view.
-pub fn hero_pixels_of(page: Page, scale: crate::skin::UiScale) -> Option<(u32, u32)> {
+/// The hero view of `page` with the rows the doll's picture holds above it
+/// ([`crate::bust::DOLL_HEADROOM`]): where the picture is drawn.
+pub fn hero_picture_area(page: Page) -> Option<Area> {
     let (x, y, w, h) = hero_area_of(page)?;
+    let above = i32::try_from(crate::bust::DOLL_HEADROOM).unwrap_or(0);
+    Some((x, y - above, w, h + crate::bust::DOLL_HEADROOM))
+}
+
+/// The hero picture's size in pixels on a surface the canvas is stretched over by `scale`, for
+/// the page's view ([`hero_picture_area`]).
+pub fn hero_pixels_of(page: Page, scale: crate::skin::UiScale) -> Option<(u32, u32)> {
+    let (x, y, w, h) = hero_picture_area(page)?;
     let span = |a: i32, b: i32| u32::try_from((b - a).max(1)).unwrap_or(1);
     Some((
         span(scale.x(x), scale.x(x + w as i32)),
         span(scale.y(y), scale.y(y + h as i32)),
     ))
-}
-
-/// The equipment detail view's size in pixels (the character buttons' faces are rendered at the
-/// avatar button's size regardless of the page).
-pub fn hero_view_pixels(scale: crate::skin::UiScale) -> (u32, u32) {
-    let (x, y, w, h) = hero_view_area();
-    let span = |a: i32, b: i32| u32::try_from((b - a).max(1)).unwrap_or(1);
-    (
-        span(scale.x(x), scale.x(x + w as i32)),
-        span(scale.y(y), scale.y(y + h as i32)),
-    )
 }
 
 /// The face inside the avatar button: the 38 x 38 button less a 3-pixel frame (draft: measured
@@ -1491,6 +1494,21 @@ pub fn train_area() -> Area {
 /// (UI-01-312) and a point is left.
 fn auto_set_shown(view: &CharView) -> bool {
     view.autoset_only && (view.stat_points > 0 || view.ability_points > 0)
+}
+
+/// The tutorial's ability limit is in force (`0x009AA960`): the mode byte `+0xE64B` is set and
+/// the hero owns no school-1 line yet (UI-01-312).
+fn tutorial_ability_limit(view: &CharView) -> bool {
+    view.tutorial && !view.abilities.iter().any(|a| a.owned && a.ability.0 == 1)
+}
+
+/// How many ability lines the page lists: one under the tutorial's limit, else every line.
+fn listed_ability_lines(view: &CharView) -> usize {
+    if tutorial_ability_limit(view) {
+        1
+    } else {
+        view.abilities.len()
+    }
 }
 
 /// The auto-set button's rectangle (`btAutoSet`, 0x009A4610; for the harness's clicks).
@@ -1599,8 +1617,13 @@ fn plus_at(view: &CharView, x: i32, y: i32) -> Option<Held> {
             }
         }
     }
-    if view.ability_points > 0 {
-        for (n, a) in view.abilities.iter().enumerate() {
+    if view.ability_points > 0 && !tutorial_ability_limit(view) {
+        for (n, a) in view
+            .abilities
+            .iter()
+            .enumerate()
+            .take(listed_ability_lines(view))
+        {
             if a.blocked {
                 continue;
             }
@@ -1725,6 +1748,9 @@ pub fn memory_area(i: usize) -> Area {
     ))
 }
 
+/// How many memory places a summoned hero has (the rest are blocked, `0x009B2EC0`).
+pub const HERO_MEMORY_SLOTS: usize = 3;
+
 /// A plan slot (0..8) of the buildings (`row` 0) or units (`row` 1).
 fn plan_area(i: usize, row: usize) -> Area {
     win((
@@ -1733,6 +1759,11 @@ fn plan_area(i: usize, row: usize) -> Area {
         58,
         58,
     ))
+}
+
+/// Cell `i` (0..8) of the plans page's race board: row 0 the building plans, row 1 the units'.
+pub fn plan_board_area(i: usize, row: usize) -> Area {
+    plan_area(i, row)
 }
 
 /// The character buttons of the equipment and character info pages (avatar + five heroes).
@@ -1758,6 +1789,17 @@ fn hero_btn(i: usize) -> Area {
     ))
 }
 
+/// Whether a character whose creature has `equip_mode` can never fill the worn slot (0 helm,
+/// 1 right weapon, 2 chest, 3 left weapon, 4 ring, 5 legs, 6 ring): the slots 0x009C5350 loads
+/// the `_red` ground for (UI-01-39).
+pub fn slot_refused(equip_mode: u8, slot: u8) -> bool {
+    match equip_mode {
+        3 => true,
+        2 => matches!(slot, 0 | 2 | 5),
+        _ => false,
+    }
+}
+
 impl CharWindow {
     /// Load the window's art, the item icons and the faces of every height class.
     pub fn build(
@@ -1766,7 +1808,13 @@ impl CharWindow {
         strings: &UiStrings,
         font_indices: &[u8],
     ) -> R<CharWindow> {
+        let mut sp = crate::spans::Spans::new(
+            "character window",
+            &["quest book", "frames", "item pictures", "faces"],
+        );
+        sp.once();
         let quest = QuestWindow::build(loader)?;
+        sp.lap(0);
         let mask_button = crate::skin::AlphaMask::load(loader, "ui_btn_alpha_actionspell");
         let mask_race = crate::skin::AlphaMask::load(loader, "ui_btn_qs_action_alpha");
         // The level bar's trough, read from its frame at the bar's place in it (UI-01-T6b).
@@ -1836,6 +1884,7 @@ impl CharWindow {
                 .map(|(stem, _)| load(&format!("ui_btn_race_{stem}")))
                 .collect::<R<Vec<_>>>()?,
             loot_border: load("ui_cnt_loot_border")?,
+            loot_shade: load("ui_cnt_loot_transparency")?,
             loot_cancel: load("ui_btn_round_cancelwindow")?,
             loot_all: load("ui_btn_round_closewindow")?,
             gold,
@@ -1847,7 +1896,9 @@ impl CharWindow {
                 load("ui_btn_inv_coin_copper_15x15")?,
             ],
         };
+        sp.lap(1);
         let items = db.map_or_else(ItemArt::default, |db| ItemArt::from_database(db, loader));
+        sp.lap(2);
         // One face set per height class of the engine's size table (`text::face_stem`).
         let mut faces = Vec::new();
         for h in [480u32, 600, 768, 1024, 1200, 1440, 2160] {
@@ -1855,6 +1906,7 @@ impl CharWindow {
                 faces.push((h, set));
             }
         }
+        sp.lap(3);
         Ok(CharWindow {
             quest,
             art,
@@ -1898,6 +1950,12 @@ impl CharWindow {
         self.char_faces = faces;
     }
 
+    /// The hero picture as last set ([`hero_pixels_of`]).
+    pub fn hero_picture(&self) -> Option<&Surface> {
+        self.hero_picture.as_ref()
+    }
+
+    /// Replace the hero picture ([`hero_pixels_of`]).
     pub fn set_hero_picture(&mut self, picture: Option<Surface>) {
         self.hero_picture = picture;
         self.dirty.set(true);
@@ -2061,6 +2119,16 @@ impl CharWindow {
         }
     }
 
+    /// Whether `(x, y)` is on the arrows that turn the spell book's or the plans' pages. The
+    /// item container's own arrows are not among them: they click like any button.
+    pub fn turns_page(&self, x: i32, y: i32) -> bool {
+        match self.page() {
+            Page::Spellbook => self.pager(NAV_MIDDLE, x, y).is_some(),
+            Page::Plans => self.pager(NAV_UPPER, x, y).is_some(),
+            _ => false,
+        }
+    }
+
     fn rows_on<'a>(&self, view: &'a CharView, page: u8) -> &'a [ItemRow] {
         view.pages.get(&page).map_or(&[], Vec::as_slice)
     }
@@ -2155,8 +2223,7 @@ impl CharWindow {
     }
 
     /// The tooltip of what is under the pointer in the window: an item (name and stat table with
-    /// the difference to the worn one, `crate::itemtip`; draft, the original's item text was not
-    /// found), a spell (`crate::spelltip`), or else the control or area under it with the
+    /// the difference to the worn one, `crate::itemtip`, under the original's sentence), a spell (`crate::spelltip`), or else the control or area under it with the
     /// extended tooltip the original gives it (`crate::tipdata::window`, UI-01-44).
     pub fn hover_tip(&self, view: &CharView) -> Option<crate::tooltip::Tip> {
         let (x, y) = self.pointer?;
@@ -2196,11 +2263,7 @@ impl CharWindow {
                         .get(&SPELL_PAGE)?
                         .iter()
                         .find(|r| r.item == item)
-                        .map(|r| {
-                            r.tip
-                                .clone()
-                                .unwrap_or_else(|| crate::tooltip::Tip::new(r.name.clone(), ""))
-                        })
+                        .map(|r| self.book_tip(r, tipdata::window::MEMORY_USED))
                 })
                 .or_else(|| {
                     (0..BOOK_COUNT)
@@ -2212,9 +2275,13 @@ impl CharWindow {
                                 .iter()
                                 .find(|r| r.slot == slot)
                                 .map(|r| {
-                                    r.tip.clone().unwrap_or_else(|| {
-                                        crate::tooltip::Tip::new(r.name.clone(), "")
-                                    })
+                                    // 0x009C2A10: the veiled spell says why.
+                                    let id = if r.usable {
+                                        tipdata::window::BOOK_SPELL
+                                    } else {
+                                        tipdata::window::BOOK_SPELL_UNUSABLE
+                                    };
+                                    self.book_tip(r, id)
                                 })
                         })
                 })
@@ -2227,6 +2294,23 @@ impl CharWindow {
             .or_else(|| self.plan_item_tip(view, x, y))
             .or_else(|| self.control_tip(view, x, y))
             .filter(|t| !t.is_empty())
+    }
+
+    /// A spell of the spell book page: the spell's own tooltip, then what can be done with it
+    /// there (0x009C2A10).
+    fn book_tip(&self, row: &ItemRow, place: u16) -> crate::tooltip::Tip {
+        let mut tip = row
+            .tip
+            .clone()
+            .unwrap_or_else(|| crate::tooltip::Tip::new(row.name.clone(), ""));
+        let text = self.strings.ext_tooltip(place).map_or("", |(_, b)| b);
+        if !text.is_empty() {
+            if !tip.body.is_empty() {
+                tip.body.push('\n');
+            }
+            tip.body.push_str(text);
+        }
+        tip
     }
 
     /// The plan or the free board slot under the pointer on the plans page.
@@ -2323,8 +2407,17 @@ impl CharWindow {
             if let Some(i) = (0..RACES.len()).find(|i| inside(hero_btn(*i), x, y)) {
                 return ext(*w::PLAN_RACES.get(i)?);
             }
-        } else if matches!(page, Page::Equipment | Page::CharInfo) && inside(hero_btn(0), x, y) {
-            return ext(w::SELECT_AVATAR);
+        } else if matches!(page, Page::Equipment | Page::CharInfo) {
+            let shown = |i: &usize| self.characters.get(*i).copied().unwrap_or(*i == 0);
+            if let Some(i) = (0..CHARACTER_BUTTONS).find(|i| shown(i) && inside(hero_btn(*i), x, y))
+            {
+                return ext(match (page, i) {
+                    (Page::Equipment, 0) => w::INVENTORY_AVATAR,
+                    (Page::Equipment, _) => w::INVENTORY_HERO,
+                    (_, 0) => w::SELECT_AVATAR,
+                    _ => w::SELECT_HERO,
+                });
+            }
         }
         if left_page(page).is_some() {
             if self.pager(NAV_LEFT, x, y).is_some() {
@@ -2338,12 +2431,24 @@ impl CharWindow {
             Page::Equipment => DOLL
                 .iter()
                 .find(|(slot, _)| doll_area(*slot).is_some_and(|a| inside(a, x, y)))
-                .and_then(|(slot, _)| ext(*w::DOLL_SLOTS.get(usize::from(*slot))?)),
+                .and_then(|(slot, _)| {
+                    // 0x009BD9B0: a two-handed weapon closes the left hand, a robe the legs.
+                    let worn = |at: usize| view.worn_stats.get(at).and_then(Option::as_ref);
+                    let id = match *slot {
+                        3 if worn(1).is_some_and(|s| s.two_handed) => w::HAND_CLOSED,
+                        5 if worn(2).is_some_and(|s| s.robe) => w::LEGS_COVERED,
+                        s => *w::DOLL_SLOTS.get(usize::from(s))?,
+                    };
+                    ext(id)
+                }),
             Page::Spellbook => {
                 if self.pager(NAV_MIDDLE, x, y).is_some() {
                     return ext(w::BOOK_PAGER);
                 }
                 if let Some(i) = (0..MEMORY_COUNT).find(|i| inside(memory_area(*i), x, y)) {
+                    if view.hero_memory && i >= HERO_MEMORY_SLOTS {
+                        return ext(w::MEMORY_DISABLED);
+                    }
                     return ext(if view.memory.get(i).is_some_and(|m| *m != 0) {
                         w::MEMORY_USED
                     } else {
@@ -2394,6 +2499,9 @@ impl CharWindow {
     fn sheet_tip(&self, view: &CharView, x: i32, y: i32) -> Option<crate::tooltip::Tip> {
         use tipdata::window as w;
         let ext = |id: u16| self.ext(id);
+        if let Some(tip) = self.picker_tip(view, x, y) {
+            return Some(tip);
+        }
         if view.stat_points > 0 && !view.autoset_only {
             for stat in 0..7 {
                 if inside(stat_plus(stat), x, y) {
@@ -2401,8 +2509,8 @@ impl CharWindow {
                 }
             }
         }
-        if view.ability_points > 0 && !view.autoset_only {
-            for n in 0..view.abilities.len() {
+        if view.ability_points > 0 && !view.autoset_only && !tutorial_ability_limit(view) {
+            for n in 0..listed_ability_lines(view) {
                 if !view.abilities.get(n).is_some_and(|a| a.blocked)
                     && inside(ability_plus(n), x, y)
                 {
@@ -2463,23 +2571,7 @@ impl CharWindow {
         if col(103, 300) {
             for (n, a) in view.abilities.iter().enumerate() {
                 if row_y(124, i32::try_from(n).unwrap_or(0)) {
-                    let mut tip = ext(w::ability(a.ability.0, a.ability.1)?)?;
-                    tip.title = a.name.clone();
-                    // What the raise still waits for, in the warning colour (FIG-STAT: the
-                    // ability's condition, chunk 2062; draft wording).
-                    for (id, need, have) in &a.missing {
-                        let name = self
-                            .texts
-                            .stat_names
-                            .get(*id as usize)
-                            .cloned()
-                            .unwrap_or_default();
-                        tip.alerts.push(format!("{name} {need} ({have})"));
-                    }
-                    if let Some((need, have)) = a.school_need {
-                        tip.alerts.push(format!("{need} ({have})"));
-                    }
-                    return Some(tip);
+                    return self.ability_tip(view, a);
                 }
             }
         }
@@ -2509,6 +2601,86 @@ impl CharWindow {
             return Some(tip);
         }
         None
+    }
+
+    /// An ability line's tooltip as 0x009A95D0 writes it: a school is its name, what it does,
+    /// then what its next level asks for (the cap's hero level, or the attributes, a short one
+    /// red); a specialisation is "school - name", whether its school lets it rise, then what it
+    /// does. With no point left the extended tooltips say so. The picker's rows (0x009AA960,
+    /// 0x009AAB70) have no such lines.
+    fn ability_tip(&self, view: &CharView, a: &AbilityLine) -> Option<crate::tooltip::Tip> {
+        use crate::tooltip::{Fact, StatRow};
+        let mut tip = self.ext(tipdata::window::ability(a.ability.0, a.ability.1)?)?;
+        tip.title = if a.sub {
+            format!("{} - {}", a.school, a.name)
+        } else {
+            a.name.clone()
+        };
+        let word = |id: u16| self.strings.resolve(id).unwrap_or_default().to_string();
+        let mut lines = Vec::new();
+        if let Some(ask) = &a.ask {
+            if a.sub {
+                let id = if ask.school_leads { 0x1186 } else { 0x1187 };
+                lines.push(Fact::gold("", word(id).replace("%s", &a.school)));
+            } else if a.points >= 20 {
+                lines.push(Fact::gold("", word(0x1184)));
+            } else if let Some(level) = ask.next_cap_level {
+                let level = format!("{} {level}", word(0x117c));
+                lines.push(Fact::gold("", word(0x117d).replace("%s", &level)));
+            } else if !ask.attributes.is_empty() {
+                let mut runs = vec![(format!("{} ", word(0x1183)), false)];
+                for (i, (id, need, have)) in ask.attributes.iter().enumerate() {
+                    if i > 0 {
+                        runs.push((format!(" {} ", word(0x1182)), false));
+                    }
+                    let name = sf_game::experience::ABILITY_ATTRIBUTES
+                        .iter()
+                        .position(|a| a == id)
+                        .and_then(|n| self.texts.stat_names.get(n))
+                        .cloned()
+                        .unwrap_or_default();
+                    runs.push((format!("{name} "), false));
+                    runs.push((need.to_string(), have < need));
+                }
+                lines.push(Fact {
+                    runs,
+                    ..Fact::default()
+                });
+            }
+            if view.ability_points == 0 && self.strings.extended_tooltips() {
+                lines.push(Fact::gold("", word(0x1185)));
+            }
+        }
+        if a.sub {
+            tip.facts = lines;
+        } else {
+            tip.rows = lines.into_iter().map(StatRow::flow).collect();
+        }
+        Some(tip)
+    }
+
+    /// The tooltip of a school or specialisation box of the open new-ability picker.
+    fn picker_tip(&self, view: &CharView, x: i32, y: i32) -> Option<crate::tooltip::Tip> {
+        if !(self.picker.open && view.learn_open) {
+            return None;
+        }
+        let school = (0..7usize).find(|k| inside(pick_school_area(*k), x, y));
+        let line = match school {
+            Some(k) => view
+                .learnable
+                .iter()
+                .find(|a| usize::from(a.ability.0) == k + 1 && a.ability.1 == 0)?,
+            None => picker_specs(view, self.picker.school)
+                .into_iter()
+                .enumerate()
+                .find(|(k, _)| inside(pick_spec_area(*k), x, y))
+                .map(|(_, a)| a)?,
+        };
+        let plain = AbilityLine {
+            ask: None,
+            ..line.clone()
+        };
+        self.ability_tip(view, &plain)
     }
 
     /// One stat row's tooltip: the name with its current value, then the description.
@@ -2541,7 +2713,20 @@ impl CharWindow {
     /// The window's own words for the stat table.
     pub fn tip_words(&self) -> TipWords {
         let t = &self.texts;
+        let word = |id: u16, fallback: &str| {
+            self.strings
+                .resolve(id)
+                .map_or_else(|| fallback.to_string(), str::to_string)
+        };
         TipWords {
+            conditions: word(0x11b1, "Conditions"),
+            and: word(0x1bfd, "and"),
+            or: word(0x1994, "or"),
+            damage: word(0x11b3, "Damage"),
+            range: word(0x11b4, "Range"),
+            weapon_speed: word(0x11b5, "Speed"),
+            effect: word(0x1996, "Effect"),
+            set: word(0x1c84, "Part of the set:"),
             armour: t.armour.clone(),
             life: t.life.clone(),
             mana: t.mana.clone(),
@@ -2554,25 +2739,37 @@ impl CharWindow {
     /// The tooltip of a container entry. The compare rule (draft): a piece of equipment is held
     /// against the item worn in the first of its slots that has one.
     fn row_tip(&self, view: &CharView, row: &ItemRow, page: Page) -> crate::tooltip::Tip {
+        // What the original says of an item cell by its page (0x009BEE50, UI-01-365): runes and
+        // plans carry their sentence already, a spell scroll gets it under its spell's text.
+        if page == Page::Spellbook {
+            if let Some(id) = tipdata::window::item(page) {
+                return self.book_tip(row, id);
+            }
+        }
         if let Some(tip) = &row.tip {
             return tip.clone();
         }
+        // Only the equipment page asks whether the character can wear it.
+        let id = if row.usable || page != Page::Equipment {
+            tipdata::window::item(page)
+        } else {
+            Some(tipdata::window::UNUSABLE_ITEM)
+        };
+        let body = id
+            .and_then(|i| self.ext(i))
+            .map(|t| t.body)
+            .unwrap_or_default();
         let Some(stats) = &row.stats else {
-            // No stat table: the name and what the original says of this kind of item.
-            let id = if row.usable {
-                tipdata::window::item(page)
-            } else {
-                Some(tipdata::window::UNUSABLE_ITEM)
-            };
-            let body = id.and_then(|i| self.ext(i)).map(|t| t.body);
-            return crate::tooltip::Tip::new(row.name.clone(), body.unwrap_or_default());
+            return crate::tooltip::Tip::new(row.name.clone(), body);
         };
         let worn = row.wear.iter().find_map(|s| {
             view.worn_stats
                 .get(usize::from(*s))
                 .and_then(Option::as_ref)
         });
-        crate::itemtip::tip(&row.name, stats, worn, &self.tip_words())
+        let mut tip = crate::itemtip::tip(&row.name, stats, worn, &self.tip_words());
+        tip.body = body;
+        tip
     }
 
     fn row_by_index<'a>(&self, view: &'a CharView, index: usize) -> Option<&'a ItemRow> {
@@ -2950,7 +3147,14 @@ impl CharWindow {
             Held::PickSchool(school) => {
                 if self.picker_at(view, x, y) == Some(held) {
                     self.picker.school = Some(school);
-                    self.picker.spec = None;
+                    // A school pick resets the four specialisation boxes (`0x009AA710`) and
+                    // marks the lowest enabled one (`0x009AAB70`), so Train works at once: it
+                    // learns that specialisation, or the school line when the school has no
+                    // enabled box (not learned yet, all learned, no slot).
+                    self.picker.spec = picker_specs(view, Some(school))
+                        .into_iter()
+                        .find(|a| !a.blocked && !a.owned)
+                        .map(|a| a.ability.1);
                 }
                 None
             }
@@ -3368,6 +3572,9 @@ impl CharWindow {
 
     /// Draw the loot window with an explicit painter.
     pub fn draw_loot_with(&self, p: &mut Paint, items: &[u16]) {
+        // The container's alpha pass under its border, as authored (CUiMain 0x009E7550;
+        // mode 6 at opacity 249, RENDER-01-03): without it the scene shows through the slots.
+        p.skin_veiled(&self.art.loot_shade, LOOT_AREA.0, LOOT_AREA.1, 249);
         p.skin(&self.art.loot_border, LOOT_AREA.0, LOOT_AREA.1);
         p.skin(&self.art.loot_cancel, LOOT_CANCEL.0, LOOT_CANCEL.1);
         p.skin(&self.art.loot_all, LOOT_ALL.0, LOOT_ALL.1);
@@ -3662,7 +3869,7 @@ impl CharWindow {
             .as_ref()
             .filter(|_| matches!(self.page(), Page::Equipment | Page::CharInfo))
         {
-            let (x, y, _, _) = hero_area_of(self.page()).unwrap_or_else(hero_view_area);
+            let (x, y, _, _) = hero_picture_area(self.page()).unwrap_or_else(hero_view_area);
             let (ox, oy) = (p.scale.x(x), p.scale.y(y));
             for py in 0..pic.height() {
                 for px in 0..pic.width() {
@@ -3693,12 +3900,12 @@ impl CharWindow {
         let page = self.page();
         self.draw_frame(p);
         let title = &self.texts.titles[self.page_index()];
-        p.text(
-            FONT,
+        p.text_baseline(
+            TITLE_FONT,
             WINDOW_POS.0 + TITLE_X,
-            WINDOW_POS.1 + 12,
-            title,
-            GOLD,
+            WINDOW_POS.1 + TITLE_BASELINE,
+            &title.to_uppercase(),
+            TITLE_INK,
             TextAlign::Centre,
         );
         if let Some(lp) = left_page(page) {
@@ -3954,10 +4161,13 @@ impl CharWindow {
             // The grey/blue/red ground only shows for an empty slot (owner's seventh playtest:
             // a used slot keeps no placeholder behind the item); a held item still highlights
             // the slots it fits.
-            if worn == 0 || hidden || held_row.is_some() {
+            // A worn item without a picture (a creature's own blade) covers nothing: its slot
+            // keeps the ground 0x009C5350 shows, red when the creature may never fill it.
+            if worn == 0 || hidden || held_row.is_some() || !self.items.has_picture(worn) {
                 let skin = match held_row {
                     Some(r) if r.wear.contains(slot) && r.usable => &self.art.slot_blue[n],
                     Some(_) => &self.art.slot_red[n],
+                    None if slot_refused(view.equip_mode, *slot) => &self.art.slot_red[n],
                     None => &self.art.slot_normal[n],
                 };
                 p.skin_in(skin, area);
@@ -3980,7 +4190,7 @@ impl CharWindow {
             .as_ref()
             .filter(|_| !self.cache_paint.get())
         {
-            let (x, y, _, _) = hero_frame_area();
+            let (x, y, _, _) = hero_picture_area(Page::CharInfo).unwrap_or_else(hero_frame_area);
             let (ox, oy) = (p.scale.x(x), p.scale.y(y));
             for py in 0..pic.height() {
                 for px in 0..pic.width() {
@@ -3997,12 +4207,12 @@ impl CharWindow {
             }
         }
         // Name, level and the short sheet.
-        p.text(
-            FONT,
-            WINDOW_POS.0 + 697,
-            WINDOW_POS.1 + 47,
+        p.text_baseline(
+            TITLE_FONT,
+            WINDOW_POS.0 + FIGURE_NAME_X,
+            WINDOW_POS.1 + FIGURE_NAME_BASELINE,
             &view.name,
-            NAME,
+            TITLE_INK,
             TextAlign::Centre,
         );
         p.text(
@@ -4093,7 +4303,7 @@ impl CharWindow {
                 FONT,
                 x + 19,
                 WINDOW_POS.1 + 388,
-                &n.to_string(),
+                &crate::numbers::grouped(n),
                 WHITE,
                 TextAlign::Left,
             );
@@ -4419,8 +4629,15 @@ impl CharWindow {
             self.draw_picker(p, view);
         }
         let y = 124;
-        for (i, a) in view.abilities.iter().enumerate().filter(|_| !picking) {
-            if view.ability_points > 0 && !a.blocked && !view.autoset_only {
+        let limited = tutorial_ability_limit(view);
+        for (i, a) in view
+            .abilities
+            .iter()
+            .enumerate()
+            .take(listed_ability_lines(view))
+            .filter(|_| !picking)
+        {
+            if view.ability_points > 0 && !a.blocked && !view.autoset_only && !limited {
                 let (ax, ay, _, _) = ability_plus(i);
                 p.skin(&self.art.plus, ax, ay);
             }
@@ -4650,11 +4867,7 @@ mod tests {
                 sub: false,
                 slot: usize::MAX,
                 ability: (school, 0),
-                missing: Vec::new(),
-                school_need: None,
-                blocked: false,
-                owned: false,
-                lowerable: false,
+                ..super::AbilityLine::default()
             });
         }
         view.school_specs = [0, 4, 4, 2, 1, 3, 3, 3];
@@ -4885,6 +5098,170 @@ mod tests {
         assert_eq!(win.release(cx, cy, &view), None);
     }
 
+    /// FIG-STAT-T10: the ability tooltip's lines (0x009A95D0) over the install's own words.
+    #[test]
+    fn an_ability_tooltip_says_what_the_next_level_asks_for() {
+        use sf_game::stats::AttributeId::{Dexterity, Strength};
+        let (Some(install), Some(corpus)) = (
+            std::env::var_os("SPELLFORCE_INSTALL"),
+            std::env::var_os("SPELLFORCE_CORPUS"),
+        ) else {
+            eprintln!("skip: no install/corpus");
+            return;
+        };
+        let db = sf_data::Database::load(
+            &std::path::Path::new(&install)
+                .join("data")
+                .join("GameData.cff"),
+        )
+        .unwrap();
+        let strings = crate::text::UiStrings::from_database(&db, crate::text::LANGUAGE_ENGLISH);
+        let mut loader = AssetLoader::new(crate::DirSource::new(corpus));
+        let win = CharWindow::build(&mut loader, Some(&db), &strings, &[6, 7]).unwrap();
+        let school = |ask: Option<super::AbilityAsk>, points: u8| super::AbilityLine {
+            name: "Light Combat Arts".into(),
+            school: "Light Combat Arts".into(),
+            points,
+            ability: (1, 0),
+            ask,
+            owned: true,
+            ..super::AbilityLine::default()
+        };
+        let mut view = super::CharView {
+            ability_points: 1,
+            ..super::CharView::default()
+        };
+        let line = |tip: &crate::tooltip::Tip, n: usize| tip.rows[n].line.clone().unwrap();
+        let ask = super::AbilityAsk {
+            attributes: vec![(Strength, 30, 35), (Dexterity, 40, 35)],
+            ..super::AbilityAsk::default()
+        };
+        // Below the cap: the attributes, the short one red.
+        let tip = win
+            .ability_tip(&view, &school(Some(ask.clone()), 3))
+            .unwrap();
+        assert_eq!(tip.title, "Light Combat Arts");
+        assert!(!tip.body.is_empty() && tip.facts.is_empty());
+        assert_eq!(tip.rows.len(), 1);
+        let runs = line(&tip, 0).runs;
+        let text: String = runs.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            text,
+            "In order to increase this ability, you must meet the following requirements \
+             (base values) Strength 30 and Dexterity 40"
+        );
+        let red: Vec<&str> = runs.iter().filter(|r| r.1).map(|r| r.0.as_str()).collect();
+        assert_eq!(red, ["40"]);
+        // At the cap: the hero level that lifts it. No point left: the closing line.
+        view.ability_points = 0;
+        let capped = super::AbilityAsk {
+            next_cap_level: Some(12),
+            ..ask.clone()
+        };
+        let tip = win.ability_tip(&view, &school(Some(capped), 5)).unwrap();
+        assert_eq!(
+            line(&tip, 0).value,
+            "You must reach Minimum Level 12 to increase this ability any further."
+        );
+        assert_eq!(line(&tip, 1).value, strings.resolve(0x1185).unwrap());
+        // Level 20 is the end; another hero's page has no detail line.
+        let tip = win.ability_tip(&view, &school(Some(ask), 20)).unwrap();
+        assert_eq!(line(&tip, 0).value, strings.resolve(0x1184).unwrap());
+        assert!(win
+            .ability_tip(&view, &school(None, 3))
+            .unwrap()
+            .rows
+            .is_empty());
+        // A specialisation: "school - name", its school's word first, then what it does.
+        view.ability_points = 2;
+        for (leads, id) in [(true, 0x1186), (false, 0x1187)] {
+            let tip = win
+                .ability_tip(
+                    &view,
+                    &super::AbilityLine {
+                        name: "Piercing Weapons".into(),
+                        sub: true,
+                        ability: (1, 1),
+                        ..school(
+                            Some(super::AbilityAsk {
+                                school_leads: leads,
+                                ..super::AbilityAsk::default()
+                            }),
+                            2,
+                        )
+                    },
+                )
+                .unwrap();
+            assert_eq!(tip.title, "Light Combat Arts - Piercing Weapons");
+            assert_eq!(tip.facts.len(), 1);
+            assert_eq!(
+                tip.facts[0].value,
+                strings
+                    .resolve(id)
+                    .unwrap()
+                    .replace("%s", "Light Combat Arts")
+            );
+        }
+    }
+
+    /// 0x009C5350's red ground follows the creature's EquipMode (0x009C06B0).
+    #[test]
+    fn a_creature_that_cannot_wear_a_slot_has_its_ground_red() {
+        let refused = |mode: u8| {
+            (0..7)
+                .filter(|s| slot_refused(mode, *s))
+                .collect::<Vec<_>>()
+        };
+        assert!(refused(0).is_empty() && refused(1).is_empty());
+        assert_eq!(refused(2), [0, 2, 5]);
+        assert_eq!(refused(3), [0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    /// UI-01-312: the tutorial lists one ability line and draws no arrows until the hero owns a
+    /// school-1 line (+0xE64B, 0x009AA960).
+    #[test]
+    fn the_tutorial_lists_one_ability_line_until_a_school_1_line_is_owned() {
+        let line = |school: u8, owned: bool| super::AbilityLine {
+            name: format!("s{school}"),
+            points: 0,
+            sub: false,
+            slot: 0,
+            ability: (school, 1),
+            owned,
+            ..super::AbilityLine::default()
+        };
+        let mut view = super::CharView {
+            tutorial: true,
+            abilities: vec![line(2, false), line(2, false), line(3, false)],
+            ..super::CharView::default()
+        };
+        assert!(super::tutorial_ability_limit(&view));
+        assert_eq!(super::listed_ability_lines(&view), 1);
+        // An owned school-1 line lifts the limit; so does leaving the tutorial.
+        view.abilities.push(line(1, true));
+        assert!(!super::tutorial_ability_limit(&view));
+        assert_eq!(super::listed_ability_lines(&view), 4);
+        view.abilities.pop();
+        view.tutorial = false;
+        assert!(!super::tutorial_ability_limit(&view));
+        assert_eq!(super::listed_ability_lines(&view), 3);
+        // An unowned school-1 line does not lift it.
+        view.tutorial = true;
+        view.abilities.push(line(1, false));
+        assert!(super::tutorial_ability_limit(&view));
+        assert_eq!(super::listed_ability_lines(&view), 1);
+        // No arrow is hit under the limit; with it lifted line 1's arrow works.
+        view.ability_points = 5;
+        let hit = |view: &super::CharView, n: usize| {
+            let (x, y, _, _) = super::ability_plus(n);
+            super::plus_at(view, x, y)
+        };
+        assert!(hit(&view, 0).is_none());
+        assert!(hit(&view, 1).is_none());
+        view.tutorial = false;
+        assert!(hit(&view, 0).is_some());
+    }
+
     #[test]
     fn a_kept_window_paint_leaves_the_hud_under_its_rectangle_alive() {
         // inventory_quickspell.png: the kept window picture, laid back by a plain copy, wiped
@@ -4930,6 +5307,95 @@ mod tests {
         let mut second = frame([0, 0, 200, 255]);
         win.draw(&mut second, &view, &data);
         assert_eq!(second.pixel(mx, my), Some([0, 0, 200, 255]));
+    }
+
+    /// UI-01-103 (0x009AA530 -> 0x009AAB70, 0x009AA640): a school pick resets the specialisation
+    /// boxes and marks the lowest enabled one, so Train learns it at once; a school without an
+    /// enabled box (none learned yet, all owned or blocked) trains the school line itself.
+    #[test]
+    fn a_school_pick_marks_the_lowest_enabled_specialisation() {
+        let (Ok(install), Ok(corpus)) = (
+            std::env::var("SPELLFORCE_INSTALL"),
+            std::env::var("SPELLFORCE_CORPUS"),
+        ) else {
+            eprintln!("skip: no install/corpus");
+            return;
+        };
+        let Ok(db) = sf_data::Database::load(
+            &std::path::Path::new(&install)
+                .join("data")
+                .join("GameData.cff"),
+        ) else {
+            eprintln!("skip: no GameData.cff");
+            return;
+        };
+        let strings = crate::text::UiStrings::from_database(&db, crate::text::LANGUAGE_ENGLISH);
+        let mut loader = AssetLoader::new(crate::DirSource::new(corpus));
+        let mut win = CharWindow::build(&mut loader, Some(&db), &strings, &[6, 7]).unwrap();
+        win.set_page(super::Page::CharInfo);
+        let line = |school: u8, spec: u8, owned: bool, blocked: bool| super::AbilityLine {
+            name: format!("line {school}.{spec}"),
+            ability: (school, spec),
+            owned,
+            blocked,
+            ..super::AbilityLine::default()
+        };
+        let mut view = super::CharView {
+            learn_open: true,
+            ability_points: 1,
+            ..super::CharView::default()
+        };
+        view.learnable = vec![
+            line(1, 0, false, false),
+            line(1, 1, false, false),
+            line(1, 2, false, true),
+            line(1, 3, true, false),
+            line(2, 0, false, false),
+            line(2, 1, true, false),
+            line(2, 2, false, false),
+            line(3, 0, false, false),
+        ];
+        let fonts = FontSet::default();
+        let data = crate::QuestbookData::default();
+        let centre = |(x, y, w, h): super::Area| (x + w as i32 / 2, y + h as i32 / 2);
+        let click = |win: &mut CharWindow, at: (i32, i32)| {
+            win.press(at.0, at.1, &view, &data, &fonts);
+            win.release(at.0, at.1, &view)
+        };
+        assert_eq!(
+            click(&mut win, centre(super::win(super::NEW_ABILITY_BTN))),
+            None
+        );
+        assert!(
+            win.picker_state().0,
+            "the new-ability button opens the picker"
+        );
+        // School 1: specialisation 1 is the lowest enabled box (2 is blocked, 3 owned).
+        assert_eq!(click(&mut win, centre(super::pick_school_area(0))), None);
+        assert_eq!(win.picker_state(), (true, Some(1), Some(1)));
+        assert_eq!(
+            click(&mut win, centre(super::win(super::TRAIN_BTN))),
+            Some(super::CharEvent::LearnAbility { school: 1, spec: 1 }),
+            "Train learns the marked specialisation with one click on the school"
+        );
+        // School 2: specialisation 1 is owned, 2 is the lowest enabled box.
+        win.picker = super::Picker {
+            open: true,
+            ..super::Picker::default()
+        };
+        assert_eq!(click(&mut win, centre(super::pick_school_area(1))), None);
+        assert_eq!(win.picker_state(), (true, Some(2), Some(2)));
+        // School 3 has no line at all: the school line itself is what Train learns.
+        win.picker = super::Picker {
+            open: true,
+            ..super::Picker::default()
+        };
+        assert_eq!(click(&mut win, centre(super::pick_school_area(2))), None);
+        assert_eq!(win.picker_state(), (true, Some(3), None));
+        assert_eq!(
+            click(&mut win, centre(super::win(super::TRAIN_BTN))),
+            Some(super::CharEvent::LearnAbility { school: 3, spec: 0 })
+        );
     }
 
     /// RACE-013 (UI-01-163): a plan scroll is learned by dropping it on a board slot (the
@@ -5150,6 +5616,8 @@ mod tests {
                 label: "Cost:".into(),
                 value: "40 Wood".into(),
                 grey: false,
+                red: false,
+                runs: Vec::new(),
             }],
         );
         let board = {
@@ -5251,66 +5719,5 @@ mod tests {
         // The same slot, or no entry: nothing.
         assert!(!super::move_item(&mut e, 0, 1, |_| 1));
         assert!(!super::move_item(&mut e, 9, 2, |_| 1));
-    }
-
-    #[test]
-    fn the_sort_orders_the_shown_page_and_leaves_every_other_one() {
-        use sf_game::loot::InventoryEntry;
-        let entry = |slot: u16, item: u16, page: u8| InventoryEntry {
-            slot,
-            item,
-            count: 1,
-            page,
-        };
-        // Page 1 holds three items out of order, page 0x10 one whose page has to be resolved,
-        // and the human building board (0x1A) two plans in the player's order, whose names run
-        // the other way.
-        let mut entries = vec![
-            entry(0, 50, 1),
-            entry(1, 10, 1),
-            entry(2, 60, 0),
-            entry(3, 20, 1),
-            entry(0, 10, 0x1A),
-            entry(5, 20, 0x1A),
-        ];
-        let kind_of = |item: u16| match item {
-            50 => (2, 1),
-            60 => (3, 2),
-            _ => (1, 1),
-        };
-        let name_of = |item: u16| {
-            match item {
-                10 => "z",
-                50 => "b",
-                60 => "rune",
-                _ => "a",
-            }
-            .to_string()
-        };
-        super::sort_inventory(
-            &mut entries,
-            1,
-            |item| if item == 60 { 0x10 } else { 1 },
-            kind_of,
-            name_of,
-        );
-        let rows: Vec<(u8, u16, u16)> = {
-            let mut rows: Vec<_> = entries.iter().map(|e| (e.page, e.slot, e.item)).collect();
-            rows.sort();
-            rows
-        };
-        // Page 1: kind 1 "a" (20), kind 1 "z" (10), kind 2 "b" (50), slots 0, 1, 2. The rune
-        // page's entry and the board's two plans keep their page and slot.
-        assert_eq!(
-            rows,
-            vec![
-                (0, 2, 60),
-                (1, 0, 20),
-                (1, 1, 10),
-                (1, 2, 50),
-                (0x1A, 0, 10),
-                (0x1A, 5, 20)
-            ]
-        );
     }
 }

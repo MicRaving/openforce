@@ -21,6 +21,7 @@
 #
 # Run it:
 #   openforce-review25.exe run --scenario shock25_free --realtime --no-audio
+# owner-review: the shock wave's push on grass and rain
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -47,6 +48,9 @@ setup spawn 783 175 298 0 2
 setup hero_at 178 300
 setup stop
 wait 30s
+# expect: no Shockwave in the bar or no rain to be pushed; source: header
+expect spells contains 1285
+expect render.rain.slots >= 1
 key space
 wait 1s
 wheel 1

@@ -66,6 +66,14 @@ pub struct SaveTuning {
     pub mods_hash: String,
 }
 
+/// The look a save records of its hero (SAVE-01-04): the figure display is built from these two and
+/// the worn items (0x00A04280 -> 0x00A338E0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveLook {
+    pub female: bool,
+    pub head: u16,
+}
+
 /// One row of the list.
 #[derive(Clone, Debug)]
 pub struct SaveRow {
@@ -88,6 +96,9 @@ pub struct SaveRow {
     /// figure record's slot array, SAVE-01-04); empty when the save named none. The campaign
     /// screen dresses its 3-D preview from these.
     pub equipment: Vec<u16>,
+    /// The saving hero's sex and head (the save-info chunk's flag byte and head word,
+    /// SAVE-01-04); `None` when the save names none. The campaign screen's 3-D figure has them.
+    pub look: Option<SaveLook>,
     /// The file the row was read from (empty for a synthetic row). The import panel lists the
     /// savegames of two folders and imports the row's **own** file (`0x00A09B70`'s row names the
     /// save; `0x00A097B0` starts the game from the picked row), so the path travels with it.
@@ -153,6 +164,13 @@ pub struct SaveLoadWindow {
     style: ListStyle,
     geo: &'static Geometry,
     outer: Skin,
+    /// The outer frame's own alpha pass (`ui_savegame_menu_outer_border_transparency`): the
+    /// black ground inside the frame, drawn under the frame in the popup only (the pre-game
+    /// list keeps its own frame shade). As authored: every submesh's material is mode 6
+    /// (`ONE_INVSRCALPHA`, RENDER-01-03) at opacity 249 (material +0x0B, measured), and its
+    /// texels are black at alpha 255 inside, so the panel reads near-opaque black.
+    /// `None` when the install lacks it (the popup then draws the frame alone).
+    shade: Option<Skin>,
     inner: Skin,
     back: Skin,
     accept: Skin,
@@ -246,8 +264,8 @@ const VISIBLE: usize = 14;
 /// label rectangles of UI-01-64 stay the click areas).
 const ROWS_TOP: i32 = 186;
 const INFO_TOP: i32 = 466;
-/// A single-line label's `y` is its bottom edge: the title, the name label and the edit text
-/// sit one font line above the stored `y` (measured on the capture, UI-01-64).
+/// The name label and the edit text sit one font line above their stored `y` (measured on the
+/// capture, UI-01-64); the title is placed by the engine label's baseline 105 instead (UI-01-382).
 const LINE: i32 = 16;
 /// `<Ctrl>sbGames` (UI-01-64): the 40 x 267 art at this corner; the arrows and the groove are
 /// the questbook scrollbar's (same art, same size; `0x00A21870`).
@@ -420,6 +438,7 @@ impl SaveLoadWindow {
             style,
             geo: geometry(style),
             outer: Skin::load(loader, "ui_savegame_menu_outer_border")?,
+            shade: Skin::load(loader, "ui_savegame_menu_outer_border_transparency").ok(),
             inner: Skin::load(loader, "ui_savegame_menu_inner_border")?,
             back: Skin::load(loader, "ui_btn_nav_back_default")?,
             accept: Skin::load(loader, "ui_btn_nav_accept_default")?,
@@ -609,7 +628,9 @@ impl SaveLoadWindow {
                         if hit == ScrollHit::Thumb {
                             self.drag = Some((y, self.scroll));
                         } else {
-                            self.scroll = scrollbar::step(hit, self.scroll, total, visible);
+                            // `sgGames` is a string grid: a groove click steps one row
+                            // (0x009275F0), as an arrow does.
+                            self.scroll = scrollbar::step_grid(hit, self.scroll, total, visible);
                         }
                     }
                 }
@@ -827,21 +848,20 @@ impl SaveLoadWindow {
         let g = self.geo;
         let popup = self.style == ListStyle::Popup;
         if popup {
-            // The map shot goes under the dialog's art: the rounded frame around it is the art's.
+            // The frame's shade pass under the frame, as authored (mode 6 at opacity 249,
+            // RENDER-01-03): without it the bright scene shows through the dialog's middle.
+            if let Some(shade) = &self.shade {
+                paint.skin_veiled(shade, OUTER.0, OUTER.1, 249);
+            }
+            // The map shot lies on the shade (under it the shot is black) and under the dialog's
+            // art: the rounded frame around it is the art's.
             self.draw_map_shot(paint);
             paint.skin(&self.outer, OUTER.0, OUTER.1);
             let title = match self.mode {
                 SaveLoadMode::Save => &c.header_save,
                 SaveLoadMode::Load => &c.header_load,
             };
-            paint.text(
-                6,
-                HEADER.0,
-                HEADER.1 - LINE,
-                title,
-                HEADER_INK,
-                TextAlign::Centre,
-            );
+            paint.text_baseline(6, HEADER.0, HEADER.1, title, HEADER_INK, TextAlign::Centre);
             if !self.player.is_empty() {
                 paint.text(
                     6,
@@ -1464,6 +1484,7 @@ mod tree_proof {
                     mods_hash: "aa11".to_string(),
                 }),
                 equipment: Vec::new(),
+                look: None,
                 path: String::new(),
             })
             .collect()
@@ -1685,5 +1706,65 @@ mod tree_proof {
         eprintln!("pointer hover:     before {before_hover:8.3} | after {after_hover:8.3}");
         eprintln!("row step:          before {before_select:8.3} | after {after_select:8.3}");
         eprintln!("typed letter:      before {before_type:8.3} | after {after_type:8.3}");
+    }
+
+    /// The popup's ground inside the frame is the frame's shade pass
+    /// (`ui_savegame_menu_outer_border_transparency` under the outer border, as authored:
+    /// material mode 6 at opacity 249, texels black alpha 255): over a white ground the
+    /// panel's open middle reads near-black (about 6), not white. The pixel is inside the
+    /// outer frame, above the inner border and clear of every label.
+    #[test]
+    fn the_popup_draws_its_shade_under_the_frame() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let layout = FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS).expect("layout fonts");
+        for mode in [SaveLoadMode::Save, SaveLoadMode::Load] {
+            let win = window(&mut loader, &strings, mode);
+            let mut s = Surface::new(CANVAS_WIDTH, CANVAS_HEIGHT).expect("surface");
+            s.fill([255, 255, 255, 255]);
+            let mut paint = Paint::filling(&mut s, &layout, &layout);
+            win.draw(&mut paint);
+            let inside = s.pixel(450, 140).expect("inside texel");
+            let outside = s.pixel(100, 100).expect("outside texel");
+            eprintln!("popup {mode:?}: inside={inside:?} outside={outside:?}");
+            assert!(
+                inside[..3].iter().all(|&c| c < 40),
+                "{mode:?}: inside the frame reads {inside:?}, the shade pass is missing"
+            );
+            assert_eq!(
+                outside,
+                [255, 255, 255, 255],
+                "{mode:?}: outside keeps the ground"
+            );
+        }
+    }
+
+    /// The selected save's screenshot shows in the popup: it lies on the shade, not under it
+    /// (UI-01-R26-menubg83; under the shade every shot read black).
+    #[test]
+    fn the_popup_shows_the_map_shot_on_its_shade() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let layout = FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS).expect("layout fonts");
+        for mode in [SaveLoadMode::Save, SaveLoadMode::Load] {
+            let mut win = window(&mut loader, &strings, mode);
+            win.selected = Some(0);
+            if let Some(entry) = win.entries.first_mut() {
+                entry.damaged = None;
+                entry.frame = Some(Arc::new(vec![200; 128 * 128 * 3]));
+            }
+            let mut s = Surface::new(CANVAS_WIDTH, CANVAS_HEIGHT).expect("surface");
+            s.fill([0, 0, 0, 255]);
+            let mut paint = Paint::filling(&mut s, &layout, &layout);
+            win.draw(&mut paint);
+            let (x, y) = centre(win.geo.map);
+            let shot = s.pixel(x as u32, y as u32).expect("shot texel");
+            assert!(
+                shot[..3].iter().all(|&c| c > 150),
+                "{mode:?}: the map shot reads {shot:?}"
+            );
+        }
     }
 }

@@ -73,6 +73,25 @@ inconvenience.
 | S3 | a `--!lua55` file | syntax error | the original runs Lua 4.0 | Blocker for that script | validator rule: refuse in the original export | S |
 | S4 | `SFSF.*` or `Events.*` in a script the original does load (a shadowing map or platform script) | both: `attempt to index global 'SFSF' (a nil value)`; the rest of that script load fails | OpenForce globals; SFSF has no Lua | High | **built** (check rule S4). **Seen in the original [retail]**: the exported script printed its line, then `error: attempt to index global `SFSF' (a nil value)` (also in `GdsLog.txt`), and its next line never ran. Guard with `if SFSF then ... end`. | S |
 | S5 | `kGdSpellLine*`, `kGdJob*` constants | **work in both** | they are the original's: 241 lines and 155 figure jobs registered by the engine's constant table; our `engine_consts.rs` matches all 704 constants of that function (checked name by name) [decomp] | - | - | - |
+| S6 | `require('util')` in a `--!lua55` mod script | `attempt to call global 'require' (a nil value)` - Lua 4.0 has no `require` | OpenForce only: the script host resolves it | Low | doc note | - |
+
+`require` (available to 5.5 scripts only) reads the mod's **own** files: from `script/mymod/main.lua`,
+`require('util')` loads `script/mymod/util.lua` (or `script/mymod/util/init.lua`), relative to the
+requiring file. `..`, absolute paths and another mod's folder are refused, and `package.loaded` is
+keyed by the resolved path, so two mods may both ship a `util`. An unmarked module runs with the
+caller's dialect (5.5); a module with the `--!lua50` marker runs as Lua 5.0. Example:
+
+```
+--!lua55
+-- script/mymod/main.lua (the marker must be the first thing in the file)
+local util = require('util')
+util.hello()
+
+-- script/mymod/util.lua
+local M = {}
+function M.hello() print('hello from util') end
+return M
+```
 
 ### 1.5 Spells (new lines, borrowed jobs, behaviour)
 

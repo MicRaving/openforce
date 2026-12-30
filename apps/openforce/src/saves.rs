@@ -164,22 +164,64 @@ pub fn check_save_dir(dir: &Path, install: &Path, portable: Option<&Path>) -> R<
     Ok(())
 }
 
-/// Whether `path` is `root` or lies below it. Both are compared as absolute paths where the
-/// platform can produce one, so a folder that does not exist yet still compares.
+/// Whether `path` is `root` or lies below it, with links and junctions resolved: a file reached
+/// through a link that leads outside `root` is not inside it. The deepest existing part of each
+/// path is canonicalised and the rest is appended as written, so a folder that does not exist
+/// yet still compares.
 pub(crate) fn same_or_inside(path: &Path, root: &Path) -> bool {
-    let absolute = |p: &Path| {
-        std::path::absolute(p)
-            .or_else(|_| p.canonicalize())
-            .unwrap_or_else(|_| p.to_path_buf())
-    };
-    let path = absolute(path);
-    let root = absolute(root);
+    let path = resolved(path);
+    let root = resolved(root);
     if cfg!(windows) {
         let lower = |p: &Path| p.to_string_lossy().to_ascii_lowercase();
         lower(&path) == lower(&root) || lower(&path).starts_with(&format!("{}\\", lower(&root)))
     } else {
         path == root || path.starts_with(&root)
     }
+}
+
+/// `path` with its existing part canonicalised (links and junctions followed) and the part that
+/// does not exist yet appended as it was written.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(real) = cur.canonicalize() {
+            let mut out = plain(real);
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                cur = parent;
+            }
+            _ => {
+                let mut out = std::path::absolute(cur).unwrap_or_else(|_| cur.to_path_buf());
+                for part in rest.iter().rev() {
+                    out.push(part);
+                }
+                return out;
+            }
+        }
+    }
+}
+
+/// A canonical path without Windows' verbatim prefix, so it compares with a path that was only
+/// made absolute.
+fn plain(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest.to_string());
+        }
+    }
+    path
 }
 
 /// Write `bytes` as `dir/name` through a temporary file, so a failed write never leaves half a
@@ -314,8 +356,39 @@ pub fn load_save(path: &Path, catalogs: &Catalogs, roots: &[PathBuf]) -> R<Loade
         footprints: catalogs.footprints.as_ref(),
         map_bytes: &read_map,
     };
-    let (mut world, session) = sf_gamesave::load_file(path, &ctx)
+    let (mut world, mut session) = sf_gamesave::load_file(path, &ctx)
         .map_err(|e| err(ErrorKind::Parse, format!("{}: {e}", path.display())))?;
+    // A free game whose seats chose their races (FACTION-02-4): the save's object table holds the
+    // re-kinded monuments. The original reads that table over the map (SAVE-01-09); ours builds
+    // the grid and the slots from the map, so the map is re-kinded the same way and the save is
+    // read again over it.
+    let mut played: Option<(sf_map::MapDocument, Vec<sf_game::rts::substitute::Rekind>)> = None;
+    if let Some(mut doc) = sources
+        .read(session.map_path())
+        .and_then(|bytes| sf_map::MapDocument::parse(&bytes).ok())
+    {
+        use sf_game::rts::substitute;
+        let saved: Vec<substitute::MonumentAt> = world
+            .map_objects
+            .iter()
+            .filter(|o| substitute::race_monument(o.kind))
+            .map(|o| (o.cell.x, o.cell.y, o.kind))
+            .collect();
+        let rekinds = substitute::saved_rekinds(&substitute::map_monuments(&doc), &saved);
+        if !rekinds.is_empty() {
+            substitute::apply(&mut doc, &rekinds);
+            let bytes = doc.encode();
+            let patched = |_: &str| Some(bytes.clone());
+            let again = LoadContext {
+                jobs: catalogs.jobs.clone(),
+                footprints: catalogs.footprints.as_ref(),
+                map_bytes: &patched,
+            };
+            (world, session) = sf_gamesave::load_file(path, &again)
+                .map_err(|e| err(ErrorKind::Parse, format!("{}: {e}", path.display())))?;
+            played = Some((doc, rekinds));
+        }
+    }
     // The footprint tables a script's `ChangeObject` restamps with (SCRIPT-02-06), as a fresh map
     // has them (`play::build_world`). r69: a loaded world had none, so a gate opened after a load
     // changed its kind and kept its closed footprint (Liannon's gates stayed shut).
@@ -355,18 +428,25 @@ pub fn load_save(path: &Path, catalogs: &Catalogs, roots: &[PathBuf]) -> R<Loade
         }
     }
     // The RTS part: the map's objects and slots, then the save's buildings, goods and owners.
-    match sf_map::MapDocument::load(&map) {
+    // A free game with chosen races builds them from the re-kinded map (FACTION-02-4).
+    let (played_doc, rekinds) = match played {
+        Some((doc, rekinds)) => (Ok(doc), rekinds),
+        None => (sf_map::MapDocument::load(&map), Vec::new()),
+    };
+    match played_doc {
         Ok(doc) => {
             world.init_rts(
                 &doc,
                 catalogs.rts.clone(),
                 catalogs.footprints_shared.clone(),
             );
+            world.rts.rekinds = rekinds;
             for note in &world.rts.map_notes {
                 eprintln!("spellforce: note: {note}");
             }
-            if let Err(e) = session.apply_rts(&mut world) {
-                eprintln!("spellforce: note: the save's RTS state is not read: {e}");
+            match session.apply_rts(&mut world) {
+                Ok(ended) => session.add_load_issues(ended),
+                Err(e) => eprintln!("spellforce: note: the save's RTS state is not read: {e}"),
             }
         }
         Err(e) => eprintln!("spellforce: note: no RTS state ({}: {e})", map.display()),
@@ -406,7 +486,31 @@ pub fn player_of_path(path: &Path) -> String {
         .unwrap_or_else(|| DEFAULT_PLAYER.to_string())
 }
 
+/// The largest `*.sav` a save row is built from. The biggest retail saves seen are about
+/// 1.8 GiB (a long campaign), so 4 GiB leaves room while a bogus file - a sparse image, a
+/// truncated copy - is refused before it is read into memory whole.
+const MAX_SAVE_ROW_BYTES: u64 = 4 << 30;
+
 fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
+    let len = std::fs::metadata(path).map(|m| m.len()).ok();
+    if let Some(len) = len.filter(|len| *len > MAX_SAVE_ROW_BYTES) {
+        return sf_ui::SaveRow {
+            label: file_stem_of(path),
+            map: String::new(),
+            level: 0,
+            timestamp: 0,
+            is_char: false,
+            player: String::new(),
+            frame: None,
+            equipment: Vec::new(),
+            look: None,
+            damaged: Some(format!(
+                "parse: {len} bytes is more than the {MAX_SAVE_ROW_BYTES} a save row reads"
+            )),
+            tuning: None,
+            path: String::new(),
+        };
+    }
     let read = std::fs::read(path);
     let bytes = match read {
         Ok(b) => b,
@@ -420,6 +524,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 player: String::new(),
                 frame: None,
                 equipment: Vec::new(),
+                look: None,
                 damaged: Some(format!("read: {e}")),
                 tuning: None,
                 path: String::new(),
@@ -438,6 +543,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 player: String::new(),
                 frame: None,
                 equipment: Vec::new(),
+                look: None,
                 damaged: Some(format!("parse: {e}")),
                 tuning: None,
                 path: String::new(),
@@ -475,6 +581,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 player: String::new(),
                 frame,
                 equipment: info.map(|i| i.equipment.to_vec()).unwrap_or_default(),
+                look: info.and_then(save_look),
                 damaged: if info.is_none() {
                     Some("no save-info chunk".into())
                 } else {
@@ -513,6 +620,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 player: String::new(),
                 frame: None,
                 equipment: Vec::new(),
+                look: None,
                 damaged: None,
                 tuning: None,
                 path: String::new(),
@@ -527,6 +635,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
             player: String::new(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: Some("unknown save kind".into()),
             tuning: None,
             path: String::new(),
@@ -534,7 +643,16 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
     }
 }
 
-/// The date a character save's row shows (SAVE-01-R26-det52-1): a pinned scenario run writes its
+/// The hero's sex and head out of a save-info chunk (SAVE-01-04: bit 11 of the figure's flags and
+/// the head word at record +180). A save written without an avatar names no head.
+fn save_look(info: &sf_save::MapInfo) -> Option<sf_ui::SaveLook> {
+    (info.word_one != 0).then_some(sf_ui::SaveLook {
+        female: info.byte_after_timestamp != 0,
+        head: info.word_one,
+    })
+}
+
+/// The date a character save's row shows (SAVE-01-79): a pinned scenario run writes its
 /// character saves during the run, so their file time is the run's and two runs of one script
 /// would differ; the save's own recorded stamp (written from the scenario clock) is shown then.
 /// A played game, and a save whose recorded stamp is 0 (a retail save), show the file's modified
@@ -603,33 +721,84 @@ pub fn variant_refusal_for(path: &Path, active: Option<&str>) -> Option<String> 
     sf_mod::variant::check_save(&saved, active).err()
 }
 
+/// The deepest folder below a save root the list descends into.
+const SAV_WALK_MAX_DEPTH: usize = 12;
+/// The most folders one save root may hold (a mount loop would otherwise repeat them).
+const SAV_WALK_MAX_DIRS: usize = 4096;
+/// The most `*.sav` files one save root lists.
+const SAV_WALK_MAX_FILES: usize = 10_000;
+
 /// Every `*.sav` under `root` (recursively) except those in an add-on's folder below it.
+///
+/// A link or junction is never followed, a folder is read once (by its real path) and the walk
+/// is bounded in depth, folders and files: a link loop cannot make it repeat a tree, and a
+/// mounted folder that leads back into it is skipped.
 fn collect_sav_files_of_campaign(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > SAV_WALK_MAX_DEPTH
+            || dirs >= SAV_WALK_MAX_DIRS
+            || out.len() >= SAV_WALK_MAX_FILES
+        {
+            continue;
+        }
+        let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        dirs += 1;
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
+            if is_link_entry(&entry) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
             let path = entry.path();
-            if path.is_dir() {
+            if kind.is_dir() {
                 let other_campaign = path.file_name().is_some_and(|n| {
                     let n = n.to_string_lossy();
                     ADDON_SAVE_DIRS.iter().any(|a| n.eq_ignore_ascii_case(a))
                 });
                 if !other_campaign {
-                    stack.push(path);
+                    stack.push((path, depth + 1));
                 }
-            } else if path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("sav"))
+            } else if kind.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("sav"))
             {
                 out.push(path);
             }
         }
     }
     out
+}
+
+/// Whether an entry is a link or a junction: the save walk never descends through one.
+fn is_link_entry(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|t| t.is_symlink()) || is_windows_reparse_point(entry)
+}
+
+/// A junction or other reparse point that Windows does not report as a symlink.
+#[cfg(windows)]
+fn is_windows_reparse_point(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    entry
+        .metadata()
+        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_entry: &std::fs::DirEntry) -> bool {
+    false
 }
 
 /// Which campaign a save's map belongs to, by the folder of its map path (`map\campaign2\...`):
@@ -1002,7 +1171,7 @@ pub fn newest_save_file(
         .cloned()
 }
 
-/// The character save a free game starts with (owner 2026-12-02, UI-01-R26-netui29): the newest
+/// The character save a free game starts with (owner 2026-12-02, UI-01-327): the newest
 /// by file time among the character saves (`char\` under any of `dirs`) that `readable` accepts.
 /// `None` when there is none.
 pub fn newest_character_save(
@@ -1133,6 +1302,7 @@ mod tests {
             player: "Grarg".to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: path.to_string(),
@@ -1187,6 +1357,7 @@ mod tests {
             player: String::new(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),
@@ -1269,6 +1440,7 @@ mod tests {
             player: player.to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),
@@ -1357,6 +1529,7 @@ mod tests {
             player: "MicRaving".to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),
@@ -1440,6 +1613,7 @@ mod tests {
             player: "MicRaving".to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),
@@ -1478,6 +1652,7 @@ mod tests {
             player: player.to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: String::new(),
@@ -1587,6 +1762,121 @@ mod tests {
         assert!(done.removed.is_empty());
         assert_eq!(done.protected, 1);
         assert!(own_inside.join("Zed~b.sav").is_file());
+    }
+
+    /// Make `link` a junction to `target` (Windows; no privilege needed) or a symbolic link
+    /// (elsewhere). `false` when the platform refuses, and the test says it skipped.
+    fn make_dir_link(link: &Path, target: &Path) -> bool {
+        let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(&target)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(&target, link).is_ok()
+        }
+    }
+
+    /// Remove a directory link itself, never what it points at.
+    fn remove_dir_link(link: &Path) {
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(link);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(link);
+    }
+
+    /// A link that leads back into the save root is neither followed nor repeated: the walk
+    /// lists each save once and returns (it used to descend `loop/loop/...` until the platform
+    /// refused the path).
+    #[test]
+    fn a_save_walk_does_not_repeat_a_link_loop() {
+        let base = scratch("unit-walk-loop");
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        touch(&root.join("a.sav"));
+        let link = root.join("loop");
+        if !make_dir_link(&link, &root) {
+            eprintln!("skipped: the platform refused a directory link");
+            return;
+        }
+        let files = collect_sav_files_all(std::slice::from_ref(&root));
+        assert_eq!(files, vec![root.join("a.sav")]);
+        remove_dir_link(&link);
+    }
+
+    /// `same_or_inside` resolves a junction: a file under `own/link` that really lies in the
+    /// protected folder is inside the protected one, not the own one.
+    #[test]
+    fn same_or_inside_resolves_a_link() {
+        let base = scratch("unit-inside-link");
+        let own = base.join("own");
+        let protected = base.join("protected");
+        std::fs::create_dir_all(&own).unwrap();
+        touch(&protected.join("Zed~a.sav"));
+        let link = own.join("link");
+        if !make_dir_link(&link, &protected) {
+            eprintln!("skipped: the platform refused a directory link");
+            return;
+        }
+        let through = link.join("Zed~a.sav");
+        assert!(same_or_inside(&through, &protected));
+        assert!(!same_or_inside(&through, &own));
+        remove_dir_link(&link);
+    }
+
+    /// A save folder reached through a junction into a protected one is counted and kept, not
+    /// deleted (the path is lexically under `own` but really inside `protected`).
+    #[test]
+    fn deleting_a_hero_never_deletes_through_a_link_into_a_protected_folder() {
+        let base = scratch("unit-delete-link");
+        let own = base.join("own");
+        let protected = base.join("Documents").join("SpellForce");
+        std::fs::create_dir_all(&own).unwrap();
+        touch(&protected.join("Zed~a.sav"));
+        let char_dir = own.join("char");
+        if !make_dir_link(&char_dir, &protected) {
+            eprintln!("skipped: the platform refused a directory link");
+            return;
+        }
+        let done = delete_hero(
+            "Zed",
+            &own,
+            std::slice::from_ref(&char_dir),
+            std::slice::from_ref(&own),
+            std::slice::from_ref(&protected),
+            &[],
+            false,
+        );
+        assert!(done.removed.is_empty());
+        assert_eq!(done.protected, 1);
+        assert!(protected.join("Zed~a.sav").is_file(), "the save is kept");
+        remove_dir_link(&char_dir);
+    }
+
+    /// A `*.sav` larger than the row cap is a damaged row, refused from its metadata: it is
+    /// never read into memory whole.
+    #[test]
+    fn an_oversized_save_is_a_damaged_row_without_being_read() {
+        let dir = scratch("unit-row-cap");
+        let path = dir.join("Big~huge.sav");
+        let len = MAX_SAVE_ROW_BYTES + 1;
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(len).unwrap();
+        drop(file);
+        let row = row_from_file(&path);
+        assert_eq!(row.label, "Big~huge");
+        let damaged = row.damaged.unwrap_or_default();
+        assert!(
+            damaged.contains(&len.to_string()),
+            "the row names the file's length, not a parse of zeros: {damaged}"
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

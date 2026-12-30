@@ -1,0 +1,87 @@
+The extra sounds of OpenForce (sound/of_*.wav)
+==============================================
+
+Every sound here is an excerpt of one of the recordings below. OpenForce CHANGED each of them, as
+the entry says. The authors do not endorse OpenForce or these changes.
+
+  CC0 1.0    https://creativecommons.org/publicdomain/zero/1.0/
+  CC BY 4.0  https://creativecommons.org/licenses/by/4.0/
+
+"Steps in the grass, slow"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/steps-in-the-grass-slow-s1253.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 8 excerpts, filtered (high pass 90 Hz, low pass 5500 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  changed: cut to 8 excerpts, filtered (high pass 350 Hz, low pass 3000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_step_grass_01, of_step_grass_02, of_step_grass_03, of_step_grass_04, of_step_grass_05, of_step_grass_06, of_step_grass_07, of_step_grass_08, of_step_sand_01, of_step_sand_02, of_step_sand_03, of_step_sand_04, of_step_sand_05, of_step_sand_06, of_step_sand_07, of_step_sand_08
+
+"Footstep in the snow #2"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/footstep-in-the-snow-2-s2890.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 8 excerpts, filtered (high pass 90 Hz, low pass 5500 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_step_snow_01, of_step_snow_02, of_step_snow_03, of_step_snow_04, of_step_snow_05, of_step_snow_06, of_step_snow_07, of_step_snow_08
+
+"Steps on gravels"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/steps-on-gravels-s0510.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 8 excerpts, filtered (high pass 80 Hz, low pass 9000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_step_gravel_01, of_step_gravel_02, of_step_gravel_03, of_step_gravel_04, of_step_gravel_05, of_step_gravel_06, of_step_gravel_07, of_step_gravel_08
+
+"Step, shoe on stone staircase"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/step-shoe-on-stone-staircase-s0606.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 8 excerpts, filtered (high pass 80 Hz, low pass 9000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_step_stone_01, of_step_stone_02, of_step_stone_03, of_step_stone_04, of_step_stone_05, of_step_stone_06, of_step_stone_07, of_step_stone_08
+
+"Fall of stone"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/fall-of-stone-s1022.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 4 excerpts, filtered (high pass 40 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_collapse_stone_01, of_collapse_stone_02, of_collapse_stone_03, of_collapse_stone_04
+
+"Chainsaw and falling tree (the fall alone)"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/chainsaw-and-falling-tree-s2750.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 1 excerpt, filtered (high pass 40 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_collapse_wood_01
+
+"Broken twigs #1"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/broken-twigs-1-s1299.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 2 excerpts, filtered (high pass 100 Hz, low pass 9000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_collapse_wood_02, of_collapse_wood_03
+
+"Fireplace #5"
+  author:  Joseph Sardin, BigSoundBank
+  source:  https://bigsoundbank.com/fireplace-5-s2857.html
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 4 excerpts, filtered (high pass 100 Hz, low pass 9000 Hz), level changed, peaks limited, ends faded, converted to mono 44.1 kHz
+  files:   of_fire_crackle_01, of_fire_crackle_02, of_fire_crackle_03, of_fire_crackle_04
+
+"White-tailed deer, alarm snorts"
+  author:  Anne Parker (annegp), iNaturalist
+  source:  https://www.inaturalist.org/observations/140786784
+  licence: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
+  changed: cut to 3 excerpts, filtered (high pass 200 Hz, low pass 9000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_deer_hit_01, of_deer_hit_02, of_deer_hit_03
+
+"Moose cow, short calls"
+  author:  Linda Lötjönen, iNaturalist
+  source:  https://www.inaturalist.org/observations/228107348
+  licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  changed: cut to 2 excerpts, filtered (high pass 60 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_moose_hit_01, of_moose_hit_02
+
+"Domestic rabbit, young calling"
+  author:  Naelin, iNaturalist
+  source:  https://www.inaturalist.org/observations/265568116
+  licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  changed: cut to 3 excerpts, filtered (high pass 600 Hz, low pass 12000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  changed: cut to 2 excerpts, filtered (high pass 600 Hz, low pass 12000 Hz), level changed, ends faded, converted to mono 44.1 kHz
+  files:   of_rabbit_hit_01, of_rabbit_hit_02, of_rabbit_hit_03, of_rabbit_die_01, of_rabbit_die_02

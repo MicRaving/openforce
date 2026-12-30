@@ -1,6 +1,8 @@
 # postaa31_cost4k: `postaa31_cost` at the 4K window, for the other half of the cost proof (ours,
 # V-10). Same view, same states, 8 s each; `OPENFORCE_PROFILE=1` prints the frame times.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers render
+set retired suite243, timing measurement, play it by name on a quiet machine: profiling run; 4K copy of postaa31_cost
 set window 3840 2160
 set autostart on
 set speed 6
@@ -20,10 +22,20 @@ clock 40
 sharpness off
 postaa off
 wait 8s
+# expect: each measured state runs the switches it names, else the profile lines are mislabelled;
+# source: header (off, anti-aliasing, plus sharpening, off).
+expect render.post.aa == Off
+expect render.post.sharpness == Off
 postaa fxaa
 wait 8s
+expect render.post.aa == Fxaa
+expect render.post.sharpness == Off
 sharpness high
 wait 8s
+expect render.post.aa == Fxaa
+expect render.post.sharpness == High
 postaa off
 sharpness off
 wait 8s
+expect render.post.aa == Off
+expect render.post.sharpness == Off

@@ -43,4 +43,4 @@ pub mod view;
 
 // The shell's entry point (wired into `app.rs`/`sections.rs` by the lead).
 #[allow(unused_imports)]
-pub use view::{show, CampaignEditState};
+pub use view::{show, CampaignEditState, PickTarget};

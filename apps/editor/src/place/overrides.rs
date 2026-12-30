@@ -758,7 +758,13 @@ mod tests {
             .expect("the placed unit is a figure of the loaded map");
         assert_eq!(ours.unit_id, variant);
         assert_eq!(ours.level, 37);
-        assert_eq!(ours.stats.armor.base, 55);
+        // The row's 55, times the level's share for the six races (FIG-JOB-47).
+        let share = match ours.race {
+            0..=6 => catalog.level_row(37).armor_factor,
+            _ => 100,
+        };
+        assert!(share > 0, "level 37 has a row");
+        assert_eq!(ours.stats.armor.base, 55 * share / 100);
         // The type itself is untouched: its other figures keep the type's values.
         let typed = catalog
             .build_figure(unit, sf_game::Cell::new(1, 1), 0, 0)

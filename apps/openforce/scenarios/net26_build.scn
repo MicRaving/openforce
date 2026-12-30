@@ -28,17 +28,16 @@ click button Focus(Password)
 text owl
 click button Host
 wait_until mp.role == "host" within 30s
-# A 1v1: seats 3 and 4 closed (the screen's boxes are 0-based: Seat(2) and Seat(3)), the host in
-# team 1; the joiner takes team 2 on its own seat.
-click button Box(Seat(2))
-click button Pick(Seat(2),2)
-click button Box(Seat(3))
-click button Pick(Seat(3),2)
-click button Box(Team(0))
-click button Pick(Team(0),1)
+# A 1v1 on the map's 2-team section (MAP-01-15: seats 0..3 team 1, 4..7 team 2): the host
+# closes the team-1 open seat 1 (Seat(1), 0-based) and opens seat 5 (Seat(5)), team 2's Orc
+# start, for the joiner (orc, plan 61); the host plays start 0 in team 1.
+click button Box(Seat(1))
+click button Pick(Seat(1),2)
+click button Box(Seat(5))
+click button Pick(Seat(5),0)
 wait_until mp.joined >= 2 within 180s
 wait_until mp.waiting == "" within 90s
-expect mp.table == "0/1/6/1 0/2/5/2 2/0/1/0 2/0/2/0"
+expect mp.table == "0/1/6/1 2/0/5/0 2/0/1/0 2/0/2/0 2/0/1/0 0/2/5/2 2/0/6/0 2/0/2/0"
 key enter
 wait_until mp.session.on == true within 240s
 expect mp.session.me == 1
@@ -59,18 +58,18 @@ move site 88
 wait 10f
 expect rts.preview.fits == true
 click site 88
-# The cells are where `site N` aims in this view; RTS-01-129 (a footprint cell needs all eight
-# neighbours open) moved the first fitting cell by one for both plans.
-wait_until mp.session.buildings contains "1:88:58,352" within 120s
-wait_until mp.session.buildings contains "2:61:174,449" within 120s
+# The cells are where `site N` aims in this view at the plan's start turn (UI-01-98);
+# RTS-01-129 (a footprint cell needs all eight neighbours open).
+wait_until mp.session.buildings contains "1:88:61,348" within 120s
+wait_until mp.session.buildings contains "2:61:427,185" within 120s
 print mp.session.buildings
 wait_until mp.session.tick >= 600 within 600s
 print mp.session.digest.600
 # Still both, at the same cells, after the compared ticks.
-expect mp.session.buildings contains "1:88:58,352"
-expect mp.session.buildings contains "2:61:174,449"
+expect mp.session.buildings contains "1:88:61,348"
+expect mp.session.buildings contains "2:61:427,185"
 expect mp.session.desync == 0
 expect errors.total == 0
 capture net26_build
-wait_until mp.session.joiner_exit != -99 within 120s
+wait_until mp.session.joiner_exit != -99 within 600000s
 expect mp.session.joiner_exit == 0

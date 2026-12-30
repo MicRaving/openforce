@@ -1,0 +1,56 @@
+# xlight62_review_desert (lane xlight62; owner 2026-12-12: extreme_lightglitch.png, "sunlit sand
+# walls blown out"). Kathai's desert at noon, borderless at the monitor's resolution, a live clock,
+# the Bloom setting on (the owner's), each state 20 s, then `handover`:
+#   01/02  the oasis and the dunes from above, High then Extreme: Extreme no brighter than High,
+#          only the brightest highlights bloom (the clear day's sun shafts lit the whole picture
+#          before, up to six times the sun's share looking towards it);
+#   03/04  the hero's face close, High then Extreme. The map's opening dialog walks the hero
+#          through the hidden portal (out of sight of the oasis, which then lies under the fog of
+#          war): the oasis is shown first, the faces once the dialog is over.
+# Run it with `--realtime` (a review).
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 3s
+setup select_hero
+setup peace
+setup reveal all
+weather clear
+speed 1
+bloom on
+setup wear 0 625
+setup wear 1 626
+wait 2s
+
+view 139.5,82.6,663.0,171.3,47.5,626.2
+xlight off
+wait 20s
+capture 01_oasis_high
+xlight on
+wait 20s
+capture 02_oasis_extreme
+print render.xlight
+view off
+
+# The dialog is over by now (about 60 s after the start).
+wait 20s
+setup face_view 0 1.4
+xlight off
+wait 20s
+capture 03_face_high
+xlight on
+setup face_view 0 1.4
+wait 20s
+capture 04_face_extreme
+setup face_view off
+handover

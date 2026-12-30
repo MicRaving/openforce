@@ -44,6 +44,14 @@ sf-script = { path = "../../crates/sf-script" }
 # WP-16: mod discovery, mount order, DB layering and mod scripts. sf-mod is layer 4 and sfkit
 # is layer 5, so the edge points down (`xtask/src/layers.rs`).
 sf-mod = { path = "../../crates/sf-mod" }
+# MODREPO: the mod repository's network half (index/trust/resolve/download/transaction) and
+# the HTTPS transport it drives; `mods.repo.*` is this crate's front over them. sfkit is
+# layer 9, sf-modrepo 7 and sf-fetch 0, so every edge points down.
+sf-modrepo = { path = "../../crates/sf-modrepo" }
+sf-fetch = { path = "../../crates/sf-fetch" }
+# MODREPO signing paths (`mods.repo.keygen` / `sign`): minisign with password-protected
+# keys. Verification uses sf-modrepo's zero-dependency minisign-verify.
+minisign = "0.11"
 sf-config = { path = "../../crates/sf-config" }
 # WP-12's playback front: `audio.play` / `audio.capture` render a cue through the same decode
 # the device is fed from. sf-audio is layer 2 and sfkit is layer 5, so the edge points down.
@@ -74,6 +82,8 @@ sf-facefit = { path = "../../crates/sf-facefit" }
 # (CLI / control channel / MCP) stay one vocabulary (`docs/AGENT_SURFACE.md`).
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
+# pack.export-zip: a zstd entry leaves a plain ZIP as deflate.
+flate2 = "1"
 rayon = "1.12.0"
 zstd = "0.14.3"
 png = "0.18"

@@ -21,7 +21,9 @@ expect hero.exists == true
 # side kept out of fights so the queued orders are not cut short.
 setup hero_at 75 249
 setup vip
-key space
+# Centre on the avatar without Space: Space selects the strongest hostile the avatar sees
+# (INPUT-02-04; the avatar's 80-cell sight FOG-01-AVATAR c3f49fe67 sees map hostiles here).
+setup centre_camera
 setup spawn 783 77 257 0
 let m = nearest hostile
 expect figure.$m.exists == true

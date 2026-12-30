@@ -16,6 +16,7 @@
 #   DRYING    - the game runs 4x: the ground, the puddles and the figures dry together - no
 #               dark gloss left on the figures or the house once the ground looks dry.
 #   DRY AGAIN - the dry look of the start.
+# owner-review: the wet look in the storm and that it dries evenly
 set covers render
 set windowmode borderless
 set daylight on
@@ -56,6 +57,10 @@ speed 1
 view 452.0,52.0,322.0,462.0,27.0,285.0
 wait 10s
 print weather
+# expect: the storm weather is not in force; source: header (STORM)
+expect weather contains kind storm
+# expect: no rain or snow is drawn; source: header (STORM)
+expect render.rain.slots > 0
 capture storm_ground
 wait 10s
 view 455.0,31.0,312.0,448.0,27.0,288.0
@@ -69,6 +74,8 @@ wind_schedule 0.6 0
 view 452.0,52.0,322.0,462.0,27.0,285.0
 wait 10s
 print weather
+# expect: the clear weather is not in force; source: header (STOPPED)
+expect weather contains kind clear
 capture stopped_ground
 wait 10s
 view 455.0,31.0,312.0,448.0,27.0,288.0
@@ -81,6 +88,8 @@ speed 4
 view 452.0,52.0,322.0,462.0,27.0,285.0
 wait 20s
 print weather
+# expect: drops still fall after the rain ended; source: header (STOPPED, DRYING)
+expect render.rain.slots == 0
 capture drying1_ground
 view 455.0,31.0,312.0,448.0,27.0,288.0
 wait 20s

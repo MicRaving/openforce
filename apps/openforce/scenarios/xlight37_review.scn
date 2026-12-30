@@ -55,7 +55,7 @@ setup building 3 214 308 complete for 1
 setup building 2 224 308 complete for 2
 setup building 32 234 308 complete for 2
 setup building 2 204 278 complete for 2
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 # fxpos36: the claimed bindstone's cell is 187,293 (probe `bind`; the camp's is 62,249 with its
 # monument effect two cells south, on the stone). The effect stood at 182,291, which is the
 # Large Headquarters' roof: its beams rose out of a house, not beside the stone.

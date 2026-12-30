@@ -1,0 +1,43 @@
+# apps/editor/scenarios/packtool133_packs.scn - the Assets hub's Packs page (ofpaktool133).
+#
+# A modder opens a .ofpak: the tree lists its entries with sizes, compression and hashes, a
+# chosen text entry previews, a staged removal saves to a new pack (the browsed pack is
+# untouched), and the saved pack's entry extracts. The fixture is ours, authored and packed by
+# sf-pack's writer (`assets::pack::tests::write_the_pack_scenario_fixture`).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only packtool133_packs --profile dev
+# Reference: golden/packtool133_packs/ (PENDING until somebody has looked at the captures).
+
+set window 1280 800
+set timeout 300s
+
+assets:page=packs
+wait 1s
+capture empty
+expect assets.page == packs
+
+assets:pack=apps/editor/scenarios/fixtures/packtool133/sample.ofpak
+wait 2s
+capture opened
+expect assets.pack_zip == yes
+probe assets.pack_zip
+
+assets:packselect=0
+wait 1s
+capture selected
+
+assets:packremove
+assets:packsave=@work/edited.ofpak
+wait 2s
+capture saved
+probe assets.pack_entries
+expect assets.pack_entries == 3
+file work/edited.ofpak exists
+
+assets:packselect=1
+assets:packextract=@work/extracted
+wait 1s
+probe assets.pack_selected
+expect assets.pack_selected == script/notes.lua
+file work/extracted/script/notes.lua exists
+capture extracted

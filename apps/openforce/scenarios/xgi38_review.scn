@@ -59,7 +59,7 @@ setup building 3 224 278 complete for 1
 setup building 22 234 278 complete for 1
 setup building 2 224 298 complete for 1
 setup building 1 234 298 complete for 2
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 # The other races' buildings (their windows and coals): the harness finds each a free site
 # round the town; the elf and orc ones stand round (220, 262).
 setup building 26 244 288 complete for 2

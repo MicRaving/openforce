@@ -1,0 +1,27 @@
+# avatarhit210 (round 26, parity210): a hit or a miss on the avatar closes a conversation (0x009E3B20,
+# UI-01-347); the merchant's page is avatarhit210_trade.
+# Base (c05ad2087): the dialog stays open under the blows.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+
+# A conversation with Greyfell's captain ends under the first blow. Two wolves: the tower
+# beside the captain takes one with its levelled arrow (SPELL-01), the other gets its blow in.
+setup hero_at 68 154
+wait 2s
+key space
+wait 1s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 60s
+setup spawn 1002 69 155 0 2
+wait_until ui.dialog == false within 30s
+capture dialog_closed

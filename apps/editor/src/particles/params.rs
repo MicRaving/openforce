@@ -902,20 +902,17 @@ fn element_params(
                 edited = true;
             }
             field(ui, "Find", |ui| {
-                ui.add(
-                    crate::ui::widgets::line_edit(&mut state.mesh_search)
-                        .desired_width(ui.available_width())
-                        .hint_text("part of a name"),
-                );
+                crate::ui::widgets::search_field(ui, &mut state.mesh_search, "Part of a name");
             });
-            let needle = state.mesh_search.to_lowercase();
+            let needle = state.mesh_search.trim().to_string();
             let mut shown = 0usize;
             ui.horizontal_wrapped(|ui| {
                 for candidate in catalog {
                     if shown >= 24 {
                         break;
                     }
-                    if !needle.is_empty() && !candidate.to_lowercase().contains(&needle) {
+                    if !needle.is_empty() && !crate::ui::widgets::search_matches(&needle, candidate)
+                    {
                         continue;
                     }
                     shown += 1;

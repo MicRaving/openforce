@@ -82,6 +82,8 @@ capture 08_randolf_not_looping
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 5s
 expect cutscene == false

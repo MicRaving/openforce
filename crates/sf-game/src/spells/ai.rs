@@ -11,28 +11,26 @@
 //! cheapest cost, so a larger weight is a *weaker* preference - the r44 prose's "4 preferred /
 //! 2 normal" was inverted (FIG-JOB-T3b; settled in sim-r51, wired here).
 //!
-//! Here: the actions are the figure's spell book, else its unit's spells (chunk 2026); offensive
-//! spells (relation enemy) score the enemy the battle check picked and every enemy of the hate
-//! table, support spells the figure and its friends within the spell's range; the cheapest spell
-//! that passes the cast test and the radius gate is ordered. Per line the weights are the two
-//! filters' case arms (FIG-JOB-T3b lists the enemy ones and the friend ones). `ENEMY_EXEMPT` is
-//! the enemy filter's re-cast exemption; the friend filter exempts the three healing lines
-//! instead (`FRIEND_EXEMPT`).
+//! Here is the spell part of that comparison: which spells a figure's slots hold, the two filters,
+//! the radius gates and the arms of an area spell and of a siege aura. The comparison itself, with
+//! the weapons in it, is `battle_score.rs`. Per line the weights are the two filters' case arms
+//! (FIG-JOB-T3b lists the enemy ones and the friend ones). `ENEMY_EXEMPT` is the enemy filter's
+//! re-cast exemption; the friend filter exempts the three healing lines instead
+//! (`FRIEND_EXEMPT`).
 //!
 //! An **area** line (`Eng_spell_IsAoeSpell`, 0x0072AC90) is scored by its own arm instead
-//! ([`World::area_spell_pick`]): once, against a goal cell, for a weight of 5 (friends) or 10
+//! ([`World::area_spell_score`]): once, against a goal cell, for a weight of 5 (friends) or 10
 //! (enemies), and **divided by the number of entries of the list** the goal came from - the more
 //! enemies about, the cheaper the area spell. A target that carries a hold or a shield line costs
-//! a multiple of its score ([`World::target_line_weight`], 0x007633E6), and a goal cell that
-//! cannot reach the target (another sector, or no approach cell) scores nothing
-//! ([`World::goal_reaches`], 0x006BC930 / 0x00750C25).
+//! a multiple of its score ([`World::target_line_weight`], 0x007633E6).
 
-use super::{alive, is_position_spell, relation, valid_spell_target, SpellRow};
+use super::{alive, is_position_spell, relation, SpellRow};
+use crate::battle_score::BattleList;
 use crate::figure::{figure_flags, Cell, Figure, KIND_AVATAR};
-use crate::handlers::distance_squared;
-use crate::job::JobId;
+use crate::handlers::{begin_pre_cast, distance_squared};
+use crate::job::{job_flags, JobId, JobRecord, JobTarget};
 use crate::path::heuristic;
-use crate::world::World;
+use crate::world::{enter_job_flags, World};
 
 /// The enemy filter's exempt set (0x00760141's tail): every other line is passed over when the
 /// target already carries it (`0x006FE4EA`). Lines: Fire Burst 1, and 0xD, 0xE, 0x91 (Icestrike),
@@ -69,7 +67,7 @@ const COMBAT_ABILITY_LINES: [u16; 14] = [
 
 /// Whether the scoring's area arm handles this row (0x0075C5C1 at 0x75CAC0: the line is an area
 /// spell and not a combat ability).
-fn is_area_spell(row: &SpellRow) -> bool {
+pub(crate) fn is_area_spell(row: &SpellRow) -> bool {
     AOE_LINES.contains(&row.line) && !COMBAT_ABILITY_LINES.contains(&row.line)
 }
 
@@ -84,151 +82,61 @@ pub struct AiCast {
 }
 
 impl World {
-    /// The spells a figure fights with: its spell book, else the spells of its unit (chunk
-    /// 2026: the figure's actions are filled from the unit at creation).
+    /// The spells a figure fights with: its spell book, else the spells of its unit at its level
+    /// and race `figure_unit_spells` (chunk 2026 through 0x006F7C2B -> 0x0066DE20). A book the
+    /// figure has - even an empty one, a retail save's unit whose action slots list no spell - is
+    /// its answer; the unit row is only for a figure the world never gave a book.
     pub fn combat_spells(&self, figure: u16) -> Vec<u16> {
         // An empty memory slot is spell 0 (SPELL-01-25).
-        let own: Vec<u16> = self
-            .spellbook(figure)
-            .iter()
-            .copied()
-            .filter(|s| *s != 0)
-            .collect();
-        if !own.is_empty() {
-            return own;
+        if let Some(book) = self.handlers.spellbooks.get(&figure) {
+            return book.iter().copied().filter(|s| *s != 0).collect();
         }
-        self.figure(figure)
-            .map(|f| self.handlers.spells.unit_spells(f.unit_id).to_vec())
-            .unwrap_or_default()
+        self.figure_unit_spells(figure)
     }
 
-    /// The cast the battle AI would order for `index` fighting `enemy` (see the module docs),
-    /// `None` when no spell scores.
-    pub fn ai_spell_choice(&mut self, index: u16, enemy: u16) -> Option<AiCast> {
-        let me = self.figure(index)?.clone();
-        // A rune hero (kind 9, no unit row) fights with its creature's spells (HERO-01-06).
+    /// The spell part of the figure's action slots, in book order (0x006FF9F5), empty for a figure
+    /// that casts nothing on its own. The engine refuses every spell slot of the avatar and of a
+    /// rune hero (0x0075ADD5); ours lets them cast in the mode "attack and cast"
+    /// (docs/PARITY.md "Auto-attack"; a hero's default).
+    pub(crate) fn ai_spell_slots(&self, index: u16) -> Vec<u16> {
+        let Some(me) = self.figure(index) else {
+            return Vec::new();
+        };
         let hero = me.job.task == crate::heroes::KIND_HERO;
-        // The avatar and a hero cast on their own only in the mode "attack and cast" (ours,
-        // docs/PARITY.md "Auto-attack"); the original's defaults: heroes do, the avatar never.
         let avatar = me.job.task == KIND_AVATAR;
-        match self.auto_mode(&me) {
+        match self.auto_mode(me) {
             Some(2) => {}
-            Some(_) => return None,
-            None if avatar || (me.unit_id == 0 && !hero) => return None,
+            Some(_) => return Vec::new(),
+            None if avatar || (me.unit_id == 0 && !hero) => return Vec::new(),
             None => {}
         }
-        let spells = self.combat_spells(index);
-        let mut best: Option<AiCast> = None;
-        for spell in spells.into_iter().take(15) {
-            let Some(row) = self.handlers.spells.row(spell).cloned() else {
-                continue;
-            };
-            // The area arm (0x0075C5C1 at 0x75CAC0, whose scoring label is 0x0075CB4F): an area
-            // line is scored once, at a goal cell, and the per-figure loop below never runs for
-            // it. A tower (`+0x3F3C`) does not take the arm.
-            if is_area_spell(&row) {
-                if me.flags & figure_flags::TOWER != 0 {
-                    continue;
-                }
-                if let Some((cost, cell)) = self.area_spell_pick(index, &row) {
-                    if best.is_none_or(|b| cost < b.cost) {
-                        best = Some(AiCast {
-                            spell,
-                            target: index,
-                            cost,
-                            at: Some(cell),
-                        });
-                    }
-                }
-                continue;
-            }
-            // The radius gate is a property of the action, not of a candidate: the engine runs it
-            // once per action in its area/self arm (0x0075F5DD for an enemy-list line, 0x007612F8
-            // for a friend-list one) and refuses the whole action when its count is short.
-            let Some(gate) = self.ai_gate(index, &row) else {
-                continue;
-            };
-            let offensive = row.relation == relation::ENEMY;
-            let candidates: Vec<u16> = if offensive {
-                // The engine scores a spell against every figure of the caster's hate table that
-                // is an enemy and alive (0x0075C5C1 walks the table for each spell action), not only
-                // against the blow's target: the picked enemy comes first, the cheapest castable
-                // one wins below.
-                let mut hated = vec![enemy];
-                for e in me.hate.iter().filter(|e| e.figure != 0 && e.hate != 0) {
-                    let hostile = self
-                        .figure(e.figure)
-                        .is_some_and(|t| e.figure != index && alive(t) && self.enemies(&me, t));
-                    if hostile && !hated.contains(&e.figure) {
-                        hated.push(e.figure);
-                    }
-                }
-                hated
-            } else {
-                let reach = u32::from(row.max_range).max(1);
-                self.figures()
-                    .filter(|(i, f)| {
-                        (*i == index || self.friends(&me, f))
-                            && alive(f)
-                            && valid_spell_target(f)
-                            && distance_squared(me.cell, f.cell) <= reach * reach
-                    })
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            for target in candidates {
-                if self.can_cast(index, spell, target).is_err() {
-                    continue;
-                }
-                let weight = self.ai_weight(index, target, &row);
-                if weight == 0 {
-                    continue;
-                }
-                let Some(t) = self.figure(target) else {
-                    continue;
-                };
-                // The goal-cell test (0x0075C5C1 at 0x75D070, the two calls 0x006BC930 and
-                // 0x00750C25): a target the action's goal cannot reach scores nothing.
-                if !self.goal_reaches(gate, t) {
-                    continue;
-                }
-                let d2 = distance_squared(me.cell, t.cell);
-                let max = u32::from(row.max_range);
-                let gap = d2.saturating_sub(max * max);
-                let dist = super::flight_distance(me.cell, t.cell);
-                // The target's own hold/shield lines cost a multiple (0x007633E6): the percentage
-                // is divided by 100 first, so 10 000 is x100, 500 x5, 250 x2 and 125 x1.
-                let lines = self.target_line_weight(target) / 100;
-                let roll = u64::from(self.rng.draw(5));
-                let cost = u64::from(weight)
-                    * u64::from(gap + 1)
-                    * u64::from(dist / 5 + 1)
-                    * lines
-                    * (10 + roll)
-                    / 10;
-                if best.is_none_or(|b| cost < b.cost) {
-                    best = Some(AiCast {
-                        spell,
-                        target,
-                        cost,
-                        at: None,
-                    });
-                }
-            }
-            if offensive && is_position_spell(&row) {
-                if let Some((cost, cell)) = self.area_building_pick(index, &row) {
-                    if best.is_none_or(|b| cost < b.cost) {
-                        best = Some(AiCast {
-                            spell,
-                            target: index,
-                            cost,
-                            at: Some(cell),
-                        });
-                    }
-                }
-            }
+        self.combat_spells(index)
+    }
+
+    /// The cast the spell slots alone would come to with `enemy` on the list.
+    #[cfg(test)]
+    pub(crate) fn ai_spell_choice(&mut self, index: u16, enemy: u16) -> Option<AiCast> {
+        use crate::battle_score::{Action, Enemy};
+        let spells = self.ai_spell_slots(index);
+        let mut rng = self.rng;
+        let figures = crate::figure_index::FigureIndex::build(self);
+        let source = crate::figure_index::CandidateSource::Indexed(&figures);
+        let mut list = self.battle_list(index, None, &source);
+        if !list.enemies.iter().any(|e| e.figure == enemy) {
+            list.enemies.insert(
+                0,
+                Enemy {
+                    figure: enemy,
+                    hate: 1,
+                },
+            );
         }
-        best
+        let best = self.battle_compare(index, &list, false, &spells, &source, &mut |n| rng.draw(n));
+        self.rng = rng;
+        match best.choice() {
+            Some(Action::Cast(cast)) => Some(cast),
+            _ => None,
+        }
     }
 
     /// The area arm of the action scoring (0x0075C5C1 at 0x75CAC0, its scoring label
@@ -242,57 +150,55 @@ impl World {
     ///   entry's cell for an enemy line (0x0075B5E2); line 0x1E's gate re-stamps it.
     /// - The score is `weight * (gap + 1) * (distance / 5 + 1)` with the reach gap against the
     ///   1..1 band (0x0075B500), times the action's own gate (`0x0075F5DD` / `0x007612F8`, 0 or
-    ///   1), **divided by the list's count** with a lower bound of 1, then the
-    ///   `(10 + roll(5)) / 10` jitter. A gate of 0 refuses the action.
-    fn area_spell_pick(&mut self, index: u16, row: &SpellRow) -> Option<(u64, Cell)> {
-        self.battle.as_ref()?;
-        let me = self.figure(index)?.clone();
+    ///   1), **divided by the list's count** with a lower bound of 1. A gate of 0 scores 0: the
+    ///   action draws its jitter and cannot win.
+    ///
+    /// `None` when the arm does not run (and draws nothing).
+    pub(crate) fn area_spell_score(
+        &self,
+        index: u16,
+        row: &SpellRow,
+        list: &BattleList,
+    ) -> Option<(u32, Cell)> {
+        let me = self.figure(index)?;
         let friend = row.relation == relation::FRIEND;
         let (count, picked) = if friend {
-            let mut n = 0u64;
-            let (mut x, mut y) = (0u64, 0u64);
+            let mut n = 0u32;
+            let (mut x, mut y) = (0u32, 0u32);
             for (i, f) in self.figures() {
-                if i == index || !alive(f) || !self.friends(&me, f) {
+                if i == index || !alive(f) || !self.friends(me, f) {
                     continue;
                 }
                 n += 1;
-                x += u64::from(f.cell.x);
-                y += u64::from(f.cell.y);
+                x += u32::from(f.cell.x);
+                y += u32::from(f.cell.y);
             }
             if n <= 4 {
                 return None;
             }
-            let count = u16::try_from(n).unwrap_or(u16::MAX);
-            let cell = Cell::new((x / n) as u16, (y / n) as u16);
-            (count, cell)
+            (n, Cell::new((x / n) as u16, (y / n) as u16))
         } else {
-            let enemies = self.known_enemies(index);
-            if enemies.len() <= 4 {
+            if list.known.len() <= 4 {
                 return None;
             }
-            let mut best: Option<(u32, Cell)> = None;
-            for e in &enemies {
-                let Some(f) = self.figure(*e) else {
-                    continue;
-                };
-                let d = heuristic(me.cell, f.cell);
-                if best.is_none_or(|(b, _)| d < b) {
-                    best = Some((d, f.cell));
-                }
-            }
-            let (_, cell) = best?;
-            (u16::try_from(enemies.len()).unwrap_or(u16::MAX), cell)
+            let nearest = list
+                .known
+                .iter()
+                .filter_map(|e| self.figure(*e))
+                .map(|f| f.cell)
+                .min_by_key(|c| heuristic(me.cell, *c))?;
+            (u32::try_from(list.known.len()).unwrap_or(u32::MAX), nearest)
         };
-        let gate = self.ai_gate(index, row)?;
+        let Some(gate) = self.ai_gate(index, row) else {
+            return Some((0, picked));
+        };
         let goal = if row.line == 0x1E { gate } else { picked };
-        let weight = if friend { 5u64 } else { 10 };
-        let gap = u64::from(crate::battle::out_of_reach(distance_squared(me.cell, goal), 1, 1) + 1);
-        let dist = u64::from(super::flight_distance(me.cell, goal) / 5 + 1);
-        let mut cost = weight * gap * dist;
-        let n = u64::from(count.max(1));
-        cost = if cost < n { 1 } else { cost / n };
-        let roll = u64::from(self.rng.draw(5));
-        Some((cost * (10 + roll) / 10, goal))
+        let weight = if friend { 5u32 } else { 10 };
+        let gap = crate::battle::out_of_reach(distance_squared(me.cell, picked), 1, 1) + 1;
+        let cost = weight
+            .wrapping_mul(gap)
+            .wrapping_mul(heuristic(me.cell, picked) / 5 + 1);
+        Some((if cost < count { 1 } else { cost / count }, goal))
     }
 
     /// The percentage a target's own spell lines add to its score (0x007633E6): 10 000 (x100 after
@@ -302,7 +208,7 @@ impl World {
     /// The engine calls it only for a target with figure flag 0x40 (its name is unread); the
     /// function reads nothing but the lines, and a target with none returns 100, so the flag is not
     /// modelled.
-    fn target_line_weight(&self, target: u16) -> u64 {
+    pub(crate) fn target_line_weight(&self, target: u16) -> u64 {
         let table = &self.handlers.spell_table;
         let has = |line: u16| {
             table
@@ -332,76 +238,49 @@ impl World {
         pct
     }
 
-    /// The goal-cell test of the per-figure arm (0x0075C5C1 at 0x75D070): the goal cell and the
-    /// target's cell must lie in the same sector (`0x006BC930`, the sector word of the two cells),
-    /// and a target outside the 1..1 band needs an approach cell around it (`0x00750C25` asked with
-    /// the 1..1 band and its candidate test `0x0075083D`, so a walled-in target has none). Both
-    /// failures score the target 0 (`local_5c = 0`). The longer-reach goal set of a walk keeps
-    /// `path.rs`'s tests; this is the spell arm's own.
-    fn goal_reaches(&self, goal: Cell, target: &Figure) -> bool {
-        let sector = self.grid.sector(goal);
-        if sector != self.grid.sector(target.cell) {
-            return false;
-        }
-        if crate::battle::out_of_reach(distance_squared(goal, target.cell), 1, 1) == 0 {
-            return true;
-        }
-        !crate::path::approach_goals(&self.grid, target.cell, 1, 1, sector, |c| {
-            self.figure_at(c, 0).is_some()
-        })
-        .is_empty()
-    }
-
-    /// The area-spell arm of the building pass (RACE-01-10, 0x0075C5C1 at 0x75D9A0): a figure
-    /// whose race carries the "attacks buildings" bit and that is casting an area spell scores
-    /// every hostile building in its vision by the building's nearest entry cell in its sector
-    /// (`0x006D9C40`, occupied cells allowed). The goal is re-stamped on that cell; the cost is
-    /// the melee arm's `(gap + 1) * (dist / 5 + 1)` (defence buildings x10, the rest x100, x2
-    /// unless the checker is already set on that building) times `engine distance + 1`, and 0 -
-    /// no candidate - when that distance exceeds the spell's range. Returns the cheapest cost
-    /// and its cell. Without a footprint catalogue the entries are unknown and the building's
-    /// anchor stands in.
-    fn area_building_pick(&mut self, index: u16, row: &SpellRow) -> Option<(u64, Cell)> {
-        self.battle.as_ref()?;
+    /// The building arm of a siege aura (0x0075C5C1's `+0x12A20` pass, RACE-01-10): the lines 0xDF
+    /// and 0xE1..=0xE4 are never scored against a figure. For every hostile building in sight the
+    /// cost is `(gap + 1) * (distance / 5 + 1)` with the spell's band widened by ten cells, times 10
+    /// for a defence and 100 for any other, twice that unless the caster is already on it, times
+    /// one more than the way to its nearest entry; a building whose entry is beyond the spell's
+    /// range or without a free entry scores nothing. The aura is cast on the caster itself. This arm
+    /// draws no jitter and asks no race bit. `None` when no building scores, or the caster carries
+    /// the line already.
+    pub(crate) fn siege_aura_score(
+        &self,
+        index: u16,
+        row: &SpellRow,
+        list: &BattleList,
+    ) -> Option<u32> {
         let me = self.figure(index)?;
-        if me.hold
-            || crate::experience::is_avatar(me)
-            || self.runs_amok(index)
-            || crate::rts::is_civilian(me.job.task)
-        {
+        let rules = self.battle.as_ref()?;
+        // The avatar's check runs no area scan, so its building list is empty.
+        if me.job.task == KIND_AVATAR || self.has_spell_line(index, row.line) {
             return None;
         }
-        let race = self.relation_race_of(me);
-        if self.handlers.spells.race_flags(race) & crate::race::flags::ATTACKS_BUILDINGS == 0 {
-            return None;
-        }
-        let vis = u32::from(
-            self.battle
-                .as_ref()
-                .map_or(0, |r| r.vis_range(race, self.daylight())),
-        );
+        let vis = u32::from(rules.vis_range(me.race, self.daylight()));
         let range = u32::from(row.max_range);
-        let mut found: Vec<(u32, u32, u16, Cell)> = Vec::new();
+        // What the walk over the figures left behind: its reset, or the check's start value.
+        let base: u32 = if list.enemies.is_empty() { 10 } else { 1 };
+        let mut best: Option<u32> = None;
         for (&id, r) in &self.rts.records {
-            // A fallen building in its sink window is no target (see `battle_pick_building`).
-            if r.health == 0 {
+            if r.health == 0
+                || heuristic(me.cell, r.cell) > vis
+                || !self.building_sides(index, id).is_some_and(|s| s.1)
+            {
                 continue;
             }
-            let hostile = (me.owner != 0 && r.owner != 0 && r.owner != me.owner)
-                || self
-                    .battle
-                    .as_ref()
-                    .is_some_and(|rules| rules.relation(race, r.race) < 0);
-            if !hostile || heuristic(me.cell, r.cell) > vis {
+            let on_it = me.job.target.kind == 2 && me.job.target.index == id;
+            if !on_it && self.nearest_entry_cell(id, index, false) == Some(None) {
                 continue;
             }
-            let cell = match self.nearest_entry_cell(id, index, true) {
-                Some(Some(cell)) => cell,
-                Some(None) => continue,
-                None => r.cell,
+            let entry = match self.nearest_entry_cell(id, index, true) {
+                Some(cell) => cell,
+                // No footprints loaded: the anchor stands in.
+                None => Some(r.cell),
             };
-            let dist = u32::from(crate::buildings::engine_distance(me.cell, cell));
-            if dist > range {
+            let way = entry.map_or(0, |c| heuristic(me.cell, c));
+            if way > range {
                 continue;
             }
             let weight = if crate::ai::attack_target::is_defence(r.kind) {
@@ -409,33 +288,110 @@ impl World {
             } else {
                 100
             };
-            let gap = distance_squared(me.cell, cell).saturating_sub(range * range);
-            // The x2 (0x0075D9A0: `cost <<= 1`) applies unless the checker is already set on this
-            // very building (its action target is a building of this id), the melee arm's
-            // "already fights it" test.
-            let fighting_it = me.job.target.kind == 2 && me.job.target.index == id;
-            let doubled = if fighting_it { 1 } else { 2 };
-            let cost = (gap + 1) * (dist / 5 + 1) * weight * doubled * (dist + 1);
-            found.push((cost, dist, id, cell));
+            let gap = crate::battle::out_of_reach(
+                distance_squared(me.cell, r.cell),
+                u32::from(row.min_range),
+                range + 10,
+            );
+            let cost = base
+                .wrapping_mul(if on_it { 1 } else { 2 })
+                .wrapping_mul(weight)
+                .wrapping_mul(gap + 1)
+                .wrapping_mul(heuristic(me.cell, r.cell) / 5 + 1)
+                .wrapping_mul(way + 1);
+            if cost != 0 && best.is_none_or(|b| cost < b) {
+                best = Some(cost);
+            }
         }
-        let (cost, _, _, cell) = found.into_iter().min()?;
-        let roll = u64::from(self.rng.draw(5));
-        Some((u64::from(cost) * (10 + roll) / 10, cell))
+        best
     }
 
-    /// Order the AI's cast for `index` fighting `enemy`; `true` when one was ordered.
-    pub fn ai_cast(&mut self, index: u16, enemy: u16) -> bool {
-        let Some(choice) = self.ai_spell_choice(index, enemy) else {
-            return false;
-        };
+    /// Start the cast the battle check chose for `index`: `true` when one was started.
+    ///
+    /// **In the action's band** (0x0075B550's `min² - 1 <= d² <= max² + 1`, the range band the
+    /// decision saved at `+0x3EFC/+0x3EFE`): the battle decision calls the fight starter
+    /// 0x0075A930 (mode 0) -> 0x006F4475, which writes the target and action onto the figure and
+    /// enters job **103 PreCast** directly through 0x006DEE90 (`0x67`) for a spell action
+    /// (0x00679F40). It never goes through the cast order 0x006FB310, job 125 or the mode-2
+    /// 0x00750C25/0x0075083D goal walk: a tower's shooter stays in its jobs (142 -> 103 -> 43 ->
+    /// 7 -> 138 -> 42 -> 142) and an AI area spell carries its goal cell as a kind-4 target.
+    /// Out of the band the cast takes the walk path below (the figure may move only when the
+    /// battle check allowed it).
+    pub(crate) fn order_ai_cast(&mut self, index: u16, choice: AiCast) -> bool {
         let Some(row) = self.handlers.spells.row(choice.spell).cloned() else {
             return false;
         };
         // A re-stamped goal (0x006CF100/0x006CF170) is where an area spell aims: the group's
         // centroid for line 0x1E, the nearest enemy of a >4 horde, else the caster's own cell.
         let goal = choice.at.or_else(|| self.ai_gate(index, &row));
-        let ordered = if choice.at.is_some() || is_position_spell(&row) {
-            match goal.or_else(|| self.figure(choice.target).map(|f| f.cell)) {
+        let position = choice.at.is_some() || is_position_spell(&row);
+        let aim = if position {
+            goal.or_else(|| self.figure(choice.target).map(|f| f.cell))
+        } else {
+            self.figure(choice.target).map(|f| f.cell)
+        };
+        let valid = if position {
+            aim.is_some_and(|cell| self.can_cast_at(index, choice.spell, cell).is_ok())
+        } else {
+            self.can_cast(index, choice.spell, choice.target).is_ok()
+        };
+        if !valid {
+            return false;
+        }
+        let direct = match (self.figure(index), aim) {
+            (Some(me), Some(cell)) => {
+                (1..crate::handlers::MELEE_ACTION).contains(&row.line)
+                    && crate::battle::out_of_reach(
+                        distance_squared(me.cell, cell),
+                        u32::from(row.min_range),
+                        u32::from(row.max_range),
+                    ) == 0
+            }
+            _ => false,
+        };
+        if let (true, Some(cell)) = (direct, aim) {
+            let face_cell = if position {
+                cell
+            } else {
+                self.figure(choice.target).map_or(cell, |t| t.cell)
+            };
+            let target = if position {
+                JobTarget {
+                    kind: 4,
+                    index: 0,
+                    x: cell.x,
+                    y: cell.y,
+                }
+            } else {
+                JobTarget {
+                    kind: 1,
+                    index: choice.target,
+                    x: 0,
+                    y: 0,
+                }
+            };
+            self.end_running_aura(index, choice.spell);
+            self.leave_formation(index);
+            self.rts.build_backlog.remove(&index);
+            if let Some(f) = self.figure_mut(index) {
+                f.order_queue.clear();
+                f.route = None;
+                f.destination = Cell::default();
+                f.manual = None;
+                f.next_job = JobRecord::default();
+                f.job.target = target;
+                f.job.action_type = row.line;
+                f.job.action_sub = choice.spell;
+                f.job.walking_mode = 0;
+                f.job.flags &= !(job_flags::MANUAL_HIT_TARGET | job_flags::ATTACK_ANYTHING);
+                enter_job_flags(f, JobId::PRE_CAST);
+                begin_pre_cast(f, face_cell);
+            }
+            self.note_ai(index, choice);
+            return true;
+        }
+        let ordered = if position {
+            match aim {
                 Some(cell) => self.try_order_cast_at(index, choice.spell, cell).is_ok(),
                 None => false,
             }
@@ -446,11 +402,18 @@ impl World {
         if ordered {
             // The battle AI's jobs check for battle (0xA0) and carry no manual-order bit.
             if let Some(f) = self.figure_mut(index) {
-                f.next_job.flags |= crate::job::job_flags::CHECK_BATTLE;
+                f.next_job.flags |= job_flags::CHECK_BATTLE;
             }
             self.note_ai(index, choice);
         }
         ordered
+    }
+
+    /// Order what [`World::ai_spell_choice`] comes to.
+    #[cfg(test)]
+    pub(crate) fn ai_cast(&mut self, index: u16, enemy: u16) -> bool {
+        self.ai_spell_choice(index, enemy)
+            .is_some_and(|choice| self.order_ai_cast(index, choice))
     }
 
     fn note_ai(&mut self, index: u16, choice: AiCast) {
@@ -468,6 +431,27 @@ impl World {
             value: i64::from(choice.target),
             source: "CGdAIBattle 0x0075C5C1, cheapest cost",
         });
+    }
+
+    /// The factor a spell's score takes at `target` (0x0075C5C1): the line's filter for a spell
+    /// aimed at a figure, 0 for any other aim - those are the area arm's - except from a tower,
+    /// which scores its area spells per figure (0x00763533: 2, and 1 for line 0x4B). A target the
+    /// cast test refuses scores 0 as well; the candidate still draws its jitter.
+    pub(crate) fn spell_weight(&self, caster: u16, target: u16, row: &SpellRow) -> u32 {
+        if self.can_cast(caster, row.id, target).is_err() {
+            return 0;
+        }
+        if is_position_spell(row) {
+            let tower = self
+                .figure(caster)
+                .is_some_and(|f| f.flags & figure_flags::TOWER != 0);
+            return match (tower, self.has_spell_line(target, row.line)) {
+                (true, false) if row.line == 0x4B => 1,
+                (true, false) => 2,
+                _ => 0,
+            };
+        }
+        self.ai_weight(caster, target, row)
     }
 
     /// The weight a spell line's cast at `target` costs the action: the enemy filter
@@ -894,7 +878,7 @@ impl World {
     /// no gate) or through this area/self arm, and picks whichever applies; a line neither arm
     /// names simply has no gate. So only the lines the gate names can be refused here - refusing
     /// an unnamed line would drop every buff the friend-figure arm carries.
-    fn ai_gate(&self, caster: u16, row: &SpellRow) -> Option<Cell> {
+    pub(crate) fn ai_gate(&self, caster: u16, row: &SpellRow) -> Option<Cell> {
         let me = self.figure(caster)?;
         // The engine's split is the action's `CastType1` (0x0066DCF0): 2 = the friend/area arm,
         // every other kind - including 3, the neutral one - the enemy arm (`cmp eax, 2; jne`).
@@ -1622,6 +1606,90 @@ mod tests {
         );
     }
 
+    /// Battle start 0x0075BB20 -> 0x0075A930 (mode 0) -> 0x006F4475: a spell action picked inside
+    /// its range band (0x0075B550) enters job 103 PreCast directly (0x006DEE90(0x67) after
+    /// 0x00679F40); it takes neither the cast order 0x006FB310, job 125 nor the mode-2
+    /// 0x00750C25/0x0075083D goal set. An AI area cast behind a building field that shades the
+    /// caster's cell from the target therefore still casts, with its kind-4 goal cell.
+    #[test]
+    fn an_in_band_ai_cast_starts_pre_cast_without_the_goal_walk() {
+        let mut w = area_world(&[
+            (3, Cell::new(14, 11)),
+            (4, Cell::new(15, 10)),
+            (5, Cell::new(16, 10)),
+            (6, Cell::new(14, 9)),
+        ]);
+        w.figure_mut(2).unwrap().cell = Cell::new(14, 10);
+        for y in 8..=12u16 {
+            w.grid.or_flags(
+                Cell::new(12, y),
+                crate::map::cell_flags::BLOCKED | crate::map::cell_flags::BUILDING_FIELD,
+            );
+        }
+        let target = Cell::new(14, 10);
+        let caster = Cell::new(10, 10);
+        let goals =
+            crate::path::approach_goals(&w.grid, target, 0, 40, w.grid.sector(caster), |_| false);
+        assert!(
+            !goals.contains(caster),
+            "the wall shades the caster's cell from the target under 0x0075083D"
+        );
+        let choice = w.ai_spell_choice(1, 2).expect("five enemies");
+        assert_eq!(choice.spell, 2000);
+        assert_eq!(choice.at, Some(target), "the nearest enemy's cell");
+        assert!(w.order_ai_cast(1, choice));
+        let f = w.figure(1).unwrap();
+        assert_eq!(f.job.id, JobId::PRE_CAST);
+        assert_eq!(f.job.action_sub, 2000);
+        assert_eq!(f.job.target.kind, 4);
+        assert_eq!((f.job.target.x, f.job.target.y), (14, 10));
+        assert_eq!(f.next_job.id, JobId::NONE, "no cast order walk was made");
+        assert_eq!(f.cell, caster, "the caster stays where it stood");
+    }
+
+    /// A tower's shooter (flag 0x20000, job 142) takes the same direct 103; its cast chain is in
+    /// the tower's standing jobs, so `hold_immobile` leaves it on the tower (0x006F4475).
+    #[test]
+    fn a_tower_flagged_figure_starts_pre_cast_directly_and_stays_on_its_tower() {
+        let mut w = world(0);
+        w.handlers.spells.insert_row(SpellRow {
+            id: 2001,
+            line: 1,
+            relation: crate::spells::relation::ENEMY,
+            target_kind: 1,
+            min_range: 0,
+            max_range: 15,
+            mana: 0,
+            ..SpellRow::default()
+        });
+        w.figure_mut(2).unwrap().cell = Cell::new(15, 10);
+        {
+            let me = w.figure_mut(1).unwrap();
+            me.flags |= figure_flags::TOWER;
+            me.job.id = JobId::WAR_TOWER_IDLE;
+            me.job.task = crate::rts::task::WAR_TOWER;
+            me.job.flags |= job_flags::CHECK_BATTLE;
+            me.stats.mana.base = 100;
+        }
+        let choice = AiCast {
+            spell: 2001,
+            target: 2,
+            cost: 1,
+            at: None,
+        };
+        assert!(w.order_ai_cast(1, choice));
+        let f = w.figure(1).unwrap();
+        assert_eq!(f.job.id, JobId::PRE_CAST);
+        assert_eq!(f.job.action_sub, 2001);
+        assert_eq!((f.job.target.kind, f.job.target.index), (1, 2));
+        assert!(
+            !w.hold_immobile(1),
+            "PreCast is one of the tower's standing jobs"
+        );
+        assert_eq!(w.figure(1).unwrap().job.id, JobId::PRE_CAST);
+        assert_eq!(w.figure(1).unwrap().cell, Cell::new(10, 10));
+    }
+
     /// AI-03, the target's own lines (0x007633E6): a hold line costs a target a hundredfold, a
     /// shield a fifth (125 / 100 = 1, no change), and a target without one the plain score. The
     /// hold is what makes the AI pick the other enemy of two equal ones.
@@ -1671,21 +1739,37 @@ mod tests {
         assert_eq!(w.target_line_weight(2), 125);
     }
 
-    /// AI-03, the goal cell (0x0075C5C1 at 0x75D070): the goal and the target must share a sector
-    /// (0x006BC930), and a target out of the 1..1 band needs an approach cell (0x00750C25 with
-    /// 0x0075083D). Both failures score the target 0.
+    /// The blow's two reachability tests (0x0075C5C1 at 0x75D070, AI-01-17): the target must stand in
+    /// the figure's own sector (0x006BC930), and one outside the blow's band needs a free cell next
+    /// to it (0x00750C25 with 0x0075083D). Read again by sim171: both sit in the melee arm - a spell
+    /// crosses a boundary and a ring of figures.
     #[test]
-    fn the_goal_must_share_the_targets_sector_and_reach_it() {
+    fn a_blow_needs_the_targets_sector_and_a_free_cell_beside_it() {
+        let bolt = |w: &mut World| {
+            w.handlers.spells.insert_row(SpellRow {
+                id: 2001,
+                line: 1,
+                relation: crate::spells::relation::ENEMY,
+                target_kind: 1,
+                max_range: 30,
+                ..SpellRow::default()
+            });
+            w.set_spellbook(1, vec![2001]);
+            let me = w.figure_mut(1).expect("the troll");
+            me.job.task = crate::heroes::KIND_HERO;
+            me.stats.mana.base = 100;
+        };
         let mut w = world(0);
-        let goal = w.figure(1).expect("the troll").cell;
-        let enemy = w.figure(2).expect("the enemy").clone();
-        assert!(w.goal_reaches(goal, &enemy), "one sector, in reach");
+        w.figure_mut(1).expect("the troll").flags |= figure_flags::AGGROED;
+        assert_eq!(w.battle_pick(1), Some(2), "one sector, in reach");
         // A sector boundary between the goal and the target's cell.
         w.grid.set_dynamic(Cell::new(11, 10), 0, 7, 0);
-        assert!(!w.goal_reaches(goal, &enemy), "another sector");
+        assert_eq!(w.battle_pick(1), None, "another sector");
+        bolt(&mut w);
+        assert!(w.ai_spell_choice(1, 2).is_some(), "a spell crosses it");
         // A target far off, walled in by eight figures: no approach cell.
         let mut w = world(0);
-        let goal = w.figure(1).expect("the troll").cell;
+        w.figure_mut(1).expect("the troll").flags |= figure_flags::AGGROED;
         let mut far = w.figure(2).expect("the enemy").clone();
         far.cell = Cell::new(20, 20);
         for (id, (dx, dy)) in [
@@ -1712,12 +1796,14 @@ mod tests {
             );
         }
         w.insert(2, far.clone());
-        assert!(!w.goal_reaches(goal, &far), "walled in");
+        assert_eq!(w.battle_pick(1), None, "walled in");
+        bolt(&mut w);
+        assert!(w.ai_spell_choice(1, 2).is_some(), "a spell flies over them");
         // One free neighbour is enough.
         if let Some(f) = w.figure_mut(17) {
             f.cell = Cell::new(50, 50);
         }
-        assert!(w.goal_reaches(goal, &far), "an approach cell exists");
+        assert_eq!(w.battle_pick(1), Some(2), "an approach cell exists");
     }
 
     /// The area arm's **friend** side (0x0075C5C1's `CastType1` 2 branch): weight 5, the goal at

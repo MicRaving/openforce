@@ -272,7 +272,7 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 }
 
 /// Resolve one source vertex's influences through a `.bsi` local-index map.
-fn resolve_skin(v: &MeshVertex, bone_map: Option<&[u32]>) -> Skin4 {
+pub(crate) fn resolve_skin(v: &MeshVertex, bone_map: Option<&[u32]>) -> Skin4 {
     let Some(map) = bone_map else {
         return Skin4::ZERO;
     };

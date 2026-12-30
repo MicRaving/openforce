@@ -11,6 +11,7 @@
 #      (item 3);
 #   4. shine-through: own figures behind a house show a faint tint close to the camera's
 #      focus, none far from it, with a fade between (item 4).
+# owner-review: figure walk, fight and death motion, the tower's arrow and the shine-through fade
 set covers render
 set windowmode borderless
 set wallclock on
@@ -39,10 +40,14 @@ setup spawn 454 303 201 1
 setup spawn 362 305 201 1
 setup spawn 440 307 201 1
 wait 2s
+# expect: deaths would ragdoll instead of playing the die movie; source: header (Ragdolls off)
+expect settings_game.ragdolls == false
 # standing
 wait 20s
 # walking
 setup select_own
+pan_to cell 302 188
+wait 1s
 rclick cell 302 188
 wait 22s
 # fighting
@@ -64,10 +69,14 @@ rclick cell 301 184
 wait 25s
 setup spawn 161 296 190 0
 wait 2s
+pan_to cell 296 190
+wait 1s
 rclick cell 296 190
 wait 25s
 setup spawn 161 306 190 0
 wait 2s
+pan_to cell 306 190
+wait 1s
 rclick cell 306 190
 wait 25s
 
@@ -76,6 +85,8 @@ setup peace
 setup hero_at 174 280
 setup building 13 180 286 complete
 wait 1s
+# expect: there is no crossbow tower to shoot; source: header item 3
+expect rts.complete.13 >= 1
 pan_to cell 183 288
 setup spawn 161 190 292 0
 wait 25s

@@ -41,6 +41,7 @@ pub mod spatial;
 pub mod spell;
 pub mod system;
 pub mod ui;
+pub mod variety;
 #[cfg(feature = "device")]
 pub mod watch;
 pub mod work;
@@ -50,13 +51,16 @@ pub use combat::{hit_cue, miss_cue, voice_cues, CueDef, CueTable, Voice};
 pub use coverage::{coverage, family_of, CoverageReport, Family, FamilyReport};
 pub use footsteps::{footstep_cue, stride};
 pub use mixer::{
-    Bus, Mixer, MixerConfig, Placement, PlayRequest, SoundKey, StreamVolume, VoiceId, VoiceStats,
+    Bus, FedStreamId, Mixer, MixerConfig, Placement, PlayRequest, SoundKey, StreamVolume, VoiceId,
+    VoiceStats,
 };
 pub use music::{Director, MusicState, SplitMix};
 pub use output::{Channels, SpeakerType};
 pub use rules::{disposition, Disposition, Rule, UnusedReason};
 pub use sf_audio::{CueKind, CueSpatial, Listener, MusicEvent, StreamLibrary, Vec3};
 pub use spell::{cast_cue, impact_cue};
-pub use system::{load_stream_library, CueLoader, SoundConfig, SoundSystem, VfsLoader};
+pub use system::{
+    load_stream_library, CueLoader, MixerHandle, SoundConfig, SoundSystem, VfsLoader,
+};
 pub use ui::UiCue;
 pub use work::WorkCue;

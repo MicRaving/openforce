@@ -11,6 +11,7 @@
 #   2. The west base close (speed 1), then the east base.
 #   3. Speed 6 until the first wave marches; the camera follows the fighting in the middle.
 #   4. The end: one seat takes the other's monuments and the referee's defeat test ends it.
+# owner-review: how sensibly the two computer players build, march and fight
 set covers rts
 set window 1280 720
 set windowmode borderless
@@ -35,6 +36,14 @@ speed 4
 wait 60s
 view 211.5,80.0,583.9,241.5,30.0,613.9
 wait 60s
+# expect: the dark elves claimed no monument; source: header (state 1)
+expect computer.0.monuments >= 1
+# expect: the orcs claimed no monument; source: header (state 1)
+expect computer.1.monuments >= 1
+# expect: the dark elves queued no worker; source: header (state 1)
+expect computer.0.workers >= 1
+# expect: the orcs queued no worker; source: header (state 1)
+expect computer.1.workers >= 1
 
 # 2. The bases close.
 speed 1

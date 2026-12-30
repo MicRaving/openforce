@@ -1,5 +1,5 @@
 # surf53_review: the owner's live review of the "Surface relief" row (Graphic.NormalMaps; ours,
-# RENDER-01-R26-visnorm31-2 and RENDER-01-83), from the owner's 2026-12-10 report "I do not see
+# RENDER-01-90 and RENDER-01-83), from the owner's 2026-12-10 report "I do not see
 # differences in the surface graphics setting". Borderless at the monitor's size, 20 s per state.
 #
 # HD textures on: the generated normal maps live in the HD tier (textures_hd/<stem>_n.ktx2).
@@ -12,6 +12,8 @@
 # What to look for on the sawmill and the headquarters: joints, planks and stones catching the
 # light with the sun (relief leans with the face, not an outline), Off the picture without it.
 # On the plaza: the ground's relief following the row at once, Off the flat picture.
+# owner-review: whether the surface relief levels differ on buildings and plaza
+# no check: the review asks whether the levels differ visibly, which only the eye answers.
 set covers render
 set windowmode borderless
 set map map/campaign/000_Greyfell.map

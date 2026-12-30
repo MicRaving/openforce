@@ -1,0 +1,233 @@
+# summon217: the four player-visible rules of lane summon217.
+# 1. The upgrade summons take the level of the player's figure (RTS-01-37; 0x006F6DC9, 0x006F6781):
+#    a titan and a swarm bought at avatar level 5 and again at 35. The numbers are the human rows of
+#    GameData.cff run through the rule: base titan (factor 166) 86 life and 58 armour at level 5, the
+#    upgraded one (factor 183) 1481 and 598 at 35; a dog 25 and 12 at 5, 409 and 124 at 35, where it
+#    keeps 60 % of the level.
+# 2. The Healing Aura heals the most wounded of three hurt friends first (0x006FDEB0).
+# 3. The Ctrl clicks (INPUT-01-12): the party, the type around the view, Ctrl+Shift, the Ctrl box.
+# 4. A dead body leans with the ground (FIG-JOB-62), with the ragdolls off as shipped.
+# On the base 0e6c00f10 the first titan stands at level 25 whatever the avatar is.
+set covers sim,rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup vip
+setup clear_workers
+setup alone
+
+# 1. The titan at the human large headquarters, bought at avatar level 5.
+setup hero_at 205 285
+key space
+wait 1s
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+setup building 200 190 262 complete
+setup stock wood 9000
+setup stock stone 9000
+setup stock iron 9000
+setup stock food 9000
+setup stock moonsilver 9000
+setup stock aria 9000
+setup stock lenya 9000
+setup hero_level 5
+wait 10f
+pan_to building 3
+wait 10f
+click building 3
+wait 10f
+click rts Upgrade(1)
+wait 10f
+expect rts.upgrades.1 == 0
+speed 20
+wait_until rts.upgrades.1 == 1 within 400s
+speed 6
+wait 2s
+let t = nearest ally
+expect figure.$t.unit == 1099
+expect figure.$t.level == 5
+expect figure.$t.life_max == 86
+expect figure.$t.armor == 58
+pan_to figure $t
+click figure $t
+wait 1s
+capture titan_level_5
+
+# Its advancement is held when it falls, so the titan may be bought again: now the upgraded one.
+setup learn_upgrade 43
+setup hero_level 35
+setup kill figure $t
+wait 5s
+pan_to building 3
+wait 10f
+click building 3
+wait 10f
+click rts Upgrade(1)
+wait 10f
+expect rts.upgrades.1 == 0
+speed 20
+wait_until rts.upgrades.1 == 1 within 400s
+speed 6
+wait 2s
+let u = nearest ally
+expect figure.$u.unit == 2284
+expect figure.$u.level == 35
+expect figure.$u.life_max == 1481
+expect figure.$u.armor == 598
+pan_to figure $u
+click figure $u
+wait 1s
+capture titan_level_35
+setup kill figure $u
+wait 5s
+
+# The swarm at its hut, at the same two levels.
+setup hero_at 190 270
+setup hero_level 5
+pan_to building 200
+wait 10f
+click building 200
+wait 10f
+click rts Upgrade(40)
+wait 10f
+speed 20
+wait_until rts.upgrading.len == 0 within 200s
+speed 6
+wait 2s
+let d = nearest ally
+expect figure.$d.unit == 2223
+expect figure.$d.level == 5
+expect figure.$d.life_max == 25
+expect figure.$d.armor == 12
+capture swarm_level_5
+setup slay 2223
+wait 5s
+setup hero_level 35
+pan_to building 200
+wait 10f
+click building 200
+wait 10f
+click rts Upgrade(40)
+wait 10f
+speed 20
+wait_until rts.upgrading.len == 0 within 200s
+speed 6
+wait 2s
+let e = nearest ally
+expect figure.$e.unit == 2223
+expect figure.$e.level == 21
+expect figure.$e.life_max == 409
+expect figure.$e.armor == 124
+capture swarm_level_35
+setup slay 2223
+wait 5s
+
+# 2. The aura. The caster (a party hero, the only ally when it is spawned) first, then three
+# friends: the hurt friends are bound by the slots `setup spawn` gave them below.
+setup hero_level 5
+setup hero_at 190 297
+wait 1s
+# The caster must not be hostile to the friends: an aura's kind-1 pick takes figures that are not
+# hostile to the caster and of the caster's owner (0x0072FD40), and the Giant Beetle 1002 (race
+# 110) counts as a monster race the elf friends' race 134 is hostile to in the battle relations
+# even under the same owner. Unit 1401 (UniqueElf Silven 4) is race 134 too but another unit id,
+# so the Ctrl-click type pass below counts only the three unit-1402 friends.
+setup spawn 1401 190 302 1 1
+let h = nearest ally
+# Healing Aura (line 103): ranks 1-5 (1040..1044) have no spell item in chunk 2018, rank 6 is
+# the lowest sold one (spell 1045, item 1511); `setup party` maps spell ids through 2018.
+setup party 0 figure $h 1045
+setup mana_for figure $h 4000
+setup spawn 1402 194 297 1 1
+# On Greyfell the three friends land at (195,298), (189,299) and (188,297); from the hero
+# (190,297) the third ties the second and the caster is nearer than the first, so `nearest ally`
+# does not name them in turn: bind the spawned slots directly (spawn order).
+let a = figure 23
+setup spawn 1402 190 300 1 1
+let b = figure 24
+setup spawn 1402 188 297 1 1
+let c = figure 25
+click hud Avatar
+pan_to figure $h
+wait 1s
+click figure $h
+wait 1s
+setup damage figure $a 10
+setup damage figure $b 9999
+setup damage figure $c 12
+expect figure.$b.life == 1
+print figure.$a.life_max
+capture aura_three_hurt
+click hud Command(0)
+speed 1
+# The aura has a 1000 ms cast (100 ticks) and heals through the Heal handler: (charisma 25 + 15)
+# * Params[0] 15 * 2 / 100 = 12, so the most wounded (b, at 1) reaches 13 or more at the first pulse
+# however many natural regeneration visits it took on the way (FIG-STAT-09, 0x0070116A: one
+# visit per 64 ticks per figure; the ~108 ticks to the pulse give a and c at most 2 points each).
+wait_until figure.$b.life >= 13 within 30s
+expect figure.$a.life <= 32
+expect figure.$c.life <= 30
+capture aura_heals_the_worst_first
+speed 6
+
+# 3. The Ctrl clicks. On the avatar: the avatar and the party's hero.
+click hud Avatar
+pan_to hero
+wait 1s
+keydown ctrl
+click hero
+keyup ctrl
+wait 5f
+expect selection.len == 2
+capture ctrl_party
+# On a unit: the three of its type round the view.
+keydown ctrl
+click figure $a
+keyup ctrl
+wait 5f
+expect selection.len == 3
+capture ctrl_type
+# Ctrl+Shift adds the party to them.
+keydown ctrl
+keydown shift
+click hero
+keyup shift
+keyup ctrl
+wait 5f
+expect selection.len == 5
+capture ctrl_shift_adds
+# A Ctrl box round one figure takes its type too.
+click hud Avatar
+wait 5f
+keydown ctrl
+drag cell 193 296 to cell 195 299
+keyup ctrl
+wait 5f
+expect selection.len == 3
+capture ctrl_box
+
+# 4. A body on Greyfell's steepest ground near the start (camera25_slope), beside the avatar.
+setup hero_at 82 277
+click hud Avatar
+pan_to hero
+setup spawn 1402 84 278 1 1
+let s = nearest ally
+wait 1s
+setup kill figure $s
+speed 1
+wait 5s
+pan_to figure $s
+expect figure.$s.dead == true
+capture body_on_a_slope
+wheel 3
+wait 2s
+capture body_on_a_slope_near

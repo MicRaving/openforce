@@ -1,7 +1,7 @@
 # hud21 (polish21 wave 2, owner 2026-11-26): the top bar's portraits and the plan row on the
 # owner's six-race save (MicRaving~027_sharrowdale, recipe owner_sixrace).
-# (a) The avatar button: a click selects the avatar and leaves the view; the next click, with the
-#     avatar the whole selection, centres the view on it (ours, as the hero buttons, UI-01-79).
+# (a) The avatar button: a left click selects the avatar and leaves the view, a second one too;
+#     the right click centres the view on it (0x009F1B60, UI-01-322; ui157).
 # (b) UI-01-139a: a selected hero's button has no lasting frame; only a held button changes (the
 #     engine's pressed state, 0x0091D5F0), with the `_selected` face while its figure is selected.
 # (c) UI-01-139b: the plan row belongs to a selection with a plain worker in it (0x0099F550).
@@ -36,9 +36,17 @@ expect selection.len == 1
 expect hero.selected == true
 expect camera.hero_cells > 10
 capture 02_avatar_selected_view_stays
+# A second left click centres nothing: no left-click arm of 0x009F1B60 moves the view (ui157,
+# UI-01-191 retired); the right click centres and keeps the selection.
 click hud Avatar
 wait 20f
+expect camera.hero_cells > 10
+expect selection.len == 1
+rclick hud Avatar
+wait 20f
 expect camera.hero_cells <= 3
+expect selection.len == 1
+# (The capture keeps its name: the same state - the view centred, the avatar alone selected.)
 capture 03_avatar_second_click_centres
 
 # (b) the hero buttons and the held faces.

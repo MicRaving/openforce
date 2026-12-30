@@ -19,7 +19,7 @@ click hud Inventory
 wait 1s
 click charwin page questbook
 wait 1s
-click canvas 400 174
+click charwin quest 2
 wait 1s
 expect ui.quest_chosen != null
 capture quest_detail_markers

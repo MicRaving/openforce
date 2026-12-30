@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use super::data::SPELLS;
+use super::data::{LineMeta, SPELLS, SPELL_LINES};
 use crate::dbedit::model::TableDoc;
 use crate::ui::history::{Owner, Step};
 
@@ -221,10 +221,80 @@ pub fn reset_line(doc: &mut TableDoc, spells: &[u16]) {
     });
 }
 
+/// Duplicate the spell line `line_id` (EDAUD-18): the line row to a free id (with a name text
+/// of its own, the copy suffix), and each of the line's spell rows to a free id pointed at the
+/// new line — one undo step per row, the same edits the Save writes. `book` takes the copy's
+/// meta and rows, so the list and the level grid show it at once. Returns the new line id.
+pub fn duplicate_line(
+    doc: &mut TableDoc,
+    book: &mut super::data::SpellBook,
+    line_id: u16,
+) -> Result<u16, String> {
+    let new_line = doc
+        .duplicate_row(SPELL_LINES, i64::from(line_id))
+        .map_err(|e| format!("cannot duplicate the line: {e}"))?;
+    let new_line =
+        u16::try_from(new_line).map_err(|_| "the new line id is not a u16".to_string())?;
+    let levels: Vec<u16> = book
+        .line(line_id)
+        .map(|line| line.levels.clone())
+        .unwrap_or_default();
+    let mut new_levels = Vec::with_capacity(levels.len());
+    for spell in levels {
+        let new_spell = doc
+            .duplicate_row(SPELLS, i64::from(spell))
+            .map_err(|e| format!("cannot duplicate the line's spell row: {e}"))?;
+        let new_spell =
+            u16::try_from(new_spell).map_err(|_| "the new spell id is not a u16".to_string())?;
+        set_u16(doc, new_spell, "SpellLine", new_line)?;
+        // The book's row for the copy: the original's (the doc's row is the same fields plus
+        // the new ids), so the level grid reads it at once.
+        if let Some(mut row) = book.row(spell).cloned() {
+            row.id = new_spell;
+            row.line = new_line;
+            book.insert_row(row);
+        }
+        new_levels.push(new_spell);
+    }
+    let meta = line_meta_from(doc, new_line, new_levels);
+    book.insert_line(meta);
+    Ok(new_line)
+}
+
+/// The line's meta as the document's row carries it (a duplicated line has no baseline record,
+/// so every field reads through the doc's edits).
+pub(crate) fn line_meta_from(doc: &TableDoc, line: u16, levels: Vec<u16>) -> LineMeta {
+    let byte = |field: &str| {
+        doc.value_of(SPELL_LINES, i64::from(line), field)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u8::try_from(v).ok())
+            .unwrap_or(0)
+    };
+    LineMeta {
+        id: line,
+        text_id: doc
+            .value_of(SPELL_LINES, i64::from(line), "StringID")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0),
+        school: byte("MagicBase"),
+        min_level: byte("MinLevel"),
+        max_level: byte("MaxLevel"),
+        availability: byte("Availability"),
+        flags: byte("Flags"),
+        handle: doc
+            .value_of(SPELL_LINES, i64::from(line), "MeshName")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        levels,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dbedit::model::TableDoc;
+    use crate::spells::data::SpellBook;
     use sf_mod::{ModOverlay, TextOverlay};
     use std::path::Path;
 
@@ -353,6 +423,64 @@ mod tests {
             steps[0].name()
         );
         assert_eq!(value_u16(&doc, 1, "ManaUsage"), Some(10));
+    }
+
+    /// Duplicate the line (EDAUD-18): the copy carries the line's levels as new spell rows
+    /// pointed at the new line, the book lists it at once, and the Undo takes the copy back.
+    #[test]
+    fn a_duplicated_line_copies_its_levels_and_the_book_shows_the_copy() {
+        use crate::dbedit::model::testutil;
+        use sf_data::Database;
+        let spell = |id: u16, line: u16| {
+            let mut r = vec![0u8; 76];
+            r[0..2].copy_from_slice(&id.to_le_bytes());
+            r[2..4].copy_from_slice(&line.to_le_bytes());
+            r
+        };
+        let line = testutil::row(SPELL_LINES, &[("SpellLineID", 10), ("StringID", 900)]);
+        let db = Database::parse(&testutil::cff(&[
+            (2002, 1, [spell(1, 10), spell(2, 10)].concat()),
+            (2054, 1, line),
+        ]))
+        .expect("fixture parses");
+        let mut doc = TableDoc::new(db);
+        let mut book = SpellBook::load(doc.baseline());
+        assert_eq!(
+            book.line(10).map(|l| l.levels.as_slice()),
+            Some(&[1, 2][..])
+        );
+
+        let new_line = duplicate_line(&mut doc, &mut book, 10).expect("the line duplicates");
+        assert_ne!(new_line, 10, "the copy takes a free id");
+        // The copy is in the book, its levels are the two copied spell rows, and those point
+        // at the new line.
+        let copy = book
+            .line(new_line)
+            .expect("the book lists the copy at once");
+        assert_eq!(copy.levels.len(), 2, "{:?}", copy.levels);
+        assert!(copy.levels.iter().all(|level| !matches!(*level, 1 | 2)));
+        for level in &copy.levels {
+            assert_eq!(book.row(*level).map(|row| row.line), Some(new_line));
+        }
+        // The copy's name text is its own — where the document carries the text table (the
+        // install's does; this synthetic fixture has no chunk 2016, so the shared text id
+        // stays and the row is otherwise complete).
+        if doc.baseline().table(crate::dbedit::model::TEXT).is_some() {
+            let copy_text = doc
+                .value_of(SPELL_LINES, i64::from(new_line), "StringID")
+                .and_then(|v| v.as_u64())
+                .expect("the copy names its own text");
+            assert_ne!(copy_text, 900);
+        }
+        // One undo step per row: undoing everything takes the copy back, rows and all.
+        while doc.undo() {}
+        assert!(
+            !doc.row_exists(SPELL_LINES, i64::from(new_line)),
+            "the copy's line row is undone away"
+        );
+        for level in &copy.levels {
+            assert!(!doc.row_exists(SPELLS, i64::from(*level)));
+        }
     }
 
     /// Reset line is one commit for every level, so one History step for the whole line.

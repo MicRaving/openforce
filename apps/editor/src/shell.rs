@@ -40,7 +40,7 @@ use sf_render::{err, ErrorKind, GpuContext, R};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::app::{window_title, Action, Editor, Notice};
@@ -55,6 +55,9 @@ pub const DEFAULT_HEIGHT: u32 = 900;
 pub struct Options {
     /// A project to open at start.
     pub project: Option<PathBuf>,
+    /// Build the Undead example into this folder at start and open the project it writes
+    /// (GAMEDATA-UNDEAD item 3b, the command-line entrance).
+    pub undead_example: Option<PathBuf>,
     /// The settings file to use instead of the machine's own (a scripted run's session file).
     pub settings: Option<PathBuf>,
     /// Write the shell to this PNG and close.
@@ -85,7 +88,7 @@ pub struct Options {
 macro_rules! step_words {
     () => {
         "open:PATH, save:PATH, confirm, tab:NAME (also section:NAME), map:PATH, openmap[:PATH], \
-         start, newproject[:NAME,FOLDER[,TEMPLATE]], settings[:snapshots|keys], autosave, restore:STAMP, \
+         start, newproject[:NAME,FOLDER[,TEMPLATE]], newmap[:open|create|cancel|side=,tile=,height=,climate=,path=], settings[:snapshots|keys|page=ID|search=TEXT], autosave, restore:STAMP, \
          brush:KIND,RADIUS,STRENGTH, paint:X,Y[,SECONDS], stroke, undo, redo, \
          view:textured|tiles, savemap:PATH, play, playstop, playmenu, saveproject, close, quit, windowclose, \
          guard:save|discard|cancel, wait:SECONDS, capture:NAME, probe:KEY, \
@@ -93,26 +96,29 @@ macro_rules! step_words {
          ground=, tile=N, paintsize=, paint=X,Y, measure=X,Y|none, lintmarks=on|off, lint, hover=, water=...), \
          strip:TOOL (select|sculpt|paint|water|measure|place|startpoints|portals), \
          data:STEP (load=, kind=, row=, jump=CHUNK,KEY, search=, placed=, changed=, family=all, newfaction=SOURCE[:NAME]|blank[:NAME]), \
-         faction:STEP (load=, race=, tab=overview|roster|buildings|economy|relations|ai, select=, search=, wizard=, new=SOURCE[:NAME]|blank[:NAME]), \
+         faction:STEP (load=, race=, tab=overview|roster|buildings|economy|relations|ai, select=[unit:]ID, search=, wizard=, new=SOURCE[:NAME]|blank[:NAME], place-start-kit[=SEAT], scroll=N), undead:open[=FOLDER] (build the Undead example from your install and open it), \
          catalog:STEP (load=, kind=, search=, category=, placed=), \
-         place:STEP (pick:, drag:, drop, favourite:, select:, selectfirst:, at:, rotate:, delete, undo, redo, focus:, hover:), \
+         place:STEP (pick:, drag:, drop, favourite:, select:, selectfirst:, at:, rotate:, delete, copy, paste:X,Y, duplicate, undo, redo, focus:, hover:), \
          particles:STEP (install=, copy=, cue=, new=, play, select=, count=, open=, dialog[=], confirm), \
          database:INSTALL, row:KEY, dock:TAB[,HEIGHT] (problems|history|output), \
          history:jump=INDEX, problems:go=SOURCE,INDEX (map|package|quest|script|faction), \
          problems:fix=SOURCE,INDEX, portrait:PATH, campaign:INSTALL, chain:FOLDER, npc:ID, savegame:PATH, \
          quests:STEP (map=, new=, select=, objective=, npc=, after=, flow, list, write, page=), \
-         savequest:QUEST,STATE, import:STEP (mesh=, path=), \
-         assets:STEP (page=browse|import|skins|layouts, kind=, source=mod|all, search=, select=N, \
+         savequest:QUEST,STATE, linkunit, import:STEP (mesh=, path=), \
+         assets:STEP (page=browse|import|skins|layouts|packs, kind=, source=mod|all, search=, select=N, \
          choose=N, extend=N, favourite, favonly=on|off, licence=LICENCE,AUTHOR[,ATTRIBUTION], \
          applylicence, usage, jump=N, gate=LICENCE,AUTHOR[,ATTRIBUTION], accept, add=PATH, import, \
-         skins=KEY, layouts=STEM, remove=TARGET), \
+         skins=KEY, layouts=STEM, remove=TARGET, pack=PATH, packselect=N, packremove, \
+         packreplace=PATH, packadd=NAME,PATH, packextract=DIR, packsave=PATH), \
          media:STEP (open, page=, search=, category=, play=, stop, loop=, volume=, video=, pause, resume, seek=), original:STEP (open, close, out=, folder=, convert=, gamedata=, stub=, run, check=on|off), spells:STEP (load=, line=, set=SPELL,FIELD,VALUE, cue=LINE,KIND,NAME, effect=LINE,KIND, preview=LINE,KIND[,SECONDS|peak], stop), layout:STEP (open, screen=, select=, move=, size=, bind=, reset=, save), \
          cinematic:INSTALL, cutscene:PLATFORM/NAME, script:PATH (block view), \
          scripts:STEP (open=, type=, check, save, mode=code|blocks, filter=, undo, redo), \
-         check:DIR, export:DIR,OUT_DIR, \
+         check:DIR, export:DIR,OUT_DIR, publish:STEP (publisher=, out=, originals=, password=, \
+         createkey, name=, summary=, description=, authors=, licence=, redistributable=, kind=, \
+         tags=, homepage=, urls=, requires=, changelog=, focus=, release), \
          install:PKG,MODS_DIR, palette:STEP (open, close, type=, up, down, pick=N), \
          goto:STEP (the same, for Ctrl+P), keys:STEP (open, close, rebind=ID,CHORD, reset=ID, \
-         reset-all), press:CHORD, pointer:X,Y|none"
+         reset-all), press:CHORD, type:TEXT, hold:CHORD, release:CHORD, pointer:X,Y|none, click:X,Y, zoom:FACTOR"
     };
 }
 
@@ -192,6 +198,10 @@ pub enum Step {
     /// `faction:wizard=SOURCE[:NAME]`, `faction:new=SOURCE[:NAME]` or `faction:new=blank[:NAME]`
     /// (`crate::app::Editor::faction_step`).
     Faction(String),
+    /// The Undead example's entrance (GAMEDATA-UNDEAD item 3): `undead:open` opens the folder
+    /// ask (a script answers it with `confirm`), `undead:open=FOLDER` names the folder, like a
+    /// person's OK.
+    Undead(String),
     /// One step of the catalogue's vocabulary: `catalog:load=INSTALL`, `catalog:kind=buildings`,
     /// `catalog:search=orc`, `catalog:category=race:human`, `catalog:placed=1`
     /// (`crate::catalog::apply_step`).
@@ -222,6 +232,9 @@ pub enum Step {
     /// Stage a quest state change in the open save (preview only, nothing applied):
     /// `savequest:QUEST,STATE` (states as QUEST-01-2: 0 unknown .. 4 solved).
     Savequest(u32, u32),
+    /// The Campaign tab's "Select the unit on the map" button (the link-unit form): `linkunit`.
+    /// The next Campaign frame shows the Map tab and focuses the unit's Story character field.
+    LinkUnit,
     /// One step of the import panel's vocabulary: `import:mesh=KIND,ID[,FIELD[,STEM]]`,
     /// `import:path=FILE` (`crate::import::view::ImportState::apply_step`).
     Import(String),
@@ -270,6 +283,11 @@ pub enum Step {
     Export(String, String),
     /// Install an `.ofpak` into a mods folder (the panel's Install button): `install:PKG,MODS_DIR`.
     Install(String, String),
+    /// One step of the package panel's publish vocabulary (`publish:STEP` in the editor script:
+    /// `publisher=`, `out=`, `originals=`, `password=`, `createkey`, the release fields
+    /// `name=`, `summary=`, …, `focus=`, and `release` for the Publish release action;
+    /// `crate::package::PackageState::apply_step` lists them).
+    Publish(String),
     /// The dock's tab was picked by a script (`dock:output`), with an optional pinned height
     /// (`dock:problems,280`) so a capture shows more than the default three rows.
     Dock(String),
@@ -298,18 +316,44 @@ pub enum Step {
     /// (`crate::ui::shortcuts::Chord::parse`). The next frame gets it as an input event, so a
     /// scripted run proves the same key path a person uses.
     Press(String),
+    /// Type text into the focused field: `type:orc`. The next frame gets it as egui's own text
+    /// event, as a keyboard's typing arrives.
+    Type(String),
+    /// Hold a key down from now on (`hold:W`): every frame gets its press event, until
+    /// `release:W`. A scenario uses it to prove held camera keys while a field is focused.
+    Hold(String),
+    /// Let a held key go (`release:W`).
+    Release(String),
     /// Put the pointer at `X,Y` (window points) for the rest of the run: `pointer:672,174`. The
     /// pointer sits there, so a capture can show a hover, a tooltip or a window under it. It is
     /// released by `pointer:none`.
     Pointer(String),
+    /// Click the widget under `X,Y` (window points): `click:672,174`. The press and the release
+    /// arrive as ordinary pointer events in one frame, so the widget is clicked exactly as a
+    /// person's press would click it.
+    Click(egui::Pos2),
+    /// Zoom the map's camera: `zoom:2.5` multiplies the eye-to-target distance by the factor
+    /// (so `zoom:0.2` is a close capture of one placed building, not the whole map).
+    Zoom(f32),
     /// Show the start page (UX-03): recent projects, templates, the game folder.
     StartPage,
     /// The New-project dialog: `newproject` opens it, `newproject:NAME,FOLDER[,TEMPLATE]` fills
     /// it and presses Create (through the dialog's own check, like `confirm`), and writes the
     /// project, so no following `confirm` is needed.
     NewProject(Option<String>),
-    /// The Settings window (UX-03); its snapshot list and/or shortcut list opened.
-    Settings { snapshots: bool, keys: bool },
+    /// The New map dialog (EDAUD-47): `newmap:open`, `newmap:side=512,tile=9,height=40,
+    /// climate=3,path=FILE` for its fields, `newmap:create` presses Create (the dialog's own
+    /// check) and `newmap:cancel` closes it.
+    NewMap(String),
+    /// The Settings tab (UX-03): its snapshot list and/or shortcut list opened, optionally on a
+    /// named page and with a search query: `settings:snapshots`, `settings:keys`,
+    /// `settings:page=autosave`, `settings:search=language`.
+    Settings {
+        snapshots: bool,
+        keys: bool,
+        page: Option<String>,
+        search: Option<String>,
+    },
     /// Write an autosave snapshot now (the timer's own action).
     Autosave,
     /// Restore the snapshot with this folder name from the project's `.autosave`.
@@ -373,6 +417,10 @@ impl Step {
             "strip" if !rest.is_empty() => Ok(Step::Strip(rest.to_string())),
             "data" if !rest.is_empty() => Ok(Step::Data(rest.to_string())),
             "faction" if !rest.is_empty() => Ok(Step::Faction(rest.to_string())),
+            // The Undead example's entrance in a script (GAMEDATA-UNDEAD item 3): `undead:open`
+            // opens the folder ask (a script answers it with `confirm`), `undead:open=FOLDER`
+            // presses it with FOLDER typed in, like a person's OK.
+            "undead" if !rest.is_empty() => Ok(Step::Undead(rest.to_string())),
             "catalog" if !rest.is_empty() => Ok(Step::Catalog(rest.to_string())),
             "place" if !rest.is_empty() => Ok(Step::Place(rest.to_string())),
             "particles" if !rest.is_empty() => Ok(Step::Particles(rest.to_string())),
@@ -398,26 +446,41 @@ impl Step {
             "newproject" => Ok(Step::NewProject(
                 (!rest.is_empty()).then(|| rest.to_string()),
             )),
-            "settings" => match rest.to_ascii_lowercase().as_str() {
-                "" => Ok(Step::Settings {
-                    snapshots: false,
-                    keys: false,
-                }),
-                "snapshots" => Ok(Step::Settings {
-                    snapshots: true,
-                    keys: false,
-                }),
-                "keys" => Ok(Step::Settings {
-                    snapshots: false,
-                    keys: true,
-                }),
-                other => Err(format!(
-                    "settings takes no value, 'snapshots' or 'keys': '{other}'"
-                )),
-            },
+            "newmap" => Ok(Step::NewMap(rest.to_string())),
+            "settings" => {
+                let mut snapshots = false;
+                let mut keys = false;
+                let mut page = None;
+                let mut search = None;
+                for part in rest.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    if part.eq_ignore_ascii_case("snapshots") {
+                        snapshots = true;
+                    } else if part.eq_ignore_ascii_case("keys") {
+                        keys = true;
+                    } else if let Some(value) = part.strip_prefix("page=") {
+                        page = Some(value.trim().to_string());
+                    } else if let Some(value) = part.strip_prefix("search=") {
+                        search = Some(value.trim().to_string());
+                    } else if rest.is_empty() {
+                        break;
+                    } else {
+                        return Err(format!(
+                            "settings takes snapshots, keys, page=ID or search=TEXT: '{part}'"
+                        ));
+                    }
+                }
+                Ok(Step::Settings {
+                    snapshots,
+                    keys,
+                    page,
+                    search,
+                })
+            }
             "snapshots" => Ok(Step::Settings {
                 snapshots: true,
                 keys: false,
+                page: None,
+                search: None,
             }),
             "autosave" => Ok(Step::Autosave),
             "restore" if !rest.is_empty() => Ok(Step::Restore(rest.to_string())),
@@ -434,13 +497,34 @@ impl Step {
                 ),
                 _ => Err(format!("install needs PKG,MODS_DIR: {text}")),
             },
+            "publish" if !rest.is_empty() => Ok(Step::Publish(rest.to_string())),
             "import" if !rest.is_empty() => Ok(Step::Import(rest.to_string())),
             "assets" if !rest.is_empty() => Ok(Step::Assets(rest.to_string())),
             "palette" if !rest.is_empty() => Ok(Step::Palette(rest.to_string())),
             "goto" if !rest.is_empty() => Ok(Step::Goto(rest.to_string())),
             "keys" if !rest.is_empty() => Ok(Step::Keys(rest.to_string())),
             "press" if !rest.is_empty() => Ok(Step::Press(rest.to_string())),
+            "type" if !rest.is_empty() => Ok(Step::Type(rest.to_string())),
+            "hold" if !rest.is_empty() => Ok(Step::Hold(rest.to_string())),
+            "release" if !rest.is_empty() => Ok(Step::Release(rest.to_string())),
             "pointer" if !rest.is_empty() => Ok(Step::Pointer(rest.to_string())),
+            "click" if !rest.is_empty() => {
+                let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+                let x = parts.first().and_then(|x| x.parse::<f32>().ok());
+                let y = parts.get(1).and_then(|y| y.parse::<f32>().ok());
+                match (x, y) {
+                    (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+                        Ok(Step::Click(egui::pos2(x, y)))
+                    }
+                    _ => Err(format!("click needs X,Y in window points: {text}")),
+                }
+            }
+            "zoom" if !rest.is_empty() => rest
+                .parse::<f32>()
+                .ok()
+                .filter(|f| f.is_finite() && *f > 0.0)
+                .map(Step::Zoom)
+                .ok_or_else(|| format!("zoom needs a positive factor: {text}")),
             "media" if !rest.is_empty() => Ok(Step::Media(rest.to_string())),
             "original" if !rest.is_empty() => Ok(Step::Original(rest.to_string())),
             "spells" if !rest.is_empty() => Ok(Step::Spells(rest.to_string())),
@@ -472,12 +556,14 @@ impl Step {
                     None => Err(format!("savequest needs QUEST,STATE: {text}")),
                 }
             }
+            "linkunit" => Ok(Step::LinkUnit),
             "open" | "save" | "section" | "tab" | "map" | "brush" | "view" | "savemap" | "wait"
             | "terrain" | "data" | "faction" | "catalog" | "place" | "particles" | "database"
-            | "campaign" | "chain" | "portrait" | "row" | "npc" | "savegame" | "import"
-            | "assets" | "media" | "original" | "spells" | "layout" | "cinematic" | "script"
-            | "check" | "dock" | "history" | "problems" | "hub" | "palette" | "goto" | "keys"
-            | "press" | "pointer" | "restore" | "capture" | "probe" => {
+            | "undead" | "campaign" | "chain" | "portrait" | "row" | "npc" | "savegame"
+            | "import" | "assets" | "media" | "original" | "spells" | "layout" | "cinematic"
+            | "script" | "check" | "dock" | "history" | "problems" | "hub" | "palette" | "goto"
+            | "keys" | "press" | "type" | "hold" | "release" | "pointer" | "click" | "zoom"
+            | "restore" | "capture" | "probe" => {
                 Err(format!("step '{verb}' needs a value: {text}"))
             }
             other => Err(format!(
@@ -501,6 +587,7 @@ impl Options {
             };
             match arg.as_str() {
                 "--project" | "--open" => options.project = Some(PathBuf::from(value()?)),
+                "--undead-example" => options.undead_example = Some(PathBuf::from(value()?)),
                 "--settings" => options.settings = Some(PathBuf::from(value()?)),
                 "--capture" => options.capture = Some(PathBuf::from(value()?)),
                 "--capture-dir" => options.capture_dir = Some(PathBuf::from(value()?)),
@@ -569,6 +656,9 @@ pub const HELP: &str = concat!(
      \n\
      OPTIONS:\n\
      \x20 --project FILE   open a .sfedit project at start\n\
+     \x20 --undead-example DIR\n\
+     \x20                  build the Undead example mod from your install into the (empty) folder\n\
+     \x20                  DIR and open the project it writes\n\
      \x20 --settings FILE  use this settings file (game folder, session, autosave) instead of\n\
      \x20                  the machine's own\n\
      \x20 --section NAME   show a section at start (Maps, Campaign, Cutscenes, Game data,\n\
@@ -612,11 +702,12 @@ pub fn run() -> R<()> {
         // Which tier the pictures came from (the renderer's own counters): the proof that a
         // packed install's converted textures and refined models were read.
         eprintln!(
-            "editor: textures: {} HD, {} converted, {} raw; {} HD model(s)",
+            "editor: textures: {} HD, {} converted, {} raw; {} HD model{}",
             sf_render::curated::hd_loads(),
             sf_render::curated::converted_loads(),
             sf_render::curated::raw_loads(),
-            sf_render::hd_models::hd_models_loaded()
+            sf_render::hd_models::hd_models_loaded(),
+            crate::ui::widgets::plural_suffix(sf_render::hd_models::hd_models_loaded())
         );
     }
     match app.failure.take() {
@@ -682,9 +773,10 @@ pub fn check_fonts(ctx: &egui::Context) -> R<()> {
         Err(err(
             ErrorKind::Unsupported,
             format!(
-                "the editor's fonts cannot draw {} character(s) of {FONT_PROBE:?} (first: {:?}); \
+                "the editor's fonts cannot draw {} character{} of {FONT_PROBE:?} (first: {:?}); \
                  build with egui's `default_fonts` feature",
                 missing.len(),
+                crate::ui::widgets::plural_suffix(missing.len()),
                 missing.first()
             ),
         ))
@@ -692,6 +784,8 @@ pub fn check_fonts(ctx: &egui::Context) -> R<()> {
 }
 
 struct State {
+    /// When egui's delayed repaint is due (`about_to_wait`).
+    wake_at: Option<std::time::Instant>,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     context: GpuContext,
@@ -705,6 +799,11 @@ struct State {
     /// The terrain editor's viewport: the game's renderer over the map's scene, drawn into the
     /// surface's colour and depth before egui's panels go on top.
     viewport: Option<Viewport>,
+    /// The object library the built viewport's scene was made with (the editor's, or the
+    /// build's own when the re-read had not landed yet): a re-read that landed after the build
+    /// (the monument repair wrote the mod's sql_object.lua) drops the viewport, so the scene is
+    /// built again with the fresh library (FACTION-01-6).
+    built_library: Option<std::sync::Arc<sf_render::objects::ObjectLibrary>>,
 }
 
 /// The terrain editor's 3D viewport.
@@ -981,6 +1080,15 @@ struct App {
     /// A `press:` step's key: the next drawn frame receives it as an input event, exactly as a
     /// keyboard's press arrives.
     pending_key: Option<crate::ui::shortcuts::Chord>,
+    /// A `type:` step's text: the next drawn frame receives it as an egui text event.
+    pending_text: Option<String>,
+    /// A `click:` step's position: the next drawn frame receives the press and the release as
+    /// ordinary pointer events there, then this is consumed.
+    pending_click: Option<egui::Pos2>,
+    /// The keys a `hold:` step holds down, pressed again every frame until `release:`.
+    held_keys: Vec<crate::ui::shortcuts::Chord>,
+    /// The keys released this frame: one release event goes out so `key_down` turns false.
+    pending_release: Vec<crate::ui::shortcuts::Chord>,
     /// A `pointer:X,Y` step's position: every later frame gets the pointer there, so a capture can
     /// show a hover or a tooltip.
     scripted_pointer: Option<egui::Pos2>,
@@ -1022,6 +1130,10 @@ impl App {
             hold_until: None,
             next_step: 0,
             pending_key: None,
+            pending_text: None,
+            pending_click: None,
+            held_keys: Vec::new(),
+            pending_release: Vec::new(),
             scripted_pointer: None,
             save_then_guard: false,
             captures: 0,
@@ -1037,6 +1149,14 @@ impl App {
     /// settings remember (project, map, camera, tab), else the start page. A `--section` then
     /// overrides the tab, as it always did.
     fn restore_at_start(&mut self) {
+        // The command-line entrance (GAMEDATA-UNDEAD item 3b): build the Undead example into the
+        // named folder and open the project it writes when the build's job has ended.
+        if let Some(dir) = self.options.undead_example.clone() {
+            if let Err(e) = self.editor.undead_example_start(&dir) {
+                eprintln!("editor: {e}");
+                self.editor.failed(e);
+            }
+        }
         if let Some(path) = self.options.project.clone() {
             self.handle_action(Action::OpenPath(path));
         } else if self.editor.settings.restore_session {
@@ -1048,7 +1168,7 @@ impl App {
         }
         if let Some(route) = self.options.section() {
             match route {
-                Route::Tab(..) | Route::SettingsWindow => self.editor.open_route(route),
+                Route::Tab(..) => self.editor.open_route(route),
                 Route::ImportWindow => self.editor.import_open = true,
                 // Play needs a map; the flag alone does nothing until one is open, so a start
                 // with `--section Play` shows the Map tab and says what it needs.
@@ -1142,10 +1262,37 @@ impl App {
             }
             Action::OpenMap => self.editor.ask_open_map(),
             Action::OpenMapPath(path) => self.open_map(&path),
+            Action::CreateMap(request) => self.create_map(*request),
             Action::Play => self.play_map(),
             Action::TryFaction(request) => self.try_faction(request),
+            // "Open the Undead example" (GAMEDATA-UNDEAD item 3): the ask (the folder dialog)
+            // and the chosen folder (the build on a job, then the project opens).
+            Action::UndeadExample => {
+                if let Err(e) = self.editor.undead_example_ask() {
+                    self.editor.failed(e);
+                }
+            }
+            Action::UndeadExampleFolder(dir) => {
+                if let Err(e) = self.editor.undead_example_start(&dir) {
+                    self.editor.failed(e);
+                }
+            }
             Action::CheckMod => self.check_mod(),
             Action::ApplyFix(fix) => self.apply_fix(fix),
+            Action::MonumentRepairConfirm { race } => match self.editor.run_monument_repair(race) {
+                Ok(lines) => {
+                    self.editor.notice = Some(crate::app::Notice::Info(lines.join(" · ")));
+                    // The open map's object library is stale now: the repair wrote the mod's
+                    // sql_object.lua (the shipped row back at the legacy key, the monument's
+                    // meshes at the new kind). Read it again off the UI thread; when it lands,
+                    // the viewport's scene is built with it (FACTION-01-6).
+                    self.editor.start_map_library_reload();
+                    self.check_mod();
+                }
+                Err(e) => self
+                    .editor
+                    .failed(format!("The monument was not moved: {e}")),
+            },
             Action::ImportOpened => {}
             Action::Guard(answer) => return self.answer_guard(answer),
         }
@@ -1213,6 +1360,16 @@ impl App {
                 false
             }
             Guarded::Quit => true,
+            // The editor was saved or discarded: the asked-for script opens now (EDAUD-05).
+            Guarded::OpenScript(path) => {
+                self.editor.script.open_now(&path);
+                false
+            }
+            // The mirror for the Effects editor's second document (EDAUD-05).
+            Guarded::OpenEffect(name) => {
+                self.editor.particles.open_effect_now(&name);
+                false
+            }
         }
     }
 
@@ -1309,8 +1466,9 @@ impl App {
                 let when = crate::ui::settings::stamp_label(snapshot.meta.created);
                 let waiting = crate::staged::pending_count();
                 let line = format!(
-                    "Autosaved {when}: {} file(s){} in {}/{}",
+                    "Autosaved {when}: {} file{}{} in {}/{}",
                     snapshot.meta.files,
+                    crate::ui::widgets::plural_suffix(snapshot.meta.files),
                     if waiting > 0 {
                         format!(" ({waiting} waiting for Save)")
                     } else {
@@ -1369,7 +1527,10 @@ impl App {
                     self.open_map(&map);
                 }
                 let when = crate::ui::settings::stamp_label(snapshot.meta.created);
-                let line = format!("Restored {count} file(s) from the snapshot of {when}");
+                let line = format!(
+                    "Restored {count} file{} from the snapshot of {when}",
+                    crate::ui::widgets::plural_suffix(count)
+                );
                 self.editor.snapshot_note = Some(line.clone());
                 self.editor.notice = Some(Notice::Info(line));
                 self.editor.refresh_snapshots();
@@ -1414,6 +1575,12 @@ impl App {
         self.editor.campaign.save_pending();
         if let Some(e) = self.editor.campaign.take_error() {
             errors.push(format!("campaign: {e}"));
+        }
+        // The saved-game book's edits: the panel's own write, under the one Save (EDAUD-01).
+        if self.editor.savequest.has_unsaved() {
+            if let Err(e) = self.editor.savequest.write_now() {
+                errors.push(format!("save game: {e}"));
+            }
         }
         // The map (its placements and the units' own stats), then the tables: the map's save
         // garbage-collects the instance variants the table write then drops.
@@ -1471,8 +1638,9 @@ impl App {
                 self.editor.script.written_by_project_save();
             }
             self.editor.notice = Some(Notice::Info(format!(
-                "Saved {} ({staged} staged file(s) written)",
-                path.display()
+                "Saved {} ({staged} staged file{} written)",
+                path.display(),
+                crate::ui::widgets::plural_suffix(staged)
             )));
             true
         } else {
@@ -1481,7 +1649,8 @@ impl App {
         }
     }
 
-    /// The title bar's Check mod: check the saved project and fill the Problems dock.
+    /// The title bar's Check mod: check the saved project and fill the Problems dock. The
+    /// validation runs off the UI thread (EDAUD-46); the frame applies its result.
     fn check_mod(&mut self) {
         let Some(dir) = self.editor.project_dir() else {
             self.editor
@@ -1489,76 +1658,33 @@ impl App {
             return;
         };
         let install = self.editor.install_dir();
-        let checked = crate::package::steps::check_project(&dir, install.as_deref());
-        self.report_check(checked);
-    }
-
-    /// Show a finished check: the log line per finding, then the counts and the Problems dock.
-    fn report_check(&mut self, checked: crate::package::steps::CheckReport) {
-        for finding in &checked.report.findings {
-            eprintln!(
-                "editor: check {:?} {}: {}",
-                finding.severity, finding.subject, finding.message
-            );
-        }
-        let summary = checked.summary();
-        eprintln!("editor: {summary}");
-        let dir = checked
-            .project_file
-            .as_deref()
-            .map(crate::package::validate::project_dir)
-            .unwrap_or_default();
-        let checked_project = checked.project_file.is_some();
-        self.editor.set_check(checked.report, &dir);
-        if checked_project && self.editor.settings.original_check {
-            self.check_original(&dir);
-        } else {
-            self.editor
-                .problems
-                .clear(crate::ui::problems::Source::Original);
-        }
-    }
-
-    /// Check mod's "Works in the original?" rules, into their own Problems source.
-    fn check_original(&mut self, dir: &std::path::Path) {
-        use crate::ui::problems::{Problem, Severity, Source};
-        let install = self.editor.install_dir();
-        // The open table document's baseline is the player's database; else it is read here.
-        let loaded = match (&self.editor.data.dbedit.doc, &install) {
-            (None, Some(install)) => {
-                sf_data::Database::load(&crate::install::data_dir(install).join("GameData.cff"))
-                    .ok()
-            }
-            _ => None,
-        };
-        let base = self
-            .editor
-            .data
-            .dbedit
-            .doc
-            .as_ref()
-            .map(|doc| doc.baseline())
-            .or(loaded.as_ref());
-        let rows = match crate::original::check(dir, install.as_deref(), base) {
-            Ok(notes) => {
-                for note in &notes {
-                    eprintln!("editor: original check: {}", note.line());
-                }
-                crate::original::problems(&notes, dir)
-            }
-            Err(e) => vec![Problem::new(
-                Severity::Error,
-                Source::Original,
-                "original",
-                format!("the check could not run: {e}"),
-            )],
-        };
-        self.editor.problems.set(Source::Original, rows);
+        self.editor.start_check(dir, install);
     }
 
     /// Carry out a Problems row's **Fix**: the edit the row names, then the check that showed it.
     fn apply_fix(&mut self, fix: crate::ui::problems::Fix) {
         match fix {
+            crate::ui::problems::Fix::RepairMonument { race } => {
+                // The plan reads every map of the mod, so a map that places the old kind but
+                // cannot be read or written refuses here, before anything is staged.
+                let plan = match self.editor.plan_monument_repair(race) {
+                    Ok(plan) => plan,
+                    Err(e) => {
+                        self.editor.failed(e);
+                        return;
+                    }
+                };
+                // A map the editor holds open is the one thing the repair must not write under:
+                // its open copy would write the old kind back.
+                if let Some(sentence) = crate::faction::repair::open_map_conflict(
+                    &plan,
+                    self.editor.open_map_path().as_deref(),
+                ) {
+                    self.editor.failed(sentence);
+                    return;
+                }
+                self.editor.ask_monument_repair(race);
+            }
             crate::ui::problems::Fix::SyncManifest => {
                 let Some(path) = self.editor.path.clone() else {
                     self.editor
@@ -1615,9 +1741,11 @@ impl App {
                         .map(|unit| format!("({}, {}) type {}", unit.x, unit.y, unit.unit))
                         .collect();
                     eprintln!(
-                        "editor: place: {} unit(s), {} start point(s); first units: {}",
+                        "editor: place: {} unit{}, {} start point{}; first units: {}",
                         place.unit_records().len(),
+                        crate::ui::widgets::plural_suffix(place.unit_records().len()),
                         place.start_point_records().len(),
+                        crate::ui::widgets::plural_suffix(place.start_point_records().len()),
                         first.join(", ")
                     );
                 }
@@ -1628,6 +1756,30 @@ impl App {
                 .editor
                 .failed(format!("open map {}: {e}", path.display())),
         }
+    }
+
+    /// Write a New map dialog's map, list it as the project's content and open it (EDAUD-47).
+    fn create_map(&mut self, request: crate::terrain::new_map::NewMapRequest) {
+        if let Err(e) = crate::terrain::new_map::write(&request) {
+            self.editor.failed(format!("new map: {e}"));
+            return;
+        }
+        let path = request.path;
+        if let Some(dir) = self.editor.project_dir() {
+            if let Ok(relative) = path.strip_prefix(&dir) {
+                self.editor
+                    .project
+                    .add_content(relative.to_string_lossy().replace('\\', "/"), "map");
+                self.editor.dirty = true;
+            }
+        }
+        self.open_map(&path);
+        self.editor.notice = Some(Notice::Info(format!(
+            "Created {}: {} × {}, saved as the project's",
+            path.display(),
+            request.side,
+            request.side
+        )));
     }
 
     /// Save the terrain editor's map (and its placements) to `path` and say so. `Err` carries the
@@ -1772,7 +1924,9 @@ impl App {
                 let action = self
                     .editor
                     .confirm_dialog()
-                    .or_else(|| self.editor.confirm_new_project());
+                    .or_else(|| self.editor.confirm_new_project())
+                    // The monument repair's confirmation (FACTION-01-6): the modal's Move.
+                    .or_else(|| self.editor.confirm_monument_repair());
                 match action {
                     Some(action) => {
                         self.handle_action(action);
@@ -1935,6 +2089,9 @@ impl App {
                 let result = match step.strip_prefix("load=") {
                     Some(install) => {
                         self.editor.data.load(std::path::Path::new(install.trim()));
+                        // The run's next steps need the document: wait for the load's
+                        // thread (EDAUD-46), like the shell's database step does.
+                        self.editor.data.follow_load_blocking();
                         Ok(())
                     }
                     None => self.editor.data.apply_step(&step),
@@ -1954,6 +2111,31 @@ impl App {
                 self.editor.prepare_tab();
                 if let Err(e) = self.editor.faction_step(&step) {
                     self.editor.failed(format!("scripted faction: {e}"));
+                }
+            }
+            Step::Undead(step) => {
+                // The Undead example's entrance (GAMEDATA-UNDEAD item 3), through the same
+                // dialog the start page's and the Factions page's button opens, so a scripted
+                // run cannot disagree with a person's click.
+                let (verb, rest) = step.split_once('=').unwrap_or((step.as_str(), ""));
+                match verb.trim() {
+                    "open" if rest.trim().is_empty() => {
+                        if let Err(e) = self.editor.undead_example_ask() {
+                            self.editor.failed(e);
+                        }
+                    }
+                    "open" => {
+                        self.editor.ask_undead_example_at(rest.trim());
+                        match self.editor.confirm_dialog() {
+                            Some(action) => {
+                                self.handle_action(action);
+                            }
+                            None => self.editor.failed("scripted undead: no folder named"),
+                        }
+                    }
+                    other => self
+                        .editor
+                        .failed(format!("scripted undead: no verb '{other}'")),
                 }
             }
             Step::Catalog(step) => {
@@ -2026,6 +2208,9 @@ impl App {
                 self.editor.select_tab(Tab::Data);
                 self.editor.data_tab.family = crate::ui::data_tab::Family::Data;
                 self.editor.data.load(std::path::Path::new(&install));
+                // A scripted run's next steps need the document: wait for the load's thread
+                // (EDAUD-46); the interactive Load button stays async.
+                self.editor.data.follow_load_blocking();
             }
             Step::History(step) => {
                 let index = step
@@ -2122,6 +2307,9 @@ impl App {
                 self.editor.select_tab(Tab::Campaign);
                 self.editor.prepare_tab();
                 self.editor.campaign.load(std::path::Path::new(&install));
+                // A scripted run's next steps need the data: wait for the load's thread
+                // (EDAUD-46); the panel's Load button stays async.
+                self.editor.campaign.follow_load_blocking();
             }
             Step::Chain(folder) => {
                 self.editor.select_tab(Tab::Campaign);
@@ -2192,7 +2380,15 @@ impl App {
                 }
             },
             Step::Layout(step) => {
-                self.editor.select_tab(Tab::ModSettings);
+                if step.starts_with("doc.") {
+                    // The whole-UI editor is the Layouts page of the Assets hub (UX-20): its
+                    // steps take the run there, unlike the old button tool's Project route.
+                    self.editor
+                        .open_route(crate::sections::Route::tab(Tab::Assets));
+                    self.editor.assets.open_page(crate::assets::Page::Layouts);
+                } else {
+                    self.editor.select_tab(Tab::ModSettings);
+                }
                 if let Err(e) = self.editor.uilayout.apply_step(&step) {
                     self.editor.failed(format!("scripted layout: {e}"));
                 }
@@ -2292,6 +2488,11 @@ impl App {
                     .savequest
                     .stage_words(sf_gamesave::scripts::HUMAN_PLAYER, quest, state);
             }
+            Step::LinkUnit => {
+                // The next Campaign frame takes it: the Map tab, with the unit's NPC field focused.
+                self.editor.select_tab(Tab::Campaign);
+                self.editor.campaign.ask_select_on_map();
+            }
             Step::Portrait(path) => {
                 match self
                     .editor
@@ -2306,11 +2507,12 @@ impl App {
             Step::Check(dir) => {
                 self.editor.select_tab(Tab::ModSettings);
                 let install = self.editor.install_dir();
-                let checked = crate::package::steps::check_project(
-                    std::path::Path::new(&dir),
-                    install.as_deref(),
-                );
-                self.report_check(checked);
+                // The same job the title bar's Check mod starts, waited for: a run's next
+                // steps (problems:, publish:) need the report (EDAUD-46).
+                self.editor
+                    .start_check(std::path::PathBuf::from(&dir), install);
+                self.editor
+                    .check_finish(self.editor.settings.original_check);
             }
             Step::Export(dir, out) => {
                 self.editor.select_tab(Tab::ModSettings);
@@ -2326,6 +2528,19 @@ impl App {
                         )));
                     }
                     Err(e) => self.editor.failed(format!("scripted export: {e}")),
+                }
+            }
+            Step::Publish(step) => {
+                self.editor.select_tab(Tab::ModSettings);
+                if step == "release" {
+                    match self.editor.path.clone() {
+                        Some(path) => self.editor.package.publish_release(&path),
+                        None => self
+                            .editor
+                            .failed("scripted publish: no project is open".to_string()),
+                    }
+                } else if let Err(e) = self.editor.package.apply_step(&step) {
+                    self.editor.failed(format!("scripted publish: {e}"));
                 }
             }
             Step::Install(package, dir) => {
@@ -2375,6 +2590,22 @@ impl App {
                 Ok(chord) => self.pending_key = Some(chord),
                 Err(e) => self.editor.failed(format!("scripted press: {e}")),
             },
+            Step::Type(text) => self.pending_text = Some(text),
+            Step::Hold(text) => match crate::ui::shortcuts::Chord::parse(&text) {
+                Ok(chord) => {
+                    if !self.held_keys.contains(&chord) {
+                        self.held_keys.push(chord);
+                    }
+                }
+                Err(e) => self.editor.failed(format!("scripted hold: {e}")),
+            },
+            Step::Release(text) => match crate::ui::shortcuts::Chord::parse(&text) {
+                Ok(chord) => {
+                    self.held_keys.retain(|held| *held != chord);
+                    self.pending_release.push(chord);
+                }
+                Err(e) => self.editor.failed(format!("scripted release: {e}")),
+            },
             Step::Pointer(text) => {
                 if text.trim().eq_ignore_ascii_case("none") {
                     self.scripted_pointer = None;
@@ -2392,6 +2623,11 @@ impl App {
                     }
                 }
             }
+            Step::Click(pos) => {
+                self.scripted_pointer = Some(pos);
+                self.pending_click = Some(pos);
+            }
+            Step::Zoom(factor) => self.editor.terrain.camera.zoom(factor),
             Step::Wait(seconds) => {
                 self.hold_until = Some(
                     std::time::Instant::now()
@@ -2421,13 +2657,36 @@ impl App {
                     }
                 }
             },
-            Step::Settings { snapshots, keys } => {
+            Step::NewMap(spec) => {
+                if let Err(e) = self.editor.new_map_step(&spec) {
+                    self.editor.failed(format!("scripted newmap: {e}"));
+                }
+            }
+            Step::Settings {
+                snapshots,
+                keys,
+                page,
+                search,
+            } => {
                 self.editor.open_settings();
                 if snapshots {
                     self.editor.settings_state.snapshots_open = true;
+                    self.editor.settings_state.page = crate::ui::settings::SettingsPage::Autosave;
                 }
                 if keys {
                     self.editor.settings_state.keys_open = true;
+                    self.editor.settings_state.page = crate::ui::settings::SettingsPage::Editor;
+                }
+                if let Some(page) = page {
+                    match crate::ui::settings::SettingsPage::from_id(&page) {
+                        Some(parsed) => self.editor.settings_state.page = parsed,
+                        None => self
+                            .editor
+                            .failed(format!("scripted settings: no settings page '{page}'")),
+                    }
+                }
+                if let Some(search) = search {
+                    self.editor.settings_state.search = search;
                 }
             }
             Step::Autosave => self.autosave(),
@@ -2555,6 +2814,25 @@ impl App {
                 .and_then(|id| editor.campaign.quest_ui.book.quest(id))
                 .map(|q| q.name.clone())
                 .unwrap_or_default(),
+            "quests.objectives" => editor
+                .campaign
+                .quest_ui
+                .selected
+                .and_then(|id| editor.campaign.quest_ui.book.quest(id))
+                .map(|q| q.objectives.len().to_string())
+                .unwrap_or_default(),
+            "quests.objective-remove" => editor
+                .campaign
+                .quest_ui
+                .objective_remove_at
+                .map_or_else(
+                    || "not drawn".to_string(),
+                    |pos| format!("{:.0},{:.0}", pos.x, pos.y),
+                ),
+            publish if publish.starts_with("publish.") => editor
+                .package
+                .probe(publish.trim_start_matches("publish."))
+                .ok_or_else(|| format!("unknown probe '{publish}'"))?,
             "spells.loaded" => yes_no(self.editor.data.spells().doc().is_some()),
             effects if effects.starts_with("effects.") => self
                 .editor
@@ -2583,8 +2861,48 @@ impl App {
                 .and_then(|asset| asset.provenance_line())
                 .unwrap_or_default(),
             "assets.shown" => editor.assets.visible_count().to_string(),
+            "assets.pack_entries" => editor.assets.pack.entry_count().to_string(),
+            "assets.pack_selected" => editor.assets.pack.selected_name().to_string(),
+            "assets.pack_zip" => yes_no(editor.assets.pack.zip_readable()),
+            "assets.pack_preview" => editor.assets.pack.preview_kind().to_string(),
             "assets.movietiles" => editor.assets.movie_tiles().to_string(),
+            "newmap.ground" => editor
+                .new_map
+                .as_ref()
+                .map(|state| state.ground_label_text(editor.terrain.art.as_deref()))
+                .unwrap_or_default(),
             "dock.tab" => editor.dock.tab.id().to_string(),
+            "settings.page" => editor.settings_state.page.id().to_string(),
+            // The start page's "Open the Undead example" button, its centre in window points
+            // the last frame drew (a click at it presses the button itself, GAMEDATA-UNDEAD).
+            "start.undead-button" => editor.start_undead_button.map_or_else(
+                || "not drawn".to_string(),
+                |pos| format!("{:.0},{:.0}", pos.x, pos.y),
+            ),
+            // The Undead example's folder ask is up (the click on the start page's button
+            // opened it; Esc or Cancel takes it down).
+            "dialog.undead" => yes_no(editor.undead_dialog()),
+            "settings.search" => editor.settings_state.search.clone(),
+            layout if layout.starts_with("layout.doc.") => {
+                let doc = editor.uilayout.doc_editor();
+                match layout.trim_start_matches("layout.doc.") {
+                    "screens" => doc.document().screens.len().to_string(),
+                    "screen" => doc.screen().map(|s| s.key.clone()).unwrap_or_default(),
+                    "elements" => doc.screen().map_or(0, |s| s.elements.len()).to_string(),
+                    "selected" => doc.selected().map(|e| e.name.clone()).unwrap_or_default(),
+                    "dirty" => yes_no(doc.is_dirty()),
+                    "undo" => doc.undo_depth().to_string(),
+                    "resolution" => {
+                        let (w, h) = doc.resolution();
+                        format!("{w}x{h}")
+                    }
+                    "handlers" => doc.handlers().len().to_string(),
+                    "backdrop" => doc.backdrop_luma().to_string(),
+                    "saved" => yes_no(doc.file().is_some_and(|f| crate::staged::is_file(&f))),
+                    "message" => doc.message().unwrap_or_default().to_string(),
+                    other => return Err(format!("unknown probe 'layout.doc.{other}'")),
+                }
+            }
             "campaign.view" => editor.campaign.view.label().to_string(),
             "script.cursor_line" => editor.script.cursor_line().to_string(),
             "script.first_line" => editor.script.code_view.map_or(0, |v| v.visible().0).to_string(),
@@ -2596,10 +2914,9 @@ impl App {
             "script.scroll" => editor.script.code_view.map_or_else(
                 || "none".to_string(),
                 |v| {
-                    format!(
-                        "offset {:.1}, height {:.1}, row {:.1}, content {:.1}, {} line(s)",
-                        v.offset, v.height, v.row, v.content, v.lines
-                    )
+                    format!("offset {:.1}, height {:.1}, row {:.1}, content {:.1}, {} line{}", 
+                        v.offset,  v.height,  v.row,  v.content,  v.lines
+                    , crate::ui::widgets::plural_suffix(v.lines))
                 },
             ),
             // UX-22: the Project hub, its Play settings and the session the project keeps.
@@ -2629,6 +2946,70 @@ impl App {
                 .to_string(),
             "session.tab" => editor.project.session.tab.clone(),
             "session.selection" => editor.project.session.selection.clone(),
+            "catalog.search" => editor.catalog.search_text().to_string(),
+            "place.selection" => crate::place::details::selection_line(editor.place.selection),
+            "place.cell" => editor
+                .terrain
+                .map
+                .as_ref()
+                .and_then(|map| editor.place.cell_of(map, editor.place.selection))
+                .map_or_else(|| "none".to_string(), |(x, y)| format!("{x},{y}")),
+            "place.total" => {
+                let mut total = editor
+                    .terrain
+                    .map
+                    .as_ref()
+                    .map_or(0, |map| map.start_buildings().len());
+                for family in crate::place::Family::ALL {
+                    if family != crate::place::Family::Building {
+                        total += editor.place.count(family);
+                    }
+                }
+                total.to_string()
+            }
+            // The meshes the selected placement draws with, from the map tab's object library
+            // (the monument repair's probe, FACTION-01-6): the kind's row in the library the
+            // viewport holds, else the editor's re-read one.
+            "place.meshes" => {
+                let kind = editor
+                    .terrain
+                    .map
+                    .as_ref()
+                    .and_then(|map| editor.place.kind_of(map, editor.place.selection));
+                let library = self
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.viewport.as_ref())
+                    .and_then(|viewport| viewport.place_library.as_ref())
+                    .or(editor.map_library.as_deref());
+                kind.and_then(|kind| library.and_then(|library| library.object(kind)))
+                    .map(|art| art.meshes.join(","))
+                    .ok_or_else(|| "the selected placement draws no library row".to_string())?
+            }
+            "cinematic.eye" => {
+                let eye = editor.cinematic.free_fly_eye();
+                format!("{:.2},{:.2},{:.2}", eye[0], eye[1], eye[2])
+            }
+            "cinematic.filter" => editor.cinematic.filter_text().to_string(),
+            "problems.effect" => editor
+                .problems
+                .rows_of(crate::ui::problems::Source::Effect)
+                .len()
+                .to_string(),
+            "problems.asset" => editor
+                .problems
+                .rows_of(crate::ui::problems::Source::Asset)
+                .len()
+                .to_string(),
+            "problems.faction" => editor
+                .problems
+                .rows_of(crate::ui::problems::Source::Faction)
+                .len()
+                .to_string(),
+            "problems.fix" => editor.problems_fix_at.map_or_else(
+                || "not drawn".to_string(),
+                |pos| format!("{:.0},{:.0}", pos.x, pos.y),
+            ),
             "captures" => self.captures.to_string(),
             "status" => editor
                 .notice
@@ -2643,10 +3024,13 @@ impl App {
                 return Err(format!(
                     "no probe '{other}' (tab, title, project.open|name|dirty|saved, history.len|cursor|last|lastowner, \
                      script.file|dirty|readonly|lines|commits|status|cursor_line|first_line|last_line|reveals, \
-                     quests.count|selected|pending|name, campaign.view, dock.tab, \
+                     quests.count|selected|pending|name|objectives|objective-remove, campaign.view, dock.tab, \
+                     settings.page|search, \
                      hub.maps|units|spells|scripts|quests|assets, hub.check.errors|warnings|infos|rows, \
                      play.target|map|install|language|running|report, session.tab|selection, effects.*, \
+                     catalog.search, place.selection|cell|total|meshes, cinematic.eye|filter, problems.faction|effect|asset|fix, \
                      assets.page|kind|selected|favourites|favourites_only|usages|usages.scanning|licence|shown|movietiles, \
+                     publish.key|keyid|keyfile|message|message.failed|published|release_json|signature|publisher|originals, \
                      spells.loaded, faction.*, captures, status)"
                 ))
             }
@@ -2746,6 +3130,23 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// The window sleeps between requests, but not past a repaint that is due.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        let flow = match state.wake_at {
+            Some(due) if due <= std::time::Instant::now() => {
+                state.wake_at = None;
+                state.window.request_redraw();
+                ControlFlow::Wait
+            }
+            Some(due) => ControlFlow::WaitUntil(due),
+            None => ControlFlow::Wait,
+        };
+        event_loop.set_control_flow(flow);
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if self.state.is_none() {
             return;
@@ -2823,7 +3224,11 @@ impl ApplicationHandler for App {
                     &mut self.editor,
                     capture_this_frame.as_deref(),
                     &mut self.pending_key,
+                    &mut self.pending_text,
+                    &self.held_keys,
+                    &mut self.pending_release,
                     self.scripted_pointer,
+                    &mut self.pending_click,
                 ) {
                     self.failure = Some(format!("draw: {e}"));
                     close = true;
@@ -2857,9 +3262,12 @@ impl ApplicationHandler for App {
                             if elapsed >= f64::from(seconds) {
                                 let (frames, elapsed, fps, mean, worst) = viewport.fps.report();
                                 println!(
-                                    "fps {:.1} over {frames} frame(s) in {elapsed:.2} s \
+                                    "fps {:.1} over {frames} frame{} in {elapsed:.2} s \
                                      (mean {mean:.2} ms, worst {worst:.2} ms) at {}x{}",
-                                    fps, state.config.width, state.config.height
+                                    fps,
+                                    crate::ui::widgets::plural_suffix(frames),
+                                    state.config.width,
+                                    state.config.height
                                 );
                                 close = true;
                             }
@@ -2954,29 +3362,87 @@ fn save_failure_line(errors: &[String]) -> String {
 
 /// One frame of the window: run the panels, tessellate, draw, present, and write `capture` when
 /// this frame has one.
+#[allow(clippy::too_many_arguments)]
 fn draw_frame(
     state: &mut State,
     editor: &mut Editor,
     capture: Option<&Path>,
     pending_key: &mut Option<crate::ui::shortcuts::Chord>,
+    pending_text: &mut Option<String>,
+    held_keys: &[crate::ui::shortcuts::Chord],
+    pending_release: &mut Vec<crate::ui::shortcuts::Chord>,
     scripted_pointer: Option<egui::Pos2>,
+    pending_click: &mut Option<egui::Pos2>,
 ) -> R<()> {
-    draw_frame_to(state, editor, capture, pending_key, scripted_pointer)
+    draw_frame_to(
+        state,
+        editor,
+        capture,
+        pending_key,
+        pending_text,
+        held_keys,
+        pending_release,
+        scripted_pointer,
+        pending_click,
+    )
 }
 
 /// Draw one frame; when `capture` is set, read the presented picture back to that PNG first.
+#[allow(clippy::too_many_arguments)]
 fn draw_frame_to(
     state: &mut State,
     editor: &mut Editor,
     capture: Option<&Path>,
     pending_key: &mut Option<crate::ui::shortcuts::Chord>,
+    pending_text: &mut Option<String>,
+    held_keys: &[crate::ui::shortcuts::Chord],
+    pending_release: &mut Vec<crate::ui::shortcuts::Chord>,
     scripted_pointer: Option<egui::Pos2>,
+    pending_click: &mut Option<egui::Pos2>,
 ) -> R<()> {
     let mut raw_input = state.egui_winit.take_egui_input(&state.window);
     // A `pointer:` step's position arrives as an ordinary pointer event every frame, so the
     // widget under it is hovered and egui's tooltip machinery runs on it.
     if let Some(pos) = scripted_pointer {
         raw_input.events.push(egui::Event::PointerMoved(pos));
+    }
+    // A `click:` step's press and release arrive as ordinary pointer events at the position,
+    // so the widget under it is clicked exactly as a person's press would click it.
+    if let Some(pos) = pending_click.take() {
+        raw_input.events.push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            raw_input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+    }
+    // A `type:` step's text arrives as an ordinary typing event, so a focused field edits as it
+    // does from a keyboard.
+    if let Some(text) = pending_text.take() {
+        raw_input.events.push(egui::Event::Text(text));
+    }
+    // A `release:` step's key gives one release event, so `key_down` turns false again.
+    for chord in pending_release.drain(..) {
+        raw_input.events.push(egui::Event::Key {
+            key: chord.key,
+            physical_key: Some(chord.key),
+            pressed: false,
+            repeat: false,
+            modifiers: chord.modifiers(),
+        });
+    }
+    // A `hold:` step's keys are down every frame until released.
+    for chord in held_keys {
+        raw_input.events.push(egui::Event::Key {
+            key: chord.key,
+            physical_key: Some(chord.key),
+            pressed: true,
+            repeat: true,
+            modifiers: chord.modifiers(),
+        });
     }
     // A `press:` step's key arrives as an ordinary key event, so the frame consumes it through
     // the same input the keyboard sends. The release follows in the same frame: a scripted press
@@ -3213,7 +3679,21 @@ fn draw_frame_to(
     {
         state.window.request_redraw();
     }
+    // A later repaint (a load on its thread, a preview's next pose) wakes the window by itself.
+    state.wake_at = full_output
+        .viewport_output
+        .values()
+        .map(|v| v.repaint_delay)
+        .min()
+        .and_then(wake_time);
     Ok(())
+}
+
+/// When a repaint egui asked for after `delay` is due: none for an immediate one (the caller
+/// redraws at once) and for "no repaint" (egui says so with an endless delay).
+fn wake_time(delay: std::time::Duration) -> Option<std::time::Instant> {
+    const ENDLESS: std::time::Duration = std::time::Duration::from_secs(3600);
+    (!delay.is_zero() && delay < ENDLESS).then(|| std::time::Instant::now() + delay)
 }
 
 /// Read the presented surface back and write it as a PNG (the capture path's own writer).
@@ -3309,6 +3789,18 @@ fn sync_viewport(
     editor: &mut Editor,
     wanted: &crate::terrain::ui::Wanted,
 ) -> R<()> {
+    // A re-read object library that landed after this viewport was built (the monument repair
+    // wrote the mod's sql_object.lua, and the read ran off the UI thread): the scene is built
+    // again with it, so the map's objects draw what the repaired files say (FACTION-01-6).
+    if let Some(fresh) = &editor.map_library {
+        let built = state
+            .built_library
+            .as_ref()
+            .is_some_and(|built| std::sync::Arc::ptr_eq(built, fresh));
+        if !built {
+            state.viewport = None;
+        }
+    }
     // A closed map drops the scene; another tab only stops it being drawn.
     if !editor.terrain.has_map() {
         state.viewport = None;
@@ -3364,6 +3856,19 @@ fn sync_viewport(
         };
         let doc = map.document();
         let heights = map.heights();
+        // The object library the scene's objects draw from: the re-read one when it has landed
+        // (FACTION-01-6), else the install's with the mod's own rows over it — read here, where
+        // the shipped half is already the art's cached read (PERF-01-100) and the mod's own file
+        // is a small source text.
+        let mod_dir = editor.project_dir();
+        let library = match &editor.map_library {
+            Some(library) => (**library).clone(),
+            None => art
+                .as_deref()
+                .map(|art| crate::place::scene::map_library(art, mod_dir.as_deref()))
+                .unwrap_or_default(),
+        };
+        state.built_library = editor.map_library.clone();
         let (scene, report) = match mode {
             crate::terrain::ui::ViewMode::Textured => {
                 match (editor.terrain.overlay, editor.terrain.passability.as_ref()) {
@@ -3372,10 +3877,11 @@ fn sync_viewport(
                             doc,
                             heights,
                             art.as_deref(),
+                            &library,
                             pass,
                         )
                     }
-                    _ => crate::terrain::scene::build(doc, heights, art.as_deref()),
+                    _ => crate::terrain::scene::build(doc, heights, art.as_deref(), &library),
                 }
             }
             crate::terrain::ui::ViewMode::Tiles => crate::terrain::scene::build_tiles(doc, heights),
@@ -3402,13 +3908,18 @@ fn sync_viewport(
         );
         if std::env::var_os("OPENFORCE_EDITOR_LOG").is_some() {
             eprintln!(
-                "editor: scene {mode:?}: {} mesh(es), {} node(s), {} material(s), {} texture(s), \
-                 {} placed node(s); notes: {:?}",
+                "editor: scene {mode:?}: {} mesh{}, {} node{}, {} material{}, {} texture{}, \
+                 {} placed node{}; notes: {:?}",
                 scene.meshes.len(),
+                crate::ui::widgets::plural_es(scene.meshes.len()),
                 scene.nodes.len(),
+                crate::ui::widgets::plural_suffix(scene.nodes.len()),
                 scene.materials.len(),
+                crate::ui::widgets::plural_suffix(scene.materials.len()),
                 scene.textures.len(),
+                crate::ui::widgets::plural_suffix(scene.textures.len()),
                 placed.nodes,
+                crate::ui::widgets::plural_suffix(placed.nodes),
                 report.notes
             );
         }
@@ -3445,7 +3956,9 @@ fn sync_viewport(
             ground,
             built_rest: signature,
             book,
-            place_library: None,
+            // The placed things draw from the same library the scene was built with (the
+            // re-read one when it has landed, FACTION-01-6).
+            place_library: Some(library.clone()),
             refusal_seen: u64::MAX,
         });
         record_build_time(editor, started.elapsed().as_secs_f64() * 1000.0);
@@ -3466,11 +3979,13 @@ fn sync_viewport(
         if let (Some(viewport), Some(map)) = (state.viewport.as_mut(), editor.terrain.map.as_ref())
         {
             let art = editor.terrain.art.clone();
+            let mod_dir = editor.project_dir();
             let inputs = crate::place::scene::RefreshInputs {
                 map,
                 heights: map.heights(),
                 art: art.as_deref(),
                 install: editor.terrain.install.as_deref(),
+                mod_dir: mod_dir.as_deref(),
                 selected_building: editor.terrain.selected_building,
             };
             let outcome = crate::place::scene::reground(
@@ -3541,7 +4056,11 @@ fn sync_viewport(
                 map.side(),
             );
             if std::env::var_os("OPENFORCE_EDITOR_LOG").is_some() && synced.moved > 0 {
-                eprintln!("editor: placement sync moved {} node(s)", synced.moved);
+                eprintln!(
+                    "editor: placement sync moved {} node{}",
+                    synced.moved,
+                    crate::ui::widgets::plural_suffix(synced.moved)
+                );
             }
             // The height brush's footprint under the pointer (a live vertex write, no rebuild).
             // The placement tool owns the pointer while a type is held or a record is selected:
@@ -3628,6 +4147,7 @@ fn refresh_placements(state: &mut State, editor: &mut Editor) -> crate::place::s
     // The art the scene build already opened (never opened here: this runs every frame).
     let art = editor.terrain.art.clone();
     let install = editor.terrain.install.clone();
+    let mod_dir = editor.project_dir();
     let selected_building = editor.terrain.selected_building;
     let Some(map) = editor.terrain.map.as_ref() else {
         return Refresh::Current;
@@ -3640,6 +4160,7 @@ fn refresh_placements(state: &mut State, editor: &mut Editor) -> crate::place::s
         heights: map.heights(),
         art: art.as_deref(),
         install: install.as_deref(),
+        mod_dir: mod_dir.as_deref(),
         selected_building,
     };
     let outcome = refresh(
@@ -3655,13 +4176,15 @@ fn refresh_placements(state: &mut State, editor: &mut Editor) -> crate::place::s
             Refresh::Current => {}
             Refresh::Updated(r) => eprintln!(
                 "editor: placement refresh {:.1} ms (nodes {:.1}, buildings {:.1}, upload {:.1}); \
-                 {} record node(s), {} object node(s) changed, buildings {}",
+                 {} record node{}, {} object node{} changed, buildings {}",
                 started.elapsed().as_secs_f64() * 1000.0,
                 r.nodes_ms,
                 r.buildings_ms,
                 r.upload_ms,
                 r.records,
+                crate::ui::widgets::plural_suffix(r.records),
                 r.objects,
+                crate::ui::widgets::plural_suffix(r.objects),
                 r.buildings
             ),
             Refresh::Rebuild => eprintln!("editor: placement refresh: the scene is built again"),
@@ -3690,9 +4213,10 @@ fn record_build_time(editor: &mut Editor, build_ms: f64) {
             editor.map_tab.paint_ms = Some(total);
             if logged {
                 eprintln!(
-                    "editor: ground: {} tile cell(s){} changed; visible {total:.0} ms after the \
+                    "editor: ground: {} tile cell{}{} changed; visible {total:.0} ms after the \
                      stroke (writing the ground took {build_ms:.1} ms)",
                     editor.map_tab.paint_cells,
+                    crate::ui::widgets::plural_suffix(editor.map_tab.paint_cells),
                     if editor.map_tab.quads_changed {
                         " (a quad appeared or vanished)"
                     } else {
@@ -3767,8 +4291,9 @@ fn register_missing_grounds(
     viewport.ground.set_tile_texels(&book.tile_texels());
     if std::env::var_os("OPENFORCE_EDITOR_LOG").is_some() {
         eprintln!(
-            "editor: registered {} ground layer(s) on first use ({} -> {} layers) in {:.1} ms",
+            "editor: registered {} ground layer{} on first use ({} -> {} layers) in {:.1} ms",
             book.layers() - before,
+            crate::ui::widgets::plural_suffix(book.layers() - before),
             before,
             book.layers(),
             started.elapsed().as_secs_f64() * 1000.0
@@ -4024,6 +4549,7 @@ fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
         egui_wgpu::RendererOptions::default(),
     );
     Ok(State {
+        wake_at: None,
         window,
         surface,
         context,
@@ -4033,12 +4559,23 @@ fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
         renderer,
         can_capture,
         viewport: None,
+        built_library: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A delayed repaint wakes the window; an immediate and an endless one do not.
+    #[test]
+    fn a_delayed_repaint_has_a_wake_time() {
+        use std::time::{Duration, Instant};
+        let due = super::wake_time(Duration::from_millis(100)).expect("a wake time");
+        assert!(due > Instant::now() && due <= Instant::now() + Duration::from_millis(100));
+        assert_eq!(super::wake_time(Duration::ZERO), None);
+        assert_eq!(super::wake_time(Duration::MAX), None);
+    }
 
     #[test]
     fn the_editor_context_has_fonts_that_draw_text() {
@@ -4189,23 +4726,39 @@ mod tests {
             Step::parse("settings"),
             Ok(Step::Settings {
                 snapshots: false,
-                keys: false
+                keys: false,
+                page: None,
+                search: None
             })
         );
         assert_eq!(
             Step::parse("snapshots"),
             Ok(Step::Settings {
                 snapshots: true,
-                keys: false
+                keys: false,
+                page: None,
+                search: None
             })
         );
         assert_eq!(
             Step::parse("settings:keys"),
             Ok(Step::Settings {
                 snapshots: false,
-                keys: true
+                keys: true,
+                page: None,
+                search: None
             })
         );
+        assert_eq!(
+            Step::parse("settings:page=autosave,search=language"),
+            Ok(Step::Settings {
+                snapshots: false,
+                keys: false,
+                page: Some("autosave".to_string()),
+                search: Some("language".to_string())
+            })
+        );
+        assert!(Step::parse("settings:nonsense").is_err());
         assert_eq!(Step::parse("autosave"), Ok(Step::Autosave));
         assert_eq!(Step::parse("newproject"), Ok(Step::NewProject(None)));
         // Open map… shows the picker; `map:` shows it and presses OK.
@@ -4316,6 +4869,7 @@ mod tests {
         assert!(Step::parse("install:,target/mods").is_err());
         assert_eq!(Step::parse("savequest:13,4"), Ok(Step::Savequest(13, 4)));
         assert!(Step::parse("savequest:13").is_err());
+        assert_eq!(Step::parse("linkunit"), Ok(Step::LinkUnit));
         assert_eq!(
             Step::parse("import:mesh=item,22"),
             Ok(Step::Import("mesh=item,22".to_string()))
@@ -4379,5 +4933,54 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());
         assert!(check_fonts(&ctx).is_err());
+    }
+
+    /// The Undead example's project opens through the same save-first question every other open
+    /// goes through (GAMEDATA-UNDEAD round 28 review): when the build's job has ended over a
+    /// project with unsaved changes, the open it acts asks first, and a Cancel answers it
+    /// without opening anything.
+    #[test]
+    fn the_examples_open_asks_the_save_first_question() {
+        let mut app = App::new(Options::default());
+        let dir = std::env::temp_dir().join(format!("undead184-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the build folder");
+        let path = dir.join(crate::faction::undead_example::PROJECT_FILE);
+        // Unsaved work waits, so the open may not go on without the question (UX-07).
+        app.editor.dirty = true;
+        // The build's job has ended: the follow-up acts the open, the shell carries it.
+        app.editor.undead_job = Some(crate::background::Job::start(
+            "Building the Undead example",
+            {
+                let built = dir.clone();
+                move |_| Ok(built)
+            },
+        ));
+        for _ in 0..2000 {
+            app.editor.follow_undead_example();
+            if app.editor.undead_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let action = app.editor.take_actions().pop();
+        assert_eq!(
+            action,
+            Some(Action::OpenPath(path.clone())),
+            "the ended build acts the open"
+        );
+        let keep = app.handle_action(action.expect("the open action"));
+        assert!(!keep, "the question keeps the editor up");
+        let guard = app.editor.guard().expect("the save-first question is up");
+        assert_eq!(guard.then, crate::app::Guarded::OpenPath(path.clone()));
+        assert!(
+            app.editor.path.is_none(),
+            "nothing opened before the answer"
+        );
+        // Cancel answers it without opening anything.
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Cancel));
+        assert!(app.editor.guard().is_none(), "the question is answered");
+        assert!(app.editor.path.is_none(), "Cancel opened nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,7 +18,7 @@ use crate::formation::{Formation, Formations, Member, INITIAL_HEADING};
 use crate::map::MapGrid;
 use crate::rng::GameRng;
 use crate::weather::WeatherScheduler;
-use crate::world::World;
+use crate::world::{DelayedEvent, World};
 
 /// Why a payload could not be read or written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +180,65 @@ const JOB_FIXED_BEFORE: [(usize, usize); 8] = [
     (26, 3),
     (30, 4),
 ];
+
+/// The action list of the record: 15 slots of 12 bytes from `+182` (`{u16 type, u16 sub, u32,
+/// u32}`). A type 0 or 0xFFFF is an empty slot, one below 10000 a spell (0x00679F40: the type is
+/// its line, the sub word the spell), 10000 and up a weapon action.
+const ACTION_LIST: usize = 182;
+const ACTION_SIZE: usize = 12;
+const ACTION_SLOTS: usize = 15;
+const ACTION_BYTES: usize = ACTION_SIZE * ACTION_SLOTS;
+/// The first weapon action, the plain blow.
+const BLOW_ACTION: u16 = 10_000;
+
+/// The spells of a record's action list in slot order; empty for a figure without any.
+fn action_list_spells(image: &[u8]) -> Vec<u16> {
+    image
+        .get(ACTION_LIST..ACTION_LIST + ACTION_BYTES)
+        .into_iter()
+        .flat_map(|list| list.as_chunks::<ACTION_SIZE>().0.iter())
+        .filter_map(|slot| {
+            let [t0, t1, s0, s1, ..] = *slot;
+            let kind = u16::from_le_bytes([t0, t1]);
+            let spell = u16::from_le_bytes([s0, s1]);
+            (kind != 0 && kind < BLOW_ACTION && spell != 0).then_some(spell)
+        })
+        .collect()
+}
+
+/// Write the action list a figure has from its creation: the weapon actions it can use
+/// (0x006FF9F5: the blow, then the second blow or the shot), then its spells `(line, spell)`
+/// (0x00700C45), each into the next slot; the slots left are 0xFF.
+fn write_action_list(image: &mut [u8], figure: &Figure, spells: &[(u16, u16)]) {
+    let Some(list) = image.get_mut(ACTION_LIST..ACTION_LIST + ACTION_BYTES) else {
+        return;
+    };
+    list.fill(0xFF);
+    let strikes = figure.melee.max_damage > 0 || figure.ranged.max_damage > 0;
+    let weapons = [
+        (strikes, BLOW_ACTION),
+        (figure.dual_wields, crate::figure::DUAL_WIELD_ACTION),
+        (figure.shoots, crate::figure::RANGED_ACTION),
+    ];
+    let entries = weapons
+        .into_iter()
+        .filter_map(|(has, kind)| has.then_some((kind, 1)))
+        .chain(spells.iter().copied());
+    for (slot, (kind, sub)) in list
+        .as_chunks_mut::<ACTION_SIZE>()
+        .0
+        .iter_mut()
+        .zip(entries)
+    {
+        slot.fill(0);
+        for (to, from) in slot
+            .iter_mut()
+            .zip(kind.to_le_bytes().into_iter().chain(sub.to_le_bytes()))
+        {
+            *to = from;
+        }
+    }
+}
 
 /// A figure as a save holds it: the engine's record image with the unsaved bytes zero, the stored
 /// quad route and the lists the world does not model.
@@ -419,6 +478,38 @@ pub fn write_cells(grid: &MapGrid) -> Vec<u8> {
 /// flag byte (0x006AD350, CORE-01-14).
 const OPTION_AT: usize = 11;
 
+/// The delayed-event queue's chunk payload (chunk `0x27` v1, 0x006EF990): six-byte records
+/// `{ticks u16, figure u16, kind u8, cell u8}` in queue order, no header. A trailing
+/// partial record is ignored, as the engine reads `remaining / 6` records.
+pub fn read_delayed(payload: &[u8]) -> Vec<DelayedEvent> {
+    payload
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|r| {
+            let [a, b, c, d, e, f] = *r;
+            DelayedEvent {
+                ticks: u16::from_le_bytes([a, b]),
+                figure: u16::from_le_bytes([c, d]),
+                kind: e,
+                cell: f,
+            }
+        })
+        .collect()
+}
+
+/// The world's delayed-event queue as its chunk payload (see [`read_delayed`]).
+pub fn write_delayed(world: &World) -> Vec<u8> {
+    let mut out = Vec::with_capacity(world.delayed_events().len() * 6);
+    for e in world.delayed_events() {
+        out.extend_from_slice(&e.ticks.to_le_bytes());
+        out.extend_from_slice(&e.figure.to_le_bytes());
+        out.push(e.kind);
+        out.push(e.cell);
+    }
+    out
+}
+
 /// The state block's option word, the bindstone bullet's gate (WORLD-01-6); 0 for a payload
 /// too short to hold it (an older chunk layout, which the engine reads as 0).
 pub fn read_clock_option(payload: &[u8]) -> u32 {
@@ -489,6 +580,7 @@ pub fn read_weather(payload: &[u8]) -> Result<(WeatherScheduler, u8), SaveCodecE
             min_spacing: min,
             max_spacing: max,
             slot: crate::weather::NO_SLOT,
+            settled: false,
             roulette: Vec::new(),
         },
         roll,
@@ -760,7 +852,23 @@ pub fn apply_figures(world: &mut World, stream: FigureStream) -> Result<Carry, S
         // writes the same byte (`UnitCatalog::build_figure`, COMBAT-01-32), so the loaded figure
         // keeps the kind its record holds - no mapping either way.
         world.insert(*handle, figure);
+        // The record's action slots are the figure's memorised bar and recast stamps (SPELL-01-07,
+        // SAVE-01-T60): adopt them into the world so a raw load/resave keeps them and an own-save
+        // load has the same spellbooks and cooldowns the world that saved held.
+        let slots = crate::spells::actions::actions_of(&saved.image);
+        world.adopt_action_slots(*handle, &slots);
         world.set_route(*handle, saved.route.clone());
+        // The record's action slots hold the spells the figure was created with (+182,
+        // 0x00700C45 -> 0x006F7C2B), so they win over what its saved level and race would give: a
+        // dwarf that ranked up and a figure whose race a script changed keep theirs. A record
+        // without a spell (a save of ours before spells219) leaves the ones `insert` gave.
+        let book = action_list_spells(&saved.image);
+        let unit = world
+            .figure(*handle)
+            .is_some_and(crate::spells::has_unit_spells);
+        if unit && !book.is_empty() {
+            world.set_spellbook(*handle, book);
+        }
     }
     // The avatar's head is part of its figure record (+180, the hero block's `+0x9F`), not of the
     // modelled figure: keep the word so the loaded hero wears the face it was made with.
@@ -816,6 +924,28 @@ pub fn collect_figures_without(world: &World, carry: &Carry, skip: Option<u16>) 
         // created after a load has none.
         let carried_kind = saved.image.get(523).copied().unwrap_or(0);
         figure.write_engine_record(&mut saved.image);
+        // A figure the carry knows nothing about starts with a blank record (zero action bytes):
+        // give it the engine's weapon list from its own weapons, as creation does (0x006FF9F5).
+        let blank_slots = crate::spells::actions::actions_of(&saved.image)
+            .iter()
+            .all(|a| a.kind == 0 && a.id == 0 && a.self_until == 0 && a.other_until == 0);
+        if blank_slots
+            && figure
+                .actions
+                .iter()
+                .all(|a| *a == crate::spells::actions::FigureAction::empty())
+        {
+            let initial = crate::spells::actions::weapon_actions(
+                figure,
+                figure.job.task == crate::figure::KIND_AVATAR,
+            );
+            // Even a figure without weapons writes the cleared list (`0xFF`), as the engine's
+            // figure reset does (0x006AE730), so a reloaded figure has the same slots.
+            crate::spells::actions::write_actions(&mut saved.image, &initial);
+        }
+        // The unit figure's spell bar and recast stamps go into its action slots when the record
+        // does not already hold them (SPELL-01-07/50): the engine's own bar lives in the slots.
+        crate::spells::actions::write_unit_bar(world, figure, handle, &mut saved.image);
         // The engine's record carries the figure's kind (job `+2` = record `+523`): 11 for an
         // ordinary unit-table figure, 17 for a merchant, 10 for the avatar. Every creation path
         // writes it into the world's figure (COMBAT-01-32), so the record already holds it; a
@@ -854,6 +984,21 @@ pub fn collect_figures_without(world: &World, carry: &Carry, skip: Option<u16>) 
                 }
             }
         }
+        // The action slots of a unit figure hold its spells (+182). A record that already names
+        // them keeps its slots as they are, recharge words and script slots included; one that
+        // does not (a figure the world made, or a slot another figure had when the save was
+        // read) gets the creation's list.
+        let book = world.spellbook(handle);
+        if crate::spells::has_unit_spells(figure)
+            && !book.is_empty()
+            && action_list_spells(&saved.image) != book
+        {
+            let spells: Vec<(u16, u16)> = book
+                .iter()
+                .filter_map(|s| world.handlers.spells.row(*s).map(|r| (r.line, *s)))
+                .collect();
+            write_action_list(&mut saved.image, figure, &spells);
+        }
         saved.route = world.route(handle).to_vec();
         max_used = max_used.max(handle);
         records.insert(handle, saved);
@@ -875,23 +1020,28 @@ impl World {
             if self.figure(h).is_none() {
                 continue;
             }
-            self.forget_hate(h);
-            self.forget_attackers(h);
-            self.release_spells_on(h);
-            self.leave_formation(h);
-            // A formation record that kept the member although the figure's own field did not
-            // name it.
-            let ids: Vec<u16> = self.formations.iter().map(|f| f.id).collect();
-            for id in ids {
-                if let Some(f) = self.formations.get_mut(id) {
-                    f.members.remove(&h);
-                }
-            }
-            self.forget_figure_references(h);
-            self.loot.set_corpse_items(h, Vec::new());
-            self.clear_route(h);
+            self.forget_figure(h);
             self.take_figure(h);
         }
+    }
+
+    /// Everything that names the slot `h` forgets it; the figure itself may be out of the table
+    /// already (the avatar that left with its player, CAMPAIGN-01-24).
+    pub(crate) fn forget_figure(&mut self, h: u16) {
+        self.forget_hate(h);
+        self.forget_attackers(h);
+        self.release_spells_on(h);
+        self.leave_formation(h);
+        // A formation record that kept the member although the figure's own field did not name it.
+        let ids: Vec<u16> = self.formations.iter().map(|f| f.id).collect();
+        for id in ids {
+            if let Some(f) = self.formations.get_mut(id) {
+                f.members.remove(&h);
+            }
+        }
+        self.forget_figure_references(h);
+        self.loot.set_corpse_items(h, Vec::new());
+        self.clear_route(h);
     }
 
     /// What names `h` that no clean-up above reached: other figures' records and the AI, the
@@ -1136,7 +1286,7 @@ mod tests {
         // 1338 + 300 + 600 + 12 = 2250.
         let mut scheduler = WeatherScheduler::new();
         scheduler.roulette = vec![0, 0, 0, 70, 30];
-        assert!(scheduler.step(1338, 71));
+        assert!(scheduler.step(1338, 71).is_some());
         assert_eq!(scheduler.next_roll_step, 2250);
         let payload = write_weather(&[0; 17], &scheduler, 71).unwrap();
         assert_eq!(payload.len(), 17);
@@ -1206,6 +1356,147 @@ mod tests {
         assert_eq!(record.figure().unwrap().countdown, 9);
     }
 
+    /// A game saved in the middle of a whirl goes on with it: the mark is a bit of the job record
+    /// (FIG-JOB-T4), whatever stands beside the figure when the save is loaded.
+    #[test]
+    fn a_blows_mark_survives_a_save_round_trip() {
+        use crate::handlers::SpecialBlow;
+        use crate::job::job_flags;
+        for (flag, blow) in [
+            (job_flags::ROUND_HIT, SpecialBlow::Whirlwind),
+            (job_flags::SCYTHE_HIT, SpecialBlow::Scythe),
+        ] {
+            let mut world = formation_world();
+            let handle = world.figures().next().map(|(h, _)| h).unwrap();
+            let f = world.figure_mut(handle).unwrap();
+            f.job.id = crate::JobId::HIT_TARGET;
+            f.job.flags = job_flags::CHECK_BATTLE | flag;
+            (f.countdown, f.anim_length) = (5, 13);
+            let nothing = FigureStream {
+                max_used: handle,
+                records: BTreeMap::new(),
+            };
+            let carry = apply_figures(&mut formation_world(), nothing).unwrap();
+            let payload = collect_figures(&world, &carry).to_bytes().unwrap();
+            let mut loaded = formation_world();
+            apply_figures(&mut loaded, FigureStream::parse(&payload).unwrap()).unwrap();
+            let f = loaded.figure(handle).unwrap();
+            assert_eq!(f.job.flags, job_flags::CHECK_BATTLE | flag);
+            assert_eq!(SpecialBlow::of(f.job.flags), Some(blow));
+            assert_eq!((f.countdown, f.anim_length), (5, 13));
+        }
+    }
+
+    /// The spells a unit figure was created with ride in its record's action slots (+182) behind
+    /// the weapon actions, and a load takes them from there: not from the level and race the
+    /// figure has by then. A hero's slots are no book (its character's memory is).
+    #[test]
+    fn a_unit_figures_spells_survive_a_save_as_they_were_created() {
+        let mut world = formation_world();
+        for id in [540u16, 541] {
+            world.handlers.spells.insert_row(crate::spells::SpellRow {
+                id,
+                line: 77,
+                ..Default::default()
+            });
+        }
+        let f = world.figure_mut(1).unwrap();
+        f.unit_id = 9;
+        f.shoots = true;
+        f.melee.max_damage = 5;
+        world.set_spellbook(1, vec![540, 541]);
+        let stream = collect_figures(&world, &Carry::empty());
+        let image = &stream.records[&1].image;
+        let kinds: Vec<u16> = (0..5)
+            .map(|i| u16::from_le_bytes([image[182 + 12 * i], image[183 + 12 * i]]))
+            .collect();
+        assert_eq!(kinds, [10_000, 0x2712, 77, 77, 0xFFFF]);
+        assert_eq!(action_list_spells(image), [540, 541]);
+        let mut back = formation_world();
+        let carry = apply_figures(&mut back, stream.clone()).unwrap();
+        assert_eq!(back.spellbook(1), [540, 541]);
+        assert!(back.figure(1).unwrap().shoots);
+        // A second save leaves the list byte for byte.
+        back.handlers.spells = world.handlers.spells.clone();
+        let again = collect_figures(&back, &carry);
+        assert_eq!(again.records[&1].image, stream.records[&1].image);
+        // The same record as a hero's (kind 9) gives no book.
+        let mut hero = stream;
+        hero.records.get_mut(&1).unwrap().image[523] = crate::figure::KIND_HERO;
+        let mut back = formation_world();
+        apply_figures(&mut back, hero).unwrap();
+        assert!(back.spellbook(1).is_empty());
+    }
+
+    /// SPELL-01-50 / SPELL-01-07: an own save writes the unit figure's bar with its recast stamps
+    /// into the record's action slots (after its weapon actions) and the raise mark into byte 505
+    /// bit 2; a load reads both back into the figure and the spell table's raised set.
+    #[test]
+    fn an_own_save_writes_the_unit_bar_and_raise_mark_into_the_record() {
+        let mut world = formation_world();
+        let figure = *world.figures().next().as_ref().map(|(h, _)| h).unwrap();
+        world.handlers.spells.insert_row(crate::spells::SpellRow {
+            id: 7,
+            line: 9,
+            ..crate::spells::SpellRow::default()
+        });
+        world.handlers.spells.insert_row(crate::spells::SpellRow {
+            id: 8,
+            line: 25,
+            ..crate::spells::SpellRow::default()
+        });
+        {
+            let f = world.figure_mut(figure).unwrap();
+            f.unit_id = 833;
+            f.job.task = crate::figure::KIND_UNIT;
+            f.actions = [crate::spells::actions::FigureAction::empty(); 15];
+            f.actions[0] = crate::spells::actions::FigureAction {
+                kind: 10000,
+                id: 1,
+                self_until: 0,
+                other_until: 0,
+            };
+        }
+        world.set_spellbook(figure, vec![7, 8]);
+        let mut stamps = crate::spells::RecastStamps::default();
+        stamps.spells.insert(7, 900);
+        stamps.global = 950;
+        world.handlers.recasts.insert(figure, stamps);
+        world.figure_mut(figure).unwrap().raised = true;
+        let carry = Carry::empty();
+        let stream = collect_figures(&world, &carry);
+        let image = stream.records[&figure].image.clone();
+        let slots = crate::spells::actions::actions_of(&image);
+        assert_eq!(slots[0].kind, 10000, "the weapon action stays first");
+        assert_eq!(
+            slots[1],
+            crate::spells::actions::FigureAction {
+                kind: 9,
+                id: 7,
+                self_until: 900,
+                other_until: 950
+            }
+        );
+        assert_eq!(
+            slots[2],
+            crate::spells::actions::FigureAction {
+                kind: 25,
+                id: 8,
+                self_until: 0,
+                other_until: 950
+            }
+        );
+        assert_eq!(image[505] & 2, 2, "the raise mark is written");
+        // Load: the record's slots become the figure's own, the mark reaches the table.
+        let mut back = formation_world();
+        let _carry = apply_figures(&mut back, stream).unwrap();
+        let f = back.figure(figure).unwrap();
+        assert_eq!(f.actions[1].id, 7);
+        assert_eq!(f.actions[1].self_until, 900);
+        assert!(f.raised);
+        assert!(back.handlers.spell_table.raised.contains(&figure));
+    }
+
     #[test]
     fn a_truncated_stream_is_an_error() {
         let stream = FigureStream {
@@ -1217,6 +1508,34 @@ mod tests {
         let mut long = bytes;
         long.push(0);
         assert!(FigureStream::parse(&long).is_err());
+    }
+
+    /// Chunk `0x27` (0x006E0120's queue, loader 0x006EF990): six-byte records in queue
+    /// order, a trailing partial record ignored.
+    #[test]
+    fn the_delayed_queue_chunk_round_trips() {
+        let records = vec![
+            DelayedEvent {
+                ticks: 6,
+                figure: 42,
+                kind: 0,
+                cell: 0,
+            },
+            DelayedEvent {
+                ticks: 1,
+                figure: 7,
+                kind: 3,
+                cell: 9,
+            },
+        ];
+        let mut world = World::new(MapGrid::flat(4), crate::JobTable::from_millis(&[]));
+        world.set_delayed_events(records.clone());
+        let bytes = write_delayed(&world);
+        assert_eq!(bytes, vec![6, 0, 42, 0, 0, 0, 1, 0, 7, 0, 3, 9]);
+        assert_eq!(read_delayed(&bytes), records);
+        let mut cut = bytes;
+        cut.push(0xAB);
+        assert_eq!(read_delayed(&cut), records);
     }
 
     #[test]

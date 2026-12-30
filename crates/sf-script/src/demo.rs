@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The worked bindings: three declarations implemented end to end.
+//! The worked bindings: five declarations implemented end to end.
 //!
 //! They exist to prove the machinery by execution, not to claim the engine's behaviour. Every
 //! one of them is declared [`Arity::Host`] - "this is the count our own function takes", never
@@ -14,8 +14,13 @@
 //!   key/value string store on a host object of that class. This is plumbing - the proof that
 //!   a method reaches through a handle into host state - and not the original's config-file
 //!   format, which belongs with the `Utl`-equivalent code in the data layer.
+//! * `CUtlConfigFile.GetInt` (`00792250`) and `.GetBool` (`00792000`) are the engine's own
+//!   lookup, read from `007883C0`/`007885F0` and the wrapper `007891B0`: the receiver is only
+//!   type-checked, the first argument names a **global** of the Lua state, the second a field
+//!   of it, and the third is the fallback. A numeric field is converted (an integer by the
+//!   C cast, a bool by the `1.1920929e-07` epsilon); anything else gives the fallback.
 //!
-//! The three were chosen because their names describe exactly what a minimal implementation
+//! The five were chosen because their names describe exactly what a minimal implementation
 //! does, so nothing here can be mistaken for recovered gameplay behaviour, and because none
 //! of them needs the simulation crate (WP-09) that a figure- or world-shaped method would.
 
@@ -28,7 +33,7 @@ use crate::binding::text_of;
 use crate::handle::ScriptObject;
 use crate::server::ScriptServer;
 
-/// Install the three worked bindings into `server`.
+/// Install the five worked bindings into `server`.
 pub(crate) fn bind(server: &ScriptServer) -> R<()> {
     server.bind_free(
         "Log",
@@ -49,6 +54,18 @@ pub(crate) fn bind(server: &ScriptServer) -> R<()> {
         "GetString",
         Arity::Host { min: 1, max: 1 },
         get_string,
+    )?;
+    server.bind_method(
+        "CUtlConfigFile",
+        "GetInt",
+        Arity::Host { min: 2, max: 3 },
+        get_int,
+    )?;
+    server.bind_method(
+        "CUtlConfigFile",
+        "GetBool",
+        Arity::Host { min: 2, max: 3 },
+        get_bool,
     )?;
     Ok(())
 }
@@ -127,6 +144,56 @@ fn get_string(_st: &mut State, object: &mut dyn ScriptObject, args: &[Value]) ->
         Some(value) => Value::Str(lstr(value)),
         None => Value::Nil,
     }])
+}
+
+/// `CUtlConfigFile:GetInt(section, key, default)` - `0x00792250` through the wrapper
+/// `0x007891B0` and the helper `0x007883C0`: the receiver is type-checked and never read, the
+/// value is the global `section`'s field `key` when it is a number, converted to a C int
+/// (`0x00A761C0`), else the third argument.
+fn get_int(st: &mut State, _object: &mut dyn ScriptObject, args: &[Value]) -> R<Vec<Value>> {
+    let section = string_arg(args, 0, "GetInt")?;
+    let key = string_arg(args, 1, "GetInt")?;
+    let fallback = args.get(2).cloned().unwrap_or(Value::Nil);
+    Ok(vec![match config_number(st, &section, &key) {
+        Some(n) => Value::Number(f64::from(n as i32)),
+        None => fallback,
+    }])
+}
+
+/// `CUtlConfigFile:GetBool(section, key, default)` - `0x00792000` through the same pair: a
+/// number is true when it lies beyond `±1.1920929e-07` (the engine's float epsilon), else the
+/// third argument's truth.
+fn get_bool(st: &mut State, _object: &mut dyn ScriptObject, args: &[Value]) -> R<Vec<Value>> {
+    let section = string_arg(args, 0, "GetBool")?;
+    let key = string_arg(args, 1, "GetBool")?;
+    let fallback = args.get(2).cloned().unwrap_or(Value::Nil);
+    Ok(vec![match config_number(st, &section, &key) {
+        Some(n) => Value::Bool(n.abs() > 1.1920929e-07),
+        None => Value::Bool(truthy(&fallback)),
+    }])
+}
+
+/// The number `_G[section][key]` holds: the engine pushes `section` as a global
+/// (`0x004039F0`), requires that value to be a table (type 4, `0x00403550`), indexes it with
+/// `key` (`0x00403A50`) and converts a numeric value (`0x004035F0`, `0x00403720`). A numeric
+/// string counts, as Lua 4.0's `lua_isnumber` accepts it.
+fn config_number(st: &State, section: &str, key: &str) -> Option<f64> {
+    let Value::Table(table) = st.get_global(section) else {
+        return None;
+    };
+    let value = table.borrow().raw_get(&Value::str(key));
+    match value {
+        Value::Number(n) => Some(n),
+        Value::Int(i) => Some(i as f64),
+        Value::Str(bytes) => String::from_utf8_lossy(&bytes).trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Lua's truth of a value (a failed lookup answers the fallback): nil and false are false,
+/// everything else true.
+fn truthy(value: &Value) -> bool {
+    !matches!(value, Value::Nil | Value::Bool(false))
 }
 
 /// The concrete store behind a receiver handle, refused if the handle names a different class.

@@ -1,5 +1,6 @@
 # collapse_prev_elf_r60.scn (owner review, borderless fullscreen, the fall is held 20 s) : the large headquarters of a race (with the two buildings it needs) is
 # driven to 1 life and falls to the squad; captures every 0.5 s of each fall (DESTRUCT-01).
+# owner-review: the look of the elf headquarters' fall and its rubble
 set covers rts,ui
 set windowmode borderless
 set window 1920 1080
@@ -30,6 +31,8 @@ wait 10f
 setup building 43 200 288 complete for 2
 wait 10f
 wait 4s
+# expect: the elf large headquarters was not placed, so nothing falls; source: header
+expect building_kinds.43 >= 1
 setup select_own
 setup building_damage 41 99
 setup select_own

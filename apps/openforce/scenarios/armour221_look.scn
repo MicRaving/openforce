@@ -1,0 +1,112 @@
+# armour221_look: the owner's look at the armour rule (armour221 vs main 47dcd81f9).
+# owner-review: the armour rule: five level-15 human armsmen against five level-15 orc fighters (b),
+# then five level-5 human armsmen against a neutral Troll TowerStone and its crew (e), each fight
+# played to its end, borderless full screen with the map scripts off, ending in handover.
+set covers sim,rts,ui
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set autostart on
+set scripts off
+set speed 1
+set timeout 1200
+
+wait_until phase == InGame within 300s
+wait 3s
+setup select_hero
+setup vip
+setup hero_level 24
+setup hero_at 190 297
+setup clear cell 190 297
+setup stock wood 900
+setup stock stone 900
+setup stock iron 900
+setup stock food 900
+setup stock moonsilver 900
+setup stock aria 900
+setup stock lenya 900
+setup producers 3
+setup building 19 188 292 complete
+# The level-15 human worker rune (item 795, board item 810, creature 151 at level 15): its
+# requirement is avatar level 24. The board place must be free before the claim binds it.
+setup rune 795
+wait 10f
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page runeboard
+wait 1s
+drag charwin bag 0 to charwin rune worker 0
+wait 1s
+expect heroes.workers.0 == 810
+key escape
+wait 1s
+setup claim 1718 for 1
+setup queue_unit 1718 537 5
+speed 12
+wait_until rts.slots.0.queue == 0 within 120s
+setup queue_unit 1718 554 5
+wait_until rts.slots.0.queue == 0 within 120s
+speed 1
+wait 12s
+# The 554 figures come from the human monument (human rune creature, race 1); race 5 (orc)
+# makes them fight the human armsmen (light against dark, RACE-01-06).
+setup race figure 173 5
+setup race figure 174 5
+setup race figure 175 5
+setup race figure 176 5
+setup race figure 177 5
+pan_to cell 190 288
+wheel 4
+wait 2s
+wait_until figure.173.dead == true within 150s
+wait_until figure.174.dead == true within 20s
+wait_until figure.175.dead == true within 20s
+wait_until figure.176.dead == true within 20s
+wait_until figure.177.dead == true within 20s
+wait 2s
+
+# (e) fresh game: the level-5 human worker rune (item 785, board item 800, creature 141).
+set map map map/campaign/000_Greyfell.map
+wait_until phase == InGame within 300s
+wait 3s
+setup select_hero
+setup vip
+setup hero_level 24
+setup hero_at 190 297
+setup clear cell 190 297
+setup stock wood 900
+setup stock stone 900
+setup stock iron 900
+setup stock food 900
+setup stock moonsilver 900
+setup stock aria 900
+setup stock lenya 900
+setup producers 3
+setup building 19 188 292 complete
+setup rune 785
+wait 10f
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page runeboard
+wait 1s
+drag charwin bag 0 to charwin rune worker 0
+wait 1s
+expect heroes.workers.0 == 800
+key escape
+wait 1s
+setup claim 1718 for 1
+setup queue_unit 1718 537 5
+speed 12
+wait_until rts.slots.0.queue == 0 within 120s
+speed 1
+wait 12s
+pan_to cell 190 288
+wheel 4
+wait 2s
+
+# (e) a neutral (owner 0) Troll TowerStone (kind 84, crew unit 1360 row level 12) near them.
+setup building 84 190 282 complete for 0
+wait 3s
+# The fight plays out: under the merged rules the level-12 tower crew's levelled arrows
+# (SPELL-01) beat the level-5 armsmen, so the look waits a fixed span instead of the crew's death.
+wait 90s
+handover

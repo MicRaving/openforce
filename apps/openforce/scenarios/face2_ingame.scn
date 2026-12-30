@@ -14,6 +14,7 @@
 #   7. the hero's bust with forced shapes (jaw open, smile).
 # Fixtures: the intro is sped through, peace, the map revealed, Rohen spawned.
 set covers render,ui
+set gamedata needed
 set windowmode borderless
 set autostart on
 set speed 1

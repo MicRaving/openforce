@@ -15,3 +15,6 @@
 
 #[path = "migrate.rs"]
 mod migrate;
+
+#[path = "decompress.rs"]
+mod decompress;

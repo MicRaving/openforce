@@ -1,0 +1,107 @@
+# form198 (IMPROVE-A3, ours): dissolving a formation and "Formations fight on the way".
+# A right click on the formation button dissolves the selection's formation (FORMATION-01-10): the
+# figures stay where they stand. The option "Formations fight on the way" (Game page, off by
+# default, FORMATION-01-11) keeps a formation together on an attack-move (Ctrl + right click): the
+# members fight what they meet, come back to their slots and the march goes on.
+# Fixtures: six bowmen (unit 1402) on the lawn beside the monument, the hero left alone by fights
+# (VIP), the map's own hostiles cleared once and two monsters (unit 783) put on the way.
+set covers ui,input,sim
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup clear cell 181 300
+setup clear cell 166 297
+setup clear cell 181 320
+setup clear cell 200 300
+setup spawn 1402 186 300 1 3
+setup spawn 1402 186 304 1 3
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+pan_to cell 181 300
+wait 1s
+expect formation.buttons == offered
+click hud Formation
+wait_until formation.count == 1 within 10s
+expect formation.kind == 1
+wait_until formation.on_slots == 6 within 40s
+
+# The tooltip of the button says what the right click does.
+move hud Formation
+wait 2s
+capture tooltip
+
+# The right click: the formation is gone, nobody moves, the button offers to make one again.
+rclick hud Formation
+wait_until formation.count == 0 within 10s
+wait 2s
+expect formation.buttons == offered
+move frac 0.6 0.12
+wait 1s
+capture dissolved
+click hud Formation
+wait_until formation.count == 1 within 10s
+# The circle, so the reformed shape can be seen at the target.
+click hud Formation
+wait_until formation.kind == 2 within 10s
+wait_until formation.on_slots == 6 within 60s
+
+# The option, off by default, on the Game page.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 5f
+expect options.value.Game.FormationFight == 0
+click options row 15
+wait 5f
+expect options.value.Game.FormationFight == 1
+capture option_page
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Game.FormationFight == 1
+
+# The attack-move: Ctrl + right click on the ground west of the monsters.
+setup select_own
+expect selection.len == 6
+pan_to cell 172 298
+setup spawn 783 172 297 0 2
+speed 1
+keydown ctrl
+rclick cell 164 296
+keyup ctrl
+wait 1f
+wait_until formation.arrived == false within 10s
+expect formation.count == 1
+let m = nearest hostile
+wait 4s
+capture fighting
+print formation
+speed 3
+wait_until figure.$m.dead == true within 120s
+wait_until formation.arrived == true within 180s
+wait_until formation.on_slots == @formation.members within 40s
+expect formation.count == 1
+expect formation.members == 6
+print formation
+pan_to cell 164 296
+move frac 0.6 0.12
+wait 2s
+capture arrived

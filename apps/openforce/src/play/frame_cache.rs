@@ -11,10 +11,11 @@
 //! Two more tables are the same shortcut for work that is a pure function of data a frame does
 //! not change: the cells a building kind covers at an angle ([`sf_game::World::building_cells`]
 //! rasters the outline into a mask on every call) and the height of a building kind's drawn mesh
-//! (a read of the scene's node labels and vertices, once for every kind in one pass). The
-//! footprints live for the frame; the heights live until the scene's nodes grow, because the
-//! scene does not change between two frames' reads of them. A question asked outside a drawn
-//! frame (a probe, a click between frames) is answered the long way, as before.
+//! (a read of the scene's node labels and vertices, once for every kind in one pass). Both live
+//! for the frame only (auditshell76, REPORT.md:399): the heights used to stay until the scene's
+//! node count changed, which served a stale composition after a same-count replacement. A
+//! question asked outside a drawn frame (a probe, a click between frames) is answered the long
+//! way, as before.
 //!
 //! Behaviour: every cached value is what the uncached call returns for the same frame (the same
 //! pick rule, the same footprint mask of the same kind and angle, the same first node's mesh).
@@ -84,9 +85,9 @@ pub(super) struct FrameCache {
     building: Option<(Cell, Option<u16>)>,
     /// A building kind's footprint cells at an angle, by (kind, angle).
     cells: BTreeMap<(u8, u16), std::rc::Rc<Footprint>>,
-    /// The scene's node count the building heights below were read at: a scene that grew (a
-    /// building placed, a map changed into this game) refills the table.
-    heights_at: Option<usize>,
+    /// Whether the building heights below were read this frame (they are dropped with
+    /// the frame, [`FrameCache::clear`]).
+    heights_ready: bool,
     /// The top of a building kind's drawn mesh, by kind (the first node of that kind, as
     /// [`Game::building_height`] reads it).
     heights: BTreeMap<u8, Option<f32>>,
@@ -123,8 +124,12 @@ impl FrameCache {
         self.resource = None;
         self.building = None;
         self.cells.clear();
-        // The heights stay: they are a function of the scene's nodes and the scene grows rarely
-        // (`heights_at` refills them when it does).
+        // The heights go too (auditshell76, REPORT.md:399): keyed on the node count they
+        // survived a same-count scene replacement between frames and served the previous
+        // composition's heights. Refilling once per drawn frame, on the first ask, is one
+        // pass over the node labels.
+        self.heights.clear();
+        self.heights_ready = false;
         #[cfg(test)]
         {
             self.computed = 0;
@@ -327,16 +332,17 @@ impl Game {
     }
 
     /// This frame's building heights: every kind's first node in the scene, in one pass
-    /// ([`building_heights`]). Read once and kept until the scene's nodes grow (`heights_at`).
-    /// `None` outside a drawn frame.
+    /// ([`building_heights`]). Read once per drawn frame, on the first ask, and dropped
+    /// with the frame ([`FrameCache::clear`]) so a same-count scene change between
+    /// frames is always seen (auditshell76, REPORT.md:399). `None` outside a drawn
+    /// frame.
     pub(super) fn cached_building_heights(&self) -> Option<std::cell::Ref<'_, FrameCache>> {
-        let nodes = self.live.scene.nodes.len();
         {
             let store = self.frame_caches.borrow();
             if !store.active {
                 return None;
             }
-            if store.heights_at == Some(nodes) {
+            if store.heights_ready {
                 drop(store);
                 return Some(self.frame_caches.borrow());
             }
@@ -352,8 +358,10 @@ impl Game {
             )
         }));
         let mut store = self.frame_caches.borrow_mut();
-        store.heights_at = Some(nodes);
-        store.heights = heights;
+        if store.active {
+            store.heights = heights;
+            store.heights_ready = true;
+        }
         drop(store);
         Some(self.frame_caches.borrow())
     }
@@ -456,5 +464,30 @@ mod tests {
                 });
             assert_eq!(table.get(&kind).copied(), old, "kind {kind}");
         }
+    }
+
+    /// auditshell76 (REPORT.md:399): the heights table must not survive the frame that
+    /// filled it. A same-node-count scene change between frames (a building replaced in
+    /// place) left `heights_at == Some(nodes)` true, so the next frame served the old
+    /// composition's heights. Ending the frame drops the table; a height asked for in
+    /// the next frame is refilled from that frame's scene.
+    #[test]
+    fn heights_do_not_survive_into_the_next_frame() {
+        let mut store = FrameCache::default();
+        store.begin();
+        store.heights.insert(12, Some(3.5));
+        assert_eq!(store.height(12), Some(3.5));
+        store.end();
+        assert_eq!(
+            store.height(12),
+            None,
+            "stale heights were served after the frame ended"
+        );
+        store.begin();
+        assert_eq!(
+            store.height(12),
+            None,
+            "stale heights survived into the next frame"
+        );
     }
 }

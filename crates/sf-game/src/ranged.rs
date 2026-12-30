@@ -303,6 +303,8 @@ impl World {
         f.countdown_carry = (total & 0xFFFF) as u16;
         f.anim_carry = (cycle & 0xFFFF) as u16;
         f.flags &= !figure_flags::REDO;
+        // The aim's entry goes through the same reload as a blow's (0x006E2740 with 1).
+        self.mark_blow(index);
     }
 
     /// Run after an enemy within the reach of the figure's ranged weapon (job 39 with the shot's
@@ -527,9 +529,12 @@ impl World {
     }
 
     /// The release (0x006E0B00 with action 0x2712): the hit roll and the damage roll of the
-    /// ranged block, then either the miss (aggro, an idle target looks up) or an arrow carrying
-    /// the reduced damage.
+    /// ranged block. The arrow's record is made before the hit roll, so a miss still shows it
+    /// flying (damage 0); a hit carries the reduced damage and the shooter's sub-spell.
     fn fire_shot(&mut self, index: u16, target_index: u16, shooter: &Figure, target: &Figure) {
+        // The counterattack set's word stands before the hit roll here too (0x006E0B00). A turned
+        // shot still flies at its target; only the bow's enchants fall on the shooter.
+        let turned = self.counterattack_word(target);
         let chance = hit_chance_ctx(shooter, target, self.hit_context(index));
         let ctx = SwingContext {
             attacker: index,
@@ -561,8 +566,12 @@ impl World {
             let modifiers = self.damage_modifiers(shooter, target.race, true);
             let monster_bonus = self.monster_damage_bonus(shooter);
             damage = reduced_damage(shooter, target, roll.raw, modifiers, monster_bonus);
-            // The Ghost of the Forest (0x006E7170, RACE-01-19).
-            damage = self.forest_spirit_damage(target, damage);
+            // The shot stops a cast when it is released, not when the arrow lands: the engine's
+            // roll stands in the hit routine, before it splits into blow and shot (0x6E10BE;
+            // FIG-JOB-31).
+            if damage > 0 {
+                self.break_cast(index, target_index);
+            }
             // The attacker's on-hit phase, the shot's arm: the line-0x9C multiplier and nothing
             // of the melee-only abilities or Critical Hits (`spells::damage::on_hit_phase`).
             if damage > 0 {
@@ -590,11 +599,10 @@ impl World {
             damage,
             flight,
         });
-        if damage == 0 {
-            // A miss or a glance still provokes the target (COMBAT-01-03).
-            self.provoke(index, target_index, 0);
-            return;
-        }
+        // The shot record is created before the hit roll (0x006E0B00: the kind-0x18 record is
+        // made with its damage x-data 0x1E at 0, then only the hit path writes the damage), so
+        // a miss or a glance still shows the arrow or stone in flight, landing for nothing
+        // (COMBAT-01-09 rule 3).
         self.add_visual_effect(
             fx::PROJECTILE,
             0,
@@ -602,6 +610,18 @@ impl World {
             EffectAt::Figure(target_index),
             flight,
         );
+        if !roll.hit {
+            self.report_miss(index, target_index);
+        }
+        if damage == 0 {
+            // A miss or a glance still provokes the target (COMBAT-01-03), and the record just
+            // made runs out its flight with damage 0.
+            self.provoke(index, target_index, 0);
+            if roll.hit {
+                self.weapon_enchants(index, target_index, turned);
+            }
+            return;
+        }
         self.handlers.spell_table.deliveries.push(Delivery {
             due: self.tick + u64::from(flight),
             source: index,
@@ -614,7 +634,7 @@ impl World {
             spell_damage: false,
         });
         // The arrow carries the shooter's unit sub-spell (0x006E0B00: 0x508 -> 0x6DE,
-        // 0x505 -> 0x6EA, 0x4CD -> 0x6D2, levelled by the shooter's level through 0x0066DE20). It
+        // 0x505 -> 0x6EA, 0x4CD -> 0x6D2, at the shooter's rank through 0x0066DE20). It
         // lands with the arrow, after the physical damage.
         if let Some((_, base)) = ARROW_SUB_SPELL_UNITS
             .iter()
@@ -634,6 +654,8 @@ impl World {
                 });
             }
         }
+        // The bow's enchants are rolled at the release, for every shot that hits.
+        self.weapon_enchants(index, target_index, turned);
     }
 }
 
@@ -709,6 +731,83 @@ mod tests {
         f.job.id = JobId::WARRIOR_NOTHING;
         f.job.flags = job_flags::CHECK_BATTLE;
         f
+    }
+
+    /// Every roll misses, or hits for nothing.
+    struct Fixed(bool);
+    impl RollSource for Fixed {
+        fn swing(&mut self, _rng: &mut GameRng, _ctx: &SwingContext) -> SwingRoll {
+            SwingRoll {
+                raw: 0,
+                hit: self.0,
+            }
+        }
+        fn resisted(&mut self, _rng: &mut GameRng, _ctx: &crate::handlers::ResistContext) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_missed_shot_tells_its_target_at_the_release_and_a_glance_does_not() {
+        use crate::handlers::GameEvent;
+        for hit in [false, true] {
+            let mut w = world();
+            w.handlers.rolls = Box::new(Fixed(hit));
+            let (shooter, target) = (archer(5, 5), beast(9, 5));
+            w.insert(1, shooter.clone());
+            w.insert(2, target.clone());
+            w.fire_shot(1, 2, &shooter, &target);
+            let told = w.handlers.events.contains(&GameEvent::FigureHurt {
+                attacker: 1,
+                figure: 2,
+                damage: 0,
+                lasting: false,
+            });
+            assert_eq!(told, !hit);
+        }
+    }
+
+    /// A shot that lands posts one hurt event for its target and none for its shooter: the
+    /// Riposte block of 0x006E0B00 is the melee arm's and the shot path has no riposte call
+    /// (parity210).
+    #[test]
+    fn a_shot_that_lands_reports_only_its_target() {
+        use crate::handlers::GameEvent;
+        use crate::world::GridPlanner;
+        let mut w = world();
+        let (shooter, target) = (archer(5, 5), beast(9, 5));
+        let flight = flight_ticks(shooter.cell, target.cell, &w.rules);
+        w.insert(1, shooter);
+        w.insert(2, target);
+        w.release_shot(1, 2);
+        let mut planner = GridPlanner;
+        // The arrow lands `flight + 1` ticks after the release.
+        for _ in 0..flight + 2 {
+            w.step(&mut planner);
+        }
+        let hits: Vec<GameEvent> = w
+            .take_events()
+            .into_iter()
+            .filter(|e| matches!(e, GameEvent::FigureHurt { .. }))
+            .collect();
+        assert_eq!(hits.len(), 1, "one hurt event for the landed shot");
+        let GameEvent::FigureHurt {
+            attacker,
+            figure,
+            damage,
+            lasting,
+        } = &hits[0]
+        else {
+            panic!("the filtered event is a FigureHurt")
+        };
+        assert_eq!((*attacker, *figure, *lasting), (1, 2, false));
+        assert!(*damage > 0);
+        assert!(
+            !hits
+                .iter()
+                .any(|e| matches!(e, GameEvent::FigureHurt { figure: 1, .. })),
+            "the shooter takes no riposte from a shot"
+        );
     }
 
     #[test]
@@ -793,6 +892,29 @@ mod tests {
         f.stats.agility.base = 25;
         f.job.id = JobId::WARRIOR_NOTHING;
         f
+    }
+
+    /// FIG-JOB-31: a shot stops the target's cast at its release, while the arrow still flies.
+    #[test]
+    fn a_shot_stops_a_cast_when_it_is_released() {
+        let mut w = world();
+        let mut a = archer(5, 5);
+        a.level = 30; // 29 above the target: 100 percent
+        a.job.action_type = RANGED_ACTION;
+        w.insert(1, a);
+        let mut b = beast(9, 5);
+        b.job.id = JobId::CAST;
+        b.job.action_type = 18;
+        b.job.action_sub = 14;
+        w.insert(2, b);
+        w.release_shot(1, 2);
+        assert_eq!(w.handlers.cast_breaks.stopped, 1);
+        assert_eq!(w.figure(2).unwrap().job.id, JobId::WARRIOR_NOTHING);
+        assert_eq!(
+            w.figure(2).unwrap().stats.life.used,
+            0,
+            "the arrow is still flying"
+        );
     }
 
     #[test]
@@ -883,6 +1005,131 @@ mod tests {
         assert_eq!(w.figure(2).unwrap().stats.life.used, damage);
     }
 
+    #[test]
+    fn an_ordered_archer_chases_a_target_that_leaves_the_range() {
+        // Before 5527d994e the first shot was released at tick 14 and the next shot at the new
+        // position came at tick 94 from (10, 25), inside the bow's 2..10 reach.
+        let mut w = world();
+        w.insert(1, archer(10, 10));
+        w.insert(2, beast(10, 18));
+        w.order_attack(1, 2);
+        let mut planner = GridPlanner;
+        let mut first_shot = None;
+        for _ in 0..80 {
+            w.step(&mut planner);
+            for e in w.take_events() {
+                if let GameEvent::Shot { shooter: 1, .. } = e {
+                    if first_shot.is_none() {
+                        first_shot = Some(w.tick);
+                    }
+                }
+            }
+            if first_shot.is_some() {
+                break;
+            }
+        }
+        let first = first_shot.expect("the first shot is released");
+        assert!(first <= 14, "no later first shot: {first}");
+        // The target leaves the bow's 2..10 range while the archer recovers.
+        w.figure_mut(2).unwrap().cell = Cell::new(10, 35);
+        let mut chased = false;
+        let mut second = None;
+        let mut idle_while_alive = false;
+        for _ in 0..500 {
+            w.step(&mut planner);
+            let f = w.figure(1).unwrap().clone();
+            if f.job.id == JobId::HUNT_TARGET {
+                chased = true;
+            }
+            if f.job.id == JobId::WARRIOR_NOTHING {
+                idle_while_alive = true;
+            }
+            for e in w.take_events() {
+                if let GameEvent::Shot { shooter: 1, .. } = e {
+                    second = Some((w.tick, f.job.id, f.cell));
+                }
+            }
+            if second.is_some() {
+                break;
+            }
+        }
+        assert!(chased, "the archer chases the target that left its range");
+        let (second_tick, job, cell) = second.expect("it shoots again once back in range");
+        assert!(
+            second_tick <= 94,
+            "no later second shot than tick 94 before the fix: {second_tick}"
+        );
+        assert!(second_tick > first);
+        assert_eq!(job, RECOVER);
+        assert!(
+            crate::ranged::within_reach(distance_squared(cell, Cell::new(10, 35)), 2, 10),
+            "it shot from within the bow's reach of the new cell; at {cell:?}"
+        );
+        assert!(
+            !idle_while_alive,
+            "it never stands idle while the target lives"
+        );
+    }
+
+    /// Every shot misses.
+    struct AlwaysMiss;
+    impl RollSource for AlwaysMiss {
+        fn swing(&mut self, _rng: &mut GameRng, ctx: &SwingContext) -> SwingRoll {
+            SwingRoll {
+                raw: ctx.min_damage,
+                hit: false,
+            }
+        }
+        fn resisted(&mut self, _rng: &mut GameRng, _ctx: &crate::handlers::ResistContext) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_missed_shot_still_makes_the_arrow_record_and_deals_nothing() {
+        let mut w = world();
+        w.handlers.rolls = Box::new(AlwaysMiss);
+        w.insert(1, archer(10, 10));
+        w.insert(2, beast(10, 22));
+        w.order_attack(1, 2);
+        let mut planner = GridPlanner;
+        let mut fired = None;
+        for _ in 0..80 {
+            w.step(&mut planner);
+            for e in w.take_events() {
+                if let GameEvent::Shot {
+                    hit,
+                    damage,
+                    flight,
+                    ..
+                } = e
+                {
+                    fired = Some((hit, damage, flight));
+                }
+            }
+            if fired.is_some() {
+                break;
+            }
+        }
+        let (hit, damage, flight) = fired.expect("a shot is released");
+        assert!(!hit, "this shooter never hits");
+        assert_eq!(damage, 0);
+        // 0x006E0B00 makes the kind-0x18 record before the hit roll, so the miss still flies.
+        let record = w
+            .visual_effects
+            .iter()
+            .find_map(|(_, r)| (r.kind == fx::PROJECTILE && r.spell == 0).then_some(*r))
+            .expect("the arrow record is made before the hit roll");
+        assert_eq!(record.source, EffectAt::Figure(1));
+        assert_eq!(record.target, EffectAt::Figure(2));
+        assert_eq!(record.length, flight);
+        // It lands for nothing: no damage is delivered and the target's life is untouched.
+        for _ in 0..flight + 4 {
+            w.step(&mut planner);
+        }
+        assert_eq!(w.figure(2).unwrap().stats.life.used, 0);
+    }
+
     fn feud() -> crate::battle::BattleRules {
         let row = |faction| crate::battle::RaceBattle {
             faction,
@@ -898,9 +1145,15 @@ mod tests {
         )
     }
 
-    /// A monster archer that has been provoked by figure 2.
+    /// A monster archer that has been provoked by figure 2. It carries a blade beside its bow:
+    /// only a figure with a melee weapon has the blow among its action slots (0x006FF9F5).
     fn monster_archer() -> Figure {
         let mut bow = archer(10, 10);
+        bow.melee = Weapon {
+            min_damage: 1,
+            max_damage: 2,
+            ..Weapon::default()
+        };
         bow.owner = 0;
         bow.race = 2;
         bow.destination = Cell::new(10, 10);
@@ -996,6 +1249,10 @@ mod tests {
     #[test]
     fn a_throwers_arrow_carries_its_sub_spell() {
         let mut w = world();
+        // The level table's AbilityMax (0x0066DE20): level 5 reaches rank 5.
+        let mut table = crate::experience::XpCatalog::default();
+        table.insert_ability_max(5, 5);
+        w.xp.catalog = Some(std::sync::Arc::new(table));
         let row = |id: u16, req: u8| crate::spells::SpellRow {
             id,
             line: 0x50,

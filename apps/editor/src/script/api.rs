@@ -38,7 +38,7 @@ impl ApiEntry {
         let arity = observed::observed_arity(e.name).unwrap_or_else(|| host::arity_of(e.name));
         let family = e.class.unwrap_or(GLOBAL_FAMILY);
         let doc = format!(
-            "{family}, {} argument(s), 0x{:08X}",
+            "{family}, arguments: {}, 0x{:08X}",
             arity.describe(),
             e.address
         );
@@ -301,7 +301,7 @@ mod tests {
             .find(|e| e.family == GLOBAL_FAMILY)
             .expect("a free function");
         assert!(free.doc.starts_with("global, "));
-        assert!(free.doc.contains("argument(s)"));
+        assert!(free.doc.contains("arguments:"));
         assert!(!free.planned);
     }
 

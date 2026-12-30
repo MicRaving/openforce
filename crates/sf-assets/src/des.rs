@@ -122,6 +122,34 @@ pub fn encode_cp1252(text: &str) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
+// UTF-16
+// ---------------------------------------------------------------------------
+
+/// Decode UTF-16LE code units to text, a lone surrogate becoming the replacement character
+/// (the engine reads the units as text and has no notion of a malformed pair).
+pub fn decode_utf16le(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .filter_map(|pair| match pair {
+            [a, b] => Some(u16::from_le_bytes([*a, *b])),
+            // An odd trailing byte is no unit (the engine's unit count is the size halved).
+            _ => None,
+        })
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// Encode text as UTF-16LE with the `0xFEFF` BOM the stream open detects (`0x005CC310`).
+pub fn encode_utf16le(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2 + 2);
+    out.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in text.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // The tree
 // ---------------------------------------------------------------------------
 
@@ -130,12 +158,25 @@ pub fn encode_cp1252(text: &str) -> Vec<u8> {
 pub struct DesDocument {
     /// The file body — an unnamed block with no braces of its own.
     pub root: DesBlock,
+    /// The file was UTF-16LE text with a `0xFEFF` BOM, not Windows-1252 (`0x005CC310`):
+    /// [`DesDocument::write`] re-emits it in that form so the round trip stays byte-exact.
+    pub utf16: bool,
 }
 
 impl DesDocument {
     /// Parse a DES-family text image. Every failure names the line and the reason.
+    ///
+    /// The stream open `0x005CC310` reads the first 16-bit unit: when it is `0xFEFF` (the bytes
+    /// `FF FE`, a UTF-16LE BOM) the stream is UTF-16 and its unit count is halved (minus the
+    /// BOM); otherwise it rewinds and reads Windows-1252. A mod's file saved as "Unicode" by
+    /// Notepad therefore parses as text instead of CP1252 garbage.
     pub fn parse(bytes: &[u8]) -> R<DesDocument> {
-        let text = decode_cp1252(bytes);
+        let utf16 = bytes.starts_with(&[0xFF, 0xFE]);
+        let text = if utf16 {
+            decode_utf16le(bytes.get(2..).unwrap_or_default())
+        } else {
+            decode_cp1252(bytes)
+        };
         let lines: Vec<&str> = text.split('\n').collect();
         // `stack[0]` is the file body; `stack.last()` is the innermost open block.
         let mut stack: Vec<DesBlock> = vec![DesBlock::default()];
@@ -200,7 +241,7 @@ impl DesDocument {
             )));
         }
         let root = stack.pop().unwrap_or_default();
-        Ok(DesDocument { root })
+        Ok(DesDocument { root, utf16 })
     }
 
     /// Parse from disk.
@@ -214,7 +255,8 @@ impl DesDocument {
     }
 
     /// Re-encode the document. Byte-stable: `write(parse(file)) == file` for every file this
-    /// reader accepts, because every item carries the line it was read from.
+    /// reader accepts, because every item carries the line it was read from. A UTF-16 file
+    /// (`0x005CC310`'s BOM) is written back as UTF-16LE with its BOM.
     pub fn write(&self) -> Vec<u8> {
         let mut out = String::new();
         for (n, item) in self.root.items.iter().enumerate() {
@@ -223,7 +265,11 @@ impl DesDocument {
             }
             write_item(item, &mut out);
         }
-        encode_cp1252(&out)
+        if self.utf16 {
+            encode_utf16le(&out)
+        } else {
+            encode_cp1252(&out)
+        }
     }
 }
 

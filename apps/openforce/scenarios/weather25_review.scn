@@ -3,6 +3,7 @@
 # skies over the lake and its far bank, the drops' depth against the hill and the water
 # (RND-05/RND-06), the deck drifting with the map's own wind and then with a gale set for the
 # run (RND-07), and the far meadow, whose objects have no distance fade (owner 2026-11-29).
+# owner-review: skies, drop depth, deck drift with the wind and the far meadow
 set covers render
 set windowmode borderless
 set autostart on
@@ -25,18 +26,25 @@ setup reveal all
 view 460.6,44.0,362.0,461.0,27.0,306.0
 wait 24s
 capture live_clear
+# expect: state 1 is not clear weather; source: header state 1
+expect weather contains kind clear
 print weather
 
 # 2. Overcast: the deck closes and the sky greys.
 weather overcast
 wait 24s
 capture live_overcast
+# expect: state 2 is not overcast; source: header state 2
+expect weather contains kind overcast
 
 # 3. Rain: the drops sheared with the wind, landing on the water and the far bank; the hill
 # hides the drops behind it.
 weather rain
 wait 24s
 capture live_rain
+# expect: no drops to judge for depth; source: header state 3
+expect weather contains kind rain
+expect render.rain.slots > 0
 print weather
 
 # 4. The deck and the map's wind (RND-07): a gale from the east for the rest of the run; the

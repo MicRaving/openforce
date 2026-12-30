@@ -76,6 +76,31 @@ Some Lucide icons derive from Feather and carry the following notice:
 The fifteen original SpellForce glyphs are OpenForce project work under GPL-3.0-or-later.
 
 
+The extra recordings (varied sounds)
+------------------------------------
+
+The setup carries 61 short sounds (`assets/audio_extra/sound/of_*.wav`) and writes them into the game
+folder's `audio_extra`, with a `LICENSES.txt` that names for each file the recording, its author, page
+and licence and what was changed. OpenForce CHANGED every recording: cut to short excerpts, filtered,
+the level changed (the crackles' peaks limited), the ends faded, converted to mono 44.1 kHz. The authors do not endorse OpenForce.
+
+    Creative Commons Attribution 4.0 International (CC BY 4.0),
+    https://creativecommons.org/licenses/by/4.0/
+
+    Moose cow, short calls - (c) Linda Lötjönen, some rights reserved (CC BY)
+    https://www.inaturalist.org/observations/228107348
+
+    Domestic rabbit, young calling - (c) Naelin, some rights reserved (CC BY)
+    https://www.inaturalist.org/observations/265568116
+
+    CC0 1.0 (public domain dedication), https://creativecommons.org/publicdomain/zero/1.0/
+
+    Steps in the grass, slow; Footstep in the snow #2; Steps on gravels; Step, shoe on stone
+    staircase; Fall of stone; Chainsaw and falling tree; Broken twigs #1; Fireplace #5
+    - Joseph Sardin, https://bigsoundbank.com
+    White-tailed deer, alarm snorts - Anne Parker, https://www.inaturalist.org/observations/140786784
+
+
 ICT-FaceKit (face template data)
 --------------------------------
 
@@ -197,8 +222,8 @@ own game data; OpenForce distributes neither the weights nor the outputs.
 The Rust crates
 ---------------
 
-OpenForce is built from 487 third-party Rust crates. The list below is generated from
-`cargo metadata --format-version 1 --locked` on 2026-11-19 and groups the crates by the licence
+OpenForce is built from 506 third-party Rust crates. The list below is generated from
+`cargo metadata --format-version 1 --locked` on 2026-12-21 and groups the crates by the licence
 expression their manifest states (a crate's own file and copyright notice carry the full text; the
 exact versions are in `Cargo.lock`). It includes the crates that only development, test and
 tooling builds use. Crates listed under a choice of licences ("A OR B") are used under one of
@@ -218,8 +243,8 @@ them.
 
 ## Apache-2.0
    ab_glyph, ab_glyph_rasterizer, clang-sys, codespan-reporting, cpal, gethostname, gl_generator,
-   glutin_wgl_sys, khronos_api, lzma-rust, oboe, oboe-sys, owned_ttf_parser, sevenz-rust, spirv,
-   unicode-general-category, winit
+   glutin_wgl_sys, khronos_api, lzma-rust, oboe, oboe-sys, owned_ttf_parser, rpassword, rtoolbox,
+   sevenz-rust, spirv, unicode-general-category, winit
 
 ## Apache-2.0 AND ISC
    ring
@@ -234,11 +259,11 @@ them.
    rustls
 
 ## Apache-2.0 OR MIT
-   atomic-waker, autocfg, bit-set, bit-vec, color, concurrent-queue, equivalent, fearless_simd,
-   glifo, idna_adapter, indexmap, kurbo, linebender_resource_handle, multiversion_no_op,
-   nohash-hasher, nt-time, peniko, pin-project, pin-project-internal, pin-project-lite, polling,
-   portable-atomic, portable-atomic-util, rustc-hash, simd_cesu8, utf_types, utf8_iter,
-   utf8parse, uuid, vello_common, vello_cpu, zeroize
+   atomic-waker, autocfg, bit-set, bit-vec, cmov, color, concurrent-queue, ctutils, equivalent,
+   fearless_simd, glifo, idna_adapter, indexmap, kurbo, linebender_resource_handle,
+   multiversion_no_op, nohash-hasher, nt-time, peniko, pin-project, pin-project-internal,
+   pin-project-lite, polling, portable-atomic, portable-atomic-util, rustc-hash, simd_cesu8,
+   utf_types, utf8_iter, utf8parse, uuid, vello_common, vello_cpu, zeroize
 
 ## Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
    linux-raw-sys, rustix, wasi, wasip2, wit-bindgen
@@ -278,8 +303,9 @@ them.
 
 ## MIT
    alsa-sys, android-properties, block2, bytes, calloop, calloop-wayland-source, cfg_aliases,
-   combine, coreaudio-sys, crunchy, dispatch, dlib, extended, fax, generic-array, harfrust,
-   ispc_rt, libm, libredox, nom, objc-sys, objc2, objc2-app-kit, objc2-cloud-kit, objc2-contacts,
+   combine, coreaudio-sys, crunchy, ct-codecs, dispatch, dlib, extended, fax, generic-array,
+   harfrust, ispc_rt, libm, libredox, minisign, minisign-verify, nom, objc-sys, objc2,
+   objc2-app-kit, objc2-cloud-kit, objc2-contacts,
    objc2-core-data, objc2-core-image, objc2-core-location, objc2-encode, objc2-foundation,
    objc2-link-presentation, objc2-metal, objc2-quartz-core, objc2-symbols, objc2-ui-kit,
    objc2-uniform-type-identifiers, objc2-user-notifications, orbclient, ordered-float, quick-xml,
@@ -293,20 +319,21 @@ them.
 ## MIT OR Apache-2.0
    accesskit, ahash, allocator-api2, android_system_properties, android-activity, anstream,
    anstyle, anstyle-parse, anstyle-query, anstyle-wincon, arboard, arrayvec,
-   as-raw-xcb-connection, ash, base64, bitflags, block-buffer, bumpalo, cc, cfg-if, chrono, clap,
-   clap_builder, clap_derive, clap_lex, cmake, colorchoice, core-foundation, core-foundation-sys,
-   core-graphics, core-graphics-types, cpufeatures, crc, crc-catalog, crc32fast, crossbeam-deque,
-   crossbeam-epoch, crossbeam-utils, crypto-common, dasp_sample, deranged, digest, displaydoc,
-   document-features, ecolor, egui, egui-wgpu, egui-winit, either, emath, epaint, errno, euclid,
-   fdeflate, find-msvc-tools, flate2, font-types, form_urlencoded, futures-core, futures-task,
-   futures-util, getrandom, glob, gpu-allocator, half, hashbrown, heck, hermit-abi, idna, image,
-   is_terminal_polyfill, itertools, itoa, jni, jni-macros, jni-sys, jni-sys-macros, jobserver,
-   js-sys, lazy_static, libc, litrs, lock_api, log, memmap2, naga, naga-types, nasm-rs, ndk,
-   ndk-context, ndk-sys, num_cpus, num-conv, num-derive, num-traits, once_cell,
-   once_cell_polyfill, parking_lot, parking_lot_core, paste, percent-encoding, pkg-config, png,
-   polycool, powerfmt, presser, proc-macro-crate, proc-macro2, profiling, quote, range-alloc,
-   raw-window-metal, rayon, rayon-core, read-fonts, regex, regex-automata, regex-syntax,
-   renderdoc-sys, rustc_version, rustls-pki-types, rustversion, scopeguard, semver, serde,
+   as-raw-xcb-connection, ash, base64, bitflags, block-buffer, bumpalo, cc, cfg-if, chrono,
+   cipher, clap, clap_builder, clap_derive, clap_lex, cmake, colorchoice, core-foundation,
+   core-foundation-sys, core-graphics, core-graphics-types, cpufeatures, crc, crc-catalog,
+   crc32fast, crossbeam-deque, crossbeam-epoch, crossbeam-utils, crypto-common, dasp_sample,
+   deranged, digest, displaydoc, document-features, ecolor, egui, egui-wgpu, egui-winit, either,
+   emath, epaint, errno, euclid, fdeflate, find-msvc-tools, flate2, font-types, form_urlencoded,
+   futures-core, futures-task, futures-util, getrandom, glob, gpu-allocator, half, hashbrown, heck,
+   hermit-abi, hmac, hybrid-array, idna, image, inout, is_terminal_polyfill, itertools, itoa, jni,
+   jni-macros, jni-sys, jni-sys-macros, jobserver, js-sys, lazy_static, libc, litrs, lock_api, log,
+   memmap2, naga, naga-types, nasm-rs, ndk, ndk-context, ndk-sys, num_cpus, num-conv, num-derive,
+   num-traits, once_cell, once_cell_polyfill, parking_lot, parking_lot_core, paste, pbkdf2,
+   percent-encoding, pkg-config, png, polycool, powerfmt, presser, proc-macro-crate, proc-macro2,
+   profiling, quote, range-alloc, raw-window-metal, rayon, rayon-core, read-fonts, regex,
+   regex-automata, regex-syntax, renderdoc-sys, rustc_version, rustls-pki-types, rustversion,
+   salsa20, scopeguard, scrypt, semver, serde,
    serde_core, serde_derive, serde_json, sha2, shlex, simdutf8, skrifa, smallvec, smol_str,
    stable_deref_trait, static_assertions, syn, texture2ddecoder, thiserror, thiserror-impl, time,
    time-core, time-macros, toml_datetime, toml_edit, toml_parser, ttf-parser, typenum,

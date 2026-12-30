@@ -272,13 +272,11 @@ fn left_pane(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&PlacedSet
 
 /// The one search field; the whole catalogue (all kinds) is reachable from it.
 fn search_row(ui: &mut egui::Ui, state: &mut DataState) {
-    let theme = style::theme(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(Icon::Search.rich(style::ICON, theme.mute));
-        let response = ui.add(
-            crate::ui::widgets::line_edit(&mut state.catalog.filter_mut().search)
-                .hint_text("Search every kind: name, id or category")
-                .desired_width(ui.available_width() - 4.0),
+        let response = widgets::search_field(
+            ui,
+            &mut state.catalog.filter_mut().search,
+            "Search every kind: name, id or category",
         );
         response.on_hover_text(
             "One search: every word must occur in the row's name, id, subtitle or a category \
@@ -296,8 +294,9 @@ fn filter_row(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&PlacedSe
             let on = state.catalog.filter().placed_only;
             if widgets::chip(ui, "Placed on this map", on)
                 .on_hover_text(format!(
-                    "only the rows this map places ({} placed type(s))",
-                    set.len()
+                    "only the rows this map places ({} placed type{})",
+                    set.len(),
+                    crate::ui::widgets::plural_suffix(set.len())
                 ))
                 .clicked()
             {
@@ -363,7 +362,13 @@ fn category_filters(ui: &mut egui::Ui, state: &mut DataState) {
             for summary in &items {
                 let mut on = chosen.contains(&summary.category.id);
                 let text = format!("{} ({})", summary.category.label, summary.count);
-                if ui.checkbox(&mut on, text).changed() {
+                let checkbox = ui.checkbox(&mut on, text);
+                // The data's own label behind the display name (EDAUD-42).
+                let checkbox = match &summary.category.raw {
+                    Some(raw) => checkbox.on_hover_text(format!("the data's race row: {raw}")),
+                    None => checkbox,
+                };
+                if checkbox.changed() {
                     toggles.push((summary.category.id.clone(), on));
                 }
             }
@@ -480,61 +485,54 @@ fn row_list(ui: &mut egui::Ui, state: &mut DataState, visible: &[Entry], kind: K
     }
     let ids: Vec<u16> = visible.iter().map(|entry| entry.id).collect();
     let mut picked = None;
-    let reveal = state.reveal.map(|(id, _)| id);
-    egui::ScrollArea::vertical()
+    let reveal = state.reveal.take().map(|(id, _)| id);
+    // Every catalogue row shows a subtitle, so each is the same fixed height and the list can be
+    // virtualised: only the rows in the viewport are laid out (a kind of thousands stays cheap).
+    let row_height = style::ROW_THUMB;
+    let mut area = egui::ScrollArea::vertical()
         .id_salt(("catalogue-list", kind.key()))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for entry in visible {
-                let changed = state
-                    .dbedit
-                    .doc
-                    .as_ref()
-                    .is_some_and(|doc| doc.is_changed(kind.chunk(), i64::from(entry.id)));
-                let selected = state.chosen.contains(&entry.id);
-                // Only a row the scroll viewport shows asks for its picture: a kind with
-                // thousands of rows would otherwise queue thousands of decodes.
-                let shown = ui.is_rect_visible(ui.cursor());
-                let texture = if shown {
-                    state.catalog.texture_for(ui.ctx(), &entry.icon)
-                } else {
-                    None
-                };
-                let tip = format!(
-                    "{} {} - Ctrl+click selects several; Shift+click takes the range",
-                    kind.singular(),
-                    entry.id
-                );
-                let row = ListRow {
-                    icon: texture.is_none().then(|| kind_icon(kind)),
-                    thumbnail: texture.as_ref().map(|texture| texture.id()),
-                    title: &entry.name,
-                    subtitle: Some(&entry.subtitle),
-                    selected,
-                    badge: changed.then_some(("changed", BadgeTone::Accent)),
-                    tooltip: Some(&tip),
-                };
-                let row_id = egui::Id::unique(("catalogue-row", kind.key(), entry.id));
-                let response = widgets::list_row(ui, row_id, row);
-                if reveal == Some(entry.id) {
-                    response.scroll_to_me(Some(egui::Align::Center));
-                }
-                if response.clicked() {
-                    let mode = click_mode(ui);
-                    picked = Some((entry.id, mode));
-                }
+        .auto_shrink([false, false]);
+    if let Some(index) = reveal.and_then(|id| visible.iter().position(|entry| entry.id == id)) {
+        // The jump sets the offset itself: the row's top, less half of the room under the header.
+        let pitch = row_height + ui.spacing().item_spacing.y;
+        let centred = index as f32 * pitch - (ui.available_height() - row_height) * 0.5;
+        area = area.vertical_scroll_offset(centred.max(0.0));
+    }
+    area.show_rows(ui, row_height, visible.len(), |ui, range| {
+        for entry in range.filter_map(|i| visible.get(i)) {
+            let changed = state
+                .dbedit
+                .doc
+                .as_ref()
+                .is_some_and(|doc| doc.is_changed(kind.chunk(), i64::from(entry.id)));
+            let selected = state.chosen.contains(&entry.id);
+            // Only a row the scroll viewport shows asks for its picture: a kind with
+            // thousands of rows would otherwise queue thousands of decodes.
+            let texture = state.catalog.texture_for(ui.ctx(), &entry.icon);
+            let tip = format!(
+                "{} {} - Ctrl+click selects several; Shift+click takes the range",
+                kind.singular(),
+                entry.id
+            );
+            let row = ListRow {
+                icon: texture.is_none().then(|| kind_icon(kind)),
+                thumbnail: texture.as_ref().map(|texture| texture.id()),
+                title: &entry.name,
+                subtitle: Some(&entry.subtitle),
+                selected,
+                badge: changed.then_some(("changed", BadgeTone::Accent)),
+                tooltip: Some(&tip),
+            };
+            let row_id = egui::Id::unique(("catalogue-row", kind.key(), entry.id));
+            let response = widgets::list_row(ui, row_id, row);
+            if response.clicked() {
+                let mode = click_mode(ui);
+                picked = Some((entry.id, mode));
             }
-        });
+        }
+    });
     if let Some((id, mode)) = picked {
         state.pick(id, mode, &ids);
-    }
-    if let Some((reveal_id, frames)) = state.reveal {
-        if frames > 1 {
-            state.reveal = Some((reveal_id, frames - 1));
-            ui.ctx().request_repaint();
-        } else {
-            state.reveal = None;
-        }
     }
     false
 }
@@ -621,6 +619,16 @@ fn centre_pane(ui: &mut egui::Ui, state: &mut DataState) -> bool {
             ui.set_max_width(ui.available_width());
             edited |= details::entity_details(ui, &mut state.dbedit, kind, i64::from(id));
         });
+    // The details can delete the row (a row the mod added): the selection goes with it.
+    let still = state
+        .dbedit
+        .doc
+        .as_ref()
+        .is_some_and(|doc| doc.row_exists(kind.chunk(), i64::from(id)));
+    if !still {
+        state.chosen.remove(&id);
+        state.selected = None;
+    }
     edited
 }
 
@@ -749,9 +757,12 @@ fn compare_view(ui: &mut egui::Ui, state: &mut DataState, id: u16) -> bool {
     let changed = rows.iter().filter(|field| field.changed).count();
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            egui::RichText::new(format!("{changed} field(s) differ from the game's values"))
-                .small()
-                .color(if changed > 0 { theme.accent } else { theme.ok }),
+            egui::RichText::new(format!(
+                "{changed} field{} differ from the game's values",
+                crate::ui::widgets::plural_suffix(changed)
+            ))
+            .small()
+            .color(if changed > 0 { theme.accent } else { theme.ok }),
         );
         ui.checkbox(&mut state.compare_all, "Show every field")
             .on_hover_text("also list the fields you did not change");
@@ -953,7 +964,15 @@ fn used_by_section(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&Pla
                     .small()
                     .color(theme.dim),
             );
-            for hit in &group.hits {
+            // The scan's answer is complete (EDAUD-24); the panel draws a page's worth and
+            // names the true rest.
+            let (drawn, hidden) = match group.hits.get(..usedby::PER_TABLE) {
+                Some(head) if group.hits.len() > usedby::PER_TABLE => {
+                    (head, group.hits.len() - usedby::PER_TABLE)
+                }
+                _ => (&group.hits[..], 0usize),
+            };
+            for hit in drawn {
                 let name = doc.display_name(hit.chunk, hit.key);
                 let label = if name.trim().is_empty() {
                     format!("#{}", hit.key)
@@ -973,11 +992,15 @@ fn used_by_section(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&Pla
                     jump = Some((hit.chunk, hit.key));
                 }
             }
-            if group.more {
+            if hidden > 0 {
                 ui.label(
-                    egui::RichText::new("more rows than the panel lists")
-                        .small()
-                        .color(theme.mute),
+                    egui::RichText::new(format!(
+                        "… {} more row{} of this table",
+                        hidden,
+                        crate::ui::widgets::plural_suffix(hidden)
+                    ))
+                    .small()
+                    .color(theme.mute),
                 );
             }
         }
@@ -1229,5 +1252,64 @@ mod tests {
                 "{expected:?} is drawn; labels: {labels:?}"
             );
         }
+    }
+
+    /// EDAUD-44: a kind with hundreds of rows lays out only the rows the viewport shows.
+    #[test]
+    fn a_long_catalogue_list_lays_out_only_the_rows_in_view() {
+        let units: Vec<u8> = (1..=400i64)
+            .flat_map(|id| record(2024, &[("UnitID", id)]))
+            .collect();
+        let db = Database::parse(&cff(&[(2024, 1, units)])).unwrap();
+        let mut state = DataState::new();
+        state.set_doc(TableDoc::new(db));
+        state.apply_step("kind=units").unwrap();
+        let visible = visible_entries(&state, None);
+        assert_eq!(visible.len(), 400);
+        let row_id = |entry: &crate::catalog::kinds::Entry| {
+            egui::Id::unique(("catalogue-row", Kind::Units.key(), entry.id))
+        };
+        let ids: Vec<egui::Id> = visible.iter().map(row_id).collect();
+
+        let ctx = egui::Context::default();
+        style::apply(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1500.0, 850.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        // Whether each row was laid out is read while the frame is still the current pass (after
+        // it ends the widget registry holds the next one).
+        let mut laid_out: Vec<bool> = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            let edited = data_tab(ui, &mut state, None);
+            assert!(!edited, "drawing alone changes nothing");
+            laid_out = ids
+                .iter()
+                .map(|id| ctx.read_response(*id).is_some())
+                .collect();
+        });
+        output.textures_delta.clear();
+        assert!(laid_out[0], "the first row is laid out");
+        assert!(
+            !laid_out[399],
+            "the last row is past the viewport, so it is never laid out"
+        );
+    }
+
+    /// EDAUD-11: a row the mod added offers Delete row in the details header.
+    #[test]
+    fn an_added_row_offers_delete_in_the_details_header() {
+        let mut state = state();
+        state.dbedit.doc.as_mut().unwrap().add_row(2024, 9).unwrap();
+        state.selected = Some(9);
+        state.chosen.insert(9);
+        let labels = draw(&mut state, 1500.0, 850.0);
+        assert!(
+            labels.iter().any(|text| text == "Delete row"),
+            "labels: {labels:?}"
+        );
     }
 }

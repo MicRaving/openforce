@@ -6,6 +6,7 @@
 #      the tunic hem can show through the cape for a moment in the idle).
 #   2. A completed crossbow tower beside the monument: its garrison shooter (unit 833) is unseen, there is no
 #      blue box at the door (RENDER-06-F5).
+# owner-review: Rohen's cloth layers and no blue box at the tower door
 set covers render
 set windowmode borderless
 set wallclock on
@@ -38,4 +39,8 @@ wait 2s
 wheel 6
 wait 1s
 pan_to cell 72 262
+# expect: the tower or its unseen garrison shooter is missing, or Rohen was not placed; source: header, RENDER-06-F5
+expect rts.complete.13 >= 1
+expect towers.crews >= 1
+expect rts.units_of.1377 >= 1
 wait 20s

@@ -1017,3 +1017,307 @@ fn an_overhaul_or_campaign_imported_as_one_package_is_a_session_not_a_mod() {
         .asset_layers()
         .is_empty());
 }
+
+// ---- legacy (unconverted) mods (MOD-02-50 .. MOD-02-56) -------------------------------------
+
+/// The wrapper folder a real download ships with: the title and the version.
+const LEGACY_TITLE: &str = "SpellForce Resurrection 1.0";
+
+/// Write a legacy overhaul: the synthetic overhaul's game tree in the original's layout (a
+/// wrapper folder, no `sfmod.json` at all), as unpacking Resurrection 3.0 into `mods\` gives it.
+fn write_legacy_overhaul(root: &Path, install: &Path, corpus: &Path) -> Facts {
+    let dir = root.join("mods").join("Resurrection").join(LEGACY_TITLE);
+    let (cff, facts) = build_database(&install.join("data").join("GameData.cff"));
+    write(&dir.join("data").join("GameData.cff"), &cff);
+    let liannon =
+        std::fs::read(corpus.join("map").join("campaign").join("001_liannon.map")).unwrap();
+    write(
+        &dir.join("map")
+            .join("campaign")
+            .join("900_variant_liannon.map"),
+        &liannon,
+    );
+    let p1 = corpus.join("script").join("p1");
+    for entry in std::fs::read_dir(&p1).unwrap().flatten() {
+        if entry.path().is_file() {
+            let name = entry.file_name();
+            write(
+                &dir.join("script").join("p9000").join(name),
+                &std::fs::read(entry.path()).unwrap(),
+            );
+        }
+    }
+    let files = ScriptFiles::open(install).unwrap();
+    let mut ai = files
+        .read("script/p63/Ai.lua")
+        .expect("the install's Ai.lua");
+    ai.extend_from_slice(format!("\n{SCRIPT_MARK}\n").as_bytes());
+    write(&dir.join("script").join("p63").join("Ai.lua"), &ai);
+    // A replaced texture in the original's own format: the sky dome's layer (the legacy
+    // texture the `legacy_mod_texture` scenario proves is served from this folder).
+    write(
+        &dir.join("texture").join("sky_layer1.dds"),
+        &solid_dds(64, [255, 0, 255, 255]),
+    );
+    // The documentation an archive carries beside the game folder: it does not stop the strip.
+    write(&root.join("Changelog (1.0).pdf"), b"pdf");
+    facts
+}
+
+/// A solid-colour uncompressed 32-bit DDS (`side` x `side`, A8R8G8B8), a legacy texture in the
+/// original's own format.
+fn solid_dds(side: u16, bgra: [u8; 4]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let (w, h) = (u32::from(side), u32::from(side));
+    out.extend_from_slice(b"DDS ");
+    out.extend_from_slice(&124u32.to_le_bytes()); // dwSize
+    out.extend_from_slice(&0x1007u32.to_le_bytes()); // caps | height | width | pixelformat
+    out.extend_from_slice(&h.to_le_bytes());
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&(w.saturating_mul(4)).to_le_bytes()); // pitch
+    out.extend_from_slice(&0u32.to_le_bytes()); // depth
+    out.extend_from_slice(&0u32.to_le_bytes()); // mip count
+    for _ in 0..11 {
+        out.extend_from_slice(&0u32.to_le_bytes()); // reserved1
+    }
+    out.extend_from_slice(&32u32.to_le_bytes()); // pixel format size
+    out.extend_from_slice(&0x41u32.to_le_bytes()); // RGB | ALPHAPIXELS
+    out.extend_from_slice(&0u32.to_le_bytes()); // fourCC
+    out.extend_from_slice(&32u32.to_le_bytes()); // bit count
+    out.extend_from_slice(&0x00ff_0000u32.to_le_bytes()); // R
+    out.extend_from_slice(&0x0000_ff00u32.to_le_bytes()); // G
+    out.extend_from_slice(&0x0000_00ffu32.to_le_bytes()); // B
+    out.extend_from_slice(&0xff00_0000u32.to_le_bytes()); // A
+    out.extend_from_slice(&0x1000u32.to_le_bytes()); // caps: TEXTURE
+    for _ in 0..4 {
+        out.extend_from_slice(&0u32.to_le_bytes()); // caps2, caps3, caps4, reserved2
+    }
+    for _ in 0..w.saturating_mul(h) {
+        out.extend_from_slice(&bgra);
+    }
+    out
+}
+
+/// A solid-colour 32-bit TGA (`side` x `side`, top-down), a legacy texture in the original's
+/// own format.
+fn solid_tga(side: u16, bgra: [u8; 4]) -> Vec<u8> {
+    let mut out: Vec<u8> = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    out.extend_from_slice(&side.to_le_bytes());
+    out.extend_from_slice(&side.to_le_bytes());
+    out.push(32);
+    out.push(0x28);
+    for _ in 0..u32::from(side) * u32::from(side) {
+        out.extend_from_slice(&bgra);
+    }
+    out
+}
+
+/// The texture the legacy scenarios carry is one the engine's own reader decodes.
+#[test]
+fn the_legacy_texture_fixture_is_readable() {
+    let bytes = solid_tga(8, [255, 0, 255, 255]);
+    let image = sf_image::decode(&bytes).expect("the engine reads the TGA");
+    assert_eq!((image.width, image.height), (8, 8));
+    assert_eq!(image.pixels.get(0..4), Some(&[255u8, 0, 255, 255][..]));
+}
+
+/// Where a legacy scenario's `# env` line looks for its fixture: the checkout's own `target/`.
+fn legacy_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/legacy")
+        .join(name)
+}
+
+/// MOD-02-50/52: an unconverted overhaul folder is listed as a variant and its tree is the
+/// session's (its database, its scripts), with no `sfmod.json` anywhere.
+#[test]
+fn a_legacy_overhaul_mounts_its_tree_for_its_session() {
+    let Some((install, corpus)) = install_and_corpus() else {
+        return;
+    };
+    let root = scratch("legacy");
+    let facts = write_legacy_overhaul(&root, &install, &corpus);
+    let scan = variant::list(&root);
+    assert_eq!(scan.variants.len(), 1, "{:?}", scan.notes);
+    let found = &scan.variants[0];
+    assert!(found.legacy);
+    assert_eq!(found.id, "spellforce-resurrection");
+    assert_eq!(found.title, "SpellForce Resurrection");
+    assert_eq!(found.version, "1.0");
+    let session = ModSet::resolve_session(&root, Some("spellforce-resurrection"), None);
+    assert_eq!(session.session_ids(), ["overhaul:spellforce-resurrection"]);
+    let db = session
+        .load_database(&install.join("data").join("GameData.cff"))
+        .unwrap();
+    let armour = db
+        .table(2024)
+        .unwrap()
+        .iter()
+        .nth(facts.unit_row)
+        .unwrap()
+        .u16("ACBase");
+    assert_eq!(armour, Some(facts.unit_armour_after));
+    let script = read_script(&install, &session, FILE);
+    assert!(
+        String::from_utf8_lossy(&script).contains(SCRIPT_MARK),
+        "the legacy script shadows the install's"
+    );
+}
+
+/// Generate the legacy scenarios' fixtures (`legacy_overhaul_menu`, `legacy_converted_same_id`,
+/// `legacy_mod_texture` point `OPENFORCE_MODS_ROOT` at them). Nothing of the game is committed.
+#[test]
+#[ignore = "generator: writes target/legacy/* for the legacy scenarios"]
+fn generate_legacy_fixtures() {
+    // Only the three fixture roots this generator writes: `target/legacy` also holds the
+    // Resurrection junction (another generator's) and never a copy of the game.
+    for name in ["menu_root", "pair_root", "texture_root"] {
+        let _ = std::fs::remove_dir_all(legacy_fixture(name));
+    }
+    let base = legacy_fixture("");
+    // 1. The menu: the unconverted overhaul, started from Custom Campaigns.
+    match install_and_corpus() {
+        Some((install, corpus)) => {
+            let root = legacy_fixture("menu_root");
+            let facts = write_legacy_overhaul(&root, &install, &corpus);
+            println!(
+                "wrote {} (armour {} -> {})",
+                root.display(),
+                facts.unit_armour_before,
+                facts.unit_armour_after
+            );
+        }
+        None => println!("skip the menu fixture: no install / corpus"),
+    }
+    // 2. The pair: the same id as a legacy folder and as a converted package; the package wins.
+    let pair = legacy_fixture("pair_root");
+    write(
+        &pair
+            .join("mods")
+            .join("Resurrection")
+            .join(LEGACY_TITLE)
+            .join("data")
+            .join("GameData.cff"),
+        b"the legacy database is never read: the package wins",
+    );
+    let packed = sf_mod::package::build(
+        "spellforce-resurrection",
+        "2.0",
+        None,
+        vec![
+            (
+                "sfmod.json".to_string(),
+                br#"{"id":"spellforce-resurrection","name":"SpellForce Resurrection (converted)","version":"2.0","kind":"overhaul"}"#
+                    .to_vec(),
+            ),
+            (
+                "data/GameData.cff".to_string(),
+                b"the converted database".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    write(
+        &pair.join("mods").join("spellforce-resurrection.ofpak"),
+        &packed,
+    );
+    // 3. The texture override: a legacy folder that replaces the main menu background's
+    // textures with a flat colour (raw files, served through the VFS mount). The UI's textures
+    // are read straight from the install's `texture/` tree, so they shadow.
+    let texture = legacy_fixture("texture_root");
+    let stems = mainmenu_texture_stems(install_and_corpus().map(|(_, corpus)| corpus).as_deref());
+    for stem in &stems {
+        write(
+            &texture
+                .join("mods")
+                .join("Legacy Texture Pack")
+                .join("texture")
+                .join(format!("{stem}.tga")),
+            &solid_tga(64, [255, 0, 255, 255]),
+        );
+    }
+    println!("wrote {} ({} menu texture(s))", base.display(), stems.len());
+}
+
+/// The texture stems the main menu background meshes (`ui_mainmenu_bg_sf1` and its two add-on
+/// variants) name: their texture references are plain `ui_mainmenu<nnn>` names in the string
+/// table. All three are overridden: which one draws depends on the add-ons detected.
+fn mainmenu_texture_stems(corpus: Option<&Path>) -> Vec<String> {
+    let mut stems: Vec<String> = Vec::new();
+    if let Some(corpus) = corpus {
+        for mesh in [
+            "ui_mainmenu_bg_sf1.msb",
+            "ui_mainmenu_bg_sf1addon01.msb",
+            "ui_mainmenu_bg_sf1addon02.msb",
+        ] {
+            let Ok(bytes) = std::fs::read(corpus.join("mesh").join(mesh)) else {
+                continue;
+            };
+            let mut run = String::new();
+            let mut runs: Vec<String> = Vec::new();
+            for b in bytes {
+                if (0x20..=0x7e).contains(&b) {
+                    run.push(char::from(b));
+                } else if !run.is_empty() {
+                    runs.push(std::mem::take(&mut run));
+                }
+            }
+            runs.push(run);
+            for word in runs {
+                let stem = word
+                    .strip_suffix(".dds")
+                    .or_else(|| word.strip_suffix(".tga"))
+                    .unwrap_or(&word);
+                if stem.starts_with("ui_mainmenu")
+                    && !stem["ui_mainmenu".len()..].is_empty()
+                    && stem["ui_mainmenu".len()..]
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                    && !stems.contains(&stem.to_string())
+                {
+                    stems.push(stem.to_string());
+                }
+            }
+        }
+    }
+    if stems.is_empty() {
+        // The stems measured on the corpus' mesh (the generator re-reads them when it can).
+        stems.push("ui_mainmenu25".to_string());
+    }
+    stems
+}
+
+/// The junction a local Resurrection run reads through (`set` never copies 3.8 GB): the mods
+/// root holds `mods\resurrection`, a directory junction to the owner's unpacked download.
+#[test]
+#[ignore = "generator: writes target/legacy/resurrection_root (a junction to the real 3.0 folder)"]
+fn generate_resurrection_junction() {
+    let download = Path::new("D:/Downloads/SpellForce_Resurrection_3.0");
+    if !download.is_dir() {
+        println!("skip: {} is absent", download.display());
+        return;
+    }
+    let root = legacy_fixture("resurrection_root");
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    let root = std::path::absolute(&root).unwrap_or(root);
+    let link = root.join("mods").join("resurrection");
+    let _ = std::fs::remove_dir_all(&link);
+    // A junction (not a copy, not a hard link): the 3.8 GB stay where they are. cmd reads a
+    // forward slash as a switch, so both paths go as plain Windows paths.
+    let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    let out = std::process::Command::new("cmd")
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(win(&link))
+        .arg(win(download))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && link.is_dir(),
+        "mklink /J failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    write(&root.join("mods.json"), br#"{ "mods": [] }"#);
+    println!("linked {} -> {}", link.display(), download.display());
+}

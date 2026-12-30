@@ -1,0 +1,69 @@
+# ringpulse158_review (render158; UI-01-294, UI-01-331): the hover rings' pulsing categories for
+# the eye. The cursor behaviours answer a category: the loot behaviour the green pulse (2) when
+# the hero may open the chest and the steady red (7) when it refuses; the talk behaviour the blue
+# pulse (10). A pulse runs dark - bright - dark every 0.4 s (UI-01-294's key table). Greyfell, the
+# chest at (166,224) and the gravestone with a dialog at (158,154), as in rings29_hover.
+# Borderless at the monitor's resolution, a live clock, each state held 22 s, the window is the
+# owner's at the end.
+set covers ui,render
+set retired a live review for the eye
+set windowmode borderless
+set wallclock on
+set autostart on
+set daylight on
+set hour 12
+set speed 6
+set timeout 1800
+set map map/campaign/000_Greyfell.map
+
+wait_until phase == InGame within 900s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+
+# 1. The hero beside the chest: the green pulse.
+setup hero_at 167 223
+wait 2s
+pan_to cell 166 224
+wheel 8
+wait 2s
+move cell 166 224
+wait 1s
+print rts.hover_rings
+print rts.hover_ring_pulses
+expect rts.hover_ring_pulses.0 == true
+capture chest_green_pulse
+wait 22s
+
+# 2. The hero far from it: the steady red.
+setup hero_at 178 226
+wait 2s
+pan_to cell 166 224
+wait 1s
+move cell 166 224
+wait 1s
+print rts.hover_rings
+expect rts.hover_rings.0 == "Hostile"
+expect rts.hover_ring_pulses.0 == false
+capture chest_red_steady
+wait 22s
+
+# 3. The gravestone with its dialog: the blue pulse.
+setup hero_at 158 160
+wait 2s
+key space
+wait 1s
+pan_to cell 158 154
+wait 1s
+move cell 158 154
+wait 1s
+print rts.hover_rings
+expect rts.hover_ring_pulses.0 == true
+capture talk_blue_pulse
+wait 22s
+handover

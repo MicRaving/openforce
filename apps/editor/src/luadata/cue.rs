@@ -507,8 +507,9 @@ RegisterEffect(kGdEffectProjectile, 1285 , EffectGet(\"ThrowLavaStone\"))\n";
         let regs = registrations(&base).unwrap();
         let editable = regs.iter().filter(|reg| reg.editable).count();
         println!(
-            "{} registration(s), {editable} of them a line's own SpellEffect field",
-            regs.len()
+            "{} registration{}, {editable} of them a line's own SpellEffect field",
+            regs.len(),
+            crate::ui::widgets::plural_suffix(regs.len())
         );
         assert!(
             regs.len() > 400,
@@ -562,8 +563,9 @@ RegisterEffect(kGdEffectProjectile, 1285 , EffectGet(\"ThrowLavaStone\"))\n";
             }
         }
         println!(
-            "{agree} of {} registration(s) answer the same; disagreeing: {:?}",
+            "{agree} of {} registration{} answer the same; disagreeing: {:?}",
             regs.len(),
+            crate::ui::widgets::plural_suffix(regs.len()),
             disagree.iter().take(6).collect::<Vec<_>>()
         );
         assert_eq!(
@@ -672,8 +674,9 @@ RegisterEffect(kGdEffectProjectile, 1285 , EffectGet(\"ThrowLavaStone\"))\n";
         );
         let middle = &patched[prefix.len()..patched.len() - suffix.len()];
         println!(
-            "the edited call is {} byte(s) of {}",
+            "the edited call is {} byte{} of {}",
             middle.len(),
+            crate::ui::widgets::plural_suffix(middle.len()),
             patched.len()
         );
         assert!(String::from_utf8_lossy(middle).contains("SpellEffect{"));

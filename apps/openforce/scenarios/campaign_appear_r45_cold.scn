@@ -1,7 +1,9 @@
 # campaign_appear_r45_cold (uiperf-r45, item 3): the Campaign click as soon as the main menu shows,
 # before the boot warm-up is over. Review scenario (no golden); the time is the `click` step's `ms`
 # in log.json (the click returns when the pre-game screen is up).
+# measurement: the Campaign click's time before the warm-up is over (the `click` step's `ms`).
 set covers ui
+set retired suite243, timing measurement, play it by name on a quiet machine: pure timing measurement
 set window 1280 720
 set intro off
 set timeout 300
@@ -10,3 +12,5 @@ wait_until phase == MainMenu within 90s
 click button StartCampaign(OrderOfDawn)
 wait_until phase == PreGame within 30s
 wait 5f
+# expect: the released click led to the pre-game screen, the thing timed; source: header.
+expect menu.click_phase == PreGame

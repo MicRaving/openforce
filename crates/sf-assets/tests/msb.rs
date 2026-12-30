@@ -1062,3 +1062,73 @@ fn the_uninitialised_spans_do_not_overlap_a_decoded_field() {
         }
     }
 }
+
+/// The engine's smooth-normal rebuild (0x005F5F30): the triangle normal is the cross product of
+/// the second and first position edges (left-handed), accumulated per vertex, then normalised.
+#[test]
+fn the_smooth_normal_rebuild_is_the_engines_left_handed_accumulation() {
+    let v = |p: [f32; 3]| MeshVertex {
+        position: p,
+        normal: [0.0; 3],
+        weights: [0xff; 4],
+        uv: [0.0; 2],
+        bone_indices: [0; 4],
+    };
+    let mut sm = SubMesh {
+        vertices: vec![v([0.0, 0.0, 0.0]), v([1.0, 0.0, 0.0]), v([0.0, 1.0, 0.0])],
+        triangles: vec![MeshTriangle {
+            indices: [0, 1, 2],
+            control: 0,
+        }],
+        material_raw: material_block(b"t"),
+    };
+    // cross(v2 - v0, v1 - v0) = (0, 0, -1): the engine crosses the second edge into the first.
+    assert_eq!(sm.smoothed_normal(0), Some([0.0, 0.0, -1.0]));
+    sm.rebuild_normals();
+    for i in 0..3 {
+        assert_eq!(sm.vertices[i].normal, [0.0, 0.0, -1.0], "vertex {i}");
+    }
+    // A vertex no triangle uses has nothing to rebuild, and the full pass leaves it as it was.
+    sm.vertices.push(v([5.0, 5.0, 5.0]));
+    assert_eq!(sm.smoothed_normal(3), None);
+    sm.rebuild_normals();
+    assert_eq!(sm.vertices[3].normal, [0.0; 3]);
+
+    // A second triangle sharing the edge 1-2 with the same winding: the shared vertices sum both
+    // face normals and come back unit length.
+    sm.vertices.push(v([1.0, 1.0, 0.0]));
+    sm.triangles.push(MeshTriangle {
+        indices: [2, 1, 3],
+        control: 0,
+    });
+    sm.rebuild_normals();
+    let n = sm.vertices[1].normal;
+    assert!(
+        (n[0] * n[0] + n[1] * n[1] + n[2] * n[2] - 1.0).abs() < 1e-6,
+        "{n:?}"
+    );
+    assert!(n[2] < -0.9, "{n:?}");
+
+    // A degenerate triangle adds its zero cross as it stands; a zero normal stays zero.
+    let mut flat = SubMesh {
+        vertices: vec![v([0.0, 0.0, 0.0]), v([1.0, 0.0, 0.0]), v([2.0, 0.0, 0.0])],
+        triangles: vec![MeshTriangle {
+            indices: [0, 1, 2],
+            control: 0,
+        }],
+        material_raw: material_block(b"t"),
+    };
+    flat.rebuild_normals();
+    for i in 0..3 {
+        assert_eq!(flat.vertices[i].normal, [0.0; 3], "vertex {i}");
+    }
+    // No triangle at all: the pass returns before touching a normal.
+    let mut empty = SubMesh {
+        vertices: vec![v([0.0, 0.0, 0.0])],
+        triangles: Vec::new(),
+        material_raw: material_block(b"t"),
+    };
+    empty.vertices[0].normal = [0.0, 1.0, 0.0];
+    empty.rebuild_normals();
+    assert_eq!(empty.vertices[0].normal, [0.0, 1.0, 0.0]);
+}

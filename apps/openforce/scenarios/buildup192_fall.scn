@@ -1,0 +1,79 @@
+# buildup192_fall: a hut assembled in parts to 60 % is saved and loaded - the same parts stand at once,
+# none in the air - and then torn down: only the parts that stand fall (DESTRUCT-01-BUILDUP).
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+buildparts on
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+setup hero_at 184 304
+setup worker 1 1 196 290
+setup worker 1 1 197 290
+setup worker 1 1 198 290
+wait 2s
+setup building 4 200 288
+wait 5f
+setup select_own
+pan_to building 4
+wait 5f
+rclick building 4
+move px 60 330
+speed 4
+wait_until rts.construction.0.risen >= 60 within 240s
+speed 1
+setup select_own
+pan_to cell 190 300
+wait 5f
+rclick cell 190 300
+wait 5s
+expect rts.construction.0.parts.moving == 0
+keep COME rts.construction.0.parts.come
+view 259.4,31.0,384.1,267.4,24.5,394.1
+wait 5f
+capture before_save
+quicksave
+wait 2s
+load quick
+wait_until phase == InGame within 600s
+wait 5f
+setup peace
+# Switched on after the load, the parts wait for the renderer's next hand-over of the scene.
+buildparts on
+wait 3s
+expect rts.construction.0.parts.come == %COME
+expect rts.construction.0.parts.moving == 0
+view 259.4,31.0,384.1,267.4,24.5,394.1
+wait 5f
+capture after_load
+view off
+pan_to building 4
+setup select_building 4
+wait 5f
+click rts DestroyBuilding
+wait 2s
+click rts Confirm(OK)
+view 259.4,31.0,384.1,267.4,24.5,394.1
+wait 4f
+capture fall_04
+wait 6f
+capture fall_10
+wait 15f
+capture fall_25
+expect rts.sunk_before_debris <= 3
+speed 4
+wait 14s
+capture fall_gone

@@ -22,8 +22,6 @@ click button Focus(Password)
 text owl
 click button Join
 wait_until mp.me >= 2 within 60s
-click button Box(Team(1))
-click button Pick(Team(1),2)
 wait 2s
 click button Ready
 wait_until mp.waiting == "" within 60s

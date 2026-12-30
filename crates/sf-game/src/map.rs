@@ -562,19 +562,10 @@ impl MapGrid {
     /// touches an invalid cell, else it marks Water (and Blocked where deep) and Shore around it.
     fn add_water(&mut self, source: Cell, depth: u16) {
         let level = u32::from(self.height(source)) + u32::from(depth);
-        let valid = |grid: &MapGrid, cell: Cell| {
-            let f = grid.flags(cell);
-            grid.inside_water_margin(cell)
-                && f & (cf::WATER | cf::BUILDING_FIELD) == 0
-                && f & cf::SHORE == 0
-                && grid.cell(cell).is_some_and(|c| c.tile != 0)
-                && (f & cf::FIGURE == 0 || level <= u32::from(grid.height(cell)) + DEEP_WATER)
-                && f & cf::OBJECT == 0
+        let flood = match self.flood_below(source, level) {
+            Some(cells) => cells,
+            None => return,
         };
-        let flood = self.flood_below(source, level);
-        if flood.iter().any(|&c| !valid(self, c)) {
-            return;
-        }
         let mut shore = Vec::new();
         for &cell in &flood {
             for d in 0..8 {
@@ -598,7 +589,24 @@ impl MapGrid {
     }
 
     /// Cells 8-connected to `start` whose height is below `level`, within the water margin.
-    fn flood_below(&self, start: Cell, level: u32) -> Vec<Cell> {
+    /// `0x00751E10` calls the guard `0x00752650` on the seed and on every one of the eight
+    /// neighbours of every visited cell before the height test, and drops the whole source as
+    /// soon as one fails: `None` here is that leak. A neighbour above the level (or outside the
+    /// margin) is still guarded, so a shore, object or shallow figure cell beside the basin
+    /// rejects the source.
+    fn flood_below(&self, start: Cell, level: u32) -> Option<Vec<Cell>> {
+        let valid = |grid: &MapGrid, cell: Cell| {
+            let f = grid.flags(cell);
+            grid.inside_water_margin(cell)
+                && f & (cf::WATER | cf::BUILDING_FIELD) == 0
+                && f & cf::SHORE == 0
+                && grid.cell(cell).is_some_and(|c| c.tile != 0)
+                && (f & cf::FIGURE == 0 || level <= u32::from(grid.height(cell)) + DEEP_WATER)
+                && f & cf::OBJECT == 0
+        };
+        if !valid(self, start) {
+            return None;
+        }
         let mut seen = vec![false; self.cells.len()];
         let mut out = Vec::new();
         let mut queue = VecDeque::new();
@@ -609,10 +617,11 @@ impl MapGrid {
         while let Some(cell) = queue.pop_front() {
             out.push(cell);
             for d in 0..8 {
-                let Some(n) = cell.step(Direction::new(d)) else {
-                    continue;
-                };
-                if !self.inside_water_margin(n) || u32::from(self.height(n)) >= level {
+                let n = cell.step(Direction::new(d))?;
+                if !valid(self, n) {
+                    return None;
+                }
+                if u32::from(self.height(n)) >= level {
                     continue;
                 }
                 let Some(slot) = self.index(n).and_then(|i| seen.get_mut(i)) else {
@@ -625,7 +634,7 @@ impl MapGrid {
                 queue.push_back(n);
             }
         }
-        out
+        Some(out)
     }
 
     /// MAP-01-08: bit `d` of a cell is set when it and its neighbour in direction `d` are both
@@ -956,6 +965,587 @@ mod tests {
             // on it.
             vec![(11, 8), (12, 21), (13, 21), (14, 9)],
             "the steps into and out of the expensive column are stretched"
+        );
+    }
+    /// MAP-01-10 / 0x00751E10 (round 2 rest239): the guard 0x00752650 runs on every neighbour
+    /// of a flooded cell, including a neighbour above the water level; a shore flag there
+    /// drops the whole source. Our earlier check only tested the flooded cells and kept it.
+    #[test]
+    fn a_shore_cell_beside_the_basin_drops_the_water_source() {
+        let mut grid = MapGrid::flat(32);
+        for y in 0..32u16 {
+            for x in 0..32u16 {
+                grid.set_height(Cell::new(x, y), 500);
+            }
+        }
+        // A 2 x 2 basin at height 100, level 200 (source depth 100).
+        for y in 9..=10u16 {
+            for x in 9..=10u16 {
+                grid.set_height(Cell::new(x, y), 100);
+            }
+        }
+        // The above-level neighbour (11, 10) of the flooded cell (10, 10) carries Shore.
+        grid.or_flags(Cell::new(11, 10), cf::SHORE);
+        grid.add_water(Cell::new(9, 9), 100);
+        assert_eq!(
+            grid.flags(Cell::new(9, 9)) & cf::WATER,
+            0,
+            "the shore beside the basin drops the whole source"
+        );
+        // Without the shore flag the same source floods its 2 x 2 basin.
+        grid.clear_flags(Cell::new(11, 10), cf::SHORE);
+        grid.add_water(Cell::new(9, 9), 100);
+        for y in 9..=10u16 {
+            for x in 9..=10u16 {
+                assert_ne!(
+                    grid.flags(Cell::new(x, y)) & cf::WATER,
+                    0,
+                    "the basin at ({x}, {y}) floods without the shore"
+                );
+            }
+        }
+    }
+
+    /// The grid before any water source is added (the setup of `from_map_with` up to the water
+    /// loop), so the sweep can run both the pre-round-2 flood and the guarded flood from the
+    /// same state.
+    fn before_water(doc: &MapDocument) -> Option<MapGrid> {
+        let layer = doc.views.tile_layer.as_ref()?;
+        let size = layer.map_size;
+        let n = usize::from(size) * usize::from(size);
+        let cells: Vec<CellState> = (0..n)
+            .map(|i| CellState {
+                tile: layer.tiles.get(i).copied().unwrap_or(0),
+                ..CellState::default()
+            })
+            .collect();
+        let heights = doc.height_field().unwrap_or_else(|| vec![0; n]);
+        let table = doc.chunks_with(3).into_iter().next()?;
+        let clear_impassable = table.version < 3;
+        let tiles: Vec<TileEntry> = (0..255)
+            .map(|i| {
+                let mut bytes = [0u8; 14];
+                if let Some(src) = table.payload.get(i * 14..i * 14 + 14) {
+                    bytes.copy_from_slice(src);
+                }
+                if clear_impassable {
+                    bytes[12] &= !1;
+                }
+                TileEntry { bytes }
+            })
+            .collect();
+        let mut grid = MapGrid {
+            size,
+            cells,
+            heights,
+            tiles,
+            object_tops: BTreeMap::new(),
+        };
+        for c in &doc.views.bridge_cells {
+            grid.or_flags(Cell::new(c.x, c.y), cf::MAP_BLOCKED);
+        }
+        for c in &doc.views.flagged_cells {
+            grid.or_flags(Cell::new(c.x, c.y), cf::BIT3);
+        }
+        grid.blend_pass();
+        for y in 2..size.saturating_sub(2) {
+            for x in 2..size.saturating_sub(2) {
+                let cell = Cell::new(x, y);
+                if grid.flags(cell) & cf::MAP_BLOCKED != 0 {
+                    grid.or_flags(cell, cf::BLOCKED);
+                }
+            }
+        }
+        Some(grid)
+    }
+
+    /// `0x00752650` on a cell, with the reason a sweep report can name.
+    fn water_guard(grid: &MapGrid, cell: Cell, level: u32) -> Result<(), &'static str> {
+        if !grid.inside_water_margin(cell) {
+            return Err("outside [5,S-5]");
+        }
+        let f = grid.flags(cell);
+        if f & (cf::WATER | cf::BUILDING_FIELD) != 0 {
+            return Err("Water or BuildingField");
+        }
+        if f & cf::SHORE != 0 {
+            return Err("Shore");
+        }
+        if grid.cell(cell).is_none_or(|c| c.tile == 0) {
+            return Err("tile 0");
+        }
+        if f & cf::FIGURE != 0 && level > u32::from(grid.height(cell)) + DEEP_WATER {
+            return Err("figure too deep");
+        }
+        if f & cf::OBJECT != 0 {
+            return Err("Object");
+        }
+        Ok(())
+    }
+
+    /// The pre-round-2 flood (only flooded cells were validated afterwards).
+    fn flood_before_round2(grid: &MapGrid, start: Cell, level: u32) -> Vec<Cell> {
+        let mut seen = vec![false; grid.cells.len()];
+        let mut out = Vec::new();
+        let mut queue = VecDeque::new();
+        if let Some(slot) = grid.index(start).and_then(|i| seen.get_mut(i)) {
+            *slot = true;
+            queue.push_back(start);
+        }
+        while let Some(cell) = queue.pop_front() {
+            out.push(cell);
+            for d in 0..8 {
+                let Some(n) = cell.step(Direction::new(d)) else {
+                    continue;
+                };
+                if !grid.inside_water_margin(n) || u32::from(grid.height(n)) >= level {
+                    continue;
+                }
+                let Some(slot) = grid.index(n).and_then(|i| seen.get_mut(i)) else {
+                    continue;
+                };
+                if *slot {
+                    continue;
+                }
+                *slot = true;
+                queue.push_back(n);
+            }
+        }
+        out
+    }
+
+    /// The guarded flood of `0x00751E10` with the first rejected cell and reason.
+    fn flood_guarded(
+        grid: &MapGrid,
+        start: Cell,
+        level: u32,
+    ) -> Result<Vec<Cell>, (Cell, &'static str)> {
+        water_guard(grid, start, level).map_err(|reason| (start, reason))?;
+        let mut seen = vec![false; grid.cells.len()];
+        let mut out = Vec::new();
+        let mut queue = VecDeque::new();
+        if let Some(slot) = grid.index(start).and_then(|i| seen.get_mut(i)) {
+            *slot = true;
+            queue.push_back(start);
+        }
+        while let Some(cell) = queue.pop_front() {
+            out.push(cell);
+            for d in 0..8 {
+                let Some(n) = cell.step(Direction::new(d)) else {
+                    return Err((cell, "outside map"));
+                };
+                if let Err(reason) = water_guard(grid, n, level) {
+                    return Err((n, reason));
+                }
+                if u32::from(grid.height(n)) >= level {
+                    continue;
+                }
+                let Some(slot) = grid.index(n).and_then(|i| seen.get_mut(i)) else {
+                    continue;
+                };
+                if *slot {
+                    continue;
+                }
+                *slot = true;
+                queue.push_back(n);
+            }
+        }
+        Ok(out)
+    }
+
+    fn fill_water_cells(grid: &mut MapGrid, flood: &[Cell], level: u32) {
+        let mut shore = Vec::new();
+        for &cell in flood {
+            for d in 0..8 {
+                if let Some(n) = cell.step(Direction::new(d)) {
+                    if grid.inside_water_margin(n) && u32::from(grid.height(n)) >= level {
+                        shore.push(n);
+                    }
+                }
+            }
+        }
+        for &cell in flood {
+            let mut bits = cf::WATER;
+            if u32::from(grid.height(cell)) + DEEP_WATER < level {
+                bits |= cf::BLOCKED;
+            }
+            grid.or_flags(cell, bits);
+        }
+        for cell in shore {
+            grid.or_flags(cell, cf::SHORE);
+        }
+    }
+
+    /// One source: `Ok(first lake cell)` or `Err((rejected cell, guard reason))`.
+    fn add_water_source(
+        grid: &mut MapGrid,
+        source: Cell,
+        depth: u16,
+        guarded: bool,
+    ) -> Result<Cell, (Cell, &'static str)> {
+        let level = u32::from(grid.height(source)) + u32::from(depth);
+        let flood = if guarded {
+            flood_guarded(grid, source, level)?
+        } else {
+            let flood = flood_before_round2(grid, source, level);
+            for &cell in &flood {
+                if let Err(reason) = water_guard(grid, cell, level) {
+                    return Err((cell, reason));
+                }
+            }
+            flood
+        };
+        fill_water_cells(grid, &flood, level);
+        Ok(flood.first().copied().unwrap_or(source))
+    }
+
+    fn water_cell_count(grid: &MapGrid) -> usize {
+        grid.cells
+            .iter()
+            .filter(|c| c.flags & cf::WATER != 0)
+            .count()
+    }
+
+    fn describe_source(outcome: &Result<Cell, (Cell, &'static str)>) -> String {
+        match outcome {
+            Ok(lake) => format!("kept lake cell ({},{})", lake.x, lake.y),
+            Err((at, reason)) => format!("dropped at ({},{}) reason {reason}", at.x, at.y),
+        }
+    }
+
+    fn collect_saves(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in paths {
+            if path.is_dir() {
+                let skip = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("char"));
+                if !skip {
+                    collect_saves(&path, out);
+                }
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("sav"))
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    fn map_key_from_save_path(map_path: &str) -> String {
+        let mut key = map_path.replace('/', "\\").to_lowercase();
+        if let Some(rest) = key.strip_prefix("map\\") {
+            key = rest.to_string();
+        }
+        key
+    }
+
+    /// Round 2 rest239, item 7.3 (`0x00751E10` / `0x00752650`): sweep every shipped map and
+    /// compare the water before the guarded neighbour check with the water now. Print one line
+    /// per map (`sources`, dropped before/now, water cells before/now) and for every differing
+    /// map each differing source (cell, depth, outcome and guard reason, a lake cell). Then
+    /// compare the new grids with every retail save's own `0x1A/s0` grid under
+    /// the folder `REST239_RETAIL_SAVES` names (the per-map `temp\*.sav` files and the full saves' nested
+    /// `0x24` map slots): a retail WATER cell that is not WATER in the new grid is a defect.
+    ///
+    /// Run: `cargo test -p sf-game --lib map::tests::water_guard_sweep_over_shipped_and_retail_maps -- --ignored --nocapture`
+    #[test]
+    #[ignore = "heavy: all 158 shipped maps and every retail save grid, ~minutes"]
+    fn water_guard_sweep_over_shipped_and_retail_maps() {
+        let corpus = std::env::var_os("SPELLFORCE_CORPUS")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(r"D:\spellforce_reconstruction\game_data\unpacked")
+            });
+        let map_root = corpus.join("map");
+        if !map_root.is_dir() {
+            println!("skip: no map corpus at {}", map_root.display());
+            return;
+        }
+        let mut map_index: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+        fn walk_maps(
+            dir: &std::path::Path,
+            base: &std::path::Path,
+            out: &mut BTreeMap<String, std::path::PathBuf>,
+        ) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    walk_maps(&path, base, out);
+                } else if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("map"))
+                {
+                    if let Ok(rel) = path.strip_prefix(base) {
+                        let key = rel.to_string_lossy().replace('/', "\\").to_lowercase();
+                        out.insert(key, path);
+                    }
+                }
+            }
+        }
+        walk_maps(&map_root, &map_root, &mut map_index);
+        println!("shipped maps: {}", map_index.len());
+
+        let mut differing_maps = 0usize;
+        let mut source_total = 0usize;
+        let mut dropped_before_total = 0usize;
+        let mut dropped_now_total = 0usize;
+        let mut water_before_total = 0usize;
+        let mut water_now_total = 0usize;
+        for (rel, path) in &map_index {
+            let Ok(doc) = MapDocument::load(path) else {
+                println!("map {rel}: cannot load {}", path.display());
+                continue;
+            };
+            let (Some(mut old), Some(mut new)) = (before_water(&doc), before_water(&doc)) else {
+                println!("map {rel}: lacks tile layer or tile table");
+                continue;
+            };
+            type SourceRun = (
+                Cell,
+                u16,
+                Result<Cell, (Cell, &'static str)>,
+                Result<Cell, (Cell, &'static str)>,
+            );
+            let mut results: Vec<SourceRun> = Vec::new();
+            for seed in &doc.views.region_seeds {
+                let source = Cell::new(seed.w0, seed.w1);
+                let old_r = add_water_source(&mut old, source, seed.w2, false);
+                let new_r = add_water_source(&mut new, source, seed.w2, true);
+                results.push((source, seed.w2, old_r, new_r));
+            }
+            let dropped_before = results.iter().filter(|r| r.2.is_err()).count();
+            let dropped_now = results.iter().filter(|r| r.3.is_err()).count();
+            let water_before = water_cell_count(&old);
+            let water_now = water_cell_count(&new);
+            let sources = doc.views.region_seeds.len();
+            source_total += sources;
+            dropped_before_total += dropped_before;
+            dropped_now_total += dropped_now;
+            water_before_total += water_before;
+            water_now_total += water_now;
+            let differs = water_before != water_now
+                || dropped_before != dropped_now
+                || results.iter().any(|r| r.2 != r.3);
+            println!(
+                "map {rel}: sources={sources} dropped_before={dropped_before} dropped_now={dropped_now} water_before={water_before} water_now={water_now}{}",
+                if differs { " *DIFF*" } else { "" }
+            );
+            if differs {
+                differing_maps += 1;
+                for (source, depth, old_r, new_r) in &results {
+                    if old_r == new_r {
+                        continue;
+                    }
+                    println!(
+                        "  source ({},{}) depth {depth}: before [{}] / now [{}]",
+                        source.x,
+                        source.y,
+                        describe_source(old_r),
+                        describe_source(new_r),
+                    );
+                }
+                if water_before != water_now {
+                    let side = usize::from(old.size());
+                    let mut shown = 0usize;
+                    'cells: for y in 0..side {
+                        for x in 0..side {
+                            let cell = Cell::new(x as u16, y as u16);
+                            let a = old.flags(cell) & (cf::WATER | cf::SHORE | cf::BLOCKED);
+                            let b = new.flags(cell) & (cf::WATER | cf::SHORE | cf::BLOCKED);
+                            if a != b {
+                                println!(
+                                    "  first differing cell ({x},{y}): before flags 0x{a:04x}, now flags 0x{b:04x}"
+                                );
+                                shown += 1;
+                                if shown >= 8 {
+                                    break 'cells;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "TOTAL maps={} sources={} dropped_before={} dropped_now={} water_before={} water_now={} differing_maps={}",
+            map_index.len(),
+            source_total,
+            dropped_before_total,
+            dropped_now_total,
+            water_before_total,
+            water_now_total,
+            differing_maps
+        );
+
+        let Some(retail_root) = std::env::var_os("REST239_RETAIL_SAVES")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+        else {
+            println!("skip: no folder of retail saves (REST239_RETAIL_SAVES)");
+            return;
+        };
+        if !retail_root.is_dir() {
+            println!("no retail saves at {}", retail_root.display());
+            return;
+        }
+        let mut saves = Vec::new();
+        collect_saves(&retail_root, &mut saves);
+        let mut grids: BTreeMap<String, MapGrid> = BTreeMap::new();
+        let mut compared_saves: BTreeMap<std::path::PathBuf, Vec<String>> = BTreeMap::new();
+        let mut retail_views = 0usize;
+        let mut retail_water_lost = 0usize;
+        let mut retail_water_extra = 0usize;
+        let mut retail_shore_diff = 0usize;
+        let mut retail_lake_walkable = 0usize;
+        for save_path in &saves {
+            let Ok(bytes) = std::fs::read(save_path) else {
+                continue;
+            };
+            let Ok(save) = sf_save::SaveFile::parse_preserving(&bytes) else {
+                println!("retail save {}: cannot parse", save_path.display());
+                continue;
+            };
+            for view in save.gd_map_views() {
+                let (Some(map_path), Some(lane)) = (view.map_path.as_deref(), view.lane.as_ref())
+                else {
+                    continue;
+                };
+                let key = map_key_from_save_path(map_path);
+                let Some(map_file) = map_index.get(&key) else {
+                    continue;
+                };
+                if !grids.contains_key(&key) {
+                    let Ok(doc) = MapDocument::load(map_file) else {
+                        continue;
+                    };
+                    let Ok(grid) = MapGrid::from_map(&doc) else {
+                        continue;
+                    };
+                    grids.insert(key.clone(), grid);
+                }
+                let Some(grid) = grids.get(&key) else {
+                    continue;
+                };
+                if lane.side() != usize::from(grid.size()) {
+                    println!(
+                        "retail save {} map {key}: lane side {} != map side {}",
+                        save_path.display(),
+                        lane.side(),
+                        grid.size()
+                    );
+                    continue;
+                }
+                retail_views += 1;
+                compared_saves
+                    .entry(save_path.clone())
+                    .or_default()
+                    .push(key.clone());
+                let side = lane.side();
+                let mut lost = 0usize;
+                let mut extra = 0usize;
+                let mut shore = 0usize;
+                let mut lake_walkable = 0usize;
+                let mut shown = 0usize;
+                for y in 0..side {
+                    for x in 0..side {
+                        let Some(rec) = lane.record(x, y) else {
+                            continue;
+                        };
+                        let cell = Cell::new(x as u16, y as u16);
+                        let retail = rec.flag_bits();
+                        let ours = grid.flags(cell);
+                        let rw = retail & cf::WATER != 0;
+                        let ow = ours & cf::WATER != 0;
+                        let on_footprint =
+                            retail & (cf::OBJECT | cf::BUILDING_FIELD | cf::BIT3) != 0;
+                        if rw
+                            && (retail & cf::BLOCKED != 0)
+                            && ow
+                            && grid.passable(cell)
+                            && !on_footprint
+                        {
+                            lake_walkable += 1;
+                            if shown < 5 {
+                                println!(
+                                    "  RETAIL DEEP WATER WALKABLE save={} map={key} cell=({x},{y}) retail_flags=0x{retail:04x} our_flags=0x{ours:04x}",
+                                    save_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                                );
+                                shown += 1;
+                            }
+                        }
+                        if rw && !ow {
+                            lost += 1;
+                            if shown < 5 {
+                                println!(
+                                    "  RETAIL WATER LOST save={} map={key} cell=({x},{y}) retail_flags=0x{retail:04x} our_flags=0x{ours:04x} passable={}",
+                                    save_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                                    grid.passable(cell),
+                                );
+                                shown += 1;
+                            }
+                        }
+                        if ow && !rw {
+                            extra += 1;
+                            if shown < 5 {
+                                println!(
+                                    "  RETAIL WATER EXTRA save={} map={key} cell=({x},{y}) retail_flags=0x{retail:04x} our_flags=0x{ours:04x}",
+                                    save_path.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                                );
+                                shown += 1;
+                            }
+                        }
+                        if (retail & cf::SHORE != 0) != (ours & cf::SHORE != 0) {
+                            shore += 1;
+                        }
+                    }
+                }
+                retail_water_lost += lost;
+                retail_water_extra += extra;
+                retail_shore_diff += shore;
+                retail_lake_walkable += lake_walkable;
+            }
+        }
+        println!(
+            "RETAIL saves={} compared_views={}",
+            compared_saves.len(),
+            retail_views
+        );
+        for (path, maps) in &compared_saves {
+            let unique: std::collections::BTreeSet<&String> = maps.iter().collect();
+            let names: Vec<&str> = unique.iter().map(|s| s.as_str()).collect();
+            println!(
+                "  RETAIL SAVE {}: {} view(s), maps={names:?}",
+                path.display(),
+                maps.len()
+            );
+        }
+        println!(
+            "RETAIL RESULT water_lost={retail_water_lost} water_extra={retail_water_extra} shore_diff={retail_shore_diff} lake_walkable={retail_lake_walkable}"
+        );
+        assert_eq!(
+            retail_water_lost, 0,
+            "a retail save grid holds WATER on cells the guarded flood does not: a lake vanished"
+        );
+        assert_eq!(
+            retail_water_extra, 0,
+            "the guarded flood puts WATER on cells a retail save grid leaves dry"
+        );
+        assert_eq!(
+            retail_lake_walkable, 0,
+            "a retail save grid holds deep water (WATER|BLOCKED) that our grid lets figures walk through"
         );
     }
 }

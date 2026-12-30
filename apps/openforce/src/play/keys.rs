@@ -11,9 +11,8 @@ use super::*;
 use sf_game::figure::figure_flags;
 use sf_ui::{Action, Binding, CommandMode, KeyMap};
 
-/// The damage the engine's "kill" deals (`CGdsKillNpc`, 0x00757730, 0x7FFF): the K key destroys
-/// the player's own selected figures.
-const KILL_DAMAGE: u16 = 0x7FFF;
+/// The blow the kill command deals each figure (0x006FC935, 32000).
+const KILL_DAMAGE: u16 = 32_000;
 
 impl Game {
     /// The binding a physical key forms with the modifiers held now (INPUT-02-KEYS).
@@ -24,6 +23,51 @@ impl Game {
             shift: self.held.is(LiveKey::Shift),
             alt: self.held.is(LiveKey::Alt),
         }
+    }
+
+    /// The speed the player chose (CORE-01-15).
+    pub fn chosen_speed(&self) -> f32 {
+        self.speed.chosen()
+    }
+
+    /// The speed this frame ran at.
+    pub fn running_speed(&self) -> f32 {
+        self.speed_now
+    }
+
+    /// Whether something plays at its own pace and the game runs at 1x meanwhile: a network
+    /// game, a cutscene, a dialog, the flight between maps, the death screen.
+    pub(super) fn held_at_normal_speed(&self) -> bool {
+        self.network_game()
+            || self.in_cutscene()
+            || self.cloak.is_some()
+            || self.post_mortem.is_some()
+            || self.ui.as_ref().is_some_and(GameUi::dialog_open)
+    }
+
+    /// Hosting or joined, or a free game started as a network game.
+    fn network_game(&self) -> bool {
+        self.mp.is_some() || self.session
+    }
+
+    /// One of the three speed keys. In a network game nothing changes, and the reason is said
+    /// once.
+    fn change_speed(&mut self, step: fn(&mut speed::GameSpeed)) {
+        if self.network_game() {
+            if self.speed.explain_network() {
+                self.notice(&sf_ui::own_text::tr(sf_ui::game_speed::NETWORK));
+            }
+            return;
+        }
+        step(&mut self.speed);
+        let text =
+            sf_ui::own_text::tr_with(sf_ui::game_speed::LABEL, &speed::label(self.speed.chosen()));
+        self.notice(&text);
+    }
+
+    /// The seconds the wall-clock animations run on, at the game speed.
+    pub(super) fn animation_seconds(&self) -> f32 {
+        crate::scenario::animation_seconds(self.started, self.sim_tick(), self.speed.offset())
     }
 
     /// The key bindings as the settings give them.
@@ -61,43 +105,10 @@ impl Game {
                     ui.toggle_inventory();
                 }
             }
-            Action::ToggleMonument => {
-                let player = self.figure(self.hero).map_or(1, |f| f.owner);
-                // Repeated presses walk through the claimed monuments (O5-19, owner), in object
-                // order and round again.
-                let own: Vec<u16> = self
-                    .world
-                    .rts
-                    .monuments
-                    .values()
-                    .filter(|m| m.owner == player && !m.is_bindstone())
-                    .map(|m| m.object)
-                    .collect();
-                let next = next_monument(&own, self.rts.monument);
-                self.select_monument(next);
-                // polish12 hud12 (e), the owner: the key also sends a short signal from the
-                // selected monument's place on the minimap (the original's behaviour). The
-                // signal is the minimap's own ring (`add_map_alert`), at the stone's cell.
-                let cell = next.and_then(|object| {
-                    self.world
-                        .rts
-                        .monuments
-                        .values()
-                        .find(|m| m.object == object)
-                        .map(|m| m.cell)
-                });
-                if let (Some(cell), Some(ui)) = (cell, self.ui.as_mut()) {
-                    ui.add_map_alert(cell, sf_ui::alert_colour::NOTIFY);
-                }
-            }
-            Action::SelectionStop => {
-                let group = self.order_group();
-                for slot in &group {
-                    self.queue(sf_game::Command::Stop { figure: *slot });
-                }
-                eprintln!("spellforce: {} figure(s) stop", group.len());
-            }
+            Action::ToggleMonument => self.monument_button(),
+            Action::SelectionStop => self.stop_selection(),
             Action::SelectionHold => self.strip_click(CommandMode::Hold),
+            Action::DissolveFormation => self.dissolve_formation(),
             Action::TogglePause => self.toggle_pause(),
             Action::Quicksave => self.quick = Some(QuickAction::Save),
             Action::Quickload => self.quick = Some(QuickAction::Load),
@@ -107,12 +118,26 @@ impl Game {
                 self.select(Some(self.hero));
                 self.centre_on_hero();
             }
-            Action::SelectHero(place) => self.hero_slot_click(usize::from(place)),
+            // F1..F6 select the figure alone (0x009EFB20 reads no modifier): no Shift/Ctrl rule.
+            // A second press while the hero already is the selection centres on it (ours,
+            // UI-01-79; the button's left click no longer does, ui157 - the button centres on a
+            // right click).
+            Action::SelectHero(place) => {
+                let before = self.selection.clone();
+                self.hero_slot_click(usize::from(place), false, false);
+                if before == self.selection && before.len() == 1 {
+                    if let Some(hero) = self.hero_of_place(usize::from(place)) {
+                        self.centre_on(hero);
+                    }
+                }
+            }
             Action::SelectStrongestEnemy => self.select_strongest_enemy(true),
-            Action::WatchFight => self.select_strongest_enemy(false),
+            // Space (0x009EFF30) first centres on the newest attack ping (0x00A2EED0); with none
+            // it enters the battle-mode watch (the strongest hostile in view, our WatchFight).
+            Action::WatchFight => self.watch_fight(),
             Action::MinimapSignal => self.minimap_signal(),
             Action::TogglePlayerList => self.toggle_player_list(),
-            Action::KillSelection => self.kill_selection(),
+            Action::KillSelection => self.ask_kill_selection(),
             // The reveal key of the health bars (ours, UI-01-43): held, not pressed - the marks
             // read it every frame (`bar_gate`), nothing happens on the press itself.
             Action::RevealHealthBars => {}
@@ -130,6 +155,16 @@ impl Game {
             Action::HeroSpell { place, row } => {
                 self.press_quick_cell(usize::from(place) + 1, usize::from(row));
             }
+            // UICOMB-4 (ours): the build menu's key follows its button's rule - only while the
+            // button is offered (a worker, the `GlobalBuildMenu` row on).
+            Action::ToggleBuildMenu => {
+                if self.ui.as_ref().is_some_and(|ui| ui.build_button_shown()) {
+                    self.toggle_build_menu();
+                }
+            }
+            Action::GameSpeedSlower => self.change_speed(speed::GameSpeed::slower),
+            Action::GameSpeedFaster => self.change_speed(speed::GameSpeed::faster),
+            Action::GameSpeedNormal => self.change_speed(speed::GameSpeed::normal),
             // The shell writes the file (it knows the folder), the game hands it the text.
             Action::DebugSaveShortcutList => {
                 self.quick = Some(QuickAction::ShortcutList);
@@ -170,6 +205,16 @@ impl Game {
     /// (camera mode 2) it toggles the sticky forward walk - on: the forward flag is set and the
     /// latch is taken, the zoom-out flag cleared; pressed again: forward is cleared and the
     /// latch released. In any other view the key does nothing.
+    /// Stop the selection where it stands: the `C` key (`SelectionStop`) and a mod UI's Stop
+    /// button (`UI-MOD-20`).
+    pub(super) fn stop_selection(&mut self) {
+        let group = self.order_group();
+        for slot in &group {
+            self.queue(sf_game::Command::Stop { figure: *slot });
+        }
+        eprintln!("spellforce: {} figure(s) stop", group.len());
+    }
+
     fn toggle_walk_lock(&mut self) {
         if !self.camera.third_person {
             return;
@@ -222,8 +267,16 @@ impl Game {
     }
 
     /// T (or Home): set the view's heading to north (INPUT-02-KEYS; the engine eases it, ours
-    /// jumps, draft).
+    /// jumps, draft). The key belongs to the standard camera (`0x0099FEA0` asks the camera's mode
+    /// first): in the close-up view, a dialog or a cutscene it does nothing, so it never turns
+    /// the walk of the avatar steered over its shoulder.
     fn camera_north(&mut self) {
+        if self.camera.third_person
+            || self.in_cutscene()
+            || self.ui.as_ref().is_some_and(GameUi::dialog_open)
+        {
+            return;
+        }
         self.camera.yaw = 0.0;
         self.camera.rotating = false;
     }
@@ -236,6 +289,18 @@ impl Game {
         if !self.paused {
             self.notice("running");
         }
+    }
+
+    /// Space: centre on the newest kind-0 minimap ping while one is in its 60 s window
+    /// (0x009EFF30 -> 0x00A2EED0); with none, take the strongest enemy the view shows (the
+    /// battle-mode watch; 0x00910DE0's state 2).
+    fn watch_fight(&mut self) {
+        let now = self.world.tick;
+        if let Some(cell) = self.ui.as_ref().and_then(|ui| ui.last_attack_ping(now)) {
+            self.centre_camera_on(cell);
+            return;
+        }
+        self.select_strongest_enemy(false);
     }
 
     /// Tab and Space: the strongest enemy the view shows. Space takes it (or centres on the
@@ -303,12 +368,32 @@ impl Game {
         }
     }
 
-    /// K: destroy the player's own selected figures (the engine's "kill selection", 0x009e7550 ->
-    /// 0x009EF000, the same 0x7FFF blow a script's `KillNpc` deals). A selected summon dies with
-    /// it, which ends its upkeep (SPELL-01-27). The avatar is never destroyed: 0x009EF000 sends
-    /// nothing when the selection is the avatar alone; in a mixed selection the avatar is left
-    /// out too (ours - the command's sim side, type 7, is unread).
-    fn kill_selection(&mut self) {
+    /// K: ask before the player's own selection is destroyed (the engine's "kill selection",
+    /// 0x009E7550 -> 0x009EF000): kind 10 for a building, kind 7 for figures. The avatar alone
+    /// and a selection that is not the player's ask nothing.
+    fn ask_kill_selection(&mut self) {
+        if let Some(building) = self.rts.building {
+            let own = self
+                .world
+                .rts
+                .records
+                .get(&building)
+                .is_some_and(|r| r.owner == self.player() && r.health > 0);
+            if own {
+                self.ask(rtsplay::Asked::Destroy(building));
+            }
+            return;
+        }
+        if !kill_group(self.order_group(), self.hero).is_empty() {
+            self.ask(rtsplay::Asked::KillFigures);
+        }
+    }
+
+    /// The kill question's OK (command `0xFDF`): every living figure of the selection that is the
+    /// player's takes the blow, the avatar excepted (0x006FC935 passes over kind 10), and the
+    /// selection is cleared (0x009F03A0 -> 0x00A27990). A selected summon dies with it, which
+    /// ends its upkeep (SPELL-01-27).
+    pub(super) fn kill_selected_figures(&mut self) {
         let group = kill_group(self.order_group(), self.hero);
         for slot in &group {
             self.queue(sf_game::Command::Kill {
@@ -317,6 +402,7 @@ impl Game {
             });
         }
         eprintln!("spellforce: {} own figure(s) destroyed", group.len());
+        self.select(None);
     }
 
     /// Shift + n: add the group to the selection, or take it out when it is already all in it
@@ -389,9 +475,9 @@ mod kill_tests {
     }
 }
 
-/// The monument the M key selects next (O5-19): the one after `current` in `own` (object order),
+/// The monument the button and the M key step to (O5-19, 0x009E6E30): the one after `current` in `own` (object order),
 /// wrapping round; the first when none of them is selected; nothing when there is none.
-fn next_monument(own: &[u16], current: Option<u16>) -> Option<u16> {
+pub(super) fn next_monument(own: &[u16], current: Option<u16>) -> Option<u16> {
     let at = current.and_then(|c| own.iter().position(|&m| m == c));
     match at {
         Some(i) => own.get((i + 1) % own.len()).copied(),

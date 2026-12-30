@@ -1,0 +1,213 @@
+# undead146_play: a free game as the Undead faction built by the editor (undead146_faction).
+#
+# The mod is the Undead example (apps/editor/examples/undead-faction/recipe.json) built against
+# the player's install by generate_undead_fixture (overlays, model
+# row copies, ai/profiles.json, layout/factions.json), copied with two generated map fixtures
+# (target/undead146/mods_undead146) by `generate_undead_fixture`. This scenario starts free game
+# on Mod_Undead_Play (the Undead race 7 in the map's first seat and its monument next to the
+# start), claims the monument, trains the Undead worker, raises a Bone Quarry with a real crew,
+# staffs the production building (Bone Yard: category 0, both Stone and Wood),
+# and trains all eight undead roster units through every tier (1-8: Bone Thrall, Bone Warrior,
+# Bone Archer, Wraith, Bone Sorcerer, Walking Corpse, Grave Reaper, Lich Ascendant).
+#
+# prepare cargo test -p editor --bin editor generate_undead_fixture -- --ignored
+# Run: cargo xtask scenarios --only undead146_play --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 1800
+set speed 12
+set mods target/undead146/mods_undead146
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+# Mod maps sit in their own group at the top of the list: row 0 is Mod_Undead_AI, row 1
+# Mod_Undead_Play.
+click canvas 450 255
+wait 1s
+expect lobby.map == Mod_Undead_Play
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Mod_Undead_Play
+expect map.free_game == true
+wait 2s
+
+# The Undead monument stands at (150, 382) beside the first start: the hero claims it.
+setup select_hero
+setup peace
+setup hero_at 145 378
+pan_to cell 150 382
+rclick cell 150 382
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_race == 7
+expect rts.monument_engine_race == 6
+wait 2s
+capture undead_claimed
+
+# Two workers in the faction's own skeleton body (chunk 2038: item 453 plain / 499 employed).
+click monument
+wait 10f
+print rts.commands
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+wait 4s
+print rts.worker_bodies
+expect rts.worker_bodies.0.0 == 7
+expect rts.worker_bodies.0.1 == 453
+# The worker command's tooltip names the example's own worker (the rune the production
+# resolves, UNDEAD-RUNE-NAME), not the copied-from race's.
+move rts QueueWorker
+wait 20f
+expect tip.title contains "Bone Thrall"
+capture undead_workers
+
+# The build menu lists the Undead plans on the Dark Elf shelf (engine race 6's page).
+setup stock stone 5000 dark
+setup stock wood 5000 dark
+setup stock food 1500 dark
+click hud BuildMenu
+wait 10f
+print rts.build_menu
+expect rts.build_menu.open == true
+expect rts.build_menu.tabs.0 == 7
+expect rts.build_menu.kinds contains 101
+capture undead_build_menu
+
+# Raise a Bone Quarry (101) with a real worker crew, and let it complete.
+click hud BuildMenu
+wait 10f
+let builder = nearest worker
+click figure $builder
+wait 10f
+click rts Place(101)
+expect rts.placing == 101
+click site 101
+wait 1s
+expect rts.placed.101 >= 1
+expect rts.crews.101 >= 1
+capture undead_quarry_placed
+speed 20
+wait_until rts.complete.101 >= 1 within 600s
+speed 12
+wait 2s
+capture undead_quarry_built
+
+# The production and training buildings stand (the Quarry was built; the rest are fixture
+# placements so the eight-unit proof stays short), and one worker staffs each production
+# category: Bone Yard (220, playing Forge 96) and Tower of the Lich (223, playing Onyx Tower 100).
+setup building 220 150 378 complete
+setup building 223 152 378 complete
+setup building 226 154 378 complete
+setup building 227 156 378 complete
+setup building 229 158 378 complete
+setup building 221 160 378 complete
+wait 10f
+# The two raised workers are slots 63 and 64: `nearest worker` ranks by the hero's cell and
+# picked the Bone Yard worker twice once it stood at (158, 385), nearer the hero than the
+# worker at the quarry (164, 377), so name each slot once.
+let first = figure 64
+click figure $first
+pan_to building 220
+wait 10f
+rclick building 220
+wait_until figure.$first.job == 119 within 120s
+let second = figure 63
+click figure $second
+pan_to building 223
+wait 10f
+rclick building 223
+wait_until figure.$second.job == 62 within 120s
+capture undead_staffed
+
+# Train all eight undead roster units at the monument: tier 0 (1, 2), tier 1/2 (3, 4, 5), tier 3
+# (6, 7, 8). Each is asserted in the player's army by its unit id.
+speed 20
+pan_to cell 150 382
+wait 10f
+click monument
+wait 5f
+click rts QueueUnit(1)
+wait_until rts.army_units contains 1 within 600s
+capture undead_unit_bone_thrall
+click monument
+wait 5f
+click rts QueueUnit(2)
+wait_until rts.army_units contains 2 within 600s
+click monument
+wait 5f
+click rts QueueUnit(3)
+wait_until rts.army_units contains 3 within 600s
+click monument
+wait 5f
+click rts QueueUnit(4)
+wait_until rts.army_units contains 4 within 600s
+click monument
+wait 5f
+click rts QueueUnit(5)
+wait_until rts.army_units contains 5 within 600s
+capture undead_units_tier2
+click monument
+wait 5f
+click rts QueueUnit(6)
+wait_until rts.army_units contains 6 within 600s
+click monument
+wait 5f
+click rts QueueUnit(7)
+wait_until rts.army_units contains 7 within 600s
+click monument
+wait 5f
+click rts QueueUnit(8)
+wait_until rts.army_units contains 8 within 600s
+wait 3s
+print rts.army_units
+print rts.figures_all
+print render.effects.bodies.names
+capture undead_units_all
+
+# The player's proof: the camera close on the trained army, all eight kinds on screen (the
+# probe counts their drawn bodies inside the window) and the selection showing their portraits;
+# then each kind selected in turn so its detail view names it next to the whole army.
+pan_to army
+wait 1s
+wheel 3
+wait 2s
+setup select_army
+wait 1s
+wait_until rts.army_on_screen.len >= 8 within 30s
+print rts.army_on_screen
+capture undead_army_closeup
+setup select_unit 1
+wait 10f
+capture undead_army_bone_thrall
+setup select_unit 2
+wait 10f
+capture undead_army_bone_warrior
+setup select_unit 3
+wait 10f
+capture undead_army_bone_archer
+setup select_unit 4
+wait 10f
+capture undead_army_wraith
+setup select_unit 5
+wait 10f
+capture undead_army_bone_sorcerer
+setup select_unit 6
+wait 10f
+capture undead_army_walking_corpse
+setup select_unit 7
+wait 10f
+capture undead_army_grave_reaper
+setup select_unit 8
+wait 10f
+capture undead_army_lich_ascendant

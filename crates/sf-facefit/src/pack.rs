@@ -315,8 +315,10 @@ pub fn decimated(
 pub fn prune_deltas(asset: &mut HeadAsset, min_position: f32) -> (usize, usize) {
     let mut before = 0;
     let mut after = 0;
-    for p in &mut asset.primitives {
-        for t in &mut p.targets {
+    let skins = asset.cut.iter_mut().flat_map(|c| &mut c.skins);
+    let lists = asset.primitives.iter_mut().map(|p| &mut p.targets);
+    for targets in lists.chain(skins.map(|s| &mut s.targets)) {
+        for t in targets.iter_mut() {
             before += t.deltas.len();
             for d in &mut t.deltas {
                 if v3::len(d.normal) < PRUNE_NORMAL {
@@ -327,7 +329,7 @@ pub fn prune_deltas(asset: &mut HeadAsset, min_position: f32) -> (usize, usize) 
                 .retain(|d| v3::len(d.position) >= min_position || d.normal != [0.0; 3]);
             after += t.deltas.len();
         }
-        p.targets.retain(|t| !t.deltas.is_empty());
+        targets.retain(|t| !t.deltas.is_empty());
     }
     (before, after)
 }
@@ -369,20 +371,37 @@ fn drop_unused_textures(asset: &mut HeadAsset) -> usize {
 /// normal vec4s); textures counted apart.
 pub fn gpu_bytes(asset: &HeadAsset) -> usize {
     let mut total = 0;
-    for p in &asset.primitives {
-        total += 64 * p.positions.len() + 4 * p.indices.len();
-        let mut morphed = vec![false; p.positions.len()];
-        for t in &p.targets {
-            total += 32 * t.deltas.len();
-            for d in &t.deltas {
-                if let Some(m) = morphed.get_mut(d.vertex as usize) {
-                    *m = true;
-                }
-            }
-        }
-        total += 8 * morphed.iter().filter(|m| **m).count();
+    let own = asset.primitives.iter();
+    let own = own.map(|p| (p.positions.len(), p.indices.len(), &p.targets));
+    let skins = asset.cut.iter().flat_map(|c| &c.skins);
+    let skins = skins.map(|s| (s.corners.len(), s.indices.len(), &s.targets));
+    for (vertices, indices, targets) in own.chain(skins) {
+        total += 64 * vertices + 4 * indices + morph_of(vertices, targets);
     }
     total
+}
+
+/// The morph buffer's share of [`gpu_bytes`].
+pub fn morph_bytes(asset: &HeadAsset) -> usize {
+    let own = asset.primitives.iter();
+    let own = own.map(|p| morph_of(p.positions.len(), &p.targets));
+    let skins = asset.cut.iter().flat_map(|c| &c.skins);
+    own.chain(skins.map(|s| morph_of(s.corners.len(), &s.targets)))
+        .sum()
+}
+
+fn morph_of(vertices: usize, targets: &[HeadTarget]) -> usize {
+    let mut morphed = vec![false; vertices];
+    let mut entries = 0;
+    for t in targets {
+        entries += t.deltas.len();
+        for d in &t.deltas {
+            if let Some(m) = morphed.get_mut(d.vertex as usize) {
+                *m = true;
+            }
+        }
+    }
+    32 * entries + 8 * morphed.iter().filter(|m| **m).count()
 }
 
 #[cfg(test)]

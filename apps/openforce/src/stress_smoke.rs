@@ -402,7 +402,11 @@ impl Shell {
             }
             renderer.set_weather_clock(frame.tick);
             if let Some(kind) = frame.weather {
-                renderer.set_weather_for(kind, frame.weather_hold);
+                renderer.set_weather_for_transition(
+                    kind,
+                    frame.weather_transition,
+                    frame.weather_hold,
+                );
             }
             if let Some(on) = frame.precipitation {
                 renderer.set_precipitation(on);
@@ -420,6 +424,7 @@ impl Shell {
             renderer.set_node_transforms(&frame.transforms);
             renderer.set_fog_veil(&sf_render::VeilSource::fog_veil(game));
             renderer.set_node_fades(&frame.fades);
+            renderer.set_node_looks(&frame.looks);
             renderer.set_silhouette_nodes(&frame.silhouette);
             let effects_len = frame.effects.as_ref().map_or(0, |b| b.vertices.len());
             renderer.set_effect_batch(frame.effects.clone().unwrap_or_default());

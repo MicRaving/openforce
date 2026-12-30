@@ -107,5 +107,6 @@ SpellForce game data is part of this repository or of any release. Third-party m
 the setup downloads on demand from its own repository (the MIT-licensed ICT-FaceKit face template,
 used to fit the speaking heads, the BSD-3-Clause Real-ESRGAN upscaler and the CC-BY-4.0 LSDIR Compact
 upscale model) is listed with its licence in
-[`NOTICE`](NOTICE).
+[`NOTICE`](NOTICE), and so are the free recordings (CC0 and CC BY 4.0) behind the extra step, house and
+animal sounds, which ship with the setup.
 

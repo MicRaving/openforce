@@ -1,5 +1,5 @@
-# night_pool_r63c (world-r63c): the building lanterns' night ground pools at 4K - the owner's
-# `building_nightlight.png` flood. The pool's radius now reads its height once per light at the
+# night_pool_r63c_1080 (world-r63c): the building lanterns' night ground pools at 1920x1080 (the
+# 4K scene is night_pool_r63c) - the owner's `building_nightlight.png` flood. The pool's radius now reads its height once per light at the
 # light's own cell (RENDER-02-14, 0x008A8910), not per pixel; the buildings stand on a slope
 # beside the river so the old per-pixel pool would smear down it.
 set covers render

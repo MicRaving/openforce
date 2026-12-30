@@ -43,6 +43,12 @@ pub mod kind {
     /// 0x00755720) and the reset stops it (0x006BB6E0 -> 0x006BDBC0 -> 0x006DCAA0). The drawing
     /// side keys its row by the special's kind (EFFECT-02-07).
     pub const MONUMENT_CLAIMED: u16 = 21;
+    /// `kGdEffectPlayerBind` (`0x1A` = 26): the bind 0x006BAFB0 starts on a bindstone whose
+    /// slot carries no effect (+0x10 empty): a stone-to-stone record of length 0 (open-ended,
+    /// kept in the slot's +0x10, reset stops it) and, when its byte argument is 0, a
+    /// figure-to-stone record of length 20 ticks (the bind burst, `RtsEvent::BindstoneBound`).
+    /// The register draws it as `MonumentBind` (EFFECT-02-07, RENDER-02-LIGHTING 10.4).
+    pub const PLAYER_BIND: u16 = 26;
     pub const AURA_RESOLVE: u16 = 23;
     pub const PROJECTILE: u16 = 24;
     /// The mindbreaker's standing orb (0x006D8DE0, case building kind 0x67): the register's line-0
@@ -203,6 +209,19 @@ impl VisualEffects {
         }
     }
 
+    /// Stop the running cast effect on `figure` (0x006E4590 -> 0x006DCAA0: the record the pre-cast
+    /// job made and the figure keeps in x-data 0xB).
+    pub fn stop_cast_of(&mut self, figure: u16, tick: u64) {
+        for r in self.records.values_mut() {
+            if r.kind == kind::SPELL_CAST
+                && r.source == EffectAt::Figure(figure)
+                && r.stopped.is_none()
+            {
+                r.stopped = Some(tick);
+            }
+        }
+    }
+
     /// Stop every running record at `cell` (as its source or target): a building's open-ended
     /// effect goes when the building does (the mindbreaker's orb, 0x006D8DE0 -> 0x006DACA0 0x16).
     pub fn stop_at_cell(&mut self, cell: Cell, tick: u64) {
@@ -242,7 +261,37 @@ impl VisualEffects {
     }
 }
 
+/// The first unit row whose shots are looked up by the unit itself (0x007E0AA0).
+const FIRST_UNIT_WITH_ITS_OWN_SHOT: u16 = 0x4C8;
+
+/// The line a weapon's shot is drawn by (0x007E0AA0, a kind-24 record without a spell whose source
+/// is a figure; COMBAT-01-09 rule 4a): a hero's and the avatar's by the item in the left hand, a
+/// unit's from row 0x4C8 on by the unit, any other unit's by its ranged weapon's type. The effect
+/// library draws a line it has no row for as the plain arrow.
+pub fn shot_line(shooter: &crate::Figure) -> u16 {
+    use crate::figure::{KIND_AVATAR, KIND_HERO};
+    if matches!(shooter.job.task, KIND_HERO | KIND_AVATAR) {
+        shooter.equipment[crate::units::RANGED_SLOT]
+    } else if shooter.unit_id >= FIRST_UNIT_WITH_ITS_OWN_SHOT {
+        shooter.unit_id
+    } else {
+        shooter.ranged.kind
+    }
+}
+
 impl World {
+    /// The line a record is drawn by: its spell's, and for a weapon's shot the shooter's
+    /// ([`shot_line`]). The record itself carries no line for a shot, as in the original: the
+    /// drawing reads the shooter.
+    pub fn drawn_line(&self, record: &VisualEffect) -> u16 {
+        match record.source {
+            EffectAt::Figure(shooter) if record.kind == kind::PROJECTILE && record.spell == 0 => {
+                self.figure(shooter).map_or(0, shot_line)
+            }
+            _ => record.line,
+        }
+    }
+
     /// The cell an anchor is at now; `None` for no anchor and for a figure or object that is
     /// not there.
     pub fn effect_cell(&self, at: EffectAt) -> Option<Cell> {
@@ -341,6 +390,65 @@ impl World {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// Whose shot looks like what (0x007E0AA0): the hero's by the bow, an addon unit's by the
+    /// unit, any other's by the type of its weapon; a spell's projectile keeps its spell's line.
+    #[test]
+    fn a_shot_is_drawn_by_its_shooter() {
+        use crate::figure::{KIND_AVATAR, KIND_HERO, KIND_UNIT};
+        let shooter = |task: u8, unit_id: u16, weapon: u16, item: u16| {
+            let mut f = crate::Figure {
+                unit_id,
+                owner: 1,
+                cell: Cell::new(5, 5),
+                ..crate::Figure::default()
+            };
+            f.job.task = task;
+            f.ranged.kind = weapon;
+            f.equipment[3] = item;
+            f
+        };
+        // The troll Hurler (584) throws; its upgrade (1285) throws its own stone.
+        assert_eq!(shot_line(&shooter(KIND_UNIT, 584, 21, 2968)), 21);
+        assert_eq!(shot_line(&shooter(KIND_UNIT, 1285, 21, 3273)), 1285);
+        // The boundary, both sides.
+        assert_eq!(shot_line(&shooter(KIND_UNIT, 0x4C7, 16, 9)), 16);
+        assert_eq!(shot_line(&shooter(KIND_UNIT, 0x4C8, 16, 9)), 0x4C8);
+        // The avatar and a rune hero: the Fire Bow, whatever their unit row says.
+        assert_eq!(shot_line(&shooter(KIND_AVATAR, 0, 16, 3604)), 3604);
+        assert_eq!(shot_line(&shooter(KIND_HERO, 1500, 16, 3604)), 3604);
+
+        let mut w = World::new(crate::MapGrid::flat(32), crate::JobTable::from_millis(&[]));
+        w.insert(1, shooter(KIND_UNIT, 1285, 21, 3273));
+        let hash = w.sync_hash();
+        let mut shot = VisualEffect {
+            kind: kind::PROJECTILE,
+            line: 0,
+            spell: 0,
+            slot: 0,
+            source: EffectAt::Figure(1),
+            target: EffectAt::Cell(Cell::new(9, 5)),
+            start: 0,
+            length: 4,
+            stopped: None,
+        };
+        assert_eq!(w.drawn_line(&shot), 1285);
+        assert_eq!(w.sync_hash(), hash, "asking changes nothing");
+        shot.source = EffectAt::Figure(9);
+        assert_eq!(w.drawn_line(&shot), 0, "no shooter: the plain arrow");
+        (shot.source, shot.spell, shot.line) = (EffectAt::Figure(1), 77, 12);
+        assert_eq!(
+            w.drawn_line(&shot),
+            12,
+            "a spell's projectile is the spell's"
+        );
+        (shot.kind, shot.spell) = (kind::SPELL_HIT_TARGET, 0);
+        assert_eq!(
+            w.drawn_line(&shot),
+            12,
+            "another kind of record keeps its line"
+        );
+    }
 
     #[test]
     fn a_stopped_record_fades_over_thirty_ticks() {

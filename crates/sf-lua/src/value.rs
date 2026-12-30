@@ -505,6 +505,10 @@ pub struct Table {
     pub tag: Tag,
     cells: Vec<Cell>,
     index: KeyIndex,
+    /// Cells whose value was cleared but whose key is still indexed. A traversal must
+    /// resume past a key deleted under its cursor, and a re-added key reuses its cell;
+    /// `compact` reclaims them once they outnumber the live cells.
+    dead: usize,
     /// The 5.5 metatable (§2.4). Only the 5.5 dialect's `setmetatable` sets it; the 4.0
     /// path never does, so its tag-method dispatch is untouched.
     metatable: Option<Rc<RefCell<Table>>>,
@@ -516,6 +520,7 @@ impl Table {
             tag: 0,
             cells: Vec::new(),
             index: KeyIndex::default(),
+            dead: 0,
             metatable: None,
         }
     }
@@ -582,9 +587,16 @@ impl Table {
         }
         let k = key.key();
         if value.is_nil() {
-            if let Some(i) = self.index.remove(&k) {
+            // The cell and its index entry stay: the Lua 4.0 manual allows clearing fields
+            // during traversal, so `raw_next` must still find the deleted current key and
+            // resume after it. The tombstone is reused by a later write of the same key,
+            // and `compact` reclaims it once tombstones outnumber live cells.
+            if let Some(i) = self.index.get(&k).copied() {
                 if let Some(c) = self.cells.get_mut(i) {
-                    c.value = Value::Nil;
+                    if !c.value.is_nil() {
+                        c.value = Value::Nil;
+                        self.dead += 1;
+                    }
                 }
             }
             return Ok(false);
@@ -592,11 +604,17 @@ impl Table {
         match self.index.get(&k).copied() {
             Some(i) => {
                 if let Some(c) = self.cells.get_mut(i) {
+                    if c.value.is_nil() {
+                        self.dead = self.dead.saturating_sub(1);
+                    }
                     c.value = value;
                 }
                 Ok(false)
             }
             None => {
+                if self.dead > 0 && self.dead.saturating_mul(2) >= self.cells.len() {
+                    self.compact();
+                }
                 if self.cells.len() >= MAX_TABLE_CELLS {
                     return Err(crate::error::LuaError::runtime("table overflow"));
                 }
@@ -608,18 +626,37 @@ impl Table {
         }
     }
 
+    /// Drop cleared cells and rebuild the index for the cells that remain. Only an insert
+    /// calls it, so a traversal that merely clears fields never moves under its cursor; the
+    /// rebuilt index keeps a cursor naming a live key pointing at that key's new position.
+    fn compact(&mut self) {
+        if self.dead == 0 {
+            return;
+        }
+        let mut live = Vec::with_capacity(self.cells.len().saturating_sub(self.dead));
+        self.index.clear();
+        for cell in self.cells.drain(..) {
+            if !cell.value.is_nil() {
+                self.index.insert(cell.key.key(), live.len());
+                live.push(cell);
+            }
+        }
+        self.cells = live;
+        self.dead = 0;
+    }
+
     /// `next(t, key)` in insertion order; the first call passes a nil key. An unknown key
     /// is the reference's "invalid key for `next'" error.
     pub fn raw_next(&self, key: Option<&Value>) -> Option<Option<(Value, Value)>> {
         let start = match key {
             None => 0,
             Some(k) if k.is_nil() => 0,
-            Some(k) => match self.index.get(&k.key()) {
-                // The index map points at every live key, including ones whose value has
-                // been cleared; a missing key cannot appear here in normal use.
-                Some(i) if matches!(self.cells.get(*i), Some(c) if !c.value.is_nil()) => *i + 1,
-                _ => return None, // caller reports "invalid key"
-            },
+            // A cleared key is still indexed, so a delete under the cursor resumes at the
+            // following cell rather than ending the walk.
+            Some(k) => {
+                let i = self.index.get(&k.key())?;
+                *i + 1
+            }
         };
         for i in start..self.cells.len() {
             if let Some(c) = self.cells.get(i) {
@@ -657,6 +694,21 @@ impl Table {
         max
     }
 
+    /// [`array_len`](Self::array_len) as a count a consumer may trust. `n` is a
+    /// script-written field, so `getn` reporting it raw is the reference's view;
+    /// anything that casts it, reserves for it or loops to it refuses a value outside
+    /// `0..=MAX_TABLE_CELLS` first (a negative one would become `usize::MAX` in a cast).
+    pub fn array_len_checked(&self) -> crate::error::R<usize> {
+        let n = self.array_len();
+        if n < 0 {
+            return Err(crate::error::LuaError::runtime("table length is negative"));
+        }
+        if n > MAX_TABLE_CELLS as i64 {
+            return Err(crate::error::LuaError::runtime("table overflow"));
+        }
+        Ok(n as usize)
+    }
+
     /// Every live pair, in insertion order.
     pub fn pairs(&self) -> Vec<(Value, Value)> {
         self.cells
@@ -670,6 +722,17 @@ impl Table {
     pub fn array_slice(&self) -> Vec<Value> {
         let n = self.array_len();
         let mut out = Vec::with_capacity((n.min(4096)) as usize);
+        for i in 1..=n {
+            out.push(self.raw_get(&Value::Number(i as f64)));
+        }
+        out
+    }
+
+    /// [`array_slice`](Self::array_slice) for a length already validated by
+    /// [`array_len_checked`](Self::array_len_checked) at a call site that charged the
+    /// memory budget: the script-written `n` is not read or trusted again here.
+    pub fn array_slice_of(&self, n: usize) -> Vec<Value> {
+        let mut out = Vec::with_capacity(n.min(4096));
         for i in 1..=n {
             out.push(self.raw_get(&Value::Number(i as f64)));
         }

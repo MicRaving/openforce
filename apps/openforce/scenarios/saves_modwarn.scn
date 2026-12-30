@@ -7,8 +7,11 @@
 # run with OPENFORCE_MODS_ROOT set (or the other way round), and the older save's row is the
 # selected one. Each run is green on its own: the list opens, this run's quicksave is written and
 # not warned (its record is this run's), and the list is captured both times. The warning text of
-# the selected row is printed as `saveload.warning` (empty when the save matches).
+# the selected row is printed as `saveload.warning` (empty when the save matches). This single-run
+# scene asserts only `saveload.warning == ""`; the mismatch-warning comparison needs the second run
+# with OPENFORCE_MODS_ROOT over the same save folder and is not asserted here.
 set covers save,ui
+set retired suite243, covered elsewhere: all 4 expects covered by restore_inert_nowarn.scn lines 22,27,32,40; no active golden
 set window 1280 720
 set autostart on
 set speed 3

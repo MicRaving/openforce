@@ -108,6 +108,7 @@ impl Draw {
                 offset: 0.0,
                 resolve_seconds: None,
                 work_looped: false,
+                clamped: false,
             };
             let phase = clip_time(ClipKind::Walk, 1.0, &clock);
             if phase + 0.5 < self.phase {

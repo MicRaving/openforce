@@ -1,0 +1,35 @@
+# portrait182_man (lane hover182, UI-01-241, UI-01-81): a man avatar of level 1 in the detail portrait, then
+# one own unit: 0x00A48A70 shows the rune-power sign for the avatar only.
+set covers ui,render
+set gamedata needed
+set window 1920 1080
+set autostart on
+set avatar_head male 1
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set timeout 400
+
+wait_until phase == InGame within 180s
+setup peace
+setup select_hero
+wait 2s
+print ui.portrait
+print ui.selection_classes
+print ui.rune_sign
+expect ui.selection_classes contains [true, false]
+expect ui.portrait.shown == [1.323,1.997]
+expect ui.rune_sign == 100
+capture man
+
+setup spawn 1035 133 131 1 1
+let u = nearest ally
+pan_to cell 133 131
+wait 10f
+click figure $u
+wait 1s
+expect figure.$u.selected == true
+print ui.portrait
+print ui.rune_sign
+expect ui.rune_sign == null
+capture unit

@@ -27,7 +27,19 @@ fn t001_kills_add_up_to_the_saved_experience_and_the_level_up_tick() {
         println!("skip: no GameData.cff");
         return;
     }
-    let catalog = XpCatalog::from_database(&sf_data::Database::load(&cff).unwrap());
+    let db = sf_data::Database::load(&cff).unwrap();
+    let catalog = XpCatalog::from_database(&db);
+    // The prey races (chunk 2022 Flags bit 2, 0x0066DB10): a prey animal's death sends no
+    // credit event at all (0x006F4A57 skips 0x006F7E04).
+    let prey: std::collections::BTreeSet<u8> = db
+        .table(2022)
+        .map(|t| {
+            t.iter()
+                .filter(|r| r.u8("Flags").unwrap_or(0) & 0x04 != 0)
+                .filter_map(|r| r.u8("CreoID"))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut kills: BTreeMap<u16, u32> = BTreeMap::new();
     let mut total = 0u32;
     let mut level_tick = None;
@@ -53,8 +65,17 @@ fn t001_kills_add_up_to_the_saved_experience_and_the_level_up_tick() {
             if !died || f.owner != 0 {
                 continue;
             }
-            // Credited to the avatar when it holds the last player-owned hate entry and the
-            // player's figures hold more than 10 % of the hate.
+            // A prey race never sends the credit event (RACE-01-10): no experience.
+            if prey.contains(&f.race) {
+                log.push(format!(
+                    "t{} unit {} race {} prey, not credited",
+                    view.tick, f.unit_id, f.race
+                ));
+                continue;
+            }
+            // Credited to player 1 when its figures hold more than 10 % of the hate; the
+            // credited figure is the last player-owned hate entry, whoever its kind is (any
+            // owned figure - avatar, hero, worker - credits its player, FIG-STAT-T6 rule 1).
             let owner_of = |i: u16| view.before.get(&i).map_or(0, |g| g.owner);
             let all: u32 = f.hate.iter().map(|e| u32::from(e.hate)).sum();
             let mine: u32 = f
@@ -66,14 +87,8 @@ fn t001_kills_add_up_to_the_saved_experience_and_the_level_up_tick() {
             let last = f
                 .hate
                 .iter()
-                .rfind(|e| e.figure != 0 && e.hate != 0 && owner_of(e.figure) == 1)
-                .map(|e| e.figure);
-            let hero_kill = last.is_some_and(|i| {
-                view.before
-                    .get(&i)
-                    .is_some_and(|g| g.unit_id == 0 && g.race == 0)
-            });
-            if all == 0 || mine * 100 <= all * 10 || !hero_kill {
+                .rfind(|e| e.figure != 0 && e.hate != 0 && owner_of(e.figure) == 1);
+            if all == 0 || mine * 100 <= all * 10 || last.is_none() {
                 log.push(format!("t{} unit {} not credited", view.tick, f.unit_id));
                 continue;
             }

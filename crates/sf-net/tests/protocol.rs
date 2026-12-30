@@ -19,11 +19,13 @@ use sf_game::rts::{ProductionItem, Resource};
 use sf_game::stance::FollowerRole;
 use sf_game::{Cell, Command};
 use sf_net::link::{Link, PeerId};
-use sf_net::lobby::{assign_owners, team_bytes, Client, ClientState, Host, Setup};
+use sf_net::lobby::{assign_owners, team_bytes, Client, ClientState, Host, Setup, StartSeat};
 use sf_net::proto::{
-    decode, encode_message, password_hash, DecodeError, Message, Refusal, SeatByte, CHAT_ALL,
-    KIND_CMD, KIND_PING, KIND_SAVE_OFFER, KIND_WELCOME, MAX_COMMANDS, MAX_GROUP, MAX_PAYLOAD,
-    MAX_SEATS, MAX_TEXT, PROTOCOL_VERSION,
+    decode, decode_modlist_payload, encode_message, encode_modlist_frames, password_hash,
+    validate_modlist, DecodeError, Message, ModListAssembly, ModListData, ModListEntry,
+    ModListRepo, Refusal, SeatByte, CHAT_ALL, KIND_CMD, KIND_MODLIST, KIND_MODLIST_CHUNK,
+    KIND_PING, KIND_SAVE_OFFER, KIND_WELCOME, MAX_COMMANDS, MAX_GROUP, MAX_MODLIST_ENTRIES,
+    MAX_PAYLOAD, MAX_SEATS, MAX_SESSION_ID, MAX_TEXT, PROTOCOL_VERSION, SYNC_CHECK, SYNC_STEPS,
 };
 use sf_net::session::{is_hash_tick, Session, HASH_EVERY};
 use sf_net::testkit::{BusLink, FakeBus};
@@ -40,6 +42,7 @@ fn id(rules: u64, map: u64) -> sf_net::lobby::Identity {
         exe: 0xE1,
         gamedata: 0xDA7A,
         jobdata: 0x10B,
+        mods: 0,
     }
 }
 
@@ -334,6 +337,16 @@ fn every_command() -> Vec<Command> {
         Command::SetOrderStagger { on: true },
         Command::SetAutoAttack { avatar: 0, hero: 2 },
         Command::SetAvatarChase { on: false },
+        Command::DissolveFormation { group: vec![3, 4] },
+        Command::GroupAttackMove {
+            group: vec![3, 4],
+            to: Cell::new(7, 9),
+        },
+        Command::SetFormationFight { on: true },
+        Command::BindStone {
+            player: 2,
+            cell: Cell::new(20, 21),
+        },
     ]
 }
 
@@ -382,6 +395,10 @@ fn every_message() -> Vec<Message> {
             exe_hash: 0xE1,
             gamedata_hash: 0xDA7A,
             jobdata_hash: 0x10B,
+            sync_check: SYNC_CHECK,
+            sync_steps: SYNC_STEPS,
+            mods_hash: 0,
+            mods_override: false,
         },
         Message::Welcome {
             player: 2,
@@ -465,6 +482,52 @@ fn every_message() -> Vec<Message> {
             to: 3,
             from: 2,
             frame: vec![7, 1, 0, 9],
+        },
+        Message::ModList {
+            set_hash: 0x1234,
+            entries: vec![ModListEntry {
+                id: "demo".into(),
+                version: "1.2.0".into(),
+                mod_hash: 0xABCD,
+                sha256: Some([7; 32]),
+                repo: Some(ModListRepo {
+                    id: "openforce-community".into(),
+                    root_fingerprint: "a".repeat(64),
+                    url: "https://example.org/index/".into(),
+                }),
+                inert: false,
+                options: Vec::new(),
+            }],
+        },
+        Message::ModListChunk {
+            index: 0,
+            last: true,
+            crc: sf_net::hero::crc32(b"mod list bytes"),
+            data: b"mod list bytes".to_vec(),
+        },
+        Message::ModListRequest,
+        Message::Race { player: 2, race: 7 },
+        Message::StartPoint {
+            player: 2,
+            start: 3,
+        },
+        Message::Leave,
+        Message::PartAsk {
+            epoch: 1,
+            player: 3,
+            seq: 65_535,
+        },
+        Message::PartHave {
+            epoch: 1,
+            player: 3,
+            seq: 0,
+            closed: true,
+        },
+        Message::Part {
+            epoch: 1,
+            player: 3,
+            seq: 7,
+            tick: 90_000,
         },
     ]
     .into_iter()
@@ -930,6 +993,10 @@ fn the_first_input_delay_ticks_run_without_receipts_and_the_window_holds() {
         a.pump(&mut link_a, step);
         b.pump(&mut link_b, step);
     }
+    // a runs its queued ticks: its own applied tick (6) is no longer the floor; b's applied 3 is.
+    for t in 3..=6u64 {
+        assert!(a.run(t).is_some(), "a runs {t}");
+    }
     assert!(a.can_run(7), "b applied 3: the window reaches 7");
     assert!(!a.can_run(8), "the window is 4 ticks past b's applied tick");
 }
@@ -1141,6 +1208,7 @@ fn three_clients_join_in_seat_order_and_start() {
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     };
     let mut host = Host::new(setup.clone(), "host".into(), id(0xAA, 0xBB), 42);
     let mut clients: Vec<Client> = (0..3).map(|_| Client::new()).collect();
@@ -1194,7 +1262,32 @@ fn three_clients_join_in_seat_order_and_start() {
         let (_, decoded) = client.setup.as_ref().expect("the lobby setup");
         assert_eq!(decoded.map_stem, "Coop_02_light");
     }
-    // Ready, then start: the host's human seats are all ready, so the game starts.
+    // Every player has its hero before readying: the waiting line names a player without one,
+    // and the host's automatic start only fires once that line is empty.
+    let host_card = sf_net::hero::HeroCard {
+        name: "host".into(),
+        ..Default::default()
+    };
+    wire.extend(host.set_own_hero(host_card.encode().expect("the host hero encodes")));
+    for i in 0..clients.len() {
+        let player = i as u8 + 2;
+        let card = sf_net::hero::HeroCard {
+            name: format!("client {player}"),
+            ..Default::default()
+        };
+        let blob = card.encode().expect("a client hero encodes");
+        let mut frames = Vec::new();
+        sf_net::lobby::hero_frames(player, &blob, HOST, &mut frames);
+        for (_, frame) in frames {
+            let message = decode(&frame).expect("decodes");
+            for (dest, reply) in host.handle(PeerId(u16::from(player)), &message) {
+                wire.push((dest, reply));
+            }
+        }
+    }
+    route(&mut wire, &mut host, &mut clients);
+    // Ready, then start: the host's human seats are all ready with their heroes, so the game
+    // starts.
     for (i, _) in clients.iter().enumerate() {
         let player = i as u8 + 2;
         wire.extend(host.ready(player, true));
@@ -1242,6 +1335,7 @@ fn a_wrong_version_or_a_full_lobby_is_refused_with_a_readable_reason() {
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     };
     let mut host = Host::new(setup, "host".into(), id(0xAA, 0xBB), 7);
     // A client of another protocol version is refused with the reason.
@@ -1256,6 +1350,10 @@ fn a_wrong_version_or_a_full_lobby_is_refused_with_a_readable_reason() {
         exe_hash: 0xE1,
         gamedata_hash: 0xDA7A,
         jobdata_hash: 0x10B,
+        sync_check: SYNC_CHECK,
+        sync_steps: SYNC_STEPS,
+        mods_hash: 0,
+        mods_override: false,
     })
     .expect("encodes");
     let replies = host.handle(PeerId(9), &decode(&wrong).expect("decodes"));
@@ -1279,12 +1377,52 @@ fn a_wrong_version_or_a_full_lobby_is_refused_with_a_readable_reason() {
         exe_hash: 0xE1,
         gamedata_hash: 0xDA7A,
         jobdata_hash: 0x10B,
+        sync_check: SYNC_CHECK,
+        sync_steps: SYNC_STEPS,
+        mods_hash: 0,
+        mods_override: false,
     })
     .expect("encodes");
     let replies = host.handle(PeerId(9), &decode(&wrong_rules).expect("decodes"));
     match decode(&replies[0].1).expect("decodes") {
         Message::Refused { reason, .. } => assert_eq!(reason, Refusal::Rules),
         other => panic!("expected a refusal, got {other:?}"),
+    }
+    // The sync-check setting and its steps are compared too (MP-01-15, the original's connect
+    // strings 0x00BBAE00): a peer that checks at another setting or another interval is refused.
+    for (sync_check, sync_steps, reason) in [
+        (SYNC_CHECK.wrapping_add(1), SYNC_STEPS, Refusal::SyncCheck),
+        (
+            SYNC_CHECK,
+            SYNC_STEPS.wrapping_add(1),
+            Refusal::SyncCheckSteps,
+        ),
+    ] {
+        let other = encode_message(&Message::Hello {
+            version: PROTOCOL_VERSION,
+            rules_hash: 0xAA,
+            map_hash: 0xBB,
+            seat_count: 1,
+            name: "late".into(),
+            nonce: 0,
+            password: 0,
+            exe_hash: 0xE1,
+            gamedata_hash: 0xDA7A,
+            jobdata_hash: 0x10B,
+            sync_check,
+            sync_steps,
+            mods_hash: 0,
+            mods_override: false,
+        })
+        .expect("encodes");
+        let replies = host.handle(PeerId(9), &decode(&other).expect("decodes"));
+        match decode(&replies[0].1).expect("decodes") {
+            Message::Refused { reason: got, text } => {
+                assert_eq!(got, reason);
+                assert!(text.contains("sync-check"), "{text}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
     // Two joins fill the two seats; the third is full.
     let good = encode_message(&Message::Hello {
@@ -1298,6 +1436,10 @@ fn a_wrong_version_or_a_full_lobby_is_refused_with_a_readable_reason() {
         exe_hash: 0xE1,
         gamedata_hash: 0xDA7A,
         jobdata_hash: 0x10B,
+        sync_check: SYNC_CHECK,
+        sync_steps: SYNC_STEPS,
+        mods_hash: 0,
+        mods_override: false,
     })
     .expect("encodes");
     let message = decode(&good).expect("decodes");
@@ -1381,6 +1523,7 @@ fn chat_is_relayed_and_bounded() {
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     };
     let mut host = Host::new(setup, "host".into(), id(0, 0), 7);
     let hello = encode_message(&Message::Hello {
@@ -1394,6 +1537,10 @@ fn chat_is_relayed_and_bounded() {
         exe_hash: 0xE1,
         gamedata_hash: 0xDA7A,
         jobdata_hash: 0x10B,
+        sync_check: SYNC_CHECK,
+        sync_steps: SYNC_STEPS,
+        mods_hash: 0,
+        mods_override: false,
     })
     .expect("encodes");
     let _ = host.handle(PeerId(2), &decode(&hello).expect("decodes"));
@@ -1454,6 +1601,7 @@ fn the_setup_round_trips_its_teams_and_the_hashes_gate_the_handshake() {
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     };
     let encoded = setup.encode().expect("the setup encodes");
     let decoded = Setup::decode(&encoded).expect("the setup decodes");
@@ -1477,6 +1625,10 @@ fn the_setup_round_trips_its_teams_and_the_hashes_gate_the_handshake() {
                 exe_hash: 0xE1,
                 gamedata_hash: 0xDA7A,
                 jobdata_hash: 0x10B,
+                sync_check: SYNC_CHECK,
+                sync_steps: SYNC_STEPS,
+                mods_hash: 0,
+                mods_override: false,
             })
             .expect("encodes"),
         )
@@ -1529,6 +1681,10 @@ fn the_hellos_file_hashes_are_compared_in_the_engines_order() {
                 exe_hash: exe,
                 gamedata_hash: gamedata,
                 jobdata_hash: jobdata,
+                sync_check: SYNC_CHECK,
+                sync_steps: SYNC_STEPS,
+                mods_hash: 0,
+                mods_override: false,
             })
             .expect("encodes"),
         )
@@ -1594,6 +1750,7 @@ fn two_v_two_setup() -> Setup {
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     }
 }
 
@@ -1650,6 +1807,20 @@ fn a_two_v_two_lobby_seats_teams_heroes_and_starts_only_when_everyone_is_ready()
     deliver(out, &mut clients);
     let out = host.handle(PeerId(3), &Message::Team { player: 3, team: 7 });
     assert!(out.is_empty(), "team 7 is over the limit");
+    // Bob picks his own seat's race (FACTION-02-4), whatever player number the payload claims;
+    // race 0 and a sender that is no player change nothing.
+    let out = host.handle(PeerId(3), &Message::Race { player: 2, race: 7 });
+    assert!(!out.is_empty());
+    deliver(out, &mut clients);
+    let races: Vec<u8> = host.setup.slots.iter().map(|s| s.race).collect();
+    assert_eq!(races, vec![1, 1, 7, 5]);
+    for (peer, race) in [(3, 0), (9, 7), (3, 7)] {
+        let out = host.handle(PeerId(peer), &Message::Race { player: 3, race });
+        assert!(out.is_empty(), "peer {peer} race {race}");
+    }
+    let out = host.set_seat_race(2, 5);
+    deliver(out, &mut clients);
+    assert!(host.set_seat_race(9, 7).is_empty(), "no such seat");
     // Each joiner sends its hero (a blob over one chunk) and readies.
     for (i, player) in [2u8, 3].iter().enumerate() {
         let blob = sf_net::hero::HeroCard {
@@ -1706,6 +1877,84 @@ fn a_two_v_two_lobby_seats_teams_heroes_and_starts_only_when_everyone_is_ready()
     );
     let out = host.start().expect("everyone is ready");
     deliver(out, &mut clients);
+    assert!(clients
+        .iter()
+        .all(|c| matches!(c.state, ClientState::Started { seed: 9, .. })));
+}
+
+#[test]
+fn auto_start_waits_for_every_players_hero_as_well_as_ready() {
+    let mut host = Host::new(two_v_two_setup(), "host".into(), id(0xAA, 0xBB), 9);
+    let card = sf_net::hero::HeroCard {
+        name: "Host".into(),
+        ..Default::default()
+    };
+    let out = host.set_own_hero(card.encode().unwrap());
+    assert!(out.is_empty(), "no joiner yet");
+    let mut clients = vec![Client::new(), Client::new()];
+    for (i, name) in ["ann", "bob"].iter().enumerate() {
+        let hello = clients[i].hello(id(0xAA, 0xBB), 1, name).unwrap();
+        let out = host.handle(PeerId(100 + i as u16), &decode(&hello).unwrap());
+        deliver(out, &mut clients);
+    }
+    let starts = |out: &[(PeerId, Vec<u8>)]| {
+        out.iter()
+            .filter(|(_, frame)| matches!(decode(frame), Ok(Message::Start { .. })))
+            .count()
+    };
+    // Ready before the hero arrives: no Start until the lobby's waiting line is empty.
+    let out = host.handle(
+        PeerId(2),
+        &Message::Ready {
+            player: 2,
+            ready: true,
+        },
+    );
+    assert_eq!(starts(&out), 0, "ann has no hero yet");
+    deliver(out, &mut clients);
+    assert!(!host.started);
+    // Ann's hero arrives; Bob is not ready yet.
+    let ann_hero = sf_net::hero::HeroCard {
+        name: "ann".into(),
+        ..Default::default()
+    }
+    .encode()
+    .unwrap();
+    let mut frames = Vec::new();
+    sf_net::lobby::hero_frames(2, &ann_hero, PeerId(1), &mut frames);
+    for (_, frame) in frames {
+        let out = host.handle(PeerId(2), &decode(&frame).unwrap());
+        assert_eq!(starts(&out), 0, "bob is not ready yet");
+        deliver(out, &mut clients);
+    }
+    // Bob readies (before his hero): still no Start.
+    let out = host.handle(
+        PeerId(3),
+        &Message::Ready {
+            player: 3,
+            ready: true,
+        },
+    );
+    assert_eq!(starts(&out), 0, "bob has no hero yet");
+    deliver(out, &mut clients);
+    assert!(!host.started);
+    // Bob's hero completes the lobby: the host starts every joiner.
+    let bob_hero = sf_net::hero::HeroCard {
+        name: "bob".into(),
+        ..Default::default()
+    }
+    .encode()
+    .unwrap();
+    let mut frames = Vec::new();
+    sf_net::lobby::hero_frames(3, &bob_hero, PeerId(1), &mut frames);
+    let mut started = 0;
+    for (_, frame) in frames {
+        let out = host.handle(PeerId(3), &decode(&frame).unwrap());
+        started += starts(&out);
+        deliver(out, &mut clients);
+    }
+    assert_eq!(started, 2, "one Start goes to each of the two joiners");
+    assert!(host.started);
     assert!(clients
         .iter()
         .all(|c| matches!(c.state, ClientState::Started { seed: 9, .. })));
@@ -1801,6 +2050,406 @@ fn the_team_limit_is_capped_at_the_engines_four_teams() {
     );
 }
 
+/// The_Pit's 2-team section (MAP-01-15): 8 starts, 0..3 team 1 (races 6, 5, 1, 2) and 4..7
+/// team 2 (races 1, 5, 6, 2). Host at start 0, start 1 open, 2 and 3 closed, 4 and 5 computers,
+/// 6 and 7 closed.
+fn the_pit_teamed_setup() -> Setup {
+    let races = [6u8, 5, 1, 2, 1, 5, 6, 2];
+    let kinds = [0u8, 0, 2, 2, 1, 1, 2, 2];
+    Setup {
+        levels: Vec::new(),
+        map_stem: "lan/The_Pit".into(),
+        slots: (0..8)
+            .map(|i| SeatByte {
+                kind: kinds[i],
+                owner: 0,
+                race: races[i],
+                team: 0,
+            })
+            .collect(),
+        difficulty: 1,
+        team_limit: 2,
+        template: String::new(),
+        players: Vec::new(),
+        password: false,
+        order_stagger: false,
+        formation_fight: false,
+    }
+}
+
+/// MAP-01-15 (lane versus226): a versus map is seated by its section's teams. Every playing
+/// seat takes its start's team, a closed seat none; a team pick moves the player to the first
+/// free start of that team (the original refills the start list with the team's starts), and a
+/// start pick moves the team with the start. The game's team bytes follow the seat's team
+/// (team 1 -> byte 0, team 2 -> byte 1); the computer seats take the owners after the humans.
+#[test]
+fn a_versus_map_is_seated_by_its_sections_teams_and_team_picks_move_the_start() {
+    let mut host = Host::new(the_pit_teamed_setup(), "host".into(), id(0xAA, 0xBB), 9);
+    host.auto_start = false;
+    host.set_seat_teams(vec![1, 1, 1, 1, 2, 2, 2, 2]);
+    let teams: Vec<u8> = host.setup.slots.iter().map(|s| s.team).collect();
+    assert_eq!(
+        teams,
+        [1, 1, 0, 0, 2, 2, 0, 0],
+        "each playing seat its start's team"
+    );
+    // A joiner takes the open start 1 (team 1, owner 2).
+    let mut client = Client::new();
+    let hello = client.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    let out = host.handle(PeerId(100), &decode(&hello).unwrap());
+    deliver(out, &mut [client]);
+    assert_eq!(host.admitted, Some(2));
+    assert_eq!(
+        (host.setup.slots[1].kind, host.setup.slots[1].owner),
+        (0, 2)
+    );
+    // Picking team 2 moves the joiner to the first free start of team 2: start 4 holds a
+    // computer, which takes the start left behind (1) and that start's own race (Orcs, 5).
+    let _ = host.handle(PeerId(2), &Message::Team { player: 2, team: 2 });
+    assert_eq!(
+        (
+            host.setup.slots[4].kind,
+            host.setup.slots[4].owner,
+            host.setup.slots[4].team
+        ),
+        (0, 2, 2),
+        "the joiner at start 4, team 2"
+    );
+    assert_eq!(
+        (
+            host.setup.slots[1].kind,
+            host.setup.slots[1].race,
+            host.setup.slots[1].team
+        ),
+        (1, 5, 1),
+        "the computer at start 1, start 1's race and team"
+    );
+    // A start pick moves the team with the start: start 6 is a closed seat of team 2; the closed
+    // seat that goes to start 4 has no team.
+    let _ = host.handle(
+        PeerId(2),
+        &Message::StartPoint {
+            player: 2,
+            start: 6,
+        },
+    );
+    assert_eq!(
+        (
+            host.setup.slots[6].kind,
+            host.setup.slots[6].owner,
+            host.setup.slots[6].team
+        ),
+        (0, 2, 2),
+        "the joiner at start 6"
+    );
+    assert_eq!(
+        (host.setup.slots[4].kind, host.setup.slots[4].team),
+        (2, 0),
+        "the closed seat at start 4"
+    );
+    // The host picks team 2: it moves from start 0 to the first free start of team 2, now the
+    // closed start 4; the closed seat takes start 0 and no team. Two machines of one team are
+    // allowed (the host and the joiner are allies on team 2).
+    host.set_team(0, 2);
+    assert_eq!(
+        (
+            host.setup.slots[4].kind,
+            host.setup.slots[4].owner,
+            host.setup.slots[4].team
+        ),
+        (0, 1, 2),
+        "the host at start 4, team 2"
+    );
+    assert_eq!((host.setup.slots[0].kind, host.setup.slots[0].team), (2, 0));
+    // The engine's team bytes: team 2 -> byte 1 for both humans; the computers (owners 3 and 4,
+    // after the two humans) are at start 1 in team 1 (byte 0) and start 5 in team 2 (byte 1).
+    assert_eq!(
+        team_bytes(&host.setup.slots),
+        vec![(3, 0), (1, 1), (4, 1), (2, 1)]
+    );
+    // A pick of the own team moves nothing.
+    let before = host.setup.slots.clone();
+    assert!(host.set_team(4, 2).is_empty());
+    assert_eq!(host.setup.slots, before);
+    // A team the section lacks (the limit is 2 here) is refused.
+    let before = host.setup.slots.clone();
+    assert!(host.set_team(0, 3).is_empty());
+    assert_eq!(host.setup.slots, before);
+}
+
+/// Owner decisions kept on a versus map seated by its section's teams (lane versus226,
+/// FACTION-02-4, FACTION-02-6): start and race stay separate per seat (a chosen race goes with
+/// its player to another start, an unchosen one is the start's own); allies may share a race
+/// (two seats of one team take the same race); computer players take seats and their start's
+/// team; every open seat is joinable and a lobby whose seats are all taken refuses a further
+/// joiner readably (Full).
+#[test]
+fn owner_decisions_hold_on_a_section_teamed_versus_lobby() {
+    let mut host = Host::new(the_pit_teamed_setup(), "host".into(), id(0xAA, 0xBB), 9);
+    host.auto_start = false;
+    host.set_seat_teams(vec![1, 1, 1, 1, 2, 2, 2, 2]);
+    // A computer seat plays in the team of its start: start 5 is a computer of team 2.
+    assert_eq!((host.setup.slots[5].kind, host.setup.slots[5].team), (1, 2));
+    // The host (start 0, team 1) chooses a race, then moves to start 2 (closed, team 1): the
+    // chosen race goes with it; the closed seat taking start 0 keeps start 0's own race (6).
+    host.set_seat_race(0, 7);
+    host.set_seat_start(0, 2).unwrap();
+    assert_eq!(
+        (
+            host.setup.slots[2].kind,
+            host.setup.slots[2].race,
+            host.setup.slots[2].team
+        ),
+        (0, 7, 1),
+        "the host at start 2 with its chosen race"
+    );
+    assert_eq!(
+        (
+            host.setup.slots[0].kind,
+            host.setup.slots[0].race,
+            host.setup.slots[0].team
+        ),
+        (2, 6, 0),
+        "the closed seat at start 0: start 0's own race, no team"
+    );
+    // Allies may share a race: the computer at start 1 is in the host's team and takes race 7.
+    let _ = host.set_seat_race(1, 7);
+    assert_eq!((host.setup.slots[1].race, host.setup.slots[2].race), (7, 7));
+    // The one open seat (start 1, owner 2) is joinable; a further joiner is refused readably.
+    let mut ann = Client::new();
+    let hello = ann.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    let out = host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
+    assert!(out.iter().any(|(_, f)| matches!(
+        decode(f),
+        Ok(Message::Welcome { player: 2, .. } | Message::Lobby { .. })
+    )));
+    let mut bob = Client::new();
+    let hello = bob.hello(id(0xAA, 0xBB), 1, "bob").unwrap();
+    let out = host.handle(PeerId(101), &decode(&hello).unwrap());
+    assert!(
+        out.iter().any(|(_, f)| matches!(
+            decode(f),
+            Ok(Message::Refused {
+                reason: Refusal::Full,
+                ..
+            })
+        )),
+        "the lobby is full"
+    );
+    assert_eq!(host.admitted, None);
+}
+
+/// MAP-01-15 / `0x0098FD20` / `0x00991220` (lane versus226 follow-up): changing the team
+/// limit of a versus lobby rebuilds the seat table from the map's section for the new limit.
+/// Every seated player and computer stays (owner, kind, chosen race, difficulty; ready marks
+/// are the players' and stay); a chosen race goes with its occupant and an unchosen one is
+/// the new start's own; each occupant takes a start of its own team when there is one, else
+/// the first free start; the remaining starts are open seats with fresh owners.
+#[test]
+fn a_team_limit_change_rebuilds_the_seats_from_the_maps_section() {
+    let two: Vec<StartSeat> = vec![1u8, 1, 1, 1, 2, 2, 2, 2]
+        .into_iter()
+        .zip([6u8, 5, 1, 2, 1, 5, 6, 2])
+        .map(|(team, race)| StartSeat { team, race })
+        .collect();
+    let four: Vec<StartSeat> = vec![1u8, 1, 2, 2, 3, 3, 4, 4]
+        .into_iter()
+        .zip([3u8, 4, 5, 6, 1, 2, 3, 4])
+        .map(|(team, race)| StartSeat { team, race })
+        .collect();
+    let mut host = Host::new(the_pit_teamed_setup(), "host".into(), id(0xAA, 0xBB), 9);
+    host.auto_start = false;
+    host.set_seat_sections([two, Vec::new(), four.clone()]);
+    host.set_seat_teams(vec![1, 1, 1, 1, 2, 2, 2, 2]);
+    // A joiner on the second open start (team 1, owner 2); the host picks race 7 (a chosen
+    // race); computer seat 4 gets level 2; the joiner is ready.
+    let mut ann = Client::new();
+    let hello = ann.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    let _ = host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
+    host.set_seat_race(0, 7);
+    host.set_seat_level(4, 2);
+    let _ = host.handle(
+        PeerId(2),
+        &Message::Ready {
+            player: 2,
+            ready: true,
+        },
+    );
+    assert!(host.players.iter().any(|p| p.player == 2 && p.ready));
+    // Four teams: the 4-team section's starts, 2 per team.
+    let out = host.set_team_limit(4);
+    assert!(!out.is_empty(), "the new setup is broadcast");
+    assert_eq!(host.setup.team_limit, 4);
+    let row = |s: &SeatByte| (s.kind, s.owner, s.team);
+    let rows: Vec<_> = host.setup.slots.iter().map(row).collect();
+    assert_eq!(
+        rows,
+        [
+            (0, 1, 1),
+            (0, 2, 1),
+            (1, 0, 2),
+            (1, 0, 2),
+            (0, 3, 3),
+            (0, 4, 3),
+            (0, 5, 4),
+            (0, 6, 4)
+        ],
+        "host and joiner on team 1, the computers on team 2, fresh open seats on 3 and 4"
+    );
+    assert_eq!(
+        host.setup.slots[0].race, 7,
+        "the host's chosen race goes with it"
+    );
+    assert_eq!(
+        host.setup.slots[1].race, four[1].race,
+        "an unchosen race is the new start's own"
+    );
+    assert_eq!(host.setup.slots[2].race, four[2].race);
+    assert_eq!(
+        host.setup.levels[2], 2,
+        "the computer's difficulty goes with it"
+    );
+    assert_eq!(host.setup.levels[0], 1);
+    assert!(
+        host.players.iter().any(|p| p.player == 2 && p.ready),
+        "the joiner's ready mark stays on the player"
+    );
+    assert_eq!(host.players.len(), 2, "no seated player is lost");
+    // Back to two teams: the same occupants in the 2-team section (4 + 4).
+    let out = host.set_team_limit(2);
+    assert!(!out.is_empty());
+    let rows: Vec<_> = host.setup.slots.iter().map(row).collect();
+    assert_eq!(
+        rows,
+        [
+            (0, 1, 1),
+            (0, 2, 1),
+            (0, 3, 1),
+            (0, 4, 1),
+            (1, 0, 2),
+            (1, 0, 2),
+            (0, 5, 2),
+            (0, 6, 2)
+        ]
+    );
+    assert_eq!(host.setup.slots[0].race, 7);
+    assert_eq!(host.setup.levels[4], 2);
+    assert!(host.players.iter().any(|p| p.player == 2 && p.ready));
+}
+
+/// MAP-01-15 / `0x0099D3E0`: a team limit the map has no section for, or whose section cannot
+/// seat every player and computer seated now, is refused: the setup is unchanged and nothing
+/// is sent (no one is dropped).
+#[test]
+fn a_team_limit_without_a_big_enough_section_is_refused_and_loses_nobody() {
+    let setup = Setup {
+        levels: Vec::new(),
+        map_stem: "lan/Test_Map".into(),
+        // Host (team 1) and two computers (team 3): three occupants.
+        slots: vec![seat(0, 1, 1), seat(1, 2, 3), seat(1, 3, 3)],
+        difficulty: 1,
+        team_limit: 3,
+        template: String::new(),
+        players: Vec::new(),
+        password: false,
+        order_stagger: false,
+        formation_fight: false,
+    };
+    let mut host = Host::new(setup, "host".into(), id(0xAA, 0xBB), 5);
+    host.auto_start = false;
+    // Fallfire's shape: 2 starts at 2 teams, 3 starts at 3 teams, no 4-team section.
+    let two: Vec<StartSeat> = vec![
+        StartSeat { team: 1, race: 1 },
+        StartSeat { team: 2, race: 2 },
+    ];
+    let three: Vec<StartSeat> = vec![
+        StartSeat { team: 1, race: 1 },
+        StartSeat { team: 2, race: 2 },
+        StartSeat { team: 3, race: 3 },
+    ];
+    host.set_seat_sections([two, three, Vec::new()]);
+    host.set_seat_teams(vec![1, 3, 3]);
+    let before = host.setup.clone();
+    assert!(
+        host.set_team_limit(2).is_empty(),
+        "2 teams seat 2 starts, 3 occupants are seated"
+    );
+    assert_eq!(host.setup, before);
+    assert!(
+        host.set_team_limit(4).is_empty(),
+        "the map has no 4-team section"
+    );
+    assert_eq!(host.setup, before);
+    assert_eq!(host.players.len(), 1);
+}
+
+/// MAP-01-15 / `0x19C1`: the host page's player limit refuses a further joiner readably; a
+/// resent Hello of an already joined player is still answered.
+#[test]
+fn the_host_page_player_limit_refuses_a_further_joiner() {
+    let mut host = Host::new(two_v_two_setup(), "host".into(), id(0xAA, 0xBB), 3);
+    host.auto_start = false;
+    host.set_player_limit(Some(2));
+    assert_eq!(host.player_limit(), Some(2));
+    let mut ann = Client::new();
+    let hello = ann.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    let _ = host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
+    let mut bob = Client::new();
+    let other = bob.hello(id(0xAA, 0xBB), 2, "bob").unwrap();
+    let out = host.handle(PeerId(101), &decode(&other).unwrap());
+    assert!(
+        out.iter().any(|(_, f)| matches!(
+            decode(f),
+            Ok(Message::Refused {
+                reason: Refusal::Full,
+                text
+            }) if text.contains("player limit")
+        )),
+        "the player limit is 2: a third player is refused readably"
+    );
+    assert_eq!(host.players.len(), 2);
+    let _ = host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
+}
+
+/// MAP-01-15 (lane versus226): the lobby's wire does not change for a versus map's section
+/// seats. The same `Setup` record carries the section's slot count (8 for The_Pit's 2-team
+/// section, the largest any shipped versus map needs) with its team bytes, and encodes and
+/// decodes to the same setup byte for byte as any other seat table.
+#[test]
+fn a_versus_lobby_of_eight_section_slots_round_trips_the_same_setup_record() {
+    let mut setup = the_pit_teamed_setup();
+    setup.slots = setup
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| SeatByte {
+            team: if i < 4 { 1 } else { 2 },
+            ..*s
+        })
+        .collect();
+    // The wire carries one difficulty byte per seat; the host fills the missing ones from the
+    // lobby difficulty.
+    setup.levels = vec![setup.difficulty.min(3); setup.slots.len()];
+    let bytes = setup.encode().expect("eight slots fit MAX_SEATS");
+    assert_eq!(Setup::decode(&bytes).unwrap(), setup);
+    // The same 8 slots as before the change (no field added): the payload starts with the map
+    // stem's length byte and the stem, then the slot count byte 8.
+    assert_eq!(
+        bytes.first().map(|b| usize::from(*b)),
+        Some(setup.map_stem.len()),
+        "the map stem's length byte first"
+    );
+    assert_eq!(
+        bytes.get(1 + setup.map_stem.len()),
+        Some(&8u8),
+        "one count byte, then eight 5-byte slots"
+    );
+}
+
 #[test]
 fn the_host_sets_seat_kinds_only_while_alone_and_owners_follow_the_seat_order() {
     let seat = |kind| SeatByte {
@@ -1819,6 +2468,7 @@ fn the_host_sets_seat_kinds_only_while_alone_and_owners_follow_the_seat_order() 
         players: Vec::new(),
         password: false,
         order_stagger: false,
+        formation_fight: false,
     };
     let mut host = Host::new(setup, "host".into(), id(0xAA, 0xBB), 3);
     // Seat 2 becomes a player seat, seat 3 a computer: owners 1..3 over the open seats.
@@ -1883,4 +2533,533 @@ fn hero_blobs_round_trip_and_refuse_garbage() {
     // A chunk outside its blob is refused.
     assert!(asm.offer(5, 3, &[1]).is_none());
     assert!(asm.offer(0, 0, &[1]).is_none());
+}
+
+// ---------------------------------------------------------------- MODREPO L5: the mod list and refusal
+
+/// MODREPO-01-139, -140: `ModList` round-trips whole and in chunks; every bound refuses oversized
+/// or malformed entries without panicking.
+#[test]
+fn modrepo_01_139_modlist_round_trips_and_chunks_reassemble() {
+    let entry = ModListEntry {
+        id: "greyfell_extended".into(),
+        version: "1.2.0".into(),
+        mod_hash: 0x0123_4567_89AB_CDEF,
+        sha256: Some([0xAB; 32]),
+        repo: Some(ModListRepo {
+            id: "openforce-community".into(),
+            root_fingerprint: "cd".repeat(32),
+            url: format!("https://example.org/{}", "p".repeat(1900)),
+        }),
+        inert: false,
+        options: Vec::new(),
+    };
+    let small = ModListData {
+        set_hash: 0xDEAD_BEEF,
+        entries: vec![entry.clone()],
+    };
+    let frames = encode_modlist_frames(&small).expect("encodes");
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].first().copied(), Some(KIND_MODLIST));
+    let decoded = decode(&frames[0]).expect("decodes");
+    assert_eq!(
+        decoded,
+        Message::ModList {
+            set_hash: small.set_hash,
+            entries: small.entries.clone(),
+        }
+    );
+
+    // A list over one datagram's budget splits into 1024-byte chunks and reassembles under the
+    // same bounds, even out of order and with duplicates.
+    let mut big = ModListData {
+        set_hash: 0xCAFE,
+        entries: Vec::new(),
+    };
+    for i in 0..40u32 {
+        big.entries.push(ModListEntry {
+            id: format!("mod_{i:02}"),
+            version: format!("1.0.{i}"),
+            mod_hash: u64::from(i) + 1,
+            sha256: None,
+            repo: Some(ModListRepo {
+                id: "repo".into(),
+                root_fingerprint: "0f".repeat(32),
+                url: format!("https://example.org/{}/{}", i, "x".repeat(1900)),
+            }),
+            inert: false,
+            options: Vec::new(),
+        });
+    }
+    validate_modlist(&big).expect("within bounds");
+    let frames = encode_modlist_frames(&big).expect("chunked frames");
+    assert!(frames.len() > 1, "over 64 KiB splits into chunks");
+    let mut messages: Vec<Message> = frames
+        .iter()
+        .map(|f| decode(f).expect("a chunk decodes"))
+        .collect();
+    assert!(messages
+        .iter()
+        .all(|m| matches!(m, Message::ModListChunk { .. })));
+    assert_eq!(messages[0].kind(), KIND_MODLIST_CHUNK);
+    messages.reverse();
+    messages.push(messages[0].clone()); // a duplicate chunk is harmless
+    let mut assembly = ModListAssembly::new();
+    let mut whole = None;
+    for message in &messages {
+        whole = assembly.push(message).expect("valid chunk").or(whole);
+    }
+    let whole = whole.expect("every chunk arrived");
+    assert_eq!(whole, big);
+
+    // A corrupt chunk (bad crc) is refused.
+    let mut bad = messages[0].clone();
+    if let Message::ModListChunk { crc, .. } = &mut bad {
+        *crc ^= 1;
+    }
+    assert!(ModListAssembly::new().push(&bad).is_err());
+    // The body decoder refuses a trailing byte and over-long input.
+    let mut payload = vec![0u8; 10];
+    payload[9] = 0;
+    assert!(decode_modlist_payload(&payload).is_ok());
+    payload.push(0);
+    assert_eq!(
+        decode_modlist_payload(&payload),
+        Err(DecodeError::LengthMismatch)
+    );
+}
+
+/// MODREPO-01-140: every decoder bound of `ModList` refuses a bad entry.
+#[test]
+fn modrepo_01_140_modlist_bounds_refuse_bad_entries() {
+    let good = ModListData {
+        set_hash: 1,
+        entries: vec![ModListEntry {
+            id: "core".into(),
+            version: "1.0".into(),
+            mod_hash: 2,
+            sha256: None,
+            repo: Some(ModListRepo {
+                id: "repo".into(),
+                root_fingerprint: "ab".repeat(32),
+                url: "https://example.org/".into(),
+            }),
+            inert: false,
+            options: Vec::new(),
+        }],
+    };
+    let frame = encode_message(&Message::ModList {
+        set_hash: good.set_hash,
+        entries: good.entries.clone(),
+    })
+    .expect("encodes");
+    assert!(decode(&frame).is_ok());
+
+    // Over 256 entries: the encoder refuses, and the decoder refuses the patched count.
+    let many = ModListData {
+        set_hash: 1,
+        entries: (0..=MAX_MODLIST_ENTRIES)
+            .map(|i| ModListEntry {
+                id: format!("m{i}"),
+                version: "1".into(),
+                mod_hash: i as u64,
+                sha256: None,
+                repo: None,
+                inert: false,
+                options: Vec::new(),
+            })
+            .collect(),
+    };
+    assert!(encode_modlist_frames(&many).is_err());
+    assert!(validate_modlist(&many).is_err());
+    let mut over = frame.clone();
+    over[11] = 1;
+    over[12] = 1; // 257 = 0x0101 at the count (header 3 + set_hash 8)
+    assert!(matches!(decode(&over), Err(DecodeError::BadField { .. })));
+
+    // Bad entry fields are refused by the encoder...
+    let bad = |edit: &dyn Fn(&mut ModListEntry)| {
+        let mut e = good.entries[0].clone();
+        edit(&mut e);
+        let list = ModListData {
+            set_hash: 1,
+            entries: vec![e],
+        };
+        validate_modlist(&list).is_err() && encode_modlist_frames(&list).is_err()
+    };
+    assert!(bad(&|e| e.id = "bad/id".into()), "not a plain id");
+    assert!(bad(&|e| e.id = ".".into()), "dot-only id");
+    assert!(bad(&|e| e.version = "1.2.3.4.5".into()), "too many parts");
+    assert!(bad(&|e| e.version = "1.x".into()), "not a version");
+    assert!(bad(&|e| e.version = "1.0".repeat(12)), "over 32 bytes");
+    assert!(bad(&|e| {
+        if let Some(r) = &mut e.repo {
+            r.url = "http://example.org/".into();
+        }
+    }));
+    assert!(bad(&|e| {
+        if let Some(r) = &mut e.repo {
+            r.root_fingerprint = "zz".into();
+        }
+    }));
+    assert!(bad(&|e| {
+        if let Some(r) = &mut e.repo {
+            r.id = "x".repeat(65);
+        }
+    }));
+
+    // ...and the decoder refuses mutated wire bytes too (not only the encoder).
+    let mut mutated = frame.clone();
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let at = find(&mutated, b"https://").expect("url");
+    mutated[at + 4] = b'x'; // https -> httpx
+    assert!(matches!(
+        decode(&mutated),
+        Err(DecodeError::BadField { .. })
+    ));
+    let mut mutated = frame.clone();
+    let at = find(&mutated, b"abababab").expect("fingerprint");
+    mutated[at] = b'z';
+    assert!(matches!(
+        decode(&mutated),
+        Err(DecodeError::BadField { .. })
+    ));
+    let mut mutated = frame.clone();
+    let at = find(&mutated, b"1.0").expect("version");
+    mutated[at] = b'x';
+    assert!(matches!(
+        decode(&mutated),
+        Err(DecodeError::BadField { .. })
+    ));
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    let len = u16::from_le_bytes([trailing[1], trailing[2]]) + 1;
+    trailing[1..3].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(decode(&trailing), Err(DecodeError::LengthMismatch));
+    // An unknown refusal code in Refused is refused.
+    let mut refused = encode_message(&Message::Refused {
+        reason: Refusal::Other,
+        text: "x".into(),
+    })
+    .expect("encodes");
+    refused[3] = 99;
+    assert!(matches!(
+        decode(&refused),
+        Err(DecodeError::BadField { .. })
+    ));
+}
+
+/// MODREPO-01-162: a mod's options and its inert mark round-trip; an option list over its bound, out
+/// of order, with a key twice or with a key that is not plain is refused. A session layer's id passes.
+#[test]
+fn modrepo_01_162_the_options_of_a_mod_round_trip_in_one_form() {
+    let list = |id: &str, options: Vec<(String, i32)>| ModListData {
+        set_hash: 1,
+        entries: vec![ModListEntry {
+            id: id.into(),
+            version: "1.0".into(),
+            mod_hash: 2,
+            sha256: None,
+            repo: None,
+            inert: true,
+            options,
+        }],
+    };
+    let opt = |key: &str, value: i32| (key.to_string(), value);
+    let good = list(
+        "restored-content",
+        vec![opt("mage-war", 1), opt("versus-solo", -7)],
+    );
+    let frames = encode_modlist_frames(&good).expect("encodes");
+    assert_eq!(
+        decode(&frames[0]),
+        Ok(Message::ModList {
+            set_hash: 1,
+            entries: good.entries.clone(),
+        })
+    );
+    for bad in [
+        vec![opt("b", 1), opt("a", 1)],
+        vec![opt("a", 1), opt("a", 0)],
+        vec![opt("no/slash", 1)],
+        (0..33).map(|i| opt(&format!("o{i:02}"), 1)).collect(),
+    ] {
+        assert!(encode_modlist_frames(&list("m", bad)).is_err());
+    }
+    // The decoder refuses the same: the two keys swapped on the wire.
+    let mut frame = encode_modlist_frames(&list("m", vec![opt("ka", 1), opt("kb", 1)]))
+        .expect("encodes")
+        .remove(0);
+    let a = frame.windows(2).position(|w| w == b"ka").expect("key");
+    let b = frame.windows(2).position(|w| w == b"kb").expect("key");
+    frame.swap(a + 1, b + 1);
+    assert!(matches!(decode(&frame), Err(DecodeError::BadField { .. })));
+    for id in [
+        "overhaul:old-overhaul",
+        "overhaul:old-overhaul#big",
+        "overhaul:old-overhaul#Big Ü-Pak #1",
+        "campaign:folder#name",
+        "campaign:Mein Feld Ü#Teil 1",
+    ] {
+        assert!(encode_modlist_frames(&list(id, Vec::new())).is_ok(), "{id}");
+    }
+    // A session layer's id may be longer than a plain mod id: a 64-byte manifest id plus
+    // `overhaul:` and a package name, and a campaign folder and file name.
+    let long_id = "a".repeat(64);
+    for id in [
+        format!("overhaul:{long_id}"),
+        format!("overhaul:{long_id}#Hinters Hof Ü"),
+        format!("campaign:{}#{}", "b".repeat(200), "c".repeat(120)),
+    ] {
+        let frames = encode_modlist_frames(&list(&id, Vec::new())).expect("encodes");
+        assert_eq!(
+            decode(&frames[0]),
+            Ok(Message::ModList {
+                set_hash: 1,
+                entries: list(&id, Vec::new()).entries,
+            }),
+            "{id}"
+        );
+    }
+    let too_long = format!("campaign:{}", "d".repeat(MAX_SESSION_ID + 1));
+    for bad in [
+        "overhaul:old-overhaul#",
+        "overhaul:bad id#pak",
+        "overhaul:old-overhaul#a\nb",
+        "campaign:",
+        "campaign:bad\u{0}name",
+        too_long.as_str(),
+    ] {
+        assert!(
+            encode_modlist_frames(&list(bad, Vec::new())).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(encode_modlist_frames(&list("other:x", Vec::new())).is_err());
+}
+
+/// MODREPO-01-138 + owner 2026-12-20: a differing gameplay mod set is a warning the joiner can
+/// override with "Join anyway"; the file checks and password still come first, and the host
+/// sends its ModList with the warning and on request.
+#[test]
+fn modrepo_01_138_mod_mismatch_warns_with_modlist_and_join_anyway_admits() {
+    let mut host_id = id(0xAA, 0xBB);
+    host_id.mods = 0xA0;
+    let mut their_id = id(0xAA, 0xBB);
+    their_id.mods = 0xB0;
+    let mut host = Host::new(two_v_two_setup(), "host".into(), host_id, 7);
+    let list = ModListData {
+        set_hash: host_id.mods,
+        entries: vec![ModListEntry {
+            id: "core_lib".into(),
+            version: "0.4.0".into(),
+            mod_hash: 0x44,
+            sha256: Some([1; 32]),
+            repo: None,
+            inert: false,
+            options: Vec::new(),
+        }],
+    };
+    host.set_mod_list(Some(list.clone()));
+    let mut c = Client::new();
+    let hello = c.hello(their_id, 1, "joiner").expect("hello");
+    let out = host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert!(out.iter().any(|(_, f)| matches!(
+        decode(f),
+        Ok(Message::Refused {
+            reason: Refusal::Mods,
+            ..
+        })
+    )));
+    assert!(out
+        .iter()
+        .any(|(_, f)| matches!(decode(f), Ok(Message::ModList { .. }))));
+    assert_eq!(host.admitted, None, "not admitted until Join anyway");
+    for (_, frame) in &out {
+        c.handle(&decode(frame).expect("decodes"));
+    }
+    match &c.refusal {
+        Some((Refusal::Mods, text)) => assert!(text.contains("other mods"), "{text}"),
+        other => panic!("expected the mod warning, got {other:?}"),
+    }
+    assert_eq!(c.mod_list.as_ref(), Some(&list));
+
+    // On request the host sends the list again.
+    let req = c.request_mod_list().expect("request encodes");
+    let out = host.handle(PeerId(100), &decode(&req).unwrap());
+    assert!(out
+        .iter()
+        .any(|(_, f)| matches!(decode(f), Ok(Message::ModList { .. }))));
+
+    // Password is still a hard refusal, checked before the warning.
+    host.set_password("pw");
+    let mut c2 = Client::new();
+    let bad = c2.hello_with(their_id, 1, "joiner", "wrong").unwrap();
+    let out = host.handle(PeerId(101), &decode(&bad).unwrap());
+    assert!(out.iter().any(|(_, f)| matches!(
+        decode(f),
+        Ok(Message::Refused {
+            reason: Refusal::Password,
+            ..
+        })
+    )));
+
+    // An older protocol is refused as a version mismatch.
+    let mut old = decode(
+        &encode_message(&Message::Hello {
+            version: PROTOCOL_VERSION - 1,
+            rules_hash: 0xAA,
+            map_hash: 0xBB,
+            seat_count: 1,
+            name: "old".into(),
+            nonce: 0,
+            password: 0,
+            exe_hash: 0xE1,
+            gamedata_hash: 0xDA7A,
+            jobdata_hash: 0x10B,
+            sync_check: SYNC_CHECK,
+            sync_steps: SYNC_STEPS,
+            mods_hash: 0xA0,
+            mods_override: false,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    if let Message::Hello { version, .. } = &mut old {
+        *version = PROTOCOL_VERSION - 1;
+    }
+    let out = host.handle(PeerId(102), &old);
+    assert!(out.iter().any(|(_, f)| matches!(
+        decode(f),
+        Ok(Message::Refused {
+            reason: Refusal::Version,
+            ..
+        })
+    )));
+
+    // The file checks run before the mod warning.
+    let mut bad_exe = their_id;
+    bad_exe.exe ^= 1;
+    let mut c3 = Client::new();
+    let hello = c3.hello_with(bad_exe, 1, "joiner", "pw").unwrap();
+    let out = host.handle(PeerId(103), &decode(&hello).unwrap());
+    assert!(out.iter().any(|(_, f)| matches!(
+        decode(f),
+        Ok(Message::Refused {
+            reason: Refusal::Exe,
+            ..
+        })
+    )));
+
+    // "Join anyway": the override Hello admits the differing mod set.
+    let mut c4 = Client::new();
+    let hello = c4
+        .hello_with_override(their_id, 1, "joiner", "pw", true)
+        .unwrap();
+    let out = host.handle(PeerId(104), &decode(&hello).unwrap());
+    assert!(out
+        .iter()
+        .any(|(_, f)| matches!(decode(f), Ok(Message::Welcome { .. }))));
+    assert_eq!(host.admitted, Some(2));
+    // The same mod set joins with no warning and no override.
+    let mut host2 = Host::new(two_v_two_setup(), "host".into(), host_id, 7);
+    let mut c5 = Client::new();
+    let hello = c5.hello(host_id, 1, "same").unwrap();
+    let out = host2.handle(PeerId(105), &decode(&hello).unwrap());
+    assert!(out
+        .iter()
+        .any(|(_, f)| matches!(decode(f), Ok(Message::Welcome { .. }))));
+    assert_eq!(host2.admitted, Some(2));
+}
+
+/// The stream-0 game must have bumped the protocol number like every earlier change; an older
+/// peer is refused by the version check. Version 19 adds the leave agreement messages (MP-01-34) and the batch-29 shared-play rules (0x006E0B00, 0x006F4A57).
+#[test]
+fn protocol_version_is_bumped_for_the_mod_handshake_the_race_and_the_start_request() {
+    assert_eq!(PROTOCOL_VERSION, 19);
+}
+
+/// FACTION-02-6: every player picks its start. The occupants change places; the owner number, the
+/// team, the difficulty and a chosen race go with the player, a race nobody chose is the start's.
+/// Another player's start is refused, the seat comes from the link, and Start ends it.
+#[test]
+fn a_player_picks_its_start_and_keeps_its_race_team_and_number() {
+    let mut setup = two_v_two_setup();
+    setup.slots = vec![seat(0, 6, 1), seat(0, 5, 1), seat(1, 1, 2), seat(1, 8, 2)];
+    setup.levels = vec![1, 1, 0, 3];
+    let mut host = Host::new(setup, "host".into(), id(0xAA, 0xBB), 9);
+    host.set_own_races(&[6, 5, 1, 2]);
+    let table = |h: &Host| -> Vec<(u8, u8, u8, u8)> {
+        h.setup
+            .slots
+            .iter()
+            .map(|s| (s.kind, s.owner, s.race, s.team))
+            .collect()
+    };
+    let mut c = Client::new();
+    let hello = c.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
+    // Ann plays race 7 and takes start 3, where a computer had race 8 chosen for it. The payload's
+    // player number (the host's) is not read.
+    host.handle(PeerId(2), &Message::Race { player: 1, race: 7 });
+    let out = host.handle(
+        PeerId(2),
+        &Message::StartPoint {
+            player: 1,
+            start: 3,
+        },
+    );
+    assert!(!out.is_empty());
+    assert_eq!(
+        table(&host),
+        vec![(0, 1, 6, 1), (1, 0, 8, 2), (1, 0, 1, 2), (0, 2, 7, 1)]
+    );
+    assert_eq!(host.setup.levels, vec![1, 3, 0, 1]);
+    // The host's own start: its unchosen race is the new start's, and so is the computer's.
+    host.set_seat_start(0, 2).unwrap();
+    assert_eq!(
+        table(&host),
+        vec![(1, 0, 6, 2), (1, 0, 8, 2), (0, 1, 1, 1), (0, 2, 7, 1)]
+    );
+    // Refused: another player's start (both ways), a start the map lacks, another player's seat,
+    // a sender without a seat; the table stays.
+    let before = table(&host);
+    assert!(host.set_seat_start(2, 3).unwrap_err().contains("holds"));
+    assert!(host.set_seat_start(0, 3).unwrap_err().contains("holds"));
+    assert!(host.set_seat_start(3, 0).unwrap_err().contains("its own"));
+    assert!(host.set_seat_start(2, 9).is_err());
+    for (peer, start) in [(2, 2), (2, 9), (2, 3), (7, 0)] {
+        let out = host.handle(PeerId(peer), &Message::StartPoint { player: 2, start });
+        assert!(out.is_empty(), "peer {peer} start {start}");
+    }
+    assert_eq!(table(&host), before);
+    host.started = true;
+    assert!(host
+        .handle(
+            PeerId(2),
+            &Message::StartPoint {
+                player: 2,
+                start: 0
+            }
+        )
+        .is_empty());
+    assert_eq!(table(&host), before);
+}
+
+/// FACTION-02-6: the host keeps number 1 on any start, also when it then changes seat kinds, and
+/// the next player takes the open seat before it.
+#[test]
+fn a_host_on_a_later_start_keeps_its_number() {
+    let mut host = Host::new(two_v_two_setup(), "host".into(), id(0xAA, 0xBB), 9);
+    host.set_seat_start(0, 3).unwrap();
+    host.set_seat_kind(1, 1).unwrap();
+    host.set_seat_kind(0, 0).unwrap();
+    let owners: Vec<(u8, u8)> = host.setup.slots.iter().map(|s| (s.kind, s.owner)).collect();
+    assert_eq!(owners, vec![(0, 2), (1, 0), (0, 3), (0, 1)]);
+    assert!(host.set_seat_kind(3, 2).is_err(), "the host's own seat");
+    let mut c = Client::new();
+    let hello = c.hello(id(0xAA, 0xBB), 1, "ann").unwrap();
+    host.handle(PeerId(100), &decode(&hello).unwrap());
+    assert_eq!(host.admitted, Some(2));
 }

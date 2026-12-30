@@ -386,7 +386,7 @@ fn a_gap_in_the_hd_folder_falls_back_to_the_converted_copy() {
 }
 
 /// A BC5 KTX2 whose every texel is `(x, y)`: the container `assets.convert normal_maps` writes
-/// (RENDER-01-R26-visnorm31-2).
+/// (RENDER-01-90).
 fn bc5(side: u32, x: u8, y: u8) -> Vec<u8> {
     let rgba: Vec<u8> = (0..side * side).flat_map(|_| [x, y, 0, 255]).collect();
     let data = sf_assets::bc_encode::encode_bc5(&rgba, side, side);
@@ -421,7 +421,7 @@ fn means(px: &[u8]) -> [f64; 4] {
 }
 
 /// **The shipped second texture stage is not a normal map and not a height map**
-/// (RENDER-01-R26-visnorm31-1): its 122 named blocks are the ground's `...D` detail pictures (a
+/// (RENDER-01-89): its 122 named blocks are the ground's `...D` detail pictures (a
 /// colour, complete and tileable, whose alpha is the blend strip atlas), the grayscale `worldD`
 /// detail, and the lake's bump map - a **flat** (128, 128, 255) normal with no relief. Reading a
 /// few of them is the evidence the "shipped bump" state of the setting cannot draw.
@@ -474,7 +474,7 @@ fn the_shipped_second_stage_is_a_detail_picture_not_a_normal_or_height_map() {
 }
 
 /// A generated normal map is read beside its HD colour only while the HD tier is on
-/// (RENDER-01-R26-visnorm31-2): the file is `<stem>_n.ktx2`, a BC5 map the renderer binds linear.
+/// (RENDER-01-90): the file is `<stem>_n.ktx2`, a BC5 map the renderer binds linear.
 #[test]
 fn a_generated_normal_map_is_found_beside_the_hd_colour() {
     let Some(install) = env_path("SPELLFORCE_INSTALL") else {

@@ -4,6 +4,8 @@
 # Character (tag 4); its right panel the saved-games list with Delete and Load Game; its nav Back
 # returns to the start menu. New Character opens the creation screen and its Back returns to this
 # screen. Load Game loads the list's selected save from this screen (ours: no separate window).
+# The save list holds the install's shipped saves and this run's own root; no folder of the machine
+# is read (WP-11). The pregame_loaded capture is pending with a doubt in its sidecar.
 set covers ui
 set window 1280 720
 set intro off

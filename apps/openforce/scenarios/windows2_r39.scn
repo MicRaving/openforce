@@ -1,5 +1,5 @@
 # windows2_r39: the live review of lane windows2-r39. Run realtime through preview-windows2-r39.bat:
-# borderless fullscreen, one state at a time, each held 20 s. No captures.
+# borderless fullscreen, one state at a time, each held 20 s. One capture (the sweep).
 #
 #   E2  1. the dialog window: the NPC text in the left column (font 8, shadowed), the answer in the
 #          right column, names and the "[Space] Continue" hint, both busts standing on the panel
@@ -8,6 +8,7 @@
 #   I3  3. the quick bar and the bottom row crop their icons to the rounded cell
 #   I4  4. select the hero: the group tabs at the top become the gold ones with the down arrow
 #          (nothing selected: grey); Ctrl+1 stores the group and its tab becomes the ungroup tab
+# owner-review: dialog layout, recast sweep shape, icon cropping and group tab art
 set covers ui
 set window 1280 720
 set windowmode borderless
@@ -33,6 +34,8 @@ wait 20s
 # 1. The dialog with Greyfell's captain.
 setup hero_at 68 154
 wait 2s
+key space
+wait 2s
 rclick figure 44
 wait_until ui.dialog == true within 20s
 wait_until ui.answers.len == 1 within 60s
@@ -41,13 +44,27 @@ key 1
 wait 25s
 wait_until ui.dialog == false within 120s
 
-# 2/3. The spell bar: arm the first spell and cast it at the captain's neighbour.
-click hud quickspell0
+# 2/3. The spell bar: Pain, armed from the first cell and cast at a monster six cells away.
+let m = nearest lootable
+setup hero_beside figure $m at 6
+setup vip
+setup select_hero
+key space
+wait 1s
+click hud Command(0)
+expect armed_spell != null
+click figure $m
+# expect: the cast starts no recast; source: header I2, SPELL-01-07
+wait_until spell_bar.cooldown_ms.0 > 0 within 20s
+capture recast_sweep
 wait 20s
-key escape
+setup select_hero
+wait 1s
 
 # 4 (second part): store the selection as group 1.
 keydown ctrl
 key 1
 keyup ctrl
 wait 20s
+# expect: Ctrl+1 stores no group, so there is no ungroup tab; source: header I4
+expect ui.control_groups.0.size >= 1

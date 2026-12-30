@@ -50,8 +50,10 @@ fn fnv(bytes: &[u8]) -> u64 {
 /// process installs none). Re-pinned in r68 (hud-r68, UI-01-117): the engine window is now
 /// drawn through 0x00B07A50's perspective look showing 0.9 of the window (before:
 /// 5_318_459_412_543_470_714, the orthographic window of FACE-02-20's time); the head-less
-/// picture still takes no face-head path.
-const GOLDEN: u64 = 18_179_439_317_735_323_750;
+/// picture still takes no face-head path. Re-pinned by hud173 (before:
+/// 18_179_439_317_735_323_750): the picture was mirrored (UI-01-338) and lit by our own light
+/// instead of the engine's portrait light (UI-01-337).
+const GOLDEN: u64 = 13_131_204_630_917_462_956;
 
 /// UI-01-119: the dressing says whether the chest's figure object asks for additional skins
 /// (a hero chest, a robe, the naked default): unit 21 wears a hero robe, a figure with no chest
@@ -114,4 +116,46 @@ fn a_hero_without_a_head_asset_renders_as_before() {
     let got = fnv(pic.rgba8());
     eprintln!("bust hash {got}");
     assert_eq!(got, GOLDEN);
+}
+
+/// UI-01-338: a portrait is not mirrored. The start kit's dagger hangs in the right hand, which
+/// stands on the screen's left when the figure looks at the viewer, as the original's doll has it
+/// (`Screenshots/characterinfo_original.png`).
+#[test]
+fn the_dolls_weapon_hand_is_on_the_screens_left() {
+    let Some(art) = art() else {
+        return;
+    };
+    let doll = |dagger: u16| {
+        let mut equipment = [0u16; 16];
+        (equipment[1], equipment[2]) = (dagger, 578);
+        let figure = sf_game::Figure {
+            equipment,
+            ..sf_game::Figure::default()
+        };
+        let recipe = art.dress(&figure, sf_render::HeroLook::default()).unwrap();
+        let model = FigureModel::load(&art, &recipe).unwrap();
+        sf_ui::Bust::from_pose_art(
+            &model,
+            &art,
+            Some(ClipKind::Idle),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        )
+        .with_view(267, 245)
+        .render(534, 586, sf_ui::bust::ENGINE_DOLL, false)
+        .unwrap()
+    };
+    let (armed, bare) = (doll(684), doll(0));
+    let blade: Vec<u32> = (0..586)
+        .flat_map(|y| (0..534).map(move |x| (x, y)))
+        .filter(|(x, y)| armed.pixel(*x, *y) != bare.pixel(*x, *y))
+        .map(|(x, _)| x)
+        .collect();
+    if let Some(out) = std::env::var_os("DOLL_OUT") {
+        sf_render::write_png(std::path::Path::new(&out), &armed.clone().into_frame()).unwrap();
+    }
+    assert!(blade.len() > 50, "the dagger shows: {}", blade.len());
+    let mean = blade.iter().sum::<u32>() / u32::try_from(blade.len()).unwrap();
+    assert!(mean < 230, "the dagger's middle is at x {mean} of 534");
 }

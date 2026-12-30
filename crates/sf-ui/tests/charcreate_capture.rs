@@ -101,6 +101,8 @@ fn the_creation_screen_draws_with_the_install_art_and_text() {
         match w {
             Widget::Image(i) => assert!(i.skin.missing_textures().is_empty(), "{}", i.name),
             Widget::Stretched(i) => assert!(i.skin.missing_textures().is_empty(), "{}", i.name),
+            Widget::Nine(i, _) => assert!(i.skin.missing_textures().is_empty(), "{}", i.name),
+            Widget::Fill(_) => {}
             Widget::Button(b) => {
                 assert!(b.skins.normal.missing_textures().is_empty(), "{}", b.name)
             }

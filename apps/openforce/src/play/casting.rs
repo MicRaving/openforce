@@ -106,9 +106,11 @@ impl Game {
 
     /// The quick bar's avatar column cell `slot` (UI-01-58): the avatar casts at the bar's target.
     /// The column is built from the selection like the bottom row (0x009E3550), so with nothing
-    /// selected it has no cell and a click arms nothing (SPELL-01-30).
+    /// selected it has no cell and a click arms nothing (SPELL-01-30). A selected building,
+    /// monument or object is a bar target of its own (`BarMode::Object`, QUICKSPELL-01-05): its
+    /// listed cell arms the cast tool (there is no figure target to cast at).
     pub fn arm_quick_spell(&mut self, slot: u8) {
-        if self.selection.is_empty() {
+        if self.selection.is_empty() && self.selected_bar_mode().is_none() {
             return;
         }
         self.arm_spell_for(self.hero, slot, true);
@@ -130,11 +132,66 @@ impl Game {
         if row >= listed {
             return;
         }
+        if self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.is_attack_cell(column, row))
+        {
+            self.attack_from_bar(column);
+            return;
+        }
         if column == 0 {
             self.arm_quick_spell(u8::try_from(source).unwrap_or(u8::MAX));
         } else {
             self.arm_hero_spell(column, source);
         }
+    }
+
+    /// A click on the attack cell of quick-bar column `column` (0x009E6840, QUICKSPELL-01-10):
+    /// that column's character attacks the bar's target now.
+    fn attack_from_bar(&mut self, column: usize) {
+        use crate::ingame::AttackTarget;
+        let ready = self
+            .ui
+            .as_ref()
+            .is_some_and(|ui| ui.quick_attack_ready(column));
+        let figure = if column == 0 {
+            Some(self.hero)
+        } else {
+            self.world
+                .local_quick_bar()
+                .get(column)
+                .and_then(Option::as_ref)
+                .and_then(|c| c.figure)
+        };
+        let (true, Some(figure), Some(target)) = (ready, figure, self.bar_attack_target()) else {
+            return;
+        };
+        eprintln!("spellforce: the quick bar sends figure {figure} at {target:?}");
+        let order = match target {
+            AttackTarget::Figure(target) => sf_game::orders::Order::Attack {
+                target,
+                all: false,
+                forced: false,
+            },
+            AttackTarget::Building(building) => sf_game::orders::Order::AttackBuilding {
+                building,
+                all: false,
+            },
+            AttackTarget::Monument(object) => {
+                self.queue(sf_game::Command::AttackMonument {
+                    figure,
+                    object,
+                    all: false,
+                });
+                return;
+            }
+        };
+        self.queue(sf_game::Command::Issue {
+            figure,
+            order,
+            mode: sf_game::orders::OrderMode::Now,
+        });
     }
 
     /// The figure whose own spells the bottom row shows (r60, `CUiMain` 0x009E3550: the row is the
@@ -345,12 +402,17 @@ impl Game {
     /// state, so the icons are reloaded only on a change.
     pub(super) fn sync_spell_row(&mut self) {
         let row = self.selected_bar_mode();
-        let row_filter = match row {
-            Some(super::targetbar::BarMode::Target { filter, .. })
-            | Some(super::targetbar::BarMode::Object { filter }) => Some(filter),
-            _ => None,
+        // The quick spell bar is filtered by the bars' target (`0x009E3550` -> `0x00964E83`),
+        // the avatar himself included: with only the avatar selected an enemy spell (the
+        // Greyfell start's Pain) is not listed under the portraits, while the bottom row
+        // below still shows the whole memory (QUICKSPELL-01-09).
+        // A figure target's kind is 1: the original lists only spells whose CastType2 is 1
+        // (0x00965071); the kind of a selected building or object (2, 3) is not tested here.
+        let kind = match row {
+            Some(super::targetbar::BarMode::Target { .. }) => 1,
+            _ => 0,
         };
-        let quick_filter = row_filter;
+        let quick_filter = row.map(|m| (m.quick_filter(), kind));
         let row_character = self.row_character();
         // The worker page of the action bar (`+0x7700`, `0x009EE770`): one own building with a
         // worker slot shows its production, not the avatar's spells.
@@ -361,11 +423,14 @@ impl Game {
             _ => None,
         };
         let hero = self.hero;
+        let attack = self.bar_attack_target().filter(|_| show);
+        let direct = self.camera.third_person;
         let world = &self.world;
         if let Some(ui) = self.ui.as_mut() {
+            ui.set_quick_attack(world, hero, attack);
             ui.set_spell_row(world, show, row_character, quick_filter);
             // The quick bar's icons scale with the target's distance outside the spell's range.
-            ui.set_quick_ranges(world, hero, target.filter(|_| show));
+            ui.set_quick_ranges(world, hero, target.filter(|_| show), direct);
         }
     }
 
@@ -387,37 +452,71 @@ impl Game {
         if !position {
             return Err(sf_game::spells::CastError::BadTarget);
         }
-        let caster = self.cast_caster()?;
-        if self.avatar_gate(caster) && !self.cast_reach_at_ok(caster, spell, at) {
-            self.notice(cast_refusal_text(sf_game::spells::CastError::BadTarget));
-            return Err(sf_game::spells::CastError::BadTarget);
+        // 0x00A364F0 walks the selection: every selected figure that passes the cast test gets
+        // an order (see `cast_candidates`).
+        let candidates = self.cast_candidates();
+        if candidates.is_empty() {
+            return Err(sf_game::spells::CastError::NoCaster);
         }
         let queued = self.held.is(LiveKey::Shift);
-        self.queue(sf_game::Command::Cast {
-            caster,
-            spell,
-            target: sf_game::orders::CastTarget::Ground(at),
-            queued,
-        });
-        eprintln!(
-            "spellforce: hero casts spell {spell} at the ground ({}, {}){}",
-            at.x,
-            at.y,
-            if queued { " (queued)" } else { "" }
-        );
+        let mut sent = 0usize;
+        let mut first: Option<sf_game::spells::CastError> = None;
+        for caster in candidates {
+            let tested = self.world.can_cast_at(caster, spell, at);
+            let gated = tested.is_ok()
+                && self.avatar_gate(caster)
+                && !self.cast_reach_at_ok(caster, spell, at);
+            if tested.is_err() || gated {
+                if first.is_none() {
+                    first = Some(
+                        tested
+                            .err()
+                            .unwrap_or(sf_game::spells::CastError::BadTarget),
+                    );
+                }
+                continue;
+            }
+            self.queue(sf_game::Command::Cast {
+                caster,
+                spell,
+                target: sf_game::orders::CastTarget::Ground(at),
+                queued,
+            });
+            eprintln!(
+                "spellforce: figure {caster} casts spell {spell} at the ground ({}, {}){}",
+                at.x,
+                at.y,
+                if queued { " (queued)" } else { "" }
+            );
+            sent += 1;
+        }
+        if sent == 0 {
+            let why = first.unwrap_or(sf_game::spells::CastError::NoCaster);
+            // A refused cast plays 0x140 once (SOUND-01-56); an accepted cast is silent.
+            self.ui_sound(sf_sound::UiCue::CastSpellFailed);
+            self.notice(cast_refusal_text(why));
+            return Err(why);
+        }
         self.armed = None;
+        self.armed_caster = None;
         Ok(())
     }
 
-    /// The caster of the armed spell: the hero the spell was chosen for in a quick-bar column,
-    /// else the avatar - which must be selected (INPUT-01-22: only a selected avatar is cast for).
-    fn cast_caster(&mut self) -> Result<u16, sf_game::spells::CastError> {
-        let caster = self.armed_caster.unwrap_or(self.hero);
-        if self.armed_caster.is_none() && !self.hero_selected() {
-            self.notice("Select your hero first");
-            return Err(sf_game::spells::CastError::NoCaster);
+    /// The figures a cast-tool click sends the armed spell for (0x00A364F0). The engine's cast
+    /// tool stores only the spell and walks the selection list: every selected figure whose cast
+    /// test passes gets the order. Ours keeps the quick-bar hero column's chosen caster
+    /// (`armed_caster`, UI-01-73) as the only candidate when it is set, since that path is ours;
+    /// otherwise the selection is the candidate list. Empty: `NoCaster` ("Select your hero first").
+    fn cast_candidates(&mut self) -> Vec<u16> {
+        if let Some(caster) = self.armed_caster {
+            return vec![caster];
         }
-        Ok(caster)
+        if self.selection.is_empty() {
+            self.ui_sound(sf_sound::UiCue::CastSpellFailed);
+            self.notice("Select your hero first");
+            return Vec::new();
+        }
+        self.selection.clone()
     }
 
     /// Whether `caster` may cast `spell` at figure `target` (`0x00A37C20` / `0x00A364F0`: the
@@ -488,27 +587,52 @@ impl Game {
         let Some(spell) = self.armed else {
             return Err(sf_game::spells::CastError::UnknownSpell);
         };
-        // A hero chosen in the quick bar's hero column casts for itself; the avatar's own spells
-        // need the avatar selected.
-        let caster = self.cast_caster()?;
-        if self.avatar_gate(caster) && !self.cast_reach_ok(caster, spell, target) {
-            self.notice(cast_refusal_text(sf_game::spells::CastError::BadTarget));
-            return Err(sf_game::spells::CastError::BadTarget);
+        // 0x00A364F0 walks the selection: every selected figure that passes the cast test gets
+        // an order (see `cast_candidates`).
+        let candidates = self.cast_candidates();
+        if candidates.is_empty() {
+            return Err(sf_game::spells::CastError::NoCaster);
         }
         let queued = self.held.is(LiveKey::Shift);
-        // The cast is a command: the sim runs the test and the order at the next tick's start
-        // (PERF-02-multicore), and its answer comes back with the other commands' answers.
-        self.queue(sf_game::Command::Cast {
-            caster,
-            spell,
-            target: sf_game::orders::CastTarget::Figure(target),
-            queued,
-        });
-        eprintln!(
-            "spellforce: hero casts spell {spell} at figure {target}{}",
-            if queued { " (queued)" } else { "" }
-        );
+        let mut sent = 0usize;
+        let mut first: Option<sf_game::spells::CastError> = None;
+        for caster in candidates {
+            let tested = self.world.can_cast(caster, spell, target);
+            let gated = tested.is_ok()
+                && self.avatar_gate(caster)
+                && !self.cast_reach_ok(caster, spell, target);
+            if tested.is_err() || gated {
+                if first.is_none() {
+                    first = Some(
+                        tested
+                            .err()
+                            .unwrap_or(sf_game::spells::CastError::BadTarget),
+                    );
+                }
+                continue;
+            }
+            // The cast is a command: the sim runs the test and the order at the next tick's start
+            // (PERF-02-multicore), and its answer comes back with the other commands' answers.
+            self.queue(sf_game::Command::Cast {
+                caster,
+                spell,
+                target: sf_game::orders::CastTarget::Figure(target),
+                queued,
+            });
+            eprintln!(
+                "spellforce: figure {caster} casts spell {spell} at figure {target}{}",
+                if queued { " (queued)" } else { "" }
+            );
+            sent += 1;
+        }
+        if sent == 0 {
+            let why = first.unwrap_or(sf_game::spells::CastError::NoCaster);
+            self.ui_sound(sf_sound::UiCue::CastSpellFailed);
+            self.notice(cast_refusal_text(why));
+            return Err(why);
+        }
         self.armed = None;
+        self.armed_caster = None;
         Ok(())
     }
 }
@@ -780,6 +904,56 @@ mod tests {
         );
     }
 
+    /// SPELL-01-31 / 0x00A364F0 (ui227): the cast tool sends the armed spell for every selected
+    /// figure whose cast test passes, not only for one caster. Two selected figures with mana:
+    /// both get the cast command of the armed hostile spell.
+    #[test]
+    fn a_cast_tool_click_orders_every_selected_figure_that_can_cast() {
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        for slot in [1u16, 2] {
+            world.insert(
+                slot,
+                Figure {
+                    owner: 1,
+                    cell: Cell::new(30 + slot, 32),
+                    ..Figure::default()
+                },
+            );
+            world.figure_mut(slot).expect("figure").stats.mana.base = 100;
+            world.set_spellbook(slot, vec![14]);
+        }
+        world.insert(
+            3,
+            Figure {
+                owner: 2,
+                cell: Cell::new(32, 34),
+                ..Figure::default()
+            },
+        );
+        world.handlers.spells.insert_row(SpellRow::pain());
+        let live = sf_render::build_live_scene(&world, Some(1)).unwrap();
+        let mut game = Game::new(world, live, 1, false);
+        game.select_many(vec![1, 2]);
+        game.arm_spell(0);
+        assert_eq!(
+            game.armed_spell(),
+            Some(14),
+            "the hostile spell arms on the bar"
+        );
+        assert_eq!(game.armed_caster(), None, "no hero column was used");
+        assert_eq!(game.cast_at(3), Ok(()), "the target click sends the orders");
+        for _ in 0..30 {
+            game.step_once();
+        }
+        for slot in [1u16, 2] {
+            assert_eq!(
+                game.world().figure(slot).unwrap().stats.mana.current(),
+                85,
+                "figure {slot} paid the spell's 15 mana: both selected figures cast"
+            );
+        }
+    }
+
     #[test]
     fn a_hero_columns_friendly_spell_casts_at_its_own_hero_with_nothing_selected() {
         // No selection: the original's click handler hands the column's own figure to the cast
@@ -882,6 +1056,55 @@ mod tests {
             game.armed_spell(),
             Some(3547),
             "a job-0 line is a castable spell with no effect"
+        );
+    }
+
+    #[test]
+    fn the_avatar_quick_bar_arms_an_enemy_spell_at_a_selected_object() {
+        // QUICKSPELL-01-05: a selected object lists the avatar's spells by the object's relation
+        // (here the neutral portal: hostile) and a cell click arms the cast tool; the bar has no
+        // figure target to cast at. The empty figure selection must not read as "nothing
+        // selected" while an object is selected (base: arm_quick_spell's guard swallowed it).
+        use sf_game::spells::{relation, SpellRow};
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        world.insert(
+            1,
+            Figure {
+                owner: 1,
+                cell: Cell::new(32, 32),
+                ..Figure::default()
+            },
+        );
+        world.handlers.spells.insert_row(SpellRow {
+            id: 3547,
+            line: 57,
+            mana: 15,
+            cast_ms: 1000,
+            recast_ms: 2000,
+            min_range: 0,
+            max_range: 6,
+            relation: relation::ENEMY,
+            target_kind: 1,
+            params: [15, 3, 60, 0, 2000, 30000, 0, 0, 0, 0],
+            ..SpellRow::default()
+        });
+        world.set_spellbook(1, vec![3547]);
+        let live = sf_render::build_live_scene(&world, Some(1)).unwrap();
+        let mut game = Game::new(world, live, 1, false);
+        game.select(None);
+        game.rts.object = Some(crate::play::rtsplay::SelectedObject::Portal(0));
+        assert_eq!(
+            game.selected_bar_mode(),
+            Some(super::super::targetbar::BarMode::Object {
+                filter: crate::ingame::BarFilter::Enemy
+            }),
+            "the portal is the bars' target"
+        );
+        game.arm_quick_spell(0);
+        assert_eq!(
+            game.armed_spell(),
+            Some(3547),
+            "the listed cell arms the cast tool at the object"
         );
     }
 }

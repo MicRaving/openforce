@@ -209,6 +209,8 @@ pub struct DepositView {
     pub resource: Option<Resource>,
     pub cell: Cell,
     pub amount: u16,
+    /// Not to be ordered: another gatherer has chosen it, or it is a tree below cutting size, for
+    /// which the gather order is refused (0x006F8AFF).
     pub reserved: bool,
     pub seen: u64,
 }

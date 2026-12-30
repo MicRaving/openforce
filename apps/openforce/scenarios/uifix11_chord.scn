@@ -1,6 +1,7 @@
 # uifix11_chord (lane uifix11-final, FEATURE-007): Ctrl+Shift+L writes SHORTCUTS.TXT (the original's
-# debug chord 0x0058EFC0 -> 0x00595580) next to the run's settings file. Review run, no captures
-# to compare; look at the file.
+# debug chord 0x0058EFC0 -> 0x00595580) next to the run's settings file. The only check is the
+# active golden after_chord.png; the file's contents are not asserted here - read the file in the
+# run folder.
 set covers ui
 set window 1280 720
 set autostart on

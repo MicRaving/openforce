@@ -1,7 +1,7 @@
 set covers ui
 # options_menu: the options dialog (UI-01-26 .. UI-01-29). In the game Escape (or the HUD's Menu
 # button) opens the game menu (Options, Save Game, Load Game, Main Menu, Leave Game, Cancel) over the dimmed,
-# paused world; its Options button opens the settings page (Interface, Graphics, Game, Sound, Net, Controls, Enhancements). A setting
+# paused world; its Options button opens the settings page (General, Graphics, Game, Controls, Mods). A setting
 # and a volume are changed and accepted: the game takes them at once (the zoom keys invert) and
 # OpenForce's own settings file holds them. "Main Menu" asks first, then the main menu's Options
 # button opens the same page over the pre-game frame; a restart (the file read again) shows the
@@ -29,9 +29,8 @@ expect options.page == 0
 wait 2s
 expect settings_game.menu_paused_ticks >= 10
 
-# Options: the Interface page (round 46's opening page and tab order: Interface, Graphics, Game,
-# Sound, Net, Controls, Enhancements - settings-r46, 8d699257). Invert the zoom keys (row 10), set
-# the border-scroll speed to about 1250 (row 8's slider).
+# Options: the General page (current five-tab order: General, Graphics, Game, Controls, Mods).
+# Invert the zoom keys (row 5), set the border-scroll speed to about 1250 (row 4's slider).
 click options menu 0
 wait 3f
 expect options.page == 1
@@ -47,7 +46,7 @@ wait 3f
 expect options.value.UserInterface.BorderScrollSpeed >= 1200
 expect options.value.UserInterface.BorderScrollSpeed <= 1300
 
-# The Sound page: the music volume.
+# The General page: the music volume (row 10).
 click options mode 0
 wait 3f
 click options slider 10 0.0

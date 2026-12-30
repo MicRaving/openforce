@@ -25,6 +25,12 @@ pub enum Step {
     ImportMods,
     /// Press Import speech (the speech language is set with a `set:speech=<tag>` step).
     ImportSpeech,
+    /// Write the window to `<capture-dir>/NN_NAME.png` (the shots runner's step).
+    Capture(String),
+    /// A mod browser step: `repo:tab:browse`, `repo:search:TEXT`, `repo:filter:KEY=V`,
+    /// `repo:open:ID`, `repo:install`, `repo:accept`, `repo:release`, `repo:pause:BYTES`,
+    /// `repo:offline`, `repo:refresh`.
+    Repo(String),
     /// A pointer click at a place in the window, in physical pixels (a capture run opens a
     /// dropdown the way a click does).
     Click(u32, u32),
@@ -43,6 +49,14 @@ impl Step {
                 .map_err(|_| format!("wait needs a number of frames: {text}")),
             "mods" => Ok(Step::Mods(rest.trim().to_string())),
             "set" => Ok(Step::Set(rest.trim().to_string())),
+            "capture" => {
+                if rest.trim().is_empty() {
+                    Err(format!("capture needs a name: {text}"))
+                } else {
+                    Ok(Step::Capture(rest.trim().to_string()))
+                }
+            }
+            "repo" => Ok(Step::Repo(rest.trim().to_string())),
             "importmods" => Ok(Step::ImportMods),
             "importspeech" => Ok(Step::ImportSpeech),
             "click" => {
@@ -56,7 +70,10 @@ impl Step {
             }
             other => Err(format!(
                 "unknown step '{other}'; known steps: start, stop, wait:N, importmods, importspeech, \
-                 click:X,Y, set:KEY=VALUE, mods:expand, mods:conflicts, mods:queue:PATH, mods:run"
+                 click:X,Y, capture:NAME, repo:tab:browse, repo:search:TEXT, repo:filter:KEY=V, \
+                 repo:open:ID, repo:install, repo:accept, repo:release, repo:pause:BYTES, \
+                 repo:offline, repo:refresh, set:KEY=VALUE, mods:expand, mods:conflicts, \
+                 mods:queue:PATH, mods:run"
             )),
         }
     }
@@ -101,6 +118,8 @@ pub struct Options {
     /// Write `<PACK>.pack-info.json` beside a pack and close (--pack-stamp PACK): the owner stamps
     /// a pack before uploading it (owner 2026-12-05).
     pub pack_stamp: Option<PathBuf>,
+    /// Write a pack as parts for the Steam Workshop and close (--pack-split PACK).
+    pub pack_split: Option<PathBuf>,
     /// Repair the HD pack only (--repair-hd RULE): re-make the outputs the rule flags.
     pub repair_hd: Option<String>,
     /// Repair only these HD outputs (--repair-hd-list A,B,C).
@@ -115,6 +134,21 @@ pub struct Options {
     pub yes: bool,
     /// Open at the Mods section (--mods).
     pub mods: bool,
+    /// Open the Mods section on its Browse tab (--browse).
+    pub browse: bool,
+    /// The browse filter (--filter kind=campaign).
+    pub filter: Option<String>,
+    /// The LAN handover list the game wrote (--mods-handover PATH).
+    pub mods_handover: Option<PathBuf>,
+    /// Print the handover plan and close (--plan-only; the roundtrip test).
+    pub plan_only: bool,
+    /// Wait for the game and apply the prepared mod plan (--apply-mods, the detached helper).
+    pub apply_mods: bool,
+    /// A fixture mod repository served in-process (--modrepo-fixture DIR; the setup shots
+    /// only, a build with the repo-fixture feature).
+    pub modrepo_fixture: Option<PathBuf>,
+    /// The folder a scripted run writes its captures into (--capture-dir).
+    pub capture_dir: Option<PathBuf>,
     /// Open on the Downloads page (--downloads).
     pub downloads: bool,
     /// Print the usage and close.
@@ -151,6 +185,26 @@ impl Options {
                 "--run" => options.run = true,
                 "--list" => options.list = true,
                 "--mods" => options.mods = true,
+                "--browse" => {
+                    options.mods = true;
+                    options.browse = true;
+                }
+                "--filter" => {
+                    options.mods = true;
+                    options.filter = Some(value("--filter")?);
+                }
+                "--mods-handover" => {
+                    options.mods = true;
+                    options.mods_handover = Some(PathBuf::from(value("--mods-handover")?));
+                }
+                "--apply-mods" => options.apply_mods = true,
+                "--plan-only" => options.plan_only = true,
+                "--modrepo-fixture" => {
+                    options.modrepo_fixture = Some(PathBuf::from(value("--modrepo-fixture")?))
+                }
+                "--capture-dir" => {
+                    options.capture_dir = Some(PathBuf::from(value("--capture-dir")?))
+                }
                 "--check-update" => options.check_update = true,
                 "--check-pending" => options.check_pending = true,
                 "--apply-pending" => options.apply_pending = true,
@@ -280,6 +334,7 @@ impl Options {
                 }
                 "--pack-info" => options.pack_info = true,
                 "--pack-stamp" => options.pack_stamp = Some(PathBuf::from(value("--pack-stamp")?)),
+                "--pack-split" => options.pack_split = Some(PathBuf::from(value("--pack-split")?)),
                 "--remove-patch" => options.remove_patch.push(value("--remove-patch")?),
                 "--list-speech" => options.list_speech = true,
                 "--remove-speech" => options.remove_speech.push(value("--remove-speech")?),
@@ -332,6 +387,17 @@ impl Options {
         Ok(options)
     }
 
+    /// What the mod browser opens on (`--browse`, `--filter`, `--mods-handover`,
+    /// `--modrepo-fixture`).
+    pub fn repo_options(&self) -> crate::repo::OpenOptions {
+        crate::repo::OpenOptions {
+            browse: self.browse,
+            filter: self.filter.clone(),
+            handover: self.mods_handover.clone(),
+            fixture: self.modrepo_fixture.clone(),
+        }
+    }
+
     /// Whether this run writes to a console (and so borrows its parent's).
     pub fn console(&self) -> bool {
         self.run
@@ -341,8 +407,11 @@ impl Options {
             || self.check_update
             || self.check_pending
             || self.apply_pending
+            || self.apply_mods
+            || self.plan_only
             || self.pack_info
             || self.pack_stamp.is_some()
+            || self.pack_split.is_some()
             || self.repair_hd.is_some()
             || !self.repair_hd_list.is_empty()
             || !self.remove_patch.is_empty()
@@ -369,6 +438,14 @@ USAGE:
   openforce-setup --run --grounds-only
                                        make the HD grounds again from the install's own .dds and close
   openforce-setup --mods               the window, on the Mods page (import, enable, order)
+  openforce-setup --browse [--filter kind=campaign]
+                                       the window, on the Mods page's Browse tab (the mod
+                                       browser: install, update, roll back, pin, sources)
+  openforce-setup --mods-handover PATH the window, on the mod list the game wrote after a LAN
+                                       mismatch (install the host's mods, then join again)
+  openforce-setup --apply-mods [--wait-pid PID]
+                                       apply the prepared mod changes after PID ends and close:
+                                       the detached helper the Restart now button starts
   openforce-setup --downloads          the window, on the Downloads page (game update, HD assets)
   openforce-setup --check-update       read-only GET of the latest release; print its version and close
   openforce-setup --check-pending      read-only GET of the latest release; write updates\\pending.json
@@ -382,6 +459,8 @@ USAGE:
   openforce-setup --pack-stamp PACK    write <PACK>.pack-info.json beside a pack, so it carries a
                                        stamp in its upload (the install manifest's record when
                                        --location has one, else this setup's converter)
+  openforce-setup --pack-split PACK    write a pack as parts under 2 GB into workshop\\ beside it,
+                                       one folder per Steam Workshop item, and close
   openforce-setup --repair-hd RULE [--repair-hd-list A,B]
                                        re-make the HD outputs a rule (cut-out-mask) or the named
                                        outputs from the shipped textures and rewrite the pack
@@ -454,7 +533,8 @@ OPTIONS:
   --dry-run           print what every stage would do and change nothing (a plan of a re-run)
   --frames N          frames to draw before the capture (default 3)
   --script STEPS      scripted run, one step per frame: start; stop; wait:N; importmods;
-                      importspeech; set:speech=ger
+                      importspeech; capture:NAME; repo:tab:browse; repo:search:TEXT;
+                      repo:install; repo:accept; repo:release; repo:offline; set:speech=ger
   --width N --height N  the window size in logical pixels (default 1100x940)
   --help";
 

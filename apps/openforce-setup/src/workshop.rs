@@ -219,9 +219,12 @@ pub struct Scan {
     pub items: Vec<Item>,
     /// Things the player should know (an item found in two libraries, a folder that is not an item).
     pub notes: Vec<String>,
+    /// How far Steam is with the OpenForce packs' items (MOD-WS-6; empty: none is published).
+    pub packs: BTreeMap<crate::sources::Asset, Vec<crate::steampacks::Item>>,
 }
 
-fn dir_size(dir: &Path) -> u64 {
+/// The bytes of every file below `dir`.
+pub fn dir_size(dir: &Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -327,7 +330,9 @@ pub fn scan_roots(roots: &[PathBuf], app: u32) -> Scan {
 
 /// The scan of this machine's Steam libraries.
 pub fn scan_machine(app: u32) -> Scan {
-    scan_roots(&sf_install::steam_roots(), app)
+    let mut scan = scan_roots(&sf_install::steam_roots(), app);
+    scan.packs = crate::steampacks::read_machine(app);
+    scan
 }
 
 // --- titles --------------------------------------------------------------------------------

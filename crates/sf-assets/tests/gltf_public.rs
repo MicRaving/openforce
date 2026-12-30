@@ -44,6 +44,7 @@ fn sample_mesh() -> HdMesh {
                 };
                 3
             ]),
+            file: None,
         }],
         bones: vec![
             HdBone {

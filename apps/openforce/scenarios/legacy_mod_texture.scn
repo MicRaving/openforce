@@ -1,0 +1,43 @@
+# legacy_mod_texture (MOD-02-56): a legacy overhaul that replaces a texture in the original's
+# own format (`texture\sky_layer1.dds`, the sky dome's layer, a flat magenta) is mounted as it
+# is, and the raw file is served through the VFS mount: the sky of Greyfell draws the legacy
+# mod's texture. The fixture is generated from the corpus by a test (nothing of the game is
+# committed).
+#
+# prepare cargo test -p openforce --test overhaul_variant generate_legacy_fixtures -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/legacy/menu_root
+set covers ui,campaign,save
+set window 1280 720
+set intro off
+set speed 6
+set timeout 1200
+
+wait_until phase == MainMenu within 90s
+click button CustomCampaigns
+wait_until custom_list == true within 60s
+click button Select(0)
+wait 10f
+click button Start
+wait_until phase == PreGame within 180s
+expect variant.id == "spellforce-resurrection"
+expect variant.legacy == true
+# The legacy folder's raw texture is the file the mod set serves once the variant is the
+# session's (the probe mounts the mods alone: a key there is a mod's own file, which the
+# renderer's VFS serves over the install).
+expect texture_source.sky_layer1.source == "mod"
+expect texture_source.sky_layer1.path == "texture/sky_layer1.dds"
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == Loading within 60s
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 3s
+capture legacy_texture

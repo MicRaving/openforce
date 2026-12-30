@@ -1,5 +1,207 @@
 # Changelog
 
+## 0.3.0 - 2026-12-30
+
+Buildings rise part by part and break into debris, the world sounds more varied, the original's cut
+birds fly again, prints and marks stay on the ground, figures differ a little, and you can change
+the game speed: the 0.3.0 changes players notice first. Alongside them come formations that fight
+on the way, extra hints in tooltips and the quest book, a much smoother interface, cutscene sound
+that stays with the picture, and a large pass on combat, spells, workers, saves, network play and
+the editor.
+
+### New
+- **Dynamic buildings** (Graphics > Dynamic buildings, **on by default**): every building you can
+  build in the six races (119 kinds) is put together part by part while it is built and breaks
+  into debris when it falls. Switched off, buildings rise from the ground and sink into it, as in
+  the original. On it costs a longer hitch on the frame a building starts and more graphics memory
+  (see Known).
+- **Varied sounds** (General > Varied sounds, **on by default**): steps by ground, layered sounds of
+  collapsing buildings and burning fires, more animal cries, slight pitch changes of blows and
+  work, and flock calls when the birds are on. The setup installs 61 short extra recordings (with
+  their authors and licences in `audio_extra/LICENSES.txt`); without them the original sounds play.
+- **Birds in the sky (restored)** (Graphics, **off by default**): the original's cut bird flies
+  again in flocks over the map, turning and keeping its height over roofs and cliffs. Drawing only,
+  applied at once.
+- **Traces on the ground** (Graphics, **off by default**): footprints shaped by the figure's race
+  and body in snow, sand and mud, scorch marks of fire and blood; a blood pool begins once the body
+  is down. Drawing only, applied at once.
+- **More varied figures** (Graphics, **off by default**): figures of one kind differ a little in
+  size; monsters and creatures also in shade and wear. Many units have a second way to fall, trolls
+  gesture while they talk, and ragdoll falls follow the body's height. Drawing only, applied at once.
+- **Game speed** (Controls, default keys **Numpad -**, **Numpad +** and **Numpad \***): 0.5x,
+  0.75x, 1x, 1.5x, 2x or 3x. Single-player only; a new game starts at 1x, the choice is not saved,
+  dialogs and cutscenes hold it at 1x, and a note under the top bar shows any speed other than 1x.
+  In a network game the keys do nothing and say why once.
+- **Formations fight on the way** (Game, **off by default**): an attack-move of a group that is one
+  whole formation keeps its formation; members fight what they meet and walk back to their slots,
+  and the leader waits for fighters and stragglers. A plain walk still ends a fighting march, and
+  patrol and other attack-moves behave as before. A network game uses the host's value; the switch
+  is saved.
+- **Extra hints** (Game, **on by default**): OpenForce's own information lines that change no rule:
+  how long the next worker takes and why the wait grows, how many steps an own gatherer carries its
+  load, and on which maps the next step of an open quest continues (in the quest page and on the
+  matching bind points in the travel window). Display only; can be switched off while playing.
+- **Build menu key B**: the build menu now has a default key, listed on the Controls page and
+  rebindable; a new **Dissolve formation** action has no default key.
+- **Map info**: the free-game page shows the map's name and level area, and the versus page its
+  maximum numbers of players and teams, in the original's labelled block.
+
+### Mods
+- **Restored original content** now has twelve options, all off by default. Two are new: **Lost quest
+  rewards** pays the 19 quest rewards whose reward flags the shipped scripts misspell, and **Last
+  quests closed at the ending** marks the final quests solved in the quest book. Restored wares read
+  their item names from your own installation and fall back to English where a language lacks them.
+- **An unpacked original SpellForce mod** is now found without a manifest and gets a "not converted"
+  badge. It is listed where it belongs - an overhaul on Custom Campaigns, a map pack in the map
+  lists, anything else as a mod switched on - and uses its original files; convert it in the setup
+  for HD textures and faster loading. One mod in several versions stays one entry: a converted
+  package wins over the unpacked folder, then the higher version.
+- **Editor, whole interfaces**: the editor can author a complete screen layout (HUD replacement with
+  live bindings, nine-slice frames, scripted UI buttons) and preview it on the game's own art. The
+  bundled combined HUD is **an example mod only**; the game's default interface is unchanged.
+- **Editor:** Settings moved into the main area as five searchable pages; project-wide undo/redo
+  history; heavy loads, checks and publishing run in the background with Cancel; named places on
+  maps, clickable objective rows and drag-to-reorder steps; copy/paste of placed things across
+  maps; duplicate for quests, effects, cutscenes and spell lines; **F7 Check mod**; text is kept
+  byte for byte when a cutscene is edited.
+- **Editor:** **Play** starts the full game with scripts, HUD and menu; **Open the Undead example**
+  builds a complete faction project from a compact recipe against your own installation; Game data
+  rows can be deleted and reset with undo; a new map is written in a form the game loads; the Assets
+  and Effects pages preview sound and report their own problems.
+- **Mod packages**: `.ofpak` files are ordinary ZIP archives underneath, and the editor's Packs page
+  and tools can inspect and build them.
+
+### Closer to the original
+- **Units grow with their level**: a unit's armour follows its level's factor again, a tower crew
+  takes the player's avatar level when the tower finishes, and summoned creatures no longer count
+  their armour twice.
+- **Spells pick ranks by the level table**: weapon enchantments and arrow sub-spells use the ability
+  maximum rank allowed at the figure's level, not its plain level or a high-rank row; tower shots
+  use the crew's own level.
+- **Spell endings**: Refresh ends the older spell properly, Fast Fighting's end takes back its plain
+  bonus, chain and area spells keep their slot and go on after their first victim falls, and Mirage
+  and Self Illusion copies retarget and outlive the spell.
+- **Spell effects**: Sentinel chooses the least hurt figure, Darkness Area respects the enemy test,
+  Charisma works on the caster, Tower Extinct and Fire Resistance use their original thresholds and
+  sides, Slowness provokes on every run, Charm and Dominate Animal ask no friend, and a controlled
+  target leaves its formation.
+- **Damage handling**: melee, shots and spells share the original's stagger roll and run in slot
+  order, with Conservation, Feign Death, Hypnosis and Death Grasp at their exact points and buildings
+  skipped by towers.
+- **Blows and shots**: every figure plays the blows, shots, casts, hurts and carry clips its own
+  library registers; a shot's look comes from its shooter (stone, lava, ice, hammer, arrow, dragon
+  breath); a missed shot still flies and deals nothing; a blow keeps its mark through a save.
+- **Idle figures**: a standing figure cycles through its library's special idles after each clip's
+  length, and a carrier stands with its load's own idle pose.
+- **Workers and buildings**: builders claim the nearest free entry cell and face the building; a
+  right click repairs a damaged building; finished workers walk to the monument's front and a
+  monument below 80 % power stands still; club makers take their tools and put the hand tool down;
+  a growing tree stops growing when the first stroke lands.
+- **Bindstones**: each player has one active bind point; binding a stone again reactivates its
+  earlier point; the bindstone window has only Bind and Travel; a claim and a reset restore their
+  original power.
+- **Midnight and the dark side**: the midnight army cap counts the dark side, an upgraded necromancer
+  returns at midnight and an upgraded warlock leaves a Death Spider, both taken from their creature
+  row.
+- **Fog of war**: the avatar sees 80 cells and a lootable corpse 3 cells away; the fog veil follows
+  the frame's light (dark at night, dimmer in a storm); script effects hide in the fog; minimap dots
+  show another player only when in sight, your own always; far land is duller in overcast weather.
+- **Versus maps and the lobby**: maps with team sections offer all their seats and team sizes (for
+  example Ankbrand now 4 players and Ashvale 6), a held monument must be emptied before it can be
+  claimed, and with a faction mod every lobby player picks a race apart from its start. Team
+  hostility follows clans and then the race relation.
+- **Sound**: cutscene sound plays through the game's own mixer; every map finds its own music rows;
+  ambience follows the landscape and the terrain on screen; bird sounds are terrain ambience; the
+  same-sound lock lasts the cue's length and cuts no voice; a killing blow rings the red ping and
+  attack jingle while a script kill stays silent; an enemy scout shows its ring and plays its call.
+- **Tooltips and pointer**: item, plan, rune, unit and ability tooltips use the original's lines and
+  colours; the name above what the pointer marks has the engine's outline; the pointer's box has no
+  title; equipment and creature gates match the original.
+- **Portraits and panels**: portraits are unmirrored and lit as in the engine; women's portraits and
+  armour meshes are corrected; the quick spell cell under the portrait no longer offers an enemy
+  spell.
+- **Book, labels and selection**: the quest book has the original's capital headings, blank lines
+  and step order; captions, difficulty, lobby and imported-hero lines are translated; right-click
+  selection order, portrait Shift/Ctrl group selection, click dust on the ground and the statistics
+  page's team ribbon follow the original.
+- **Visuals**: shadow edges follow the sun every frame, Extreme shadows use continuous cascades and
+  soft blockers, ghost and shadow figures and glowing weapons take their authored colours and
+  emissive values, sunsets use the original's contrast curve, ground decals lie on the terrain and
+  alpha effects blend on screen values, birch crowns and hanging ice cast shadows, ring pulses and
+  billboard fog work at every lighting level, object effects leave with their object, and the
+  camera eases back after a dialog.
+- **Faces and heads**: HD models use a smooth surface, and the fitted heads have their hair, brows,
+  beards, eyes and mouths repaired with a thinner lower lash line; eyes take the painted iris colour
+  and elves have their slanted eyes.
+- **Smaller rules**: HoldPosition checks its slot and pet state; Space jumps to the newest attack
+  ping; wave blows damage buildings by their race's rule; water floods keep their guards; weather
+  switches take effect at once; the close-up avatar is drawn at an even pace in every direction.
+
+### Changed
+- **After the update the setup reconverts HD models and faces once** (new converter versions, and
+  the fitted heads are cut to their hosts). Textures, audio and videos are not converted again. The
+  extra sound recordings are written automatically when the launcher, game or setup next runs.
+  Ready-made HD-model and face packs made for 0.2.5 carry the older converter stamps and are
+  refused; build those two stages from your own game files (a pack for this setup must carry the
+  new stamps). This release ships no new HD texture pack or Workshop item.
+- **The interface no longer stalls on ordinary actions** (4K, measured on a quiet machine): hovering
+  used to take up to 255-334 ms and now takes 3.5 ms at most; press and choose fell from 250-265 ms
+  to 9-23 ms; build-menu queue and window resizing from 221-275 ms to 12-14 ms; choosing ten
+  workers from 57-64 ms to 22-23 ms; preparing plans from 323-355 ms to 75 ms; opening the
+  inventory or changing language from 225-275 ms to 98-105 ms (95 % of repaints under 13 ms).
+- **Cutscene sound and picture stay together**: the first picture waits at most 25-29 ms for the
+  sound, and picture against sound differs by about 15 ms on average, 40 ms at the extremes.
+- **Surface relief** now also covers rocks (with an HD texture pack carrying the maps). The setup
+  still does not build normal maps.
+- **Saves**: saves from 0.2.5 and earlier load in 0.3.0. A base stored by an older save still stands
+  for one more visit to its map and is removed when you leave that map again; then the map's
+  original base is back. Older empty chests clear their loot mark when loaded, an active bind point
+  from an older save falls back to the last entry of its list, and newer additions start neutral
+  (for example Formations fight on the way is off). Saves made now also keep selection and control
+  groups, action bars, pending building hits, the active bind point, the formation switch and
+  falling buildings; imported heroes follow the engine's rules with their rune board slots.
+- **Network play**: both players need the **same version** for a LAN or online game; 0.2.5 cannot
+  join a 0.3.0 game. A deliberate leave is told to every player at once, the join handshake checks
+  the sync settings, and the lobby carries each player's race and mod list. The game speed keys are
+  refused in a network game.
+
+### Fixed
+- Cutscene speakers' portrait heads are no longer cut off at the top of the frame: 71 of 72
+  speakers find their head in frame by a small lift, and one demon keeps its framing by design.
+- A building placed after loading a save, or after travelling to a map that shares its textures, no
+  longer stands completely black.
+- The spells in the bottom bar keep their tooltips when the options are applied; they stayed
+  without one until the bar changed.
+- The black rectangle on Resurrection's Greyfell map is gone (short DDS mip chains are completed).
+- No window survives a save load, the hero button follows item changes again, chests glow until
+  their loot is taken, and an already-looted chest in an older save no longer glows.
+- A cutscene's own lens is applied again while widescreen stays; the end-of-session save-failed
+  message appears on the menu; rain ends in the land's fog; the camera returns after a dialog; a
+  partially repainted build-menu footer is no longer clipped.
+- On packed (compiled-script) installations 76 of the 240 sound rows were missing (wolves, frogs,
+  further birds and winds); they load again. Flock calls play only over explored ground and on real
+  running time, and fires and collapses use the corrected extra recordings.
+- Saves taken from the original no longer gain stray worker or slot data when saved again; the 36
+  tested saves resave identically.
+- Setup: a stage that fails internally now ends as failed instead of hanging the whole install, Stop
+  releases a stage waiting on another, a failed repack keeps the existing package, and archive paths
+  trying to escape the target folder are refused before anything is written.
+- Editor: undo/redo and placement keys no longer fire while typing in a field; a failed map write
+  leaves the old file intact; cutscene text keeps its exact bytes; a nested mod folder with its own
+  manifest is not mistaken for an old mod.
+
+### Known
+- The Linux and macOS packages are built but have still never been played.
+- LAN and online play have been proven only over loopback and with two windows on one machine; a
+  real two-PC game and the internet are unproven, and the window-close goodbye is unproven on a
+  real LAN. Both players must run 0.3.0.
+- Dynamic buildings is on by default: on the measured machine the frame a building starts peaked at
+  315-476 ms against 151-204 ms switched off, and it took up to about 180 MiB more graphics memory in
+  the test. A few building kinds keep small assembly-order quirks.
+- The setup does not make normal maps; Surface relief only shows with an HD texture pack that
+  carries them.
+- Some speaking heads still keep the shipped face, and face quality remains under work.
+
 ## 0.2.5 - 2026-12-11
 
 A new top lighting level, Extreme, with its own Expert page; cleaner HD textures and visible surface

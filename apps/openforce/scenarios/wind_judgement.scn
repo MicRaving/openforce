@@ -8,6 +8,8 @@
 # against its neighbour's (the fir stiff, the dead trees still, the young birches... on
 # Greyfell the grove is fir and beech-less: the contrast here is size - the large fir against
 # the small fir against the blades at the shore).
+# owner-review: the grove's motion character from breath to gale and back
+# no check: motion character of the plants; the wind value is the step's own input.
 set covers render
 set window 1280 720
 set windowmode borderless

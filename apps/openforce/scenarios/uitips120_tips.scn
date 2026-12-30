@@ -1,0 +1,64 @@
+# uitips120: what lane uitips120 touched, in the real window (round 26). The selection
+# list takes the original's portrait order (UI-01-34b, 0x00A29A40: the avatar, the heroes,
+# then the units by unit id, so unit 1402 comes before unit 1002 although it was spawned
+# later), and a figure's tooltip is captured in its extended and its short form (Alt+F11
+# flips UserInterface.ExtendedTooltips, UI-01-135's short twin).
+set covers ui,input
+set retired suite243, viewing only, its pictures cannot be compared: only expect selection.len==5 L33 held by summon217:206; 4 captures have no active goldens; order/tooltips untested
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 297
+setup building 75 180 290 complete
+setup spawn 1002 190 302 1 2
+setup spawn 1402 186 300 1 3
+key space
+wait 2s
+pan_to cell 190 295
+wheel 1
+wait 1s
+
+# The selection order: unit 1402's figures before unit 1002's, though 1002 spawned first.
+setup select_own
+wait 5f
+print selection
+expect selection.len == 5
+capture selection_order
+
+# A friendly figure's tooltip, extended, then short (the option off).
+let a = nearest ally
+move figure $a
+wait 1s
+print tip
+capture unit_tip_long
+keydown alt
+key f11
+keyup alt
+wait 1s
+move frac 0.5 0.6
+move figure $a
+wait 1s
+print tip
+capture unit_tip_short
+keydown alt
+key f11
+keyup alt
+wait 1s
+
+# A building's tooltip (its ext text, life and workers).
+pan_to cell 180 290
+wheel 1
+wait 1s
+move cell 180 290
+wait 1s
+print tip
+capture building_tip

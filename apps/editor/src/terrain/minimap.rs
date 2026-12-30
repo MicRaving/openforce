@@ -1323,8 +1323,7 @@ mod tests {
         }
         if art.is_some() && counted > 0.0 {
             let mean = |v: f64| v / counted;
-            eprintln!(
-                "minimap means over {counted} map(s): palette {:.2}, D3DCOLOR {:.2}, texture average {:.2}, blended {:.2}, shaded {:.2} (texture base {:.2}); land {:.2} -> {:.2}, water {:.2} -> {:.2}",
+            eprintln!("minimap means over {counted} map{}: palette {:.2}, D3DCOLOR {:.2}, texture average {:.2}, blended {:.2}, shaded {:.2} (texture base {:.2}); land {:.2} -> {:.2}, water {:.2} -> {:.2}", crate::ui::widgets::plural_suffix(counted as usize),
                 mean(palette_sum),
                 mean(block_sum),
                 mean(texture_sum),

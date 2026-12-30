@@ -136,6 +136,8 @@ fn the_installed_main_menu_renders_with_its_layout_and_art() {
         match widget {
             Widget::Image(i) => assert!(i.skin.missing_textures().is_empty()),
             Widget::Stretched(i) => assert!(i.skin.missing_textures().is_empty()),
+            Widget::Nine(i, _) => assert!(i.skin.missing_textures().is_empty()),
+            Widget::Fill(_) => {}
             Widget::Button(b) => {
                 assert!(b.skins.normal.missing_textures().is_empty());
                 assert_eq!(b.skins.normal.size(), (227, 36));

@@ -49,9 +49,11 @@ struct Batch<F, R> {
 }
 
 // The raw pointers only reach a chunk's own slots and figures under the claim protocol of
-// `work`; the figures are `Sync` and the answers `Send`.
-unsafe impl<F, R: Send> Send for Batch<F, R> {}
-unsafe impl<F, R: Send> Sync for Batch<F, R> {}
+// `work`; the figures are `Sync` and the answers `Send`. The job itself runs on the workers:
+// `Batch` is only `Send` when the job is, and only `Sync` when the job is, so a `Copy` closure
+// over a non-`Send`/non-`Sync` capture (a `&Cell`, say) cannot be handed to the pool.
+unsafe impl<F: Send, R: Send> Send for Batch<F, R> {}
+unsafe impl<F: Sync, R: Send> Sync for Batch<F, R> {}
 
 impl<F: Fn(u16, &Figure) -> R, R> Batch<F, R> {
     fn work(&self) {
@@ -87,11 +89,23 @@ trait Work: Send + Sync {
     fn work(&self);
 }
 
-impl<F: Fn(u16, &Figure) -> R, R: Send> Work for Batch<F, R> {
+impl<F: Fn(u16, &Figure) -> R + Send + Sync, R: Send> Work for Batch<F, R> {
     fn work(&self) {
         Batch::work(self);
     }
 }
+
+// The hand-off's premises, asserted (audit 2026-12-12, P2): the workers read the figures
+// concurrently, so a figure must be `Sync`; and a batch over a thread-safe job and `Send`
+// answers must itself cross threads both ways.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<Figure>();
+    assert_sync::<crate::world::World>();
+    assert_send::<Batch<fn(u16, &Figure) -> u16, u16>>();
+    assert_sync::<Batch<fn(u16, &Figure) -> u16, u16>>();
+};
 
 struct Pool {
     senders: Vec<Sender<Arc<dyn Work>>>,
@@ -121,8 +135,9 @@ fn pool() -> &'static Pool {
 }
 
 /// `job(slot, figure)` for every figure of `world`, in the world's index order, shared out among
-/// the pool and the calling thread. `job` must only read the world (no RNG, no writes); the
-/// answers are exactly those of mapping them one after another.
+/// the pool and the calling thread. `job` must only read the world (no RNG, no writes) and be
+/// `Send + Sync`, as it runs on the workers; the answers are exactly those of mapping them one
+/// after another.
 pub(crate) fn map_figures<R, F>(
     world: &crate::world::World,
     wanted: impl Fn(u16) -> bool,
@@ -130,7 +145,7 @@ pub(crate) fn map_figures<R, F>(
 ) -> Vec<R>
 where
     R: Send,
-    F: Fn(u16, &Figure) -> R + Copy,
+    F: Fn(u16, &Figure) -> R + Copy + Send + Sync,
 {
     let slots: Vec<u16> = world
         .figures()
@@ -267,6 +282,27 @@ mod tests {
             .figures()
             .filter(|(i, _)| i % 16 == 0)
             .map(|(i, f)| (i, f.cell.x))
+            .collect();
+        assert_eq!(a, b);
+    }
+
+    /// Audit 2026-12-12 (P2): the `Send + Sync` bounds on the job are the point - a `Copy`
+    /// closure over a `&Cell` is rejected at compile time (verified with exactly that job:
+    /// E0277 at `map_figures`' bound, where the old bounds accepted and ran it). What must
+    /// stay accepted is the production shape (the sight pass's job): captures that only read
+    /// the world and a shared set, run above the parallel gate so the workers really take it.
+    #[test]
+    fn a_job_capturing_shared_reads_is_accepted() {
+        let w = world(PARALLEL_MIN as u16 + 8);
+        let hidden = std::collections::BTreeSet::from([3u16, 9]);
+        let a = map_figures(
+            &w,
+            |_| true,
+            |slot, f| (slot, f.cell.x, w.tick, hidden.contains(&slot)),
+        );
+        let b: Vec<_> = w
+            .figures()
+            .map(|(i, f)| (i, f.cell.x, w.tick, hidden.contains(&i)))
             .collect();
         assert_eq!(a, b);
     }

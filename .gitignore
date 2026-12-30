@@ -32,6 +32,8 @@ build/
 *.bik
 *.mp3
 *.wav
+# Our own cuts of CC0 / CC BY recordings, not game data; pinned by hash (tools/sounds/SHA256SUMS).
+!/assets/audio_extra/sound/of_*.wav
 *.exe
 *.dll
 *.asi

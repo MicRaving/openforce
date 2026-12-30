@@ -13,7 +13,8 @@ use crate::ingame::BarFilter;
 /// What the bars show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BarMode {
-    /// The avatar is selected and nothing else is pointed at: the whole spell memory.
+    /// The avatar alone is selected: the bottom row shows its whole memory, and the quick
+    /// spell bar lists the spells that fit the avatar himself as the target (QUICKSPELL-01-09).
     Own,
     /// Another figure is the target; the bars list the spells that fit it.
     Target { figure: u16, filter: BarFilter },
@@ -37,12 +38,52 @@ pub enum BarPage {
 /// The relation an object's owner gives the bar: the player's own side lists the helpful spells,
 /// every other (including the neutral owner 0) the offensive ones (the step check's relation
 /// `0x006FE7B9`).
-pub fn object_filter(owner: u16, player: u16) -> BarFilter {
-    if owner != 0 && owner == player {
-        BarFilter::Friend
-    } else {
-        BarFilter::Enemy
+impl BarMode {
+    /// The relation the quick spell bar filters its columns by (`0x009E3550` hands every
+    /// column to the per-target filter `0x00964E83`, also when the one selected figure is
+    /// the avatar himself): the bars' target relation, and for the avatar-selected case
+    /// the friend relation of the avatar to himself. The bottom row is not filtered: it
+    /// shows the selected figure's own page whole. QUICKSPELL-01-09.
+    pub fn quick_filter(self) -> BarFilter {
+        match self {
+            BarMode::Own => BarFilter::Friend,
+            BarMode::Target { filter, .. } | BarMode::Object { filter } => filter,
+        }
     }
+}
+
+pub fn object_filter(hostile: bool) -> BarFilter {
+    if hostile {
+        BarFilter::Enemy
+    } else {
+        BarFilter::Friend
+    }
+}
+
+/// The filter of a selected building's relation (`0x00965071` through `0x006DA2C0`, the
+/// figure-building test [`sf_game::World::building_sides`]): a hostile side lists the offensive
+/// spells, a friendly or neutral one the helpful spells. A same-clan team-mate's building takes
+/// the race relation, not an owner test.
+pub fn building_filter(world: &sf_game::World, hero: u16, building: u16) -> BarFilter {
+    object_filter(
+        world
+            .building_sides(hero, building)
+            .is_some_and(|(_, hostile)| hostile),
+    )
+}
+
+/// The filter of a selected monument's relation (`0x00965071` through `0x0069B5E0` kind-3,
+/// [`sf_game::World::monument_hostile`]): a stone of another clan is hostile, an ownerless one
+/// is no hostile target, the same clan falls to the relation race against race 0.
+pub fn monument_filter(world: &sf_game::World, hero: u16, monument: u16) -> BarFilter {
+    let hostile = world.figure(hero).is_some_and(|f| {
+        world
+            .rts
+            .monuments
+            .get(&monument)
+            .is_some_and(|m| world.monument_hostile(f, m))
+    });
+    object_filter(hostile)
 }
 
 /// The page of a selected building (`0x009EE770`): the worker page for one own, finished
@@ -95,9 +136,10 @@ impl Game {
     /// What the bars show now: the selection only, never the figure pointed at (r60 owner
     /// finding: the quick spell bar changes only when the selection changes; the earlier
     /// hover-following of round 47 is retired). A single selected figure other than the
-    /// hero is the target, the selected avatar shows its whole memory, nothing selected shows
-    /// nothing, and several selected figures show nothing (`0x009E3550` builds the lists for a
-    /// selection of exactly one, UI-01-302).
+    /// hero is the target, the selected avatar shows its whole memory in the bottom row
+    /// (the quick bar then filters by the avatar himself, [`BarMode::quick_filter`]),
+    /// nothing selected shows nothing, and several selected figures show nothing
+    /// (`0x009E3550` builds the lists for a selection of exactly one, UI-01-302).
     pub fn selected_bar_mode(&self) -> Option<BarMode> {
         if self.selection.len() > 1 {
             return None;
@@ -127,16 +169,14 @@ impl Game {
     }
 
     /// The relation of the selected building, monument or world object to the player, when one
-    /// is selected (the engine's target `(kind, id)` relation, `0x006FE7B9`).
+    /// is selected (the engine's target `(kind, id)` relation `0x00965071` through `0x0069B5E0`:
+    /// kind 2 reads `0x006DA2C0`, kind 3 the stone's kind-3 arm).
     fn selected_object_filter(&self) -> Option<BarFilter> {
-        let player = self.player();
         if let Some(b) = self.rts.building {
-            let owner = self.world.rts.records.get(&b)?.owner;
-            return Some(object_filter(owner, player));
+            return Some(building_filter(&self.world, self.hero, b));
         }
         if let Some(m) = self.rts.monument {
-            let owner = self.world.rts.monuments.get(&m)?.owner;
-            return Some(object_filter(owner, player));
+            return Some(monument_filter(&self.world, self.hero, m));
         }
         // A resource deposit or a portal: neither has an owner, so the relation is the neutral
         // one (hostile).
@@ -163,6 +203,26 @@ impl Game {
         }
     }
 
+    /// The enemy the bar's attack cells strike: the one selected figure, building or monument of
+    /// an enemy.
+    pub(super) fn bar_attack_target(&self) -> Option<crate::ingame::AttackTarget> {
+        use crate::ingame::AttackTarget;
+        match self.selected_bar_mode()? {
+            BarMode::Target {
+                figure,
+                filter: BarFilter::Enemy,
+            } => Some(AttackTarget::Figure(figure)),
+            BarMode::Object {
+                filter: BarFilter::Enemy,
+            } => self
+                .rts
+                .building
+                .map(AttackTarget::Building)
+                .or_else(|| self.rts.monument.map(AttackTarget::Monument)),
+            _ => None,
+        }
+    }
+
     /// Cast `spell` for `caster` at the bars' target now (the bar's cells run the action at the
     /// target, no cast tool in between).
     pub(super) fn cast_from_bar(&mut self, caster: u16, spell: u16, target: u16) {
@@ -182,11 +242,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_quick_bar_filters_by_the_bars_target_avatar_himself_included() {
+        // QUICKSPELL-01-09: `0x009E3550` hands every column to the per-target filter
+        // `0x00964E83`, also when the one selected figure is the avatar: the quick bar
+        // then lists the friend spells (an enemy spell such as the Greyfell start's Pain
+        // does not appear under the portraits), while a target/object mode passes its
+        // own relation through.
+        assert_eq!(BarMode::Own.quick_filter(), BarFilter::Friend);
+        assert_eq!(
+            BarMode::Target {
+                figure: 7,
+                filter: BarFilter::Enemy
+            }
+            .quick_filter(),
+            BarFilter::Enemy
+        );
+        assert_eq!(
+            BarMode::Object {
+                filter: BarFilter::Friend
+            }
+            .quick_filter(),
+            BarFilter::Friend
+        );
+    }
+
+    #[test]
     fn an_objects_relation_picks_the_helpful_or_the_offensive_list() {
-        // UIG-09: the engine's relation (0x006FE7B9) decides; the neutral owner 0 is hostile.
-        assert_eq!(object_filter(1, 1), BarFilter::Friend);
-        assert_eq!(object_filter(1, 2), BarFilter::Enemy);
-        assert_eq!(object_filter(0, 1), BarFilter::Enemy);
+        // UIG-09: the engine's relation (`0x00965071` -> `0x0069B5E0`; kind 2 through
+        // `0x006DA2C0`) decides: a team-mate falls to the race relation, not an owner test.
+        use sf_game::battle::{BattleRules, RaceBattle};
+        use sf_game::rts::construction::BuildingRecord;
+        use sf_game::rts::Monument;
+        use sf_game::{Cell, Figure, JobTable, MapGrid, World};
+        let row = |faction| RaceBattle {
+            faction,
+            ..RaceBattle::default()
+        };
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        w.set_battle_rules(BattleRules::from_rows(
+            &[(1, row(1)), (6, row(2))],
+            &[((1, 1), 100), ((2, 2), 100), ((1, 2), -100), ((2, 1), -100)],
+        ));
+        w.set_clan(2, 1); // owner 2 is a team-mate of owner 1
+        w.insert(
+            1,
+            Figure {
+                owner: 1,
+                race: 1,
+                cell: Cell::new(10, 10),
+                ..Figure::default()
+            },
+        );
+        let building = |owner: u16, race: u8| BuildingRecord {
+            owner,
+            race,
+            cell: Cell::new(20, 20),
+            kind: 1,
+            health: 100,
+            ..BuildingRecord::default()
+        };
+        w.rts.records.insert(3, building(1, 1));
+        w.rts.records.insert(4, building(2, 1));
+        w.rts.records.insert(5, building(2, 6));
+        w.rts.records.insert(6, building(3, 1));
+        w.rts.records.insert(7, building(0, 6));
+        assert_eq!(building_filter(&w, 1, 3), BarFilter::Friend, "own");
+        assert_eq!(
+            building_filter(&w, 1, 4),
+            BarFilter::Friend,
+            "a team-mate's same-race building is friendly"
+        );
+        assert_eq!(
+            building_filter(&w, 1, 5),
+            BarFilter::Enemy,
+            "a team-mate's building of a hostile race is an enemy target"
+        );
+        assert_eq!(building_filter(&w, 1, 6), BarFilter::Enemy, "another clan");
+        assert_eq!(
+            building_filter(&w, 1, 7),
+            BarFilter::Enemy,
+            "an ownerless building of a hostile race"
+        );
+        let stone = |owner: u16| Monument {
+            object: 0,
+            kind: 0x301,
+            cell: Cell::new(30, 30),
+            angle: 0,
+            owner,
+            capacity: 0,
+            timer: 0,
+            exit: None,
+            progress: 0,
+            duration: 0,
+            power: 60,
+            power_max: 60,
+            queue: std::collections::VecDeque::new(),
+        };
+        for (id, owner) in [(11u16, 1u16), (12, 2), (13, 3), (14, 0)] {
+            w.rts.monuments.insert(id, stone(owner));
+        }
+        assert_eq!(monument_filter(&w, 1, 11), BarFilter::Friend, "own stone");
+        assert_eq!(
+            monument_filter(&w, 1, 12),
+            BarFilter::Friend,
+            "a team-mate's stone (same clan, race against 0 is friendly)"
+        );
+        assert_eq!(
+            monument_filter(&w, 1, 13),
+            BarFilter::Enemy,
+            "another clan's stone"
+        );
+        assert_eq!(
+            monument_filter(&w, 1, 14),
+            BarFilter::Friend,
+            "an ownerless stone is no hostile target (0x0069B5E0 requires a slot owner)"
+        );
     }
 
     #[test]

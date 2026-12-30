@@ -1,0 +1,123 @@
+# fognight228: the fog veil's own mist follows the scene's ground light (FOG-01-VEIL-4).
+# The original's fog is only a multiplier on the lit picture (0x0089A79C, 0x00891E10): unseen
+# ground is level 0, black, explored ground a quarter of the lit ground, and nothing of the fog
+# has a light of its own. Our Modern mist is our look; before this fix its colours were fixed
+# and stayed as bright at night as by day over a nearly black ground (sight224 05-09).
+#
+# One fast picture loop: the pinned day (10:00, the golden hour every scenario draws at) first,
+# for the byte comparison with the old day look, then hours 12, 19, 20, 21, 22 and 5 over the
+# same view (hero at (190,297), farthest strategic zoom). Then the third-person camera (the fog
+# is not drawn there: 0x007A5B80) and the storm weather, day and night, where the mist is drawn
+# and follows the storm's dimmer light.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup alone
+setup hero_at 190 297
+key space
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 3s
+print render.ground.light
+print fog
+expect fog.drawn == true
+capture day_pinned
+
+hour 12
+wait 2s
+print render.ground.light
+print fog
+capture hour_12
+hour 19
+wait 2s
+print render.ground.light
+capture hour_19
+hour 20
+wait 2s
+print render.ground.light
+capture hour_20
+hour 21
+wait 2s
+print render.ground.light
+capture hour_21
+hour 22
+wait 2s
+print render.ground.light
+print fog
+capture hour_22
+hour 5
+wait 2s
+print render.ground.light
+capture hour_05
+
+# Third person at day: the fog is off, so there is no mist.
+hour 12
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 2s
+print camera.third_person
+print fog
+expect camera.third_person == true
+expect fog.drawn == false
+capture third_person_day
+
+# Back to the strategic view: the fog fades back in.
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 2s
+print camera.third_person
+print fog
+expect camera.third_person == false
+expect fog.drawn == true
+
+# Storm at day and at night: the mist is drawn under the storm's light.
+weather storm 60s 0s
+wait 4s
+print weather
+print render.ground.light
+print fog
+expect fog.drawn == true
+capture storm_day
+hour 22
+wait 2s
+print render.ground.light
+capture storm_night

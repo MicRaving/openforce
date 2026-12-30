@@ -1,0 +1,41 @@
+# scriptsnd119_weather_instant (scriptsnd119): 0x00879330's third argument decides between a
+# blend and a snap. `weather KIND HOLD TRANSITION` hands it through: 1 (or more) blends over the
+# ramp, below 1 snaps - the body stores the new kind, applies the records and copies it over the
+# previous one. The two `print weather` lines are the proof: after one second of a blend the
+# storm's own mix is only partway (rain below 1), while the instant switch reads the storm's
+# mix on its first frame.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set daylight on
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+pan_to cell 80 255
+wait 2s
+
+# A blend to the storm: one second in, the kind is storm but the mix is partway.
+weather storm 300 1
+wait 1s
+print weather
+# expect: after 1 s of the blend the kind is storm but its rain (1.0, weather.rs Storm profile) is
+# not reached yet; source: this header (0x00879330's third argument).
+expect weather contains "kind storm"
+expect weather lacks "rain 1.000"
+capture blend_1s
+# Back to clear at once, then the same storm instantly: the mix is the storm's own at once.
+weather clear 300 0
+wait 1s
+weather storm 300 0
+wait 1s
+print weather
+# expect: the instant switch reads the storm's own mix at once (rain 1.000); source: the same.
+expect weather contains "kind storm"
+expect weather contains "rain 1.000"
+capture instant

@@ -29,6 +29,8 @@ impl Game {
 
     /// Queue a UI sample (the shell plays it once the tick's sounds are taken).
     pub(super) fn ui_sound(&mut self, cue: sf_sound::UiCue) {
+        #[cfg(test)]
+        self.sound_fx.asked.push(cue);
         if let Some(ui) = self.ui.as_mut() {
             ui.play_sound(cue);
         }
@@ -101,10 +103,14 @@ impl Game {
     /// Offer a primary-button change to the UI; true when it consumed it. The window writes
     /// the UI queued apply here (MP-01-17).
     pub(super) fn ui_takes_click(&mut self, pressed: bool) -> bool {
-        let multi = self.held.is(LiveKey::Ctrl);
+        let keys = sf_ui::ClickKeys {
+            shift: self.held.is(LiveKey::Shift),
+            ctrl: self.held.is(LiveKey::Ctrl),
+            alt: self.held.is(LiveKey::Alt),
+        };
         let took = match self.ui.as_mut() {
             Some(ui) => {
-                ui.set_multi_pick(multi);
+                ui.set_click_keys(keys);
                 ui.button(pressed, &mut self.world, &mut self.script, self.hero)
             }
             None => false,
@@ -131,6 +137,27 @@ impl Game {
         for action in queue_actions {
             self.queue_action(action);
         }
+        // A mod UI button's Lua handler (`sf_ui::mod_ui`): the document names the function, the
+        // mod's script defined it, and the host runs it in the mod's own sandbox.
+        let mod_ui = self
+            .ui
+            .as_mut()
+            .map(GameUi::take_mod_ui)
+            .unwrap_or_default();
+        for name in mod_ui {
+            let result = match self.script.as_mut() {
+                Some(api) => api.call_ui_handler(&name),
+                None => Err(format!("no script host for the mod UI handler '{name}'")),
+            };
+            match result {
+                Ok(line) => {
+                    if let Some(line) = line {
+                        self.notice(&line);
+                    }
+                }
+                Err(why) => self.notice(&format!("mod UI: {why}")),
+            }
+        }
         let requested = self.ui.as_mut().and_then(|ui| ui.take_select_request());
         if let Some(figure) = requested {
             // A character button of the inventory: select that character (UI-01-79).
@@ -149,21 +176,22 @@ impl Game {
         for action in actions {
             match action {
                 sf_ui::HudAction::Avatar => {
-                    // Select the main character; a click while it already is the whole
-                    // selection (the second click of a double click) centres on it, as the hero
-                    // buttons do (owner 11-26: ours, INPUT-01-12 records no button rule).
-                    if self.selection == [self.hero] {
-                        self.centre_on_hero();
-                    } else {
-                        self.select(Some(self.hero));
-                    }
+                    // Shift toggles, Ctrl takes the party (0x009F1B60, UI-01-322); a plain
+                    // click selects the main character; the right click centres (ui157).
+                    let shift = self.held.is(LiveKey::Shift);
+                    let ctrl = self.held.is(LiveKey::Ctrl);
+                    self.avatar_button_click(shift, ctrl);
                 }
                 sf_ui::HudAction::Inventory => {
                     if let Some(ui) = self.ui.as_mut() {
                         ui.toggle_inventory();
                     }
                 }
-                sf_ui::HudAction::HeroSlot(place) => self.hero_slot_click(usize::from(place)),
+                sf_ui::HudAction::HeroSlot(place) => {
+                    let shift = self.held.is(LiveKey::Shift);
+                    let ctrl = self.held.is(LiveKey::Ctrl);
+                    self.hero_slot_click(usize::from(place), shift, ctrl);
+                }
                 sf_ui::HudAction::Command(slot) => self.arm_spell(slot),
                 sf_ui::HudAction::QuickSpell(slot) => {
                     // The shown rows close up under a target filter: map back to the memory slot.
@@ -173,15 +201,22 @@ impl Game {
                     self.press_quick_cell(usize::from(column), usize::from(row));
                 }
                 sf_ui::HudAction::Mode(mode) => self.strip_click(mode),
+                sf_ui::HudAction::Stop => self.stop_selection(),
                 sf_ui::HudAction::WorkerRace(race) => {
                     // A plain click adds the next available worker; **Ctrl + click selects every
                     // available worker of the race** (the owner's round-35 finding).
-                    if self.held.is(sf_render::LiveKey::Ctrl) {
+                    // Shift adds one more (Ctrl+Shift all), keeping the selection (ui28,
+                    // 0x009F1B60).
+                    let ctrl = self.held.is(sf_render::LiveKey::Ctrl);
+                    if self.held.is(sf_render::LiveKey::Shift) {
+                        self.add_race_workers(race, ctrl);
+                    } else if ctrl {
                         self.select_all_workers(race);
                     } else {
                         self.select_next_worker(race);
                     }
                 }
+                sf_ui::HudAction::SelectArmy => self.select_army(),
                 sf_ui::HudAction::GroupDefine(slot) => self.control_group_click(slot, true),
                 sf_ui::HudAction::GroupSelect(slot) => self.control_group_click(slot, false),
                 sf_ui::HudAction::BuildMenu => self.toggle_build_menu(),
@@ -190,17 +225,7 @@ impl Game {
                 }
                 sf_ui::HudAction::BuildRace(race) => self.choose_build_race(race),
                 sf_ui::HudAction::Formation => self.press_formation(),
-                sf_ui::HudAction::Monument => {
-                    let player = self.figure(self.hero).map_or(1, |f| f.owner);
-                    let own = self
-                        .world
-                        .rts
-                        .monuments
-                        .values()
-                        .find(|m| m.owner == player && !m.is_bindstone())
-                        .map(|m| m.object);
-                    self.select_monument(own);
-                }
+                sf_ui::HudAction::Monument => self.monument_button(),
                 sf_ui::HudAction::Options => {
                     // The "Menu" button of the top bar (UI-01-32).
                     self.open_menu();

@@ -868,14 +868,44 @@ impl State {
     /// kind the climate forbids settles to what that climate allows. `hold` 0 holds for
     /// `weather.hold_seconds` (the harness's capture walks).
     pub fn set(&mut self, kind: WeatherKind, clock: f32, hold: f32) {
+        self.set_transition(kind, clock, 1.0, hold);
+    }
+
+    /// [`State::set`] with the engine's third argument of the atmosphere setter `0x00879330`
+    /// (`CDrwAtmosphere:WeatherActivate`'s transition): below 1 the switch is instant - the body
+    /// stores the new kind at `+0x30`, applies the records (`0x00878F10`) and then copies
+    /// `+0x30` to `+0x34`, so the previous kind is the new one and no blend runs. 1 or more
+    /// keeps the old kind as the blend's start (`+0x34` = old, `+0x30` = new).
+    pub fn set_transition(&mut self, kind: WeatherKind, clock: f32, transition: f32, hold: f32) {
         let wanted = self.climate.clamp(kind);
         let hold = if hold <= 0.0 {
             tune(weather::HOLD_SECONDS)
         } else {
             hold
         };
-        // An unended hold the same kind extends; a new kind starts its blend.
-        if wanted != self.kind {
+        let instant = transition < 1.0;
+        if instant {
+            let drift = self.drift;
+            *self = State {
+                kind: wanted,
+                from: wanted,
+                at: clock,
+                climate: self.climate,
+                roulette: std::mem::take(&mut self.roulette),
+                seed: self.seed,
+                change: self.change,
+                next_change_at: self.next_change_at,
+                override_until: self.last + hold,
+                last: self.last,
+                cover: self.cover,
+                drift,
+                original: self.original,
+                sim: self.sim,
+                sim_slot: self.sim_slot,
+                sim_snow: self.sim_snow,
+            };
+        } else if wanted != self.kind {
+            // An unended hold the same kind extends; a new kind starts its blend.
             let drift = self.drift;
             *self = State {
                 kind: wanted,
@@ -1118,6 +1148,30 @@ mod tests {
         let end = state.mix(10.0 + tune(weather::TRANSITION_SECONDS) + 1.0);
         assert_eq!(end, Profile::of(WeatherKind::Rain).mix());
         assert_eq!(state.kind(), WeatherKind::Rain);
+    }
+
+    /// 0x00879330: the third argument is the transition; below 1 the setter stores the new kind,
+    /// applies the records and then copies it over the previous one, so no blend runs.
+    #[test]
+    fn a_transition_below_one_switches_instantly() {
+        let mut state = State::new(Climate::default(), 3, 0.0, Vec::new());
+        state.tick(10.0);
+        state.set(WeatherKind::Rain, 10.0, 3600.0);
+        // A blend toward Rain is running...
+        let mid = state.mix(10.5);
+        assert!(mid.rain < Profile::of(WeatherKind::Rain).mix().rain);
+        // ...and an instant switch to Storm snaps the current and the previous kind.
+        state.set_transition(WeatherKind::Storm, 10.6, 0.0, 3600.0);
+        assert_eq!(state.kind(), WeatherKind::Storm);
+        assert_eq!(state.mix(10.6), Profile::of(WeatherKind::Storm).mix());
+        // 1 or more keeps the old kind as the blend's start (the fourth argument's set-up).
+        let mut blending = State::new(Climate::default(), 3, 0.0, Vec::new());
+        blending.tick(10.0);
+        blending.set_transition(WeatherKind::Rain, 10.0, 2.0, 3600.0);
+        assert_eq!(
+            blending.mix(10.0).grey,
+            Profile::of(WeatherKind::Clear).mix().grey
+        );
     }
 
     #[test]

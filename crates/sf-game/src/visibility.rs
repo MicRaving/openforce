@@ -22,9 +22,19 @@
 //! # Update
 //!
 //! Every [`FOG_PERIOD`] ticks (after the figure jobs) each tracked seat demotes `Visible` to
-//! `Explored`, then its living figures (range from the race's day/night sight blended by the
-//! daylight, eye +175) and buildings (range 20, eye +300) run the sight test of `fog.rs` in index
-//! order. Scripted reveals ([`Visibility::reveal`]) mark cells explored.
+//! `Explored`, then runs its observers over the sight test of `fog.rs`:
+//!
+//! * the live figures of the seat's clan ([`World::clan_of`], the player clan byte `0x00678D30`)
+//!   with their race's day/night sight blended by the daylight, eye +175; other own-clan figures
+//!   with the avatar job task get 20 cells at eye +175; the seat's own live avatar gets **80
+//!   cells** at eye +175 on top of its race sight (`0x0089A40B` step `0x21`, FOG-01-AVATAR);
+//! * a dead figure that still carries loot, whatever its owner or clan: 3 cells, eye +175
+//!   (FOG-01-LOOT-CORPSE);
+//! * the seat's buildings and claimed monuments with power: 20 cells, eye +300.
+//!
+//! Scripted reveals ([`Visibility::reveal`]) mark cells explored. [`seat_observers`] is the one
+//! builder of that observer list (the AI's [`SeatSight`] uses it too for seats the world does not
+//! track).
 
 use std::collections::BTreeMap;
 
@@ -49,6 +59,17 @@ pub const SPELL_LINE_ILLUMINATE: u16 = 11;
 /// night too.
 const SIEGE_UNITS: [u16; 6] = [0x8BC, 0x8BE, 0x8BF, 0x8C4, 0x8C5, 0x8C9];
 
+/// The sight of the local player's own avatar (`0x0089A40B` step `0x21`, `0x0089A4EF..0x0089A632`):
+/// `0x0089A8CD(position, 0x50, 0xAF)` - **80 cells** at eye +175, a constant, not the race's
+/// day/night sight and not touched by the spell lines (FOG-01-AVATAR). It comes on top of the
+/// avatar's own entry in the per-cycle figure list (`0x0089806A` pushes the local avatar into the
+/// `+0x3C` list like every other own-clan figure).
+pub const AVATAR_RANGE: u16 = 80;
+/// Another figure of the local clan with the avatar job task (`0x00679DA0`, task 10) is put in the
+/// `+0x48` list by `0x008981BD..0x00898224` and run by step `0x21` with
+/// `0x0089A8CD(position, 0x14, 0xAF)`: **20 cells** at eye +175, whatever its race's sight.
+pub const CLAN_AVATAR_RANGE: u16 = 20;
+
 /// The light a figure's sight range is blended at (0x006FE2F4): the clock's daylight, or the
 /// full-day value for a siege unit (`0x006B34D0`) or a figure under the line Illuminate
 /// (`0x006FE4EA(fig, 0xB)`).
@@ -59,6 +80,147 @@ fn sight_light(siege: bool, illuminate: bool, daylight: u16) -> u16 {
         daylight
     }
 }
+/// The observers one seat's fog pass runs (FOG-01, FOG-01-AVATAR, FOG-01-CLAN-AVATAR,
+/// FOG-01-LOOT-CORPSE). The original builds two lists at the start of its fog cycle (`0x0089806A`,
+/// step 0):
+///
+/// * the **figure list** (`+0x3C`, run over steps 1..0x1A by `0x008986D4`): every live figure of
+///   the local player's clan (clan byte `0x00678D30` == the local player's), the local player's own
+///   avatar included; each looks with its race's sight (`0x006FE2F4`, day/night blend, siege
+///   units and the Illuminate line at full day, the Fog line capped at 3) or, when it is not live
+///   and still carries loot (flag `0x200`), with **3 cells whatever its owner or clan**
+///   (`0x008981EB..0x00898224` -> `0x0089A8CD(pos, 3, 0xAF)`);
+/// * the **avatar-kind list** (`+0x48`, run by step `0x21` before the local avatar): live figures
+///   of the local clan whose current job task is the avatar kind (`0x00679DA0`, task 10) and that
+///   are not the local player's own avatar - 20 cells at eye +175.
+///
+/// Step `0x21` then gives the local player's live avatar its own observer: **80 cells** at eye
+/// +175 (`0x0089A8CD(pos, 0x50, 0xAF)`), a constant that follows neither the day/night blend nor
+/// the spell lines. Finished, standing buildings of the seat's clan see 20 cells at eye +300
+/// (`0x0089850B`: `0x00679C60` life != 0 and `0x00679CA0` complete; the list `0x006A2040` is
+/// built per player slot of the local clan, so an ally's buildings count) and claimed monuments
+/// with power of the same clan see like them (`0x006A27A0`, `0x0089889C`); the scripted reveals
+/// are not observers here.
+///
+/// The "local player" of a seat's fog is the seat itself: visibility is world state keyed by
+/// seat, so each tracked seat's own avatar is the one that sees 80 cells and each seat's clan is
+/// `World::clan_of(seat)`. The local avatar is `experience::avatar_of(world, seat)` (the figure of
+/// job task 10, else the avatar-shaped figure of the seat).
+pub fn seat_observers(world: &World, seat: u16) -> Vec<Observer> {
+    let light = world.daylight();
+    let local_clan = world.clan_of(seat);
+    let local_avatar = crate::experience::avatar_of(world, seat);
+    let mut observers = Vec::new();
+    for (index, f) in world.figures() {
+        if f.is_free() {
+            continue;
+        }
+        // Live = the owner slot is used and the figure is neither dead nor reserved-only
+        // (0x005BE4D0: owner word != 0xFFFF and flags & 0x0A == 0; the record offset 0x1C of
+        // the in-memory record is the owner word, 0x16 the flags).
+        let live = !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY);
+        if !live {
+            // A dead figure that still carries loot is in the figure list whatever its owner or
+            // clan: three cells, eye +175 (0x008981EB, 0x008986D4: the slot test fails, the
+            // 0x200 flag passes -> 0x0089A8CD(pos, 3, 0xAF)).
+            if f.has_flag(figure_flags::HAS_LOOT) {
+                observers.push(Observer {
+                    cell: f.cell,
+                    range: fog::CORPSE_RANGE,
+                    eye: fog::EYE_FIGURE,
+                });
+            }
+            continue;
+        }
+        if world.clan_of(f.owner) != local_clan {
+            continue;
+        }
+        // A live own-clan figure with the avatar job task that is not the local avatar: the
+        // +0x48 list, 20 cells at eye +175, not its race's sight (0x0089A4EF..0x0089A582).
+        if f.job.task == crate::figure::KIND_AVATAR && Some(index) != local_avatar {
+            observers.push(Observer {
+                cell: f.cell,
+                range: CLAN_AVATAR_RANGE,
+                eye: fog::EYE_FIGURE,
+            });
+            continue;
+        }
+        // The engine blends the sight at the full-day light for a siege unit (0x006B34D0)
+        // or a figure whose active spell is the line **Illuminate** (line 11 of
+        // sql_spellline.lua; 0x006FE4EA(fig, 0xB) -> 0x0072A980 = `CGdSpell::GetSpellLine`).
+        let light = sight_light(
+            SIEGE_UNITS.contains(&f.unit_id),
+            world.has_spell_line(index, SPELL_LINE_ILLUMINATE),
+            light,
+        );
+        let mut range = match world.battle.as_ref() {
+            Some(rules) if rules.race(f.race).is_some() => {
+                u16::from(rules.vis_range(f.race, light))
+            }
+            _ => DEFAULT_SIGHT,
+        };
+        // The spell line **Fog** (10) caps the sight at three cells
+        // (0x006FE4EA(fig, 10) -> 0x00704F50 = min).
+        if world.has_spell_line(index, SPELL_LINE_FOG) {
+            range = range.min(fog::CORPSE_RANGE);
+        }
+        observers.push(Observer {
+            cell: f.cell,
+            range,
+            eye: fog::EYE_FIGURE,
+        });
+    }
+    // Step 0x21: the local player's own avatar, when live, sees 80 cells at eye +175
+    // (0x0089A5B2..0x0089A632) - a constant range, on top of its race-sight entry above.
+    if let Some(index) = local_avatar {
+        if let Some(f) = world.figure(index) {
+            if !f.is_free() && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY) {
+                observers.push(Observer {
+                    cell: f.cell,
+                    range: AVATAR_RANGE,
+                    eye: fog::EYE_FIGURE,
+                });
+            }
+        }
+    }
+    if seat != 0 {
+        // The building list (0x0089806A loop 1, 0x006A2040): 0x006A2040 collects the buildings
+        // of every player slot whose clan byte (0x00678D30) equals the local player's, so an
+        // ally's buildings light the seat's fog too. The building pass 0x0089850B tests every
+        // entry twice before it looks (range 20, eye +300):
+        // * 0x00679C60: the life word (+0x11) is not 0 - a fallen building in its sink window
+        //   (RTS-01-105, RTS-01-04: the word our BuildingRecord::health holds) is no observer;
+        // * 0x00679CA0: bit 0 of the flags byte (+0x0C) is set - only a finished building sees
+        //   (BuildingRecord::is_complete, building_flags::COMPLETE); an unfinished site sees
+        //   nothing.
+        for r in world.rts.records.values() {
+            if world.clan_of(r.owner) != local_clan || r.health == 0 || !r.is_complete() {
+                continue;
+            }
+            observers.push(Observer {
+                cell: r.cell,
+                range: fog::BUILDING_RANGE,
+                eye: fog::EYE_BUILDING,
+            });
+        }
+        // A claimed monument sees like an own building: the observer pass has a second list
+        // after the buildings (0x0089806A loop 2, 0x006A27A0 per player slot of the same clan) -
+        // the special slots whose power word (`+0xC`) is not 0 - and it gives each range 20 and
+        // eye +300 (0x0089889C; the building list is 0x0089850B). An ally's claimed monument
+        // counts; a stone battered to 0 power sees nothing (O5-19, RTS-01-04).
+        for m in world.rts.monuments.values() {
+            if world.clan_of(m.owner) == local_clan && m.power != 0 {
+                observers.push(Observer {
+                    cell: m.cell,
+                    range: fog::BUILDING_RANGE,
+                    eye: fog::EYE_BUILDING,
+                });
+            }
+        }
+    }
+    observers
+}
+
 /// Chunk-2050 `Flags` bit of an object type whose cell never fades (FOG-01, `0x0066CBB0`).
 const KEEPS_LIT: u8 = 0x80;
 
@@ -241,7 +403,6 @@ impl World {
         if !self.visibility.enabled || !self.tick.is_multiple_of(FOG_PERIOD) {
             return;
         }
-        let light = self.daylight();
         let decay_period = self.rules.decay_period_ticks;
         let seats: Vec<u16> = self.visibility.seats.keys().copied().collect();
         // The cells whose map object keeps them lit (chunk-2050 `Flags` bit 0x80, the record
@@ -261,74 +422,7 @@ impl World {
             None => std::collections::BTreeSet::new(),
         };
         for seat in seats {
-            let mut observers = Vec::new();
-            for (index, f) in self.figures() {
-                if f.is_free() || f.owner != seat {
-                    continue;
-                }
-                // A figure that does not hold its cell (dead or reserved-only) is no observer -
-                // except a corpse that still carries loot, which sees three cells (0x008986D4:
-                // the slot test fails, the 0x200 flag passes -> FUN_0089a8cd(pos, 3, 0xAF)).
-                if f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY) {
-                    if f.has_flag(figure_flags::HAS_LOOT) {
-                        observers.push(Observer {
-                            cell: f.cell,
-                            range: fog::CORPSE_RANGE,
-                            eye: fog::EYE_FIGURE,
-                        });
-                    }
-                    continue;
-                }
-                // The engine blends the sight at the full-day light for a siege unit (0x006B34D0)
-                // or a figure whose active spell is the line **Illuminate** (line 11 of
-                // sql_spellline.lua; 0x006FE4EA(fig, 0xB) -> 0x0072A980 = `CGdSpell::GetSpellLine`).
-                let light = sight_light(
-                    SIEGE_UNITS.contains(&f.unit_id),
-                    self.has_spell_line(index, SPELL_LINE_ILLUMINATE),
-                    light,
-                );
-                let mut range = match self.battle.as_ref() {
-                    Some(rules) if rules.race(f.race).is_some() => {
-                        u16::from(rules.vis_range(f.race, light))
-                    }
-                    _ => DEFAULT_SIGHT,
-                };
-                // The spell line **Fog** (10) caps the sight at three cells
-                // (0x006FE4EA(fig, 10) -> 0x00704F50 = min).
-                if self.has_spell_line(index, SPELL_LINE_FOG) {
-                    range = range.min(fog::CORPSE_RANGE);
-                }
-                observers.push(Observer {
-                    cell: f.cell,
-                    range,
-                    eye: fog::EYE_FIGURE,
-                });
-            }
-            if seat != 0 {
-                for (_, b) in self.buildings.iter() {
-                    if b.owner == seat {
-                        observers.push(Observer {
-                            cell: b.cell,
-                            range: fog::BUILDING_RANGE,
-                            eye: fog::EYE_BUILDING,
-                        });
-                    }
-                }
-                // A claimed monument sees like an own building: the observer pass has a second
-                // list after the buildings - the view's special slots whose power word (`+0xC`)
-                // is not 0 - and it gives each range 20 and eye +300 (0x0089889C; the
-                // building list is 0x0089850B). A stone battered to 0 power sees nothing
-                // (O5-19, RTS-01-04).
-                for m in self.rts.monuments.values() {
-                    if m.owner == seat && m.power != 0 {
-                        observers.push(Observer {
-                            cell: m.cell,
-                            range: fog::BUILDING_RANGE,
-                            eye: fog::EYE_BUILDING,
-                        });
-                    }
-                }
-            }
+            let observers = seat_observers(self, seat);
             if let Some(f) = self.visibility.seats.get_mut(&seat) {
                 let before = f.clone();
                 f.update(&self.grid, &observers);
@@ -355,15 +449,37 @@ mod tests {
         World::new(MapGrid::flat(64), JobTable::from_millis(&[]))
     }
 
+    /// A flat map large enough for an 80-cell sight all round (the 64-cell map clips it): used
+    /// by the FOG-01-AVATAR tests.
+    fn big_world() -> World {
+        World::new(MapGrid::flat(256), JobTable::from_millis(&[]))
+    }
+
+    /// An ordinary soldier of the seat (not its avatar: a unit row and race 1 keep it out of the
+    /// avatar shape), used where the test wants a plain figure observer.
     fn put(w: &mut World, index: u16, owner: u16, x: u16, y: u16) {
         w.insert(
             index,
             Figure {
                 owner,
                 cell: Cell::new(x, y),
+                race: 1,
+                unit_id: 1,
                 ..Figure::default()
             },
         );
+    }
+
+    /// The seat's avatar: race 0, no unit row, current job task the avatar kind (`KIND_AVATAR`,
+    /// 10, as `experience::avatar_of` looks for it).
+    fn put_avatar(w: &mut World, index: u16, owner: u16, x: u16, y: u16) {
+        let mut f = Figure {
+            owner,
+            cell: Cell::new(x, y),
+            ..Figure::default()
+        };
+        f.job.task = crate::figure::KIND_AVATAR;
+        w.insert(index, f);
     }
 
     fn pass(w: &mut World) {
@@ -590,6 +706,334 @@ mod tests {
         // Fog caps at three cells (`dx*dx < 3*3`): two in, three out, though the race sees 4.
         assert!(w.visible_to(1, Cell::new(12, 50)));
         assert!(!w.visible_to(1, Cell::new(13, 50)));
+    }
+
+    /// FOG-01-AVATAR (`0x0089A40B` step `0x21`, `0x0089A5B2..0x0089A632`): the local player's own
+    /// avatar sees 80 cells at eye +175 on top of its race's sight, by day and by night alike: the
+    /// range is the constant 0x50 of `0x0089A8CD(pos, 0x50, 0xAF)`, not the race's day/night
+    /// blend. The spell line Fog caps only the race-sight entry (`+0x3C` list) and leaves the 80
+    /// standing.
+    #[test]
+    fn the_local_avatar_sees_eighty_cells_by_day_and_night() {
+        use crate::battle::RaceBattle;
+        // Race 0 (the hero): day 20, night 10, as the install's chunk 2022 holds it.
+        let row = RaceBattle {
+            vis_day: 20,
+            vis_night: 10,
+            ..RaceBattle::default()
+        };
+        // Day: tick 0 is 07:00, full day, and a fog period boundary.
+        let mut day = big_world();
+        let side = day.grid.size();
+        day.visibility.enable(&[1], side);
+        day.set_battle_rules(crate::battle::BattleRules::from_rows(&[(0, row)], &[]));
+        put_avatar(&mut day, 1, 1, 10, 10);
+        pass(&mut day);
+        assert!(
+            day.visible_to(1, Cell::new(30, 10)),
+            "well beyond the race's 20"
+        );
+        assert!(day.visible_to(1, Cell::new(10 + 79, 10)), "79 cells east");
+        assert!(
+            !day.visible_to(1, Cell::new(10 + 80, 10)),
+            "80 cells is outside"
+        );
+        assert_eq!(day.figure(1).unwrap().race, 0);
+
+        // Night: the same flat world, the clock at daylight 0 (the race's night sight is 10).
+        let mut night = big_world();
+        night.visibility.enable(&[1], side);
+        night.set_battle_rules(crate::battle::BattleRules::from_rows(&[(0, row)], &[]));
+        let mut tick = 0u64;
+        while crate::daytime::daylight(tick, None) != 0 {
+            tick += FOG_PERIOD;
+        }
+        night.tick = tick;
+        put_avatar(&mut night, 1, 1, 10, 10);
+        pass(&mut night);
+        assert!(
+            night.visible_to(1, Cell::new(10 + 79, 10)),
+            "the 80 cells do not follow the time of day"
+        );
+        assert!(!night.visible_to(1, Cell::new(10 + 80, 10)));
+
+        // The Fog line (10) caps the race-sight entry, not the constant 80 of step 0x21.
+        let mut fogged = big_world();
+        fogged.visibility.enable(&[1], side);
+        fogged.set_battle_rules(crate::battle::BattleRules::from_rows(&[(0, row)], &[]));
+        put_avatar(&mut fogged, 1, 1, 10, 10);
+        fogged
+            .handlers
+            .spell_table
+            .fixture_slot(1, 1, SPELL_LINE_FOG);
+        pass(&mut fogged);
+        assert!(fogged.visible_to(1, Cell::new(10 + 79, 10)));
+    }
+
+    /// FOG-01-AVATAR, the `+0x48` list (`0x008981BD..0x00898224`, step `0x21`
+    /// `0x0089A4EF..0x0089A582`): another live figure of the local clan with the avatar job task
+    /// (and not the local avatar) sees 20 cells at eye +175, not its race's sight; a figure of
+    /// another clan with the avatar job task is no observer at all.
+    #[test]
+    fn another_avatar_of_the_clan_sees_twenty_cells() {
+        use crate::battle::RaceBattle;
+        let row = RaceBattle {
+            vis_day: 40,
+            vis_night: 40,
+            ..RaceBattle::default()
+        };
+        let mut w = big_world();
+        let side = w.grid.size();
+        w.visibility.enable(&[1, 2], side);
+        w.set_battle_rules(crate::battle::BattleRules::from_rows(&[(0, row)], &[]));
+        put_avatar(&mut w, 1, 1, 10, 10);
+        put_avatar(&mut w, 2, 2, 100, 100);
+        // Not allied: seat 2 is its own clan, so its avatar is not an observer for seat 1.
+        pass(&mut w);
+        assert!(!w.visible_to(1, Cell::new(100 + 19, 100)));
+        assert!(!w.visible_to(1, Cell::new(100 + 5, 100)));
+        // Allied (the lobby's team byte, `0x00678D30`): the same figure is in the +0x48 list and
+        // sees 20 cells - not its race's 40.
+        w.set_clan(1, 5);
+        w.set_clan(2, 5);
+        w.visibility.set_seat(1, FogOfWar::new(side));
+        pass(&mut w);
+        assert!(w.visible_to(1, Cell::new(100 + 19, 100)), "19 cells: in");
+        assert!(
+            !w.visible_to(1, Cell::new(100 + 20, 100)),
+            "20 cells: out, the +0x48 list is fixed at 20, not the race's 40"
+        );
+    }
+
+    /// FOG-01-LOOT-CORPSE (`0x008981EB..0x00898224`): a dead figure that still carries loot is an
+    /// observer for the seat with 3 cells whatever its owner or clan; a foreign live figure is
+    /// not an observer, nor a foreign corpse without loot.
+    #[test]
+    fn a_foreign_lootable_corpse_sees_three_cells() {
+        let mut w = big_world();
+        let side = w.grid.size();
+        w.visibility.enable(&[1], side);
+        put_avatar(&mut w, 1, 1, 10, 10);
+        // A foreign corpse with loot far away, a foreign live figure, a foreign bare corpse.
+        put(&mut w, 2, 2, 200, 200);
+        w.figure_mut(2).unwrap().flags |= figure_flags::DEAD | figure_flags::HAS_LOOT;
+        put(&mut w, 3, 3, 220, 200);
+        put(&mut w, 4, 4, 240, 200);
+        w.figure_mut(4).unwrap().flags |= figure_flags::DEAD;
+        pass(&mut w);
+        assert!(w.visible_to(1, Cell::new(202, 200)), "loot: 3 cells");
+        assert!(!w.visible_to(1, Cell::new(204, 200)), "and no further");
+        assert!(
+            !w.visible_to(1, Cell::new(220, 200)),
+            "a foreign live figure sees nothing for us"
+        );
+        assert!(!w.visible_to(1, Cell::new(221, 200)));
+        assert!(
+            !w.visible_to(1, Cell::new(242, 200)),
+            "a bare corpse sees nothing"
+        );
+        // The corpse's own seat still sees around its live figure only.
+        assert!(w.visible_to(3, Cell::new(220, 200)));
+    }
+
+    /// FOG-01-BUILDINGS (`0x0089850B`, `0x0089806A` loop 1 `0x006A2040`): the building pass tests
+    /// every entry twice before it looks (range 20, eye +300): `0x00679C60` (the life word +0x11,
+    /// `BuildingRecord::health`, is not 0 - a fallen building in its sink window sees nothing) and
+    /// `0x00679CA0` (bit 0 of the flags byte, `building_flags::COMPLETE`, `is_complete`). An
+    /// unfinished site sees nothing; a finished building sees 20 cells; another seat's building
+    /// sees nothing for this seat.
+    #[test]
+    fn an_unfinished_site_sees_nothing_and_a_finished_building_twenty_cells() {
+        use crate::rts::construction::{building_flags, BuildingRecord};
+        let record = |owner: u16, cell: Cell, flags: u8, health: u16| BuildingRecord {
+            cell,
+            owner,
+            kind: 1,
+            flags,
+            health,
+            life_current_max: 100,
+            life_max: 100,
+            ..BuildingRecord::default()
+        };
+        let mut w = big_world();
+        let side = w.grid.size();
+        w.visibility.enable(&[1, 2], side);
+        let site = Cell::new(50, 50);
+        w.rts
+            .records
+            .insert(1, record(1, site, building_flags::STANDING, 1));
+        w.buildings.insert(
+            1,
+            crate::buildings::Building {
+                cell: site,
+                owner: 1,
+                kind: 1,
+            },
+        );
+        pass(&mut w);
+        assert!(
+            !w.visible_to(1, Cell::new(60, 50)),
+            "an unfinished site sees nothing"
+        );
+        assert!(!w.visible_to(1, site));
+
+        // Finished (0x00679CA0): 20 cells at eye +300.
+        w.rts.records.get_mut(&1).unwrap().flags |= building_flags::COMPLETE;
+        pass(&mut w);
+        assert!(w.visible_to(1, Cell::new(60, 50)), "10 cells: in");
+        assert!(w.visible_to(1, Cell::new(69, 50)), "19 cells: in");
+        assert!(!w.visible_to(1, Cell::new(70, 50)), "20 cells: out");
+
+        // Fallen (0x00679C60: life 0, the sink window): nothing, though still in the tables.
+        w.rts.records.get_mut(&1).unwrap().health = 0;
+        w.visibility.set_seat(1, FogOfWar::new(side));
+        pass(&mut w);
+        assert!(
+            !w.visible_to(1, Cell::new(60, 50)),
+            "a fallen building sees nothing"
+        );
+        assert!(
+            w.buildings.get(1).is_some(),
+            "the fallen record is still there"
+        );
+
+        // Restored, and unlike a building of another seat (its own clan).
+        w.rts.records.get_mut(&1).unwrap().health = 100;
+        w.rts.records.insert(
+            2,
+            record(
+                2,
+                Cell::new(100, 100),
+                building_flags::STANDING | building_flags::COMPLETE,
+                100,
+            ),
+        );
+        w.visibility.set_seat(1, FogOfWar::new(side));
+        w.visibility.set_seat(2, FogOfWar::new(side));
+        pass(&mut w);
+        assert!(
+            !w.visible_to(1, Cell::new(110, 100)),
+            "another seat's building"
+        );
+        assert!(w.visible_to(2, Cell::new(110, 100)), "its own seat sees it");
+        assert!(
+            w.visible_to(1, Cell::new(60, 50)),
+            "standing again: 10 cells in"
+        );
+    }
+
+    /// FOG-01-ALLIES: the building list (`0x006A2040`) and the monument list (`0x006A27A0`) are
+    /// collected per player slot of the local clan (`0x00678D30`): an ally's finished, standing
+    /// building and an ally's claimed monument with power see 20 cells for the seat; an enemy's
+    /// do not.
+    #[test]
+    fn an_allies_building_and_monument_give_sight_an_enemys_do_not() {
+        use crate::rts::construction::{building_flags, BuildingRecord};
+        let record = |owner: u16, cell: Cell| BuildingRecord {
+            cell,
+            owner,
+            kind: 1,
+            flags: building_flags::STANDING | building_flags::COMPLETE,
+            health: 100,
+            life_current_max: 100,
+            life_max: 100,
+            ..BuildingRecord::default()
+        };
+        let monument = |owner: u16, cell: Cell, power: u16| crate::rts::monument::Monument {
+            object: 1,
+            kind: 0,
+            cell,
+            angle: 0,
+            owner,
+            capacity: 0,
+            timer: 0,
+            exit: None,
+            progress: 0,
+            duration: 0,
+            power,
+            power_max: 100,
+            queue: Default::default(),
+        };
+        let mut w = big_world();
+        let side = w.grid.size();
+        w.visibility.enable(&[1, 2, 3], side);
+        // Seat 1 and seat 2 are allies (one clan byte); seat 3 is an enemy.
+        w.set_clan(1, 5);
+        w.set_clan(2, 5);
+        w.set_clan(3, 9);
+        // Ally's and enemy's finished, standing buildings.
+        w.rts.records.insert(1, record(2, Cell::new(40, 40)));
+        w.rts.records.insert(2, record(3, Cell::new(80, 40)));
+        // Ally's and enemy's claimed monuments with power.
+        w.rts
+            .monuments
+            .insert(1, monument(2, Cell::new(40, 120), 100));
+        w.rts
+            .monuments
+            .insert(2, monument(3, Cell::new(80, 120), 100));
+        pass(&mut w);
+        assert!(
+            w.visible_to(1, Cell::new(55, 40)),
+            "ally's building: 15 cells in"
+        );
+        assert!(
+            w.visible_to(1, Cell::new(59, 40)),
+            "ally's building: 19 cells in"
+        );
+        assert!(
+            !w.visible_to(1, Cell::new(60, 40)),
+            "ally's building: 20 cells out"
+        );
+        assert!(
+            !w.visible_to(1, Cell::new(85, 40)),
+            "enemy's building: nothing"
+        );
+        assert!(
+            w.visible_to(1, Cell::new(55, 120)),
+            "ally's monument: 15 cells in"
+        );
+        assert!(
+            !w.visible_to(1, Cell::new(60, 120)),
+            "ally's monument: 20 cells out"
+        );
+        assert!(
+            !w.visible_to(1, Cell::new(85, 120)),
+            "enemy's monument: nothing"
+        );
+        // Seat 3's own view has its own building, not the ally clan's.
+        assert!(w.visible_to(3, Cell::new(85, 40)));
+        assert!(!w.visible_to(3, Cell::new(55, 40)));
+    }
+
+    /// FOG-01-AVATAR, the cost counted: on flat ground the 80-cell observer sees 19,997 cells
+    /// (own cell included) out of the 25,920 candidate visits `0x0089A8CD` walks. 20,069 lattice
+    /// cells lie inside `dx^2 + dy^2 < 80^2`; 72 of them fail the horizon test because the slopes
+    /// truncate toward zero (`(0 - 175 + 100) / dist` is 0 beyond 75 cells while the horizon holds
+    /// -2 or lower), the engine's own arithmetic (`0x00898975`). No spread or cache is used:
+    /// one pass, the same result every time.
+    #[test]
+    fn the_avatar_sight_counts_its_cells_on_flat_ground() {
+        let mut w = World::new(MapGrid::flat(256), JobTable::from_millis(&[]));
+        let side = w.grid.size();
+        w.visibility.enable(&[1], side);
+        put_avatar(&mut w, 1, 1, 100, 100);
+        pass(&mut w);
+        let visible = (0..side)
+            .flat_map(|y| (0..side).map(move |x| Cell::new(x, y)))
+            .filter(|c| w.visible_to(1, *c))
+            .count();
+        assert_eq!(visible, 19_997);
+        assert!(w.visible_to(1, Cell::new(100 + 79, 100)));
+        assert!(!w.visible_to(1, Cell::new(100 + 80, 100)));
+        // Deterministic: a second world with the same state reaches the same set.
+        let mut again = World::new(MapGrid::flat(256), JobTable::from_millis(&[]));
+        again.visibility.enable(&[1], side);
+        put_avatar(&mut again, 1, 1, 100, 100);
+        pass(&mut again);
+        assert_eq!(
+            again.visibility.seat(1).unwrap().state_bytes(),
+            w.visibility.seat(1).unwrap().state_bytes()
+        );
     }
 
     #[test]

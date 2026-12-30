@@ -75,6 +75,15 @@ pub enum PackHost {
 impl PackHost {
     /// The hosts a row's pack may come from, in the order they are offered.
     pub fn for_asset(asset: crate::sources::Asset) -> Vec<PackHost> {
+        let mut hosts = PackHost::always(asset);
+        // The OpenForce pack's own Workshop items, once they are published (MOD-WS-6).
+        if !crate::steampacks::items(asset).is_empty() && !hosts.contains(&PackHost::Steam) {
+            hosts.push(PackHost::Steam);
+        }
+        hosts
+    }
+
+    fn always(asset: crate::sources::Asset) -> Vec<PackHost> {
         use crate::sources::Asset;
         match asset {
             // The HD textures have a ModDB/Nexus pack and the two Steam Workshop parts.

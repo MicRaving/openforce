@@ -1,7 +1,9 @@
 # viswind31_cost: the ambient particle pass's cost (RENDER-04 V-07, ours): the grove from the
 # round-40 review camera, cloth on, the wind moderate; the particles Off for 12 s and High for
 # 12 s. Run it with OPENFORCE_PROFILE=1 and read the `longrun` lines' per-frame draw ms.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers render
+set retired suite243, timing measurement, play it by name on a quiet machine: declared measurement rig; expects only guard measured off/high state; no golden
 set window 1920 1080
 set autostart on
 set speed 4
@@ -19,6 +21,12 @@ wind 45 12 0.5
 ambient off
 wait 14s
 print render.ambient
+# expect: the off state really draws no particles; source: RENDER-04 V-07 (0, 0 with the setting off).
+expect render.ambient.slots == 0
+expect render.ambient.draws == 0
 ambient high
 wait 14s
 print render.ambient
+# expect: High draws the pass in the grove, else the cost measured is nothing; source: RENDER-04 V-07.
+expect render.ambient.slots >= 1
+expect render.ambient.draws >= 1

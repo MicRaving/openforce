@@ -1,5 +1,5 @@
 set covers ui
-# lang28_pl (lang28, UI-01-R26-lang28): OpenForce's own labels in Polish. The text language is picked on
+# lang28_pl (lang28, UI-01-324): OpenForce's own labels in Polish. The text language is picked on
 # the General page, then the main menu (the Custom Campaigns button), every page of the settings
 # (General, Graphics, Game, Controls with its action names, Mods) and the Custom Campaigns screen
 # are captured. Looked at for: every own label reads in the language, nothing clipped or overlapping.

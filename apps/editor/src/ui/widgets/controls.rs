@@ -66,6 +66,85 @@ pub fn line_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
 }
 
+/// A count with its pluralised word: `plural(1, "file", "files")` reads "1 file", `plural(3, …)`
+/// reads "3 files" — instead of the machine-made "3 file(s)" (EDAUD-36).
+pub fn plural(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
+/// Just the word's ending: `format!("{n} file{}", n, plural_suffix(n))` reads "1 file" and
+/// "3 files" (EDAUD-36). For the words whose plural is not an s, use [`plural`].
+pub fn plural_suffix(count: impl TryInto<usize>) -> &'static str {
+    match count.try_into() {
+        Ok(1) => "",
+        _ => "s",
+    }
+}
+
+/// The es ending: `format!("{n} mesh{}", n, plural_es(n))` reads "1 mesh" and "3 meshes".
+pub fn plural_es(count: impl TryInto<usize>) -> &'static str {
+    match count.try_into() {
+        Ok(1) => "",
+        _ => "es",
+    }
+}
+
+/// The one orientation row every editor section opens with (EDAUD-39): the icon, the title, the
+/// context words (what the section reads and from where), and the section's own actions on the
+/// right.
+pub fn section_header(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    context: &str,
+    actions: impl FnOnce(&mut egui::Ui),
+) {
+    let theme = style::theme(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(icon.rich(style::ICON, theme.accent));
+        ui.label(egui::RichText::new(title).strong().size(style::HEADING));
+        if !context.is_empty() {
+            ui.label(egui::RichText::new(context).small().color(theme.mute));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+}
+
+/// The editor's one search field (EDAUD-13): the search icon, one hint wording, and a clear
+/// button that shows only when there is text (EDAUD-14); Esc in the focused field clears it.
+/// Filtering itself stays with the section; matching goes through [`search_matches`].
+pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
+    let theme = style::theme(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label(Icon::Search.rich(style::ICON, theme.mute));
+        let mut response = ui.add(line_edit(text).hint_text(hint));
+        let escaped = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let cleared = !text.is_empty()
+            && (icon_button(ui, Icon::Close, "clear the search", true).clicked() || escaped);
+        if cleared {
+            text.clear();
+            // Callers that filter only on `changed()` (the catalogue palette) must see a clear too.
+            response.mark_changed();
+        }
+        response
+    })
+    .inner
+}
+
+/// The editor's one search rule (EDAUD-15): every whitespace word of the needle must occur in
+/// the haystack, in any order, case-insensitive. `"orc grunt"` finds an orc grunt wherever the
+/// words sit.
+pub fn search_matches(needle: &str, haystack: &str) -> bool {
+    let haystack = haystack.to_lowercase();
+    needle
+        .split_whitespace()
+        .all(|word| haystack.contains(&word.to_lowercase()))
+}
+
 /// An icon-only button. A tooltip is mandatory: it names the action and, where relevant, its key.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -> egui::Response {
     let theme = style::theme(ui.ctx());
@@ -536,5 +615,42 @@ mod tests {
             (save.rect.width(), undo.rect.width())
         });
         assert!(answer.is_some_and(|(save, undo)| save > 0.0 && undo > 0.0));
+    }
+
+    /// Esc in the focused search field empties it and reports the change, so a list that filters
+    /// only on `changed()` refreshes.
+    #[test]
+    fn clearing_the_search_field_with_escape_reports_a_change() {
+        let ctx = egui::Context::default();
+        let mut text = "orc".to_string();
+        let mut draw = |events: Vec<egui::Event>, focus: bool| {
+            let mut changed = false;
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_pass(input, |ctx| {
+                style::apply(ctx);
+                ctx.root_ui(|ui| {
+                    let response = search_field(ui, &mut text, "Search");
+                    if focus {
+                        response.request_focus();
+                    }
+                    changed = response.changed();
+                });
+            });
+            output.textures_delta.clear();
+            (changed, text.clone())
+        };
+        assert_eq!(draw(Vec::new(), true), (false, "orc".to_string()));
+        assert_eq!(draw(Vec::new(), false), (false, "orc".to_string()));
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(draw(vec![escape], false), (true, String::new()));
     }
 }

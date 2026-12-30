@@ -116,9 +116,13 @@ impl World {
             .unwrap_or_else(|| u8::try_from(owner).unwrap_or(u8::MAX))
     }
 
-    /// Set a player's team byte (the lobby's seat table; a load-time call, MP-02-01).
+    /// Set a player's team byte (the lobby's seat table; a load-time call, MP-02-01). A
+    /// statistics record the player already has takes the byte in its `+0x18` word as the
+    /// avatar placement `0x006BA730` -> `0x0074CDE0` would write it from `+0x14E`; writing the
+    /// seat table does not create a record.
     pub fn set_clan(&mut self, owner: u16, clan: u8) {
         self.player_clans.insert(owner, clan);
+        self.player_stats.set_team_byte(owner, clan);
     }
 
     /// The player record's own clan byte (`+0x14E`, 0x00678D30): the lobby's value, and **0**

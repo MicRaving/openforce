@@ -14,8 +14,24 @@ wait_until phase == PreGame within 35s
 click button ImportCharacter
 wait_until pregame.import == true within 10s
 wait 1s
+# Nothing is picked yet: the Accept (canvas 936,705) is off and starts nothing (0x00A08A50).
+expect pregame.import_row == null
+expect pregame.import_accept == false
+capture import_nothing_picked
+click px 1168 660
+wait 1s
+expect phase == PreGame
+expect pregame.import == true
+# The first row picked: the figure beside the list wears that avatar's items, the Accept is on.
+click canvas 600 147
+wait 1s
+expect pregame.import_row == 0
+expect pregame.import_accept == true
+expect pregame.figure_worn != null
+# The figure is that avatar's own: its head and sex come from the save (0x00A04280 -> 0x00A338E0).
+expect pregame.figure_head != null
+print pregame
 capture import_own_row
-# The first row is chosen; the panel's Accept (canvas 936,705).
 click px 1168 660
 wait_until phase == InGame within 600s
 expect map.stem == P201_Blackwater_Coast

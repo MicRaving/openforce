@@ -1,0 +1,23 @@
+# uimock136_shell_1440: today's main menu and campaign screen at ultrawide 3440x1440 for the
+# redesign mockups (lane uimock136, design only).
+set retired the redesign mockup captures of the old screens (lane uimock136, design only); the redesign is built and ui_combined* and the menu goldens hold these screens
+set covers ui
+set window 3440 1440
+set intro off
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+wait 20f
+capture main_menu
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 35s
+wait_until pregame.rows >= 1 within 30s
+wait 20f
+capture campaign_screen
+click button Back
+wait_until phase == MainMenu within 15s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+capture menu_options

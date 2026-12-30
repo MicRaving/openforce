@@ -15,6 +15,7 @@
 #   7. the low dawn sun (06:00): the path over the far sea;
 #   8. a slow sideways pan at a medium height (10:00): the far sea holds still under the move;
 #   9. the waterside: the near look, unchanged.
+# owner-review: far sea: clean horizon, no tiling, hard edge or speckle, steady glint and pan
 set covers render
 set windowmode borderless
 set autostart on
@@ -34,6 +35,8 @@ wait 1s
 # 1.
 view 700,4.5,608,780,3.6,690
 wait 25s
+# expect: no sea is drawn in the sea view; source: header state 1, RENDER-01-36
+expect render.water.sea >= 1
 
 # 2.
 view 700,25,608,800,5,708

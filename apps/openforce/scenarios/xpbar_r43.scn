@@ -1,5 +1,7 @@
 # xpbar_r43: the level bar of the character info page at several fill levels (owner finding r43:
 # the fill must follow the trough's rounded shape, not end square). Level 1 spans xp 0..30.
+# `setup xp N` awards N experience (probe.rs Setup::Xp -> World::award_xp), so the steps below use
+# increments to reach totals 0, 2, 17 and 29; the old set-like values crossed into level 2.
 set covers ui
 set window 1280 720
 set autostart on
@@ -19,9 +21,9 @@ capture bar_000
 setup xp 2
 wait 10f
 capture bar_small
-setup xp 17
+setup xp 15
 wait 10f
 capture bar_half
-setup xp 29
+setup xp 12
 wait 10f
 capture bar_nearfull

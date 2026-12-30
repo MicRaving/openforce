@@ -1,0 +1,126 @@
+# tutorial_exit_r71: the tutorial's exit portal is reached and taken by player clicks only.
+#
+# The final cutscene (state 92, n3325_CutsceneTutExtro.lua) Goto's the avatar to (178,191)
+# (NpcId 0, Goto X=178 Y=191 at ticks 20 and 70) and opens the last gate 159,193 (OpenLastGate at
+# tick 170) before TutExtroEnd enters state 93. The avatar is placed ONCE there; after that only
+# ordinary right clicks and quickloads of that same save move or re-position him.
+#
+# FIG-JOB-24 / 0x00726B30 tests the walk sector of the figure's cell against the portal object's
+# own cell (144,196), never an approach cell. The portal cell is passable, path bits 17, sector
+# 14 once the last gate is open, the same sector as (178,191); (144,197) is blocked (flags 4228,
+# path bits 0, sector 0) so no walk can ever stand there. The corridor row y=196 from (147,196)
+# to (144,196) is open. The portal ring is 4.0 / 1.4 = 2.857 cells (PORTAL_RING_CELLS, O5-32),
+# so (147,196) is the first corridor cell outside it: an ordinary ground right click walks there;
+# then a click on the portal itself starts job 102 and the map change.
+#
+# The three clicks on the portal itself (from the state-93 cell far away, from the corridor, and
+# from the cell where the ground walk ends beside it) each take the portal to Greyfell (platform
+# 63). The walk to (147,196) is ordinary ground right clicks only.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 8
+set timeout 1500
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 480s
+speed 8
+wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
+repeat 16 key enter
+repeat 12 key enter
+
+# State 92's extro cutscene is skipped above (the fast-forward runs its ticks); jump to the
+# state after it and set the two gate flags its actions raise (OpenDoor3333 by state 92 and
+# OpenLastGate by the cutscene at tick 170) so the world is the one the cutscene leaves.
+setup tutorial_state 93
+setup flag OpenDoor3333 on
+setup flag OpenLastGate on
+wait 6s
+expect object.159.193.kind == 2162
+expect object.172.162.kind == 2162
+expect cell.144.196.passable == true
+expect cell.144.196.sector == @cell.178.191.sector
+expect cell.144.197.blocked == true
+expect cell.144.197.sector == 0
+expect cell.147.196.passable == true
+expect route.178.191.144.196.open == true
+expect route.178.191.147.196.open == true
+
+# The one placement: where the avatar stands after the tutorial's final cutscene.
+setup hero_at 178 191
+setup select_hero
+wait 1s
+expect hero.cell == [178,191]
+key space
+wait 1s
+# The save at that standing cell is what each click case reloads.
+quicksave
+wait 2s
+
+# 1. Far away, one click on the drawn portal itself: the order starts the walk and the journey.
+pan_to cell 144 196
+wait 1s
+expect hero.cell == [178,191]
+rclick cell 144 196
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 63
+expect hero.dead == false
+
+# Reload the tutorial save: the same single placement cell.
+load Tahira~QUICKSAVE
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 78
+expect hero.cell == [178,191]
+
+# 2. From the corridor: an ordinary ground right click walks to (150,196); the portal itself is
+#    right-clicked from there.
+pan_to cell 150 196
+wait 1s
+rclick cell 150 196
+wait_until hero.cell == [150,196] within 120s
+expect route.150.196.144.196.open == true
+expect cell.150.196.sector == @cell.144.196.sector
+pan_to cell 144 196
+wait 1s
+rclick cell 144 196
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 63
+expect hero.dead == false
+
+# Reload again and walk to the cell where the ordinary ground walk ends beside the portal.
+load Tahira~QUICKSAVE
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 78
+expect hero.cell == [178,191]
+
+# 3. Ground click at (147,196), the first corridor cell outside the portal's ring. The walk ends
+#    there; right-clicking the portal itself from that cell starts the journey.
+pan_to cell 147 196
+wait 1s
+rclick cell 147 196
+wait_until hero.cell == [147,196] within 120s
+expect hero.cell == [147,196]
+expect cell.147.196.sector == @cell.144.196.sector
+expect route.147.196.144.196.open == true
+pan_to cell 144 196
+wait 1s
+rclick cell 144 196
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 63
+expect hero.dead == false

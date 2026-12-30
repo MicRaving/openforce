@@ -49,6 +49,9 @@ pub struct ModsEntry {
     pub name: String,
     pub version: String,
     pub options: Vec<OptionRow>,
+    /// A mod of the original's layout, not converted (MOD-02-50): its heading carries the badge
+    /// and the page shows the banner.
+    pub legacy: bool,
 }
 
 /// A control's action.
@@ -69,6 +72,11 @@ pub enum ModsEvent {
     Closed,
 }
 
+/// The title `lbHeader_Main` on the pre-game frame, under the `Mods` tab's button (ours, no
+/// engine page): the same header slot as the free-game page (`baseline 26`, UI-01-66 round 2),
+/// drawn as a 16-px label rectangle 13 px above its baseline.
+const TITLE_BASELINE: i32 = 26;
+const LABEL_BASELINE_UP: i32 = 13;
 /// Rows that fit a page.
 pub const PAGE_ROWS: usize = 11;
 const ROW_Y: i32 = 140;
@@ -152,7 +160,13 @@ impl ModsPanel {
             .row("Background", canvas)
             .row("imgFrameShade", Rect::new(11, 6, sw, sh))
             .row("imgFrame", Rect::new(11, 6, fw, fh))
-            .row("lbHeader_Main", Rect::new(0, 26, CANVAS_WIDTH, 20))
+            .row(
+                "lbHeader_Main",
+                Rect::new(0, TITLE_BASELINE - LABEL_BASELINE_UP, CANVAS_WIDTH, 16),
+            )
+            // The legacy mods' banner, under the title (MOD-02-55).
+            .row("lbLegacy0", Rect::new(16, 58, CANVAS_WIDTH - 32, 20))
+            .row("lbLegacy1", Rect::new(16, 80, CANVAS_WIDTH - 32, 20))
             .row("lbEmpty", Rect::new(0, 300, CANVAS_WIDTH, 20))
             .row("rows", canvas)
             .row("btBack", Rect::new(54, 687, backw, backh))
@@ -169,6 +183,30 @@ impl ModsPanel {
             table.insert(&at("up"), Rect::new(780, y - 6, bw, bh));
         }
         table
+    }
+
+    /// The heading of one entry: its name, version and, for a legacy one, the badge.
+    fn heading(entry: &ModsEntry) -> String {
+        let badge = if entry.legacy {
+            format!(" [{}]", crate::own_text::tr(crate::custom::NOT_CONVERTED))
+        } else {
+            String::new()
+        };
+        format!("{} {}{badge}", entry.name, entry.version)
+            .trim()
+            .to_string()
+    }
+
+    /// The two lines of the legacy banner: the first names the first legacy mod, the second says
+    /// what converting it gives. Empty strings when no entry is legacy.
+    fn legacy_lines(entries: &[ModsEntry]) -> [String; 2] {
+        match entries.iter().find(|e| e.legacy) {
+            Some(entry) => [
+                crate::own_text::tr_with(crate::custom::LEGACY_BANNER, &entry.name),
+                crate::own_text::tr(crate::custom::LEGACY_BANNER_HINT),
+            ],
+            None => [String::new(), String::new()],
+        }
     }
 
     /// The widget tree: the page's fixed set of nodes; scrolling and stepping a value change the
@@ -192,6 +230,16 @@ impl ModsPanel {
             Kind::text(self.title.to_uppercase(), LABEL_FONT, Align::Centre, GOLD),
         )
         .map_err(refuse)?;
+        for (i, line) in Self::legacy_lines(&self.entries).into_iter().enumerate() {
+            let id = tree
+                .add(
+                    root,
+                    &format!("lbLegacy{i}"),
+                    Kind::text(line.clone(), LABEL_FONT, Align::Left, GOLD),
+                )
+                .map_err(refuse)?;
+            tree.set_hidden(id, line.is_empty());
+        }
         if self.entries.is_empty() {
             tree.add(
                 root,
@@ -289,11 +337,7 @@ impl ModsPanel {
             );
             let line = lines.get(self.scroll + slot);
             let head = match line {
-                Some(Line::Heading(e)) => self.entries.get(*e).map(|entry| {
-                    format!("{} {}", entry.name, entry.version)
-                        .trim()
-                        .to_string()
-                }),
+                Some(Line::Heading(e)) => self.entries.get(*e).map(Self::heading),
                 _ => None,
             };
             let option = match line {
@@ -513,11 +557,24 @@ impl ModsPanel {
         Self::label(
             &mut w,
             "lbHeader_Main".into(),
-            Rect::new(0, 26, CANVAS_WIDTH, 20),
+            Rect::new(0, TITLE_BASELINE - LABEL_BASELINE_UP, CANVAS_WIDTH, 16),
             self.title.to_uppercase(),
             Align::Centre,
             GOLD,
         );
+        for (i, line) in Self::legacy_lines(&self.entries).into_iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            Self::label(
+                &mut w,
+                format!("lbLegacy{i}"),
+                Rect::new(16, 58 + 22 * i as i32, CANVAS_WIDTH - 32, 20),
+                line,
+                Align::Left,
+                GOLD,
+            );
+        }
         if self.entries.is_empty() {
             Self::label(
                 &mut w,
@@ -539,9 +596,7 @@ impl ModsPanel {
                             &mut w,
                             format!("lbMod{e}"),
                             Rect::new(110, y, 800, 20),
-                            format!("{} {}", entry.name, entry.version)
-                                .trim()
-                                .to_string(),
+                            Self::heading(entry),
                             Align::Left,
                             GOLD,
                         );
@@ -677,6 +732,7 @@ mod tree_proof {
             id: id.into(),
             name: format!("Mod {id}"),
             version: "1.2".into(),
+            legacy: id == "b",
             options: (0..n)
                 .map(|i| match i % 3 {
                     0 => opt(
@@ -729,7 +785,7 @@ mod tree_proof {
         );
     }
 
-    /// The options of the mod the release ships (`assets/mods/restored-content/sfmod.json`, ten
+    /// The options of the mod the release ships (`assets/mods/restored-content/sfmod.json`, twelve
     /// switches) read in full on the page: no label is wider than its cell, at the sizes the
     /// page is proven at, so the wares option's plain-words label is not cut off.
     #[test]
@@ -750,12 +806,13 @@ mod tree_proof {
                 default: 0,
             })
             .collect();
-        assert_eq!(options.len(), 10, "ten switches in one mod");
+        assert_eq!(options.len(), 12, "twelve switches in one mod");
         let entry = ModsEntry {
             id: "restored-content".into(),
             name: manifest["name"].as_str().unwrap().to_string(),
             version: manifest["version"].as_str().unwrap().to_string(),
             options,
+            legacy: false,
         };
         let Some((panel, mut loader)) = make_panel(vec![entry]) else {
             return;
@@ -771,7 +828,7 @@ mod tree_proof {
                 .map(|o| format!("{} ({} of {} px): {}", o.name, o.text_width, o.room, o.text))
                 .collect();
             assert!(tight.is_empty(), "{w}x{h}: {tight:#?}");
-            eprintln!("mods page {w}x{h}: all ten option labels fit their cells");
+            eprintln!("mods page {w}x{h}: all twelve option labels fit their cells");
         }
     }
 

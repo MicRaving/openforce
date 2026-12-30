@@ -349,7 +349,7 @@ fn http_request(method: &str, url: &str, post: Option<(&str, &str)>, ms: u64) ->
         .ok_or_else(|| {
             Error::new(ErrorKind::Schema).context(format!("the gateway {addr} names no address"))
         })?;
-    let budget = Duration::from_millis(ms.clamp(200, 5_000));
+    let budget = Duration::from_millis(ms.clamp(200, 120_000));
     let mut stream = TcpStream::connect_timeout(&target, budget)
         .map_err(|e| Error::new(ErrorKind::Io).context(format!("the gateway {addr}: {e}")))?;
     stream
@@ -704,7 +704,15 @@ impl PortAttempt {
 /// a gateway with no IPv4 WAN address (a DS-Lite or CGNAT line reports an empty one) - a
 /// fact, not an error.
 pub fn external_address(control: &str, service: &str) -> R<Result<Option<Ipv4Addr>, Fault>> {
-    let response = soap_call(control, service, "GetExternalIPAddress", "", HTTP_MS)?;
+    external_address_ms(control, service, HTTP_MS)
+}
+
+fn external_address_ms(
+    control: &str,
+    service: &str,
+    ms: u64,
+) -> R<Result<Option<Ipv4Addr>, Fault>> {
+    let response = soap_call(control, service, "GetExternalIPAddress", "", ms)?;
     let body = match response {
         Ok(body) => body,
         Err(fault) => return Ok(Err(fault)),
@@ -731,6 +739,10 @@ pub fn external_address(control: &str, service: &str) -> R<Result<Option<Ipv4Add
 
 /// Remove a mapping (the `DeletePortMapping` call).
 pub fn remove_mapping(mapping: &Mapping) -> R<Result<(), Fault>> {
+    remove_mapping_ms(mapping, HTTP_MS)
+}
+
+fn remove_mapping_ms(mapping: &Mapping, ms: u64) -> R<Result<(), Fault>> {
     let args = format!(
         "<NewRemoteHost></NewRemoteHost><NewExternalPort>{}</NewExternalPort><NewProtocol>UDP</NewProtocol>",
         mapping.external_port
@@ -740,7 +752,7 @@ pub fn remove_mapping(mapping: &Mapping) -> R<Result<(), Fault>> {
         &mapping.service,
         "DeletePortMapping",
         &args,
-        HTTP_MS,
+        ms,
     )?;
     Ok(response.map(|_| ()).map_err(|fault| Fault {
         code: fault.code,
@@ -768,16 +780,19 @@ pub struct MappingEntry {
 /// Read the entry the router holds for `port` (the mapping's proof, and the answer a 718
 /// conflict needs).
 pub fn mapping_entry(control: &str, service: &str, port: u16) -> R<Result<MaybeEntry, Fault>> {
+    mapping_entry_ms(control, service, port, HTTP_MS)
+}
+
+fn mapping_entry_ms(
+    control: &str,
+    service: &str,
+    port: u16,
+    ms: u64,
+) -> R<Result<MaybeEntry, Fault>> {
     let args = format!(
         "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol>"
     );
-    let response = soap_call(
-        control,
-        service,
-        "GetSpecificPortMappingEntry",
-        &args,
-        HTTP_MS,
-    )?;
+    let response = soap_call(control, service, "GetSpecificPortMappingEntry", &args, ms)?;
     let body = match response {
         Ok(body) => body,
         Err(fault) => return Ok(Err(fault)),
@@ -807,6 +822,7 @@ fn map_with_service(
     port: u16,
     internal: Ipv4Addr,
     attempt: &mut PortAttempt,
+    ms: u64,
 ) {
     let name = service
         .kind
@@ -816,7 +832,7 @@ fn map_with_service(
         .to_string();
     let target = format!("{name} {}", service.control);
     // The router's own internet address: informational, and empty on a DS-Lite/CGNAT line.
-    match external_address(&service.control, &service.kind) {
+    match external_address_ms(&service.control, &service.kind, ms) {
         Ok(Ok(Some(ip))) => {
             attempt.external = Some(ip);
             attempt.steps.push(Step::ok(
@@ -866,13 +882,7 @@ fn map_with_service(
             MAPPING_DESCRIPTION,
             lease,
         );
-        match soap_call(
-            &service.control,
-            &service.kind,
-            "AddPortMapping",
-            &args,
-            HTTP_MS,
-        ) {
+        match soap_call(&service.control, &service.kind, "AddPortMapping", &args, ms) {
             Ok(Ok(_)) => {
                 added = true;
                 break;
@@ -891,7 +901,7 @@ fn map_with_service(
                         service: service.kind.clone(),
                         lease,
                     };
-                    let _ = remove_mapping(&stale);
+                    let _ = remove_mapping_ms(&stale, ms);
                     attempt.steps.push(Step::ok(
                         "AddPortMapping",
                         format!("{target} UDP {port}"),
@@ -904,13 +914,7 @@ fn map_with_service(
                         MAPPING_DESCRIPTION,
                         lease,
                     );
-                    match soap_call(
-                        &service.control,
-                        &service.kind,
-                        "AddPortMapping",
-                        &args,
-                        HTTP_MS,
-                    ) {
+                    match soap_call(&service.control, &service.kind, "AddPortMapping", &args, ms) {
                         Ok(Ok(_)) => {
                             added = true;
                             break;
@@ -941,7 +945,7 @@ fn map_with_service(
     }
     if !added {
         // Someone else's entry: name it, so a player can see why the port is taken.
-        let holder = mapping_entry(&service.control, &service.kind, port)
+        let holder = mapping_entry_ms(&service.control, &service.kind, port, ms)
             .ok()
             .and_then(Result::ok)
             .flatten()
@@ -978,7 +982,7 @@ fn map_with_service(
         service: service.kind.clone(),
         lease: 0,
     };
-    match mapping_entry(&service.control, &service.kind, port) {
+    match mapping_entry_ms(&service.control, &service.kind, port, ms) {
         Ok(Ok(Some(entry)))
             if entry.internal == internal.to_string() && entry.internal_port == port =>
         {
@@ -993,7 +997,7 @@ fn map_with_service(
             attempt.mapping = Some(mapping);
         }
         Ok(Ok(Some(entry))) => {
-            let _ = remove_mapping(&mapping);
+            let _ = remove_mapping_ms(&mapping, ms);
             attempt.steps.push(Step::failed(
                 "GetSpecificPortMappingEntry",
                 format!("UDP {port}"),
@@ -1004,7 +1008,7 @@ fn map_with_service(
             ));
         }
         Ok(Ok(None)) => {
-            let _ = remove_mapping(&mapping);
+            let _ = remove_mapping_ms(&mapping, ms);
             attempt.steps.push(Step::failed(
                 "GetSpecificPortMappingEntry",
                 format!("UDP {port}"),
@@ -1012,7 +1016,7 @@ fn map_with_service(
             ));
         }
         Ok(Err(fault)) => {
-            let _ = remove_mapping(&mapping);
+            let _ = remove_mapping_ms(&mapping, ms);
             attempt.steps.push(Step::failed(
                 "GetSpecificPortMappingEntry",
                 format!("UDP {port}"),
@@ -1020,7 +1024,7 @@ fn map_with_service(
             ));
         }
         Err(e) => {
-            let _ = remove_mapping(&mapping);
+            let _ = remove_mapping_ms(&mapping, ms);
             attempt.steps.push(Step::failed(
                 "GetSpecificPortMappingEntry",
                 format!("UDP {port}"),
@@ -1046,11 +1050,24 @@ pub fn fetch_description(gateway: &Gateway) -> R<String> {
 /// service, read the address, add the mapping, read it back. No SSDP (the caller has the
 /// gateway already), which also makes the whole SOAP path testable against a local server.
 pub fn map_at(gateway: &Gateway, port: u16, internal: Ipv4Addr) -> PortAttempt {
+    map_at_with_timeout(gateway, port, internal, HTTP_MS)
+}
+
+/// [`map_at`] with an explicit per-HTTP-call budget in milliseconds: the production default is
+/// [`HTTP_MS`]; tests that run under a loaded machine pass a wider budget so a thread that is
+/// scheduled late does not turn a working gateway into a timeout.
+#[doc(hidden)]
+pub fn map_at_with_timeout(
+    gateway: &Gateway,
+    port: u16,
+    internal: Ipv4Addr,
+    ms: u64,
+) -> PortAttempt {
     let mut attempt = PortAttempt {
         gateway: Some(gateway.clone()),
         ..PortAttempt::default()
     };
-    let description = match http_request("GET", &gateway.location, None, HTTP_MS) {
+    let description = match http_request("GET", &gateway.location, None, ms) {
         Ok(reply) if reply.status == 200 => {
             attempt.steps.push(Step::ok(
                 "description",
@@ -1095,7 +1112,7 @@ pub fn map_at(gateway: &Gateway, port: u16, internal: Ipv4Addr) -> PortAttempt {
             .join(", "),
     ));
     for service in &services {
-        map_with_service(service, port, internal, &mut attempt);
+        map_with_service(service, port, internal, &mut attempt, ms);
         if attempt.mapping.is_some() {
             break;
         }

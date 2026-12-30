@@ -1,0 +1,45 @@
+# tips213_delivery_4k (UI-01-360): the green "10" over a woodcutter that brings its log home, at 3840x2160.
+# Seen when the goods arrive, gone a second later, and never with "Show hit info" at None.
+set covers rts,ui
+set retired suite243, covered elsewhere: same steps/expects as tips213_delivery lines 22-44, only window/capture name; no golden; cannot fail independently
+set window 3840 2160
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+expect ui.deliveries.len == 0
+pan_to resource tree
+rclick resource tree
+wait_until figure.$w.good == 3 within 600s
+pan_to monument
+speed 3
+# The log goes and the number comes with it.
+wait_until ui.deliveries.len >= 1 within 240s
+speed 0.5
+expect figure.$w.good == 0
+expect ui.deliveries.0 == 10
+capture delivery_4k
+speed 1
+wait 3s
+expect ui.deliveries.len == 0
+expect errors.total == 0

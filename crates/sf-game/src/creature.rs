@@ -25,12 +25,13 @@ impl World {
             .as_ref()
             .and_then(|r| r.race(me.race))
             .map_or(0, |r| r.flee);
-        if flee == 0 || me.owner != 0 {
+        // Any value but 100 ends in "no": the engine compares levels for it, but no branch says run.
+        if flee != 100 || me.owner != 0 {
             return false;
         }
-        let (mine, level) = (me.cell, u32::from(me.level));
+        let mine = me.cell;
         let mut count = 0u32;
-        let (mut sum_level, mut sx, mut sy) = (0u32, 0u32, 0u32);
+        let (mut sx, mut sy) = (0u32, 0u32);
         for (_, f) in self.figures() {
             if f.is_free() || f.flags & figure_flags::GOT_AGGRO == 0 {
                 continue;
@@ -39,14 +40,10 @@ impl World {
                 continue;
             }
             count += 1;
-            sum_level += u32::from(f.level);
             sx += u32::from(f.cell.x);
             sy += u32::from(f.cell.y);
         }
         if count < 2 {
-            return false;
-        }
-        if flee != 100 && level * 100 / u32::from(flee) < sum_level {
             return false;
         }
         let (cx, cy) = (sx / count, sy / count);

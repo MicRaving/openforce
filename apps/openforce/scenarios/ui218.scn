@@ -1,0 +1,300 @@
+# ui218: the close-out of lane ui218 (UI-01-370..373, UI-01-180, row 13). The real window in a
+# Greyfell campaign start: the one in-game confirm box for F9 (no and yes), K on own figures,
+# K and the destroy button on an own building, group buttons (plain, Shift, Ctrl, right click),
+# portrait clicks (plain, Shift, Ctrl, Alt, Shift+Alt), the backpack sort button, a plan learned
+# twice (the second scroll stays), and the merchant's stack clicks (one side at a time, whole
+# backpack stacks, goods one piece). The Abandon question is hud_r68_abandon's (Escape, Cancel,
+# OK): Greyfell's bindstone has no such button.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+setup peace
+setup reveal all
+
+# --- The confirm box (0x009DE450): F9 asks first (0x009EF3A0, kind 11, 0x1BB8). ---
+key f7
+wait 1s
+expect ui.notice contains "Quicksaved"
+key f9
+wait 2f
+expect ui.confirm contains "Load game"
+capture 01_box_quickload
+click rts Confirm(Cancel)
+wait 1s
+expect ui.confirm == null
+expect phase == InGame
+# Again, OK loads the quicksave.
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until phase == InGame within 600s
+wait 2s
+expect hero.exists == true
+expect ui.confirm == null
+
+# --- The destroy question (kind 10, 0x196A) on an own building: K and the row's button. ---
+setup hero_at 66 268
+setup building 13 72 262 complete
+wait 1s
+pan_to cell 72 262
+wait 1s
+click building 13
+wait 1s
+expect rts.complete.13 >= 1
+key k
+wait 2f
+expect ui.confirm != null
+capture 02_box_destroy_k
+click rts Confirm(Cancel)
+wait 1s
+expect ui.confirm == null
+expect rts.complete.13 >= 1
+click rts destroybuilding
+wait 2f
+expect ui.confirm != null
+capture 03_box_destroy_button
+click rts Confirm(OK)
+wait 3s
+expect ui.confirm == null
+
+# --- The kill question (kind 7, 0x11AF) for K on the selected own figures. ---
+setup spawn 475 176 229 1 3
+wait 1s
+pan_to cell 176 229
+wait 1s
+setup select_own
+expect selection.len == 3
+key k
+wait 2f
+expect ui.confirm contains "kill"
+capture 04_box_kill
+click rts Confirm(Cancel)
+wait 1s
+expect ui.confirm == null
+expect selection.len == 3
+key k
+wait 2f
+click rts Confirm(OK)
+wait 3s
+expect ui.confirm == null
+expect selection.len == 0
+
+# --- Control groups: three bowmen in group 1, three soldiers of unit 475 in group 2, the hero
+# alone in group 3. ---
+setup hero_at 190 297
+setup spawn 1402 186 300 1 3
+wait 1s
+setup select_own
+expect selection.len == 3
+keydown ctrl
+key 1
+keyup ctrl
+expect ctrl_groups.0.len == 3
+setup spawn 475 182 296 1 3
+wait 1s
+setup select_units 475
+expect selection.len == 3
+keydown ctrl
+key 2
+keyup ctrl
+expect ctrl_groups.1.len == 3
+# The hero stands at (190, 297); pan the view there before clicking him (the pick only reaches
+# 100 m from the camera's focus, and the view still sat at the killed squad's cell).
+pan_to cell 190 297
+wait 1s
+click hero
+expect selection.len == 1
+keydown ctrl
+key 3
+keyup ctrl
+expect ctrl_groups.2.len == 1
+
+# Plain click on a group's button recalls the group (0x009EB530).
+click hud groupselect0
+wait 10f
+expect selection.len == 3
+capture 06_group_plain
+# Shift + click adds the other group, a second Shift + click takes it out again.
+keydown shift
+click hud groupselect1
+keyup shift
+wait 10f
+expect selection.len == 6
+capture 07_group_shift_add
+keydown shift
+click hud groupselect1
+keyup shift
+wait 10f
+expect selection.len == 3
+# Ctrl + click selects every group, each figure once (3 + 3 + 1).
+keydown ctrl
+click hud groupselect0
+keyup ctrl
+wait 10f
+expect selection.len == 7
+expect ui.portraits == 7
+capture 08_group_ctrl_all
+# Right click centres the view on the group and keeps the selection.
+hold d 1.2s
+wait 10f
+rclick hud groupselect0
+wait 10f
+expect selection.len == 7
+expect camera.x >= 182
+expect camera.x <= 194
+capture 09_group_right_centre
+
+# --- Portrait clicks (0x00A47CE0). Up to twelve figures have a portrait each: 0 the hero, 1 to 3
+# the soldiers of unit 475, 4 to 6 the bowmen of unit 1402. ---
+click hud portrait4
+wait 10f
+expect groups.active_figures == 1
+capture 10_portrait_plain
+# A second plain click on the active one turns it off; Shift turns one on beside another.
+click hud portrait4
+wait 10f
+expect groups.active_figures == 0
+click hud portrait4
+wait 10f
+keydown shift
+click hud portrait1
+keyup shift
+wait 10f
+expect groups.active_figures == 2
+capture 11_portrait_shift
+# Ctrl takes every portrait of the type, and a second Ctrl click none.
+keydown ctrl
+click hud portrait4
+wait 10f
+expect groups.active_figures == 3
+capture 12_portrait_ctrl
+click hud portrait4
+wait 10f
+expect groups.active_figures == 0
+keyup ctrl
+expect selection.len == 7
+# Alt + click removes that portrait's figure from the selection.
+keydown alt
+click hud portrait4
+keyup alt
+wait 10f
+expect selection.len == 6
+capture 13_portrait_alt_remove
+# Shift + click on the group button brings it back; Shift + Alt + click on a portrait keeps only
+# its figure.
+keydown shift
+click hud groupselect0
+keyup shift
+wait 10f
+expect selection.len == 7
+keydown shift
+keydown alt
+click hud portrait1
+keyup alt
+keyup shift
+wait 10f
+expect selection.len == 1
+expect groups.count == 0
+capture 14_portrait_shift_alt_only
+
+# --- Duplicate plan: the scroll 277 (building 15, not in the starter kit) becomes the board's 278
+# once; a second scroll of a plan the board holds stays in the bag (code 0x13, 0x009786C0's error
+# sound). ---
+setup give 277 1
+wait 1s
+expect ui.bag_order contains [25,0,277,7,1]
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+capture 15_plans_before
+rclick charwin bag 0
+wait 1s
+print ui.bag_order
+expect ui.bag_order lacks [25,0,277,7,1]
+capture 16_plans_learned
+setup give 277 1
+wait 1s
+rclick charwin bag 0
+wait 1s
+expect ui.bag_order contains [25,0,277,7,1]
+capture 17_plans_duplicate_kept
+print ui.bag_order
+key escape
+wait 1s
+
+# --- The merchant: sort the backpack page, then the original stack clicks (0x009C0080). ---
+let m = nearest merchant
+setup hero_beside figure $m at 5
+# The market lies far from the hero's last stand: pan the view onto the merchant before the
+# click (the pick only reaches 100 m from the camera's focus).
+pan_to figure $m
+setup copper 2000000
+setup give 4410 1
+setup give 625 1
+setup give 3782 1
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+expect trade.goods > 5
+capture 18_trade_open
+expect ui.bag_sorted == false
+click trade sort
+wait 1s
+expect ui.bag_sorted == true
+capture 19_trade_sorted
+
+# Goods: a plain click takes one piece of each of two magic stacks; a second plain click on
+# buy 0 takes it out again (the second stack stays picked); the button buys the one left.
+click trade tab buy 1
+wait 1s
+click trade stack buy 0
+wait 1s
+click trade stack buy 1
+wait 1s
+print trade
+capture 20_trade_pick_two
+click trade stack buy 0
+wait 1s
+capture 21_trade_pick_one_out
+click trade button
+wait_until trade.deals == 1 within 10s
+print hero.copper
+capture 22_trade_bought
+expect trade.notice == ""
+
+# The backpack side. No shipped item stacks, so a stack is one piece: a plain click takes it,
+# Ctrl takes it off again, Shift adds it back.
+click trade tab sell 1
+wait 1s
+click trade stack sell 0
+wait 1s
+keydown ctrl
+click trade stack sell 0
+wait 1s
+keyup ctrl
+keydown shift
+click trade stack sell 0
+wait 1s
+keyup shift
+print trade
+capture 23_trade_sell_picked
+click trade button
+wait_until trade.deals == 2 within 10s
+print hero.copper
+capture 24_trade_sold
+key escape
+wait 1s
+expect trade.open == false

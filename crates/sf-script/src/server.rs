@@ -134,7 +134,7 @@ impl ScriptServer {
         }
     }
 
-    /// A host with the worked bindings of [`crate::demo`] in place. The register's other 754
+    /// A host with the worked bindings of [`crate::demo`] in place. The register's other 752
     /// declarations stay unbound.
     pub fn with_demonstrations() -> R<ScriptServer> {
         let server = ScriptServer::new();

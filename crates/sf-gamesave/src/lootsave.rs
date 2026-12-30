@@ -91,6 +91,9 @@ pub const ABILITY_POINTS_OFFSET: usize = 0xBD;
 pub const STAT_POINTS_OFFSET: usize = 0xBF;
 /// The ten ability slots `{school, specialisation, level}` of the hero block.
 pub const ABILITY_SLOTS: usize = 0x81;
+/// The avatar-type word of the hero block (SAVE-01-63; the same offset as `dbpages::INDEX_WORD`):
+/// 3/4/7 for campaign slots 0/1/2, 7 for the add-on's import, 5/1 for a predefined hero.
+pub const AVATAR_TYPE_OFFSET: usize = 0xD2;
 
 /// The player-DB kill counters (`0x07FD`, version 2): rows of `{u32 player, u16 unit, u32 count}`
 /// in `(player, unit)` order, the number of kills of each unit type the player has made (the
@@ -610,6 +613,36 @@ pub fn hero_block_start(save: &SaveFile) -> Option<sf_game::Cell> {
     (x != 0 || y != 0).then_some(sf_game::Cell::new(x, y))
 }
 
+/// The active bind point of the player database's hero block: the same second triplet
+/// (`+0x5D`), which the engine rewrites with every Bind and every journey to another map
+/// (0x00650710, CAMPAIGN-01-13). `None` when the block has none.
+pub fn hero_block_active(save: &SaveFile) -> Option<sf_game::BindPoint> {
+    let cell = hero_block_start(save)?;
+    let name = db_dump_name(save)?;
+    let dump = save.dump(&name).ok()?;
+    let block = dump.chunk(HERO_CHUNK, 0)?.payload.as_slice();
+    let map = block.get(HERO_START..HERO_START + 4)?;
+    let platform = u32::from_le_bytes(map.try_into().ok()?);
+    (platform != 0).then(|| sf_game::BindPoint::at(platform, cell))
+}
+
+/// Write the active bind point into the hero block ([`hero_block_active`]'s inverse).
+pub(crate) fn apply_active_bind(block: &mut [u8], point: sf_game::BindPoint) {
+    let mut bytes = [0u8; 8];
+    bytes[..4].copy_from_slice(&point.platform.to_le_bytes());
+    bytes[4..6].copy_from_slice(&point.x.to_le_bytes());
+    bytes[6..].copy_from_slice(&point.y.to_le_bytes());
+    if block.len() != HERO_BLOCK_BYTES {
+        return;
+    }
+    if let Some(dst) = block.get_mut(HERO_START..HERO_START + 8) {
+        dst.copy_from_slice(&bytes);
+    }
+    if let Some(flag) = block.get_mut(HERO_START_SET) {
+        *flag = 1;
+    }
+}
+
 /// The hero block's second position triplet, `{u32 map, u16 x, u16 y}`: the start position.
 pub const HERO_START: usize = 0x5D;
 /// The hero block's "a start position is set" flag (`+0xB5`).
@@ -709,6 +742,14 @@ fn read_db(
                 .payload
                 .get(ABILITY_SLOTS..ABILITY_SLOTS + 30)
                 .map(|b| b.as_chunks::<3>().0.to_vec());
+            // The avatar-type word (SAVE-01-63): the ability check and the 0x817 page read it.
+            if let Some(word) = c
+                .payload
+                .get(AVATAR_TYPE_OFFSET..AVATAR_TYPE_OFFSET + 2)
+                .and_then(|s| <[u8; 2]>::try_from(s).ok())
+            {
+                world.avatar_type = i16::from_le_bytes(word);
+            }
         }
     }
     // The kill counters behind the experience falloff.
@@ -914,6 +955,10 @@ pub fn edits(
                     }
                 }
             }
+        }
+        // The active bind point (the stored one or the list's last-entry fallback).
+        if let Some(point) = world.active_bind_point() {
+            apply_active_bind(&mut block, point);
         }
         if block != c.payload {
             chunks.push(ChunkEdit {

@@ -1,0 +1,37 @@
+# avatarhit210_trade (round 26, parity210): a hit or a miss on the avatar closes the merchant's page
+# (page 5 of the inventory window, 0x009E3B20, UI-01-347), here at Greyfell's merchant (figure 95,
+# cell 396,302: the one `nearest merchant` names in widgets17_trade_4k).
+# Base (c05ad2087): the page stays open under the blows.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup select_hero
+key space
+wait 1s
+expect hero.exists == true
+
+# The hero stands beside the merchant and right-clicks him: the merchant's page opens.
+setup hero_at 396 303
+wait 2s
+pan_to hero
+wait 1s
+key space
+wait 1s
+let m = nearest merchant
+print figure.$m
+rclick figure $m
+wait_until trade.open == true within 20s
+capture trade_open
+
+# A blow on the avatar closes the merchant's page.
+setup spawn 1002 397 303 0
+wait_until trade.open == false within 30s
+capture page_closed

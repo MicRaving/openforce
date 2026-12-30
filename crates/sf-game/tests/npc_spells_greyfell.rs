@@ -73,7 +73,8 @@ fn duel(world: &mut World, units: &UnitCatalog, unit: u16) -> (u16, u16) {
         rules.hostile(
             world.figure(npc).unwrap(),
             world.figure(hero).unwrap(),
-            |m| world.master_race(m)
+            |m| world.master_race(m),
+            |o| world.clan_of(o)
         ),
         "unit {unit} is an enemy of the hero"
     );

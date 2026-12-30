@@ -252,8 +252,11 @@ impl Shell {
         self.warm_pregame_list = None;
         self.warm_custom = None;
         if let (Some(game), Some(boot)) = (self.game.as_deref_mut(), self.boot.as_ref()) {
-            if let (Some(ui), Some(db)) = (game.ui_mut(), boot.catalogs.database.as_deref()) {
-                ui.refresh_language(db, &boot.strings, boot.catalogs.spells.as_ref());
+            if let Some(db) = boot.catalogs.database.as_deref() {
+                game.set_rts_texts(crate::play::RtsTexts::from_database(db));
+                if let Some(ui) = game.ui_mut() {
+                    ui.refresh_language(db, &boot.strings, boot.catalogs.spells.as_ref());
+                }
             }
         }
     }

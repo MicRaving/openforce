@@ -144,6 +144,38 @@ impl DeviceVram {
     }
 }
 
+/// The name of the report a measuring step asked for ([`ask_report`]).
+static ASKED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static ANY_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask the thread that owns the device for one line, `measure NAME gpu: ...`, after its next
+/// frame (the scenario step `measure`).
+pub fn ask_report(name: &str) {
+    if let Ok(mut asked) = ASKED.lock() {
+        *asked = Some(name.to_string());
+        ANY_ASKED.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Print the report [`ask_report`] asked for, if any; called after each frame.
+pub(crate) fn answer(device: &wgpu::Device) {
+    if !ANY_ASKED.swap(false, std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let Some(name) = ASKED.lock().ok().and_then(|mut a| a.take()) else {
+        return;
+    };
+    match DeviceVram::of(device) {
+        Some(v) => eprintln!(
+            "measure {name} gpu: allocated={:.0} reserved={:.0} | {}",
+            mib(v.allocated),
+            mib(v.reserved),
+            v.lines().join(" | ")
+        ),
+        None => eprintln!("measure {name} gpu: no allocator report"),
+    }
+}
+
 /// Bytes as MiB.
 pub fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)

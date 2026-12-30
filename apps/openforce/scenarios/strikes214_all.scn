@@ -1,0 +1,296 @@
+# strikes214_all: every figure library strikes with a row of its own (FIG-JOB-T4a), ten to a sheet, in pairs
+# that fight each other. `blows` counts the figures in the blow and those of them drawn in their idle: none.
+# Left out, for the original gives them no blow either or no unit wears them (the table of FIG-JOB-T4a):
+#   animal_cattle animal_deer_old animal_deer_young animal_rabbit boss_aryn boss_dryade darkelf_worker
+#   elf_bow npc_dervish npc_gargoyle_sitting npc_sleepingdwarf npc_sleepingelf npc_sleepinggiant wing_test
+set covers render
+set window 1280 720
+set speed 3
+set timeout 3600s
+set wallclock off
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+# sheet 1
+# animal_bear, animal_buffalo
+setup spawn 344 184 285 5
+setup spawn 352 186 285 6
+setup spar 344 352
+# animal_moose_normal, animal_wildboar_normal
+setup spawn 355 195 285 5
+setup spawn 348 197 285 6
+setup spar 355 348
+# animal_wolf, darkelf
+setup spawn 349 183 292 5
+setup spawn 428 185 292 6
+setup spar 349 428
+# darkelf_swarm_bat, dwarf
+setup spawn 2220 197 292 5
+setup spawn 1236 199 292 6
+setup spar 2220 1236
+# dwarf_battlepriest, dwarf_demolisher
+setup spawn 1234 190 298 5
+setup spawn 571 192 298 6
+setup spar 1234 571
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_01
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 2
+# dwarf_elder, dwarf_swarm_ram
+setup spawn 1235 184 285 5
+setup spawn 2221 186 285 6
+setup spar 1235 2221
+# elf, elf_swarm_pixie
+setup spawn 188 195 285 5
+setup spawn 2222 197 285 6
+setup spar 188 2222
+# hero_female, hero_male
+setup spawn 2725 183 292 5
+setup spawn 856 185 292 6
+setup spar 2725 856
+# human, human_swarm_dog
+setup spawn 475 197 292 5
+setup spawn 2223 199 292 6
+setup spar 475 2223
+# npc_aryn_small, npc_basilisk
+setup spawn 1716 190 298 5
+setup spawn 319 192 298 6
+setup spar 1716 319
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_02
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 3
+# npc_beastman, npc_blade_minion
+setup spawn 215 184 285 5
+setup spawn 302 186 285 6
+setup spar 215 302
+# npc_blade_principal, npc_blade_weaver
+setup spawn 309 195 285 5
+setup spawn 303 197 285 6
+setup spar 309 303
+# npc_demon_lesser, npc_elemental
+setup spawn 174 183 292 5
+setup spawn 588 185 292 6
+setup spar 174 588
+# npc_gargoyle, npc_ghoul
+setup spawn 326 197 292 5
+setup spawn 164 199 292 6
+setup spar 326 164
+# npc_giantape, npc_giantbeetle
+setup spawn 2426 190 298 5
+setup spawn 208 192 298 6
+setup spar 2426 208
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_03
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 4
+# npc_giantspider, npc_gladiator
+setup spawn 200 184 285 5
+setup spawn 1176 186 285 6
+setup spar 200 1176
+# npc_goblin, npc_golem
+setup spawn 161 195 285 5
+setup spawn 22 197 285 6
+setup spar 161 22
+# npc_headtoucher, npc_kithar
+setup spawn 1665 183 292 5
+setup spawn 1487 185 292 6
+setup spar 1665 1487
+# npc_manticore, npc_mantis
+setup spawn 197 197 292 5
+setup spawn 2088 199 292 6
+setup spar 197 2088
+# npc_medusa, npc_minotaur
+setup spawn 1061 190 298 5
+setup spawn 269 192 298 6
+setup spar 1061 269
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_04
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 5
+# npc_mumie, npc_muscleman
+setup spawn 2087 184 285 5
+setup spawn 2329 186 285 6
+setup spar 2087 2329
+# npc_reptileman, npc_sabretooth
+setup spawn 2079 195 285 5
+setup spawn 880 197 285 6
+setup spar 2079 880
+# npc_scorpionblade, npc_screamer
+setup spawn 2537 183 292 5
+setup spawn 1649 185 292 6
+setup spar 2537 1649
+# npc_skeleton, npc_skerg
+setup spawn 133 197 292 5
+setup spawn 781 199 292 6
+setup spar 133 781
+# npc_spectre_normal, npc_succubus_normal
+setup spawn 153 190 298 5
+setup spawn 337 192 298 6
+setup spar 153 337
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_05
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 6
+# npc_toad, npc_werewolf
+setup spawn 1496 184 285 5
+setup spawn 1501 186 285 6
+setup spar 1496 1501
+# npc_wraith, npc_zhuul
+setup spawn 160 195 285 5
+setup spawn 1609 197 285 6
+setup spar 160 1609
+# npc_zombie, orc
+setup spawn 226 183 292 5
+setup spawn 1247 185 292 6
+setup spar 226 1247
+# orc_drummer, orc_hornblower
+setup spawn 1249 197 292 5
+setup spawn 1250 199 292 6
+setup spar 1249 1250
+# orc_swarm_wildboar, troll
+setup spawn 2224 190 298 5
+setup spawn 439 192 298 6
+setup spar 2224 439
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_06
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 7
+# troll_swarm_vulture, boss_belial
+setup spawn 2225 184 285 5
+setup spawn 2693 186 285 6
+setup spar 2225 2693
+# boss_bonecrusher, boss_demon
+setup spawn 592 195 285 5
+setup spawn 1069 197 285 6
+setup spar 592 1069
+# boss_dragon, boss_fial_darg
+setup spawn 1074 183 292 5
+setup spawn 1623 185 292 6
+setup spar 1074 1623
+# boss_giant_bronce, boss_rohan_on_saurian_undead
+setup spawn 2169 197 292 5
+setup spawn 2663 199 292 6
+setup spar 2169 2663
+# boss_soulforger, darkelf_siege
+setup spawn 1044 190 298 5
+setup spawn 2249 192 298 6
+setup spar 1044 2249
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_07
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 8
+# dwarf_siege, elf_siege
+setup spawn 2239 184 285 5
+setup spawn 2238 186 285 6
+setup spar 2239 2238
+# human_siege_mage, npc_giant
+setup spawn 2236 195 285 5
+setup spawn 129 197 285 6
+setup spar 2236 129
+# npc_ogre, npc_saurian_undead
+setup spawn 190 183 292 5
+setup spawn 2662 185 292 6
+setup spar 190 2662
+# npc_smalldragon, npc_treewraith
+setup spawn 585 197 292 5
+setup spawn 1493 199 292 6
+setup spar 585 1493
+# orc_siege, titan_darkelf
+setup spawn 2244 190 298 5
+setup spawn 1101 192 298 6
+setup spar 2244 1101
+wait 6s
+wait_until blows.count >= 6 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_08
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s
+
+# sheet 9
+# titan_dwarf, titan_elf
+setup spawn 1100 184 285 5
+setup spawn 1079 186 285 6
+setup spar 1100 1079
+# titan_human, titan_orc
+setup spawn 1099 195 285 5
+setup spawn 1047 197 285 6
+setup spar 1099 1047
+# titan_troll, troll_siege
+setup spawn 1098 183 292 5
+setup spawn 2245 185 292 6
+setup spar 1098 2245
+wait 6s
+wait_until blows.count >= 3 within 60s
+expect blows.idle == 0
+print blows
+capture sheet_09
+wait 2s
+expect blows.idle == 0
+setup clear hero
+wait 1s

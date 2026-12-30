@@ -184,9 +184,12 @@ impl CompletenessRule for IdentityRule {
             self.id(),
             passed,
             if passed {
-                format!("Race row and identity for race {}", f.race)
+                format!(
+                    "The faction's race row names a diplomacy faction (race {})",
+                    f.race
+                )
             } else {
-                "Race row needs a name and a diplomacy faction".to_string()
+                "The faction's race row needs a name and a diplomacy faction".to_string()
             },
             Severity::Error,
             JumpTarget::row(FactionTab::Overview, RACES, i64::from(f.race)),
@@ -238,7 +241,11 @@ impl CompletenessRule for WorkerRule {
             self.id(),
             passed,
             if passed {
-                format!("Worker creature + {} rune(s)", f.worker_runes.len())
+                format!(
+                    "Worker creature + {} rune{}",
+                    f.worker_runes.len(),
+                    crate::ui::widgets::plural_suffix(f.worker_runes.len())
+                )
             } else {
                 "Worker needs a rune whose creature belongs to this race".to_string()
             },
@@ -258,20 +265,30 @@ impl CompletenessRule for MonumentRule {
         "faction.monument"
     }
     fn check(&self, f: &Faction, doc: &TableDoc) -> ChecklistItem {
-        let passed = f.monument.as_ref().is_some_and(|monument| {
-            sf_game::rts::objects::special_kind(monument.kind)
-                && monument.kind != 0x301
-                && monument.kind != 0x309
-                && doc.row_exists(OBJECTS, i64::from(monument.kind))
+        let kind = f.monument.as_ref().map(|monument| monument.kind);
+        let legacy = kind
+            .is_some_and(|kind| sf_game::rts::objects::LEGACY_MOD_MONUMENT_KINDS.contains(&kind));
+        let passed = kind.is_some_and(|kind| {
+            sf_game::rts::objects::special_kind(kind)
+                && kind != 0x301
+                && kind != 0x309
+                && !sf_game::rts::objects::LEGACY_MOD_MONUMENT_KINDS.contains(&kind)
+                && doc.row_exists(OBJECTS, i64::from(kind))
         });
+        let message = match (kind, legacy) {
+            (Some(kind), true) => format!(
+                "The monument's object kind 0x{kind:03X} is a row of the shipped object library \
+                 (FACTION-01-6): every such object on every map draws as this monument. The \
+                 repair in the Problems dock moves it to a free mod kind and moves the \
+                 monuments the mod's own maps place with it, as one operation."
+            ),
+            (Some(_), false) if passed => "Monument object".to_string(),
+            _ => "Monument needs its own special object kind and object row".to_string(),
+        };
         item(
             self.id(),
             passed,
-            if passed {
-                "Monument object".to_string()
-            } else {
-                "Monument needs its own special object kind and object row".to_string()
-            },
+            message,
             Severity::Error,
             JumpTarget::row(FactionTab::Economy, RACE_EXTENSION, i64::from(f.race)),
         )
@@ -365,9 +382,13 @@ impl CompletenessRule for ArmyRule {
             self.id(),
             passed,
             if passed {
-                format!("Army units with training costs ({})", roster.len())
+                format!(
+                    "Army units with production costs; the buildings they require are this race's ({})",
+                    roster.len()
+                )
             } else {
-                "Army units need training costs and buildings of this race".to_string()
+                "Army units need production costs, and may only require buildings of this race"
+                    .to_string()
             },
             Severity::Error,
             JumpTarget::row(
@@ -430,6 +451,16 @@ pub fn named_texts(f: &Faction, doc: &TableDoc) -> Vec<NamedText> {
         }
     };
     add(f.name_text, "Faction name".to_string());
+    if let Some(monument) = &f.monument {
+        if let Some(id) = int_field(
+            doc,
+            crate::faction::model::OBJECTS,
+            i64::from(monument.kind),
+            "StringID",
+        ) {
+            add(id, "Monument name".to_string());
+        }
+    }
     for building in &f.buildings {
         let name = building_name_role(building);
         if let Some(id) = int_field(
@@ -501,7 +532,7 @@ pub fn named_texts(f: &Faction, doc: &TableDoc) -> Vec<NamedText> {
 }
 
 /// A building's word in a role name ("Building #30 Woodcutter's Hut").
-fn building_name_role(building: &crate::faction::model::Building) -> String {
+pub fn building_name_role(building: &crate::faction::model::Building) -> String {
     let name = building.name.trim();
     if name.is_empty() {
         format!("Building #{}", building.id)
@@ -539,12 +570,10 @@ impl CompletenessRule for NamesRule {
         "faction.names"
     }
     fn check(&self, f: &Faction, doc: &TableDoc) -> ChecklistItem {
-        let ids: Vec<u16> = named_texts(f, doc)
-            .into_iter()
-            .map(|text| text.id)
-            .collect();
+        let named = named_texts(f, doc);
+        let ids: Vec<u16> = named.iter().map(|text| text.id).collect();
         let languages = doc.languages();
-        let passed = !ids.is_empty()
+        let all_languages = !ids.is_empty()
             && ids.iter().all(|id| {
                 let present: BTreeSet<u8> = doc
                     .text_languages(*id)
@@ -553,21 +582,62 @@ impl CompletenessRule for NamesRule {
                     .collect();
                 languages.iter().all(|language| present.contains(language))
             });
+        let copies = leftover_copy_texts(f, doc);
+        let passed = all_languages && copies.is_empty();
+        let message = if let Some((first, words)) = copies.first() {
+            format!(
+                "{} name{}/description{} still say '(copy)' (first: #{} {})",
+                copies.len(),
+                crate::ui::widgets::plural_suffix(copies.len()),
+                crate::ui::widgets::plural_suffix(copies.len()),
+                first,
+                words.trim()
+            )
+        } else if passed {
+            "Names, descriptions and no '(copy)' (all languages)".to_string()
+        } else {
+            format!(
+                "Names and descriptions need all {} language{}",
+                languages.len(),
+                crate::ui::widgets::plural_suffix(languages.len())
+            )
+        };
+        let jump = copies
+            .first()
+            .map_or(i64::from(f.name_text), |(id, _)| i64::from(*id));
         item(
             self.id(),
             passed,
-            if passed {
-                "Names and descriptions (all languages)".to_string()
-            } else {
-                format!(
-                    "Names and descriptions need all {} language(s)",
-                    languages.len()
-                )
-            },
+            message,
             Severity::Warning,
-            JumpTarget::row(FactionTab::LookAndNames, TEXT, i64::from(f.name_text)),
+            JumpTarget::row(FactionTab::LookAndNames, TEXT, jump),
         )
     }
+}
+
+/// Whether a plan's icon mesh is a real picture rather than absent or the game's dummy quad
+/// (`ui_oth_dummy` is the red-cross placeholder some unused shipped item rows point at).
+pub fn plan_icon_resolvable(plan: &crate::faction::model::Plan) -> bool {
+    plan.icon.as_deref().is_some_and(|mesh| {
+        let mesh = mesh.trim();
+        !mesh.is_empty() && !mesh.starts_with("ui_oth_")
+    })
+}
+
+/// Every named text of the faction that still carries the wizard's `(copy)` suffix in any
+/// language: `(text id, the words)`. The Look & names tab and `faction.names` read this.
+pub fn leftover_copy_texts(f: &Faction, doc: &TableDoc) -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    for text in named_texts(f, doc) {
+        if let Some((_, words)) = doc
+            .text_languages(text.id)
+            .into_iter()
+            .find(|(_, words)| words.to_ascii_lowercase().contains("(copy)"))
+        {
+            out.push((text.id, words));
+        }
+    }
+    out
 }
 
 struct IconsRule;
@@ -576,10 +646,13 @@ impl CompletenessRule for IconsRule {
         "faction.icons"
     }
     fn check(&self, f: &Faction, doc: &TableDoc) -> ChecklistItem {
-        let plan_icons = f
+        let bad: Vec<u16> = f
             .plans
             .iter()
-            .all(|plan| plan.icon.is_some() || plan.building.is_some() || plan.unit.is_some());
+            .filter(|plan| !plan_icon_resolvable(plan))
+            .map(|plan| plan.item)
+            .collect();
+        let plan_icons = bad.is_empty();
         let portraits = f.roster_units().iter().all(|unit| {
             unit.equipment_rows > 0
                 || int_field(
@@ -595,25 +668,28 @@ impl CompletenessRule for IconsRule {
             && !f.roster_units().is_empty()
             && plan_icons
             && portraits;
+        let message = if !plan_icons {
+            format!(
+                "{} plan{} have no resolvable icon (first: plan #{})",
+                bad.len(),
+                crate::ui::widgets::plural_suffix(bad.len()),
+                bad.first().copied().unwrap_or(0)
+            )
+        } else if passed {
+            "Icons and portraits".to_string()
+        } else {
+            "Every plan needs a resolvable icon and every roster unit needs equipment or a head"
+                .to_string()
+        };
         item(
             self.id(),
             passed,
-            if passed {
-                "Icons and portraits".to_string()
-            } else {
-                "Every plan needs an item icon or model fallback and every roster unit needs equipment or a head"
-                    .to_string()
-            },
+            message,
             Severity::Warning,
             JumpTarget::row(
                 FactionTab::LookAndNames,
                 ITEM_UI,
-                i64::from(
-                    f.plans
-                        .iter()
-                        .find(|plan| plan.icon.is_none())
-                        .map_or(0, |plan| plan.item),
-                ),
+                i64::from(bad.first().copied().unwrap_or(0)),
             ),
         )
     }
@@ -649,8 +725,9 @@ impl CompletenessRule for AiRule {
         let passed = problem.is_none();
         let message = problem.unwrap_or_else(|| match &f.ai {
             Some(profile) => format!(
-                "AI profile: {} override(s)",
-                super::ai_view::override_count(profile)
+                "AI profile: {} override{}",
+                super::ai_view::override_count(profile),
+                crate::ui::widgets::plural_suffix(super::ai_view::override_count(profile))
             ),
             None => "AI personality: Automatic (the difficulty and the race's data)".to_string(),
         });
@@ -753,7 +830,14 @@ impl Facts {
     }
 
     /// The race's facts for this revision, evaluating once (the same `Rc` on a second read).
-    pub fn get(&mut self, doc: &TableDoc, race: u8, revision: u64) -> Option<Rc<FactsOfRace>> {
+    ///
+    /// The cache's key is the **document's own revision**, not the caller's counter: the panel's
+    /// revision and the document's are two counters, and two of them can meet by number — a
+    /// caller that cached facts under the panel's `2` would then serve them to the Problems feed
+    /// at the document's `2`, stale (the monument repair's fold moves rows without a commit,
+    /// FACTION-01-6). Every caller wants the facts of the document as it stands now.
+    pub fn get(&mut self, doc: &TableDoc, race: u8, _revision: u64) -> Option<Rc<FactsOfRace>> {
+        let revision = doc.revision();
         if self.revision != Some(revision) {
             self.revision = Some(revision);
             self.races.clear();
@@ -833,6 +917,15 @@ impl Facts {
                     format!("race {} {}", kit.race, kit.name),
                     item.message.as_str(),
                 );
+                // The legacy monument's row carries the repair (FACTION-01-6): the dock's Fix
+                // moves the monument off the shipped library row.
+                let row = if item.id == "faction.monument"
+                    && super::repair::legacy_kind(doc, kit.race).is_some()
+                {
+                    row.fixed_by(crate::ui::problems::Fix::RepairMonument { race: kit.race })
+                } else {
+                    row
+                };
                 // UX-11: the faction editor is the one place a race's kit and its checklist are
                 // shown, so every faction row goes there for its race.
                 let row = row.going_to(Jump::Row {
@@ -939,7 +1032,7 @@ fn creature_race(doc: &TableDoc, creature: u16) -> Option<u8> {
     .and_then(|race| u8::try_from(race).ok())
 }
 
-fn int_field(doc: &TableDoc, chunk: u16, key: i64, field: &str) -> Option<u16> {
+pub(crate) fn int_field(doc: &TableDoc, chunk: u16, key: i64, field: &str) -> Option<u16> {
     doc.value_of(chunk, key, field)
         .and_then(|value| value.as_i64())
         .and_then(|value| u16::try_from(value).ok())
@@ -989,8 +1082,19 @@ mod tests {
         let rows = facts.problems(&doc, revision);
         assert!(rows.is_empty(), "an untouched project judges no race");
         assert!(facts.cached(1).is_some_and(|f| Rc::ptr_eq(&f, &first)));
-        // A new revision evaluates again.
-        let next = facts.get(&doc, 1, revision + 1).expect("the human race");
+        // A new revision of the document evaluates again: the cache's key is the document's own
+        // revision (the caller's counter and the document's are two counters, and two of them
+        // can meet by number — the Problems feed must never read a stale entry).
+        let mut doc = doc;
+        doc.set_field(
+            super::super::model::RACES,
+            1,
+            "StringID",
+            serde_json::Value::from(2),
+        )
+        .expect("the name text moves");
+        assert_ne!(doc.revision(), revision, "the edit bumped the document");
+        let next = facts.get(&doc, 1, revision).expect("the human race");
         assert!(!Rc::ptr_eq(&first, &next));
     }
 
@@ -1027,10 +1131,11 @@ mod tests {
             problems(&doc)
         );
         // A blank faction is the minimal kit now (a small headquarters, a worker and three start
-        // buildings, EDT-04): it fails five checks — the two other headquarters, the monument,
-        // the army and the start template's monument — and the icons, so the dock lists five
-        // rows. The shipped races' kits are complete (the wizard's copy test pins that), so the
-        // blank one is the only race this adapter reports.
+        // buildings, EDT-04): it fails six checks - the two other headquarters, the monument,
+        // the army and the start template's monument - and the names (its copied texts carry the
+        // wizard's `(copy)`) and icons, so the dock lists six rows. The shipped races' kits are
+        // complete (the wizard's copy test pins that), so the blank one is the only race this
+        // adapter reports.
         let created = create_faction(
             &mut doc,
             CreateFaction::new(FactionTemplate::Blank, "Demo".to_string(), None),
@@ -1042,7 +1147,7 @@ mod tests {
             .iter()
             .filter(|row| row.place.starts_with(&format!("race {race} ")))
             .collect();
-        assert_eq!(mine.len(), 5, "the blank faction's five failures: {mine:?}");
+        assert_eq!(mine.len(), 6, "the blank faction's six failures: {mine:?}");
         for row in &mine {
             assert!(
                 matches!(row.jump, Some(Jump::Row { .. })),

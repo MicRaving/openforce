@@ -146,44 +146,45 @@ impl Rig {
     /// Leaving the map: the player database's script state, and the map's dump (the avatar goes
     /// with the player, not with the map).
     fn leave(&self, side: &mut Side) -> (PlatformDump, ScriptChunks) {
-        self.leave_gone(side, &[])
+        let (dump, player, _) = self.leave_dropping(side);
+        (dump, player)
     }
 
     /// [`Rig::leave`] with `dropped` slots also kept out of the script state (as the travel does).
+    /// The map is left as the shell leaves it: the removal pass (CAMPAIGN-01-24) takes the player
+    /// and the living `NotPersistant` figures off the map before the dump is written.
     fn leave_gone(&self, side: &mut Side, dropped: &[u16]) -> (PlatformDump, ScriptChunks) {
         let player = side.api.export_player_state();
         let avatar = side.world.avatar();
-        // What nothing keyed by the avatar's slot may leave with the map's script state, and the
-        // figures the scripts made not persistent (SAVE-01-R10).
-        let gone: Vec<u16> = avatar.into_iter().chain(dropped.iter().copied()).collect();
+        let freed = match side.world.leave_map(sf_game::avatar::HERO_OWNER, dropped) {
+            Some(departure) => departure.freed,
+            None => avatar.into_iter().collect(),
+        };
+        // What nothing keyed by a freed slot may leave with the map's script state.
         let scripts = side
             .api
-            .export_chunks_leaving(&gone)
+            .export_chunks_leaving(&freed)
             .expect("the host exports");
-        let dump = platform::capture_leaving(
-            Capture {
-                world: &side.world,
-                doc: &side.doc,
-                database: Some(&self.db),
-                player: "Grarg",
-                map_path: &retail_path(&side.path),
-                platform: side.platform,
-                avatar,
-                scripts: Some(scripts),
-                fog: None,
-            },
-            &side.api.non_persistent_figures(),
-        )
+        let dump = platform::capture(Capture {
+            world: &side.world,
+            doc: &side.doc,
+            database: Some(&self.db),
+            player: "Grarg",
+            map_path: &retail_path(&side.path),
+            platform: side.platform,
+            avatar: None,
+            scripts: Some(scripts),
+            fog: None,
+        })
         .expect("the map dumps");
         (dump, player)
     }
 
-    /// [`Rig::leave`] as the shell's travel does it: the figures the scripts made
-    /// `NotPersistant` leave the world first, with everything that names them (SAVE-01-R16).
-    /// Returns the dump, the player state and the slots that were dropped.
+    /// [`Rig::leave`] as the shell's travel does it: the living figures the scripts made
+    /// `NotPersistant` leave with the player (SAVE-01-R10, CAMPAIGN-01-24). Returns the dump, the
+    /// player state and the slots that were dropped.
     fn leave_dropping(&self, side: &mut Side) -> (PlatformDump, ScriptChunks, Vec<u16>) {
         let dropped = platform::not_kept_slots(&side.world, &side.api.non_persistent_figures());
-        side.world.drop_figures(&dropped);
         let (dump, player) = self.leave_gone(side, &dropped);
         (dump, player, dropped)
     }
@@ -583,8 +584,20 @@ fn a_not_persistent_spawn_does_not_come_back_but_a_persistent_one_does() {
         vec![(np[0], 121)],
         "only the NotPersistant spawn is marked"
     );
-    // A save made here keeps both: the engine's save writes every figure, the deletion is the
-    // map's leaving (SAVE-01-R10).
+    // The control, taken before the map is left: a save made here keeps both. The engine's save
+    // writes every figure, the deletion is the map's leaving (SAVE-01-R10).
+    let plain = platform::capture(Capture {
+        world: &liannon.world,
+        doc: &liannon.doc,
+        database: Some(&rig.db),
+        player: "Grarg",
+        map_path: &retail_path(&liannon.path),
+        platform: liannon.platform,
+        avatar: liannon.world.avatar(),
+        scripts: None,
+        fog: None,
+    })
+    .unwrap();
     let (dump, player) = rig.leave(&mut liannon);
     for (how, dump) in [
         ("straight", dump.clone()),
@@ -602,19 +615,7 @@ fn a_not_persistent_spawn_does_not_come_back_but_a_persistent_one_does() {
             "{how}: the persistent figure is"
         );
     }
-    // The control: captured without the leaving list the figure is in the dump (the defect).
-    let plain = platform::capture(Capture {
-        world: &liannon.world,
-        doc: &liannon.doc,
-        database: Some(&rig.db),
-        player: "Grarg",
-        map_path: &retail_path(&liannon.path),
-        platform: liannon.platform,
-        avatar: liannon.world.avatar(),
-        scripts: None,
-        fog: None,
-    })
-    .unwrap();
+    // The save made on the map still holds the figure.
     let mut back = rig.world(LIANNON).unwrap().0;
     platform::apply(&mut back, &plain).unwrap();
     assert!(back.figure(np[0]).is_some_and(|f| !f.is_free()));
@@ -948,4 +949,102 @@ fn the_first_fires_after_a_return_are_listed() {
             }
         }
     }
+}
+
+const THE_SHIEL: &str = "map/campaign/004_the_shiel.map";
+
+/// The Shiel's monument group (npc ids 1958..=1964): once `MonumentGroupMustChangeOwner` is set
+/// (quest 97; the test sets it), one `OnPlatformOneTimeEvent` for each living one hands it to the
+/// player on every visit (`P5/n0.lua`). Leaving the map gives them back to owner 0 (CAMPAIGN-01-24;
+/// they have NPC ids, so the removal pass leaves them on the map), and the next visit's event hands
+/// them over again. Corpus test.
+#[test]
+fn the_shiel_hands_its_monument_group_back_after_a_leave_and_return() {
+    let Some(rig) = rig() else {
+        eprintln!("skipped: install or corpus not found");
+        return;
+    };
+    let Some(mut shiel) = rig.first_visit(THE_SHIEL, Cell::new(100, 100)) else {
+        eprintln!("skipped: the Shiel does not build");
+        return;
+    };
+    let group = |w: &World| -> Vec<u16> {
+        w.figures()
+            .filter(|(_, f)| (1958..=1964).contains(&f.npc_id) && !f.has_flag(figure_flags::DEAD))
+            .map(|(slot, _)| slot)
+            .collect()
+    };
+    step(&mut shiel, 20);
+    let owned = group(&shiel.world);
+    assert!(!owned.is_empty(), "the map places the monument group");
+    // The Shiel's opening cutscene plays on the platform machine (`SSS:` states, where the
+    // scripts' global events do not run): let it begin and end before asking for the group.
+    let (mut began, mut ended) = (false, false);
+    for _ in 0..600 {
+        step(&mut shiel, 10);
+        for event in shiel.api.take_cutscene_events() {
+            match event {
+                CutsceneEvent::Begin { .. } => began = true,
+                CutsceneEvent::End { .. } => ended = true,
+                _ => {}
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    assert!(
+        began && ended,
+        "the Shiel's opening cutscene plays and ends (began {began}, ended {ended})"
+    );
+    shiel
+        .api
+        .set_global_flag("gfMonumentGroupMustChangeOwner", true);
+    let mine = |w: &World| {
+        owned
+            .iter()
+            .all(|slot| w.figure(*slot).is_some_and(|f| f.owner == 1))
+    };
+    for _ in 0..40 {
+        step(&mut shiel, 10);
+        if mine(&shiel.world) {
+            break;
+        }
+    }
+    assert!(
+        mine(&shiel.world),
+        "the scripts handed the monument group to the player"
+    );
+    let (dump, player, _dropped) = rig.leave_dropping(&mut shiel);
+    for slot in &owned {
+        let f = shiel
+            .world
+            .figure(*slot)
+            .expect("the NPC unit stays on the map");
+        assert_eq!(
+            f.owner, 0,
+            "slot {slot}: handed to owner 0 by the removal pass"
+        );
+    }
+    let mut back = rig.arrive(THE_SHIEL, &dump, &player, Cell::new(100, 100));
+    let mut all_back = false;
+    for _ in 0..40 {
+        step(&mut back, 10);
+        if mine(&back.world) {
+            all_back = true;
+            break;
+        }
+    }
+    assert!(
+        all_back,
+        "the scripts handed the group back to the player on the revisit: {:?}",
+        owned
+            .iter()
+            .map(|s| back.world.figure(*s).map(|f| f.owner))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        group(&back.world).len() >= owned.len(),
+        "the group is still on the revisited map"
+    );
 }

@@ -39,12 +39,14 @@ fn load_shell_with(source: &std::path::Path, art: bool, warm: usize) -> Option<S
     let name = source.file_name().unwrap().to_string_lossy().into_owned();
     std::fs::copy(source, dir.join(&name)).unwrap();
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,

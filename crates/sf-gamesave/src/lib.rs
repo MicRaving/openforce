@@ -27,10 +27,15 @@ pub mod lootsave;
 pub mod modstate;
 pub mod objsave;
 pub mod platform;
+pub mod retailselect;
+mod retailstate;
+pub use retailselect::Selected;
+pub use retailstate::{ScriptEffect, ScriptEffectAt};
 pub mod rtssave;
 mod statssave;
 mod upgradesave;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -61,6 +66,8 @@ const CHUNK_MAP_PATH: u16 = 0x1C;
 const CHUNK_CELLS: u16 = 0x1A;
 const CHUNK_FIGURES: u16 = 0x10;
 const CHUNK_CLOCK: u16 = 0x09;
+/// The delayed-event queue (0x006E0120's vector; loader 0x006EF990).
+const CHUNK_DELAYED: u16 = 0x27;
 /// The weather scheduler: `{last roll step, next roll step, 600, 1800, roll byte}`.
 pub(crate) const CHUNK_WEATHER: u16 = 0x2B;
 /// The roll byte's offset in [`CHUNK_WEATHER`].
@@ -217,6 +224,13 @@ pub struct SaveSession {
     /// as the engine chunks and so replaces the chunk's (a save from before the live table went
     /// into it; [platform::current_map_buildings], REVISIT-004).
     building_override: Option<Vec<u8>>,
+    /// Whether [`SaveSession::apply_rts`] took the save's running state over into the world
+    /// (falling buildings, spells, deliveries, building hits, effect records; SAVE-01-T60). Set
+    /// only there, never inferred from the world being empty: a world played on until every spell
+    /// and effect ended is empty too. A save therefore knows whether an empty running state must
+    /// override the source's engine chunks or whether the world never took them over (a raw load).
+    /// Not part of the world hash or any image.
+    running_taken_over: Cell<bool>,
 }
 
 impl SaveSession {
@@ -224,6 +238,11 @@ impl SaveSession {
     /// over, or lacks the named part, on its next visit.
     pub fn load_issues(&self) -> &[String] {
         &self.issues
+    }
+
+    /// Add what [`SaveSession::apply_rts`] had to end to the load's report.
+    pub fn add_load_issues(&mut self, lines: Vec<String>) {
+        self.issues.extend(lines);
     }
 
     /// The tuning the save recorded, for the app to compare with its own rules.
@@ -304,8 +323,10 @@ impl SaveSession {
     }
 
     /// Read the save's RTS state (buildings, goods, rune power, monument owners) into a world
-    /// whose RTS part `World::init_rts` set up from the map (RTS-01-14).
-    pub fn apply_rts(&self, world: &mut World) -> Result<(), SaveGameError> {
+    /// whose RTS part `World::init_rts` set up from the map (RTS-01-14). For a save of the original
+    /// this also takes over what was running in it, so the spell rows must be in; the answer is one
+    /// line for each thing that had to be ended because this build does not run it (SAVE-01-T60).
+    pub fn apply_rts(&self, world: &mut World) -> Result<Vec<String>, SaveGameError> {
         let mut dump = self.source.dump(&self.dump).map_err(container)?;
         if let Some(buildings) = &self.building_override {
             if let Some(c) = dump
@@ -322,8 +343,12 @@ impl SaveSession {
         // before the app built the map's RTS state (`init_rts` replaces it), so the RTS parts are
         // put in again here, after the save's own RTS chunks. The other parts of the image are
         // already in and setting them again changes nothing.
+        let mut ended = Vec::new();
         if result.is_ok() {
             extras::apply_rts_parts(world, &self.extras)?;
+            if self.is_the_originals() {
+                ended = retailstate::restore(&dump, world);
+            }
             // The buildings are in: any finished one without its standing effect gets it
             // (EFFECT-02-10; a save written before the map's mindbreakers started theirs).
             world.start_standing_effects();
@@ -333,7 +358,7 @@ impl SaveSession {
             // routes name instead of a rebuilt tree's. Both kinds of save have chunk `0x1B5A`,
             // but a save of ours always names at least one platform dump in its trailer, so
             // its chunk `0x34` - the source's bytes in a resave - is not read here.
-            if self.trailer_dumps().is_empty() && self.extras.is_empty() {
+            if self.is_the_originals() {
                 if let Some(c) = dump.chunk(0x34, 0).filter(|c| c.version == 1) {
                     if !extras::restore_engine_tree(world, &c.payload) {
                         // A table that does not fit the cells: the built graph stands, as for
@@ -345,8 +370,73 @@ impl SaveSession {
                     }
                 }
             }
+            self.running_taken_over.set(true);
         }
-        result
+        result.map(|()| ended)
+    }
+
+    /// The effects the scripts had started in a save of the original (SAVE-01-T60), for the script
+    /// host to go on with. Empty for a save of ours: its host state holds them.
+    pub fn script_effects(&self, world: &World) -> Vec<ScriptEffect> {
+        if !self.is_the_originals() {
+            return Vec::new();
+        }
+        self.source
+            .dump(&self.dump)
+            .map(|dump| retailstate::script_effects(&dump, world))
+            .unwrap_or_default()
+    }
+
+    /// What the player had selected when the original wrote a save (SAVE-01-T61, chunk `0x1388`
+    /// v2): the figures, a building, a map object or nothing. `None` for a save of ours (its
+    /// selection is not saved yet) and for a dump without the chunk. `player` is the local
+    /// player's id; entries of another owner are dropped from a list of more than one.
+    pub fn saved_selection(&self, world: &World, player: u16) -> Option<Selected> {
+        let dump = self.source.dump(&self.dump).ok()?;
+        if self.is_the_originals() {
+            return retailselect::selection(&dump, world, player);
+        }
+        // A save of ours writes the engine's own selection chunk since extras image version 29
+        // (SAVE-01-T61); an older own save selects the avatar at a load, as before.
+        let version = self
+            .extras
+            .get(..2)
+            .and_then(|b| <[u8; 2]>::try_from(b).ok())
+            .map_or(0, u16::from_le_bytes);
+        if version < 29 {
+            return None;
+        }
+        retailselect::selection(&dump, world, player)
+    }
+
+    /// The six control groups of a save of the original (chunk `0x1389` v1, slots 2..=7, in key
+    /// order 1..=6; SAVE-01-T61), each only the player's live figures. `None` for a save of ours:
+    /// its groups are the trailer record (`saved_groups`).
+    pub fn saved_control_groups(&self, world: &World, player: u16) -> Option<Vec<Vec<u16>>> {
+        if !self.is_the_originals() {
+            return None;
+        }
+        let dump = self.source.dump(&self.dump).ok()?;
+        Some(retailselect::groups(&dump, world, player))
+    }
+
+    /// Whether the world still holds exactly the running state the current map dump's engine
+    /// chunks carry (the falling buildings, the spell slots and effect records, the unit figures'
+    /// action slots and their recast stamps; SAVE-01-T60). An unchanged resave then leaves that
+    /// state out of the extras image (`Skip`). `None` for a save of ours.
+    pub fn running_is_in(&self, world: &World) -> Option<bool> {
+        if !self.is_the_originals() {
+            return None;
+        }
+        let dump = self.source.dump(&self.dump).ok()?;
+        Some(retailstate::running(&dump, world).is_in(world))
+    }
+
+    /// Whether the original wrote the save: it has neither a platform dump of ours nor an extras
+    /// image, so the engine's own chunks are the state (a save of ours keeps its source's bytes
+    /// in the chunks it does not write).
+    fn is_the_originals(&self) -> bool {
+        self.trailer_dumps().is_empty() && self.extras.is_empty()
     }
 
     /// What the load read of the strategy AI's chunk (SAVE-01-T7).
@@ -581,7 +671,7 @@ impl SaveSession {
             None => Vec::new(),
         };
         self.write_framed(
-            world, extra, platforms, frame, stamp, prologue, seats, groups, None,
+            world, extra, platforms, frame, stamp, prologue, seats, groups, None, None,
         )
     }
 
@@ -602,13 +692,14 @@ impl SaveSession {
         seats: Option<&[u8]>,
         groups: Option<&[u8]>,
         camera: Option<&camera::CameraSave>,
+        ui: Option<&retailselect::UiChunks>,
     ) -> Result<Vec<u8>, SaveGameError> {
         let extra = match chunks {
             Some(chunks) => self.script_edits(chunks)?,
             None => Vec::new(),
         };
         self.write_framed(
-            world, extra, platforms, frame, stamp, prologue, seats, groups, camera,
+            world, extra, platforms, frame, stamp, prologue, seats, groups, camera, ui,
         )
     }
 
@@ -691,7 +782,7 @@ impl SaveSession {
         prologue: Option<&[u8]>,
     ) -> Result<Vec<u8>, SaveGameError> {
         self.write_framed(
-            world, extra, platforms, None, None, prologue, None, None, None,
+            world, extra, platforms, None, None, prologue, None, None, None, None,
         )
     }
 
@@ -707,6 +798,7 @@ impl SaveSession {
         seats: Option<&[u8]>,
         groups: Option<&[u8]>,
         camera: Option<&camera::CameraSave>,
+        ui: Option<&retailselect::UiChunks>,
     ) -> Result<Vec<u8>, SaveGameError> {
         let dump = self.source.dump(&self.dump).map_err(container)?;
         let find = |base: u16, version: u16| -> Result<&sf_save::SaveChunk, SaveGameError> {
@@ -839,6 +931,7 @@ impl SaveSession {
         let dump_unchanged = clock_payload == clock.payload
             && figures_payload == figures.payload
             && cells_payload == cells.payload;
+        let mut ui_appends: Vec<(u32, u16, Vec<u8>)> = Vec::new();
         let mut dumps = vec![DumpEdit {
             file_name: self.dump.clone(),
             chunks: vec![
@@ -883,6 +976,15 @@ impl SaveSession {
                 &deposit_packets,
             )?);
             main.chunks.extend(aisave::edit(&self.ai, world));
+            // The delayed-event queue (chunk `0x27` v1, 0x006E0120): written from the
+            // world when it differs from the source's, so an untouched resave whose queue
+            // the load consumed on later ticks differs exactly there.
+            if let Some(c) = dump.chunk(CHUNK_DELAYED, 0).filter(|c| c.version == 1) {
+                let payload = savegame::write_delayed(world);
+                if payload != c.payload {
+                    main.chunks.push(ChunkEdit { id: c.id, payload });
+                }
+            }
             // The weather scheduler (chunk `0x2B`, RENDER-03-19), when the save carries it.
             if let Some(c) = dump.chunk(CHUNK_WEATHER, 0) {
                 main.chunks.push(ChunkEdit {
@@ -910,6 +1012,28 @@ impl SaveSession {
                         id: u32::from(camera::CHUNK),
                         payload: view.encode(),
                     });
+                }
+            }
+            // The player's selection and control groups in the engine's own chunks (0x1388 v2
+            // slot 0, 0x1389 v1 slots 1..=7; SAVE-01-T61): an edit only where the payload
+            // differs from the source's, so an unchanged resave stays the source byte for byte;
+            // a dump without the chunk gains it after the write (`ui_appends`).
+            if let Some(ui) = ui {
+                for (base, slot, version, payload) in ui.chunks() {
+                    match dump
+                        .chunks
+                        .iter()
+                        .find(|c| c.base_id == base && c.slot == slot)
+                    {
+                        Some(c) if c.version == version && c.payload != payload => {
+                            main.chunks.push(ChunkEdit { id: c.id, payload });
+                        }
+                        Some(_) => {}
+                        None => {
+                            let id = (u32::from(slot) << 16) | u32::from(base);
+                            ui_appends.push((id, version, payload));
+                        }
+                    }
                 }
             }
         }
@@ -959,13 +1083,51 @@ impl SaveSession {
         };
         let skip_tree = source_tree.as_ref().is_some_and(|t| t == &world.quads);
         let frame_edit = self.frame_edit(frame, stamp);
+        // A retail original's own chunks carry the falling buildings (0x30) and the running spells
+        // and effects (0x17/0x0F, SAVE-01-T60). Whether this world took that state over is the
+        // explicit flag `apply_rts` set; an empty spell table is not evidence of a raw load (a
+        // world played on until every spell and effect ended is empty too). When the world was not
+        // taken over, or still holds exactly the source's running state, the image leaves it to
+        // the source chunks. When it differs, the image must carry the world's state in full --
+        // even when that state is empty -- so an ended spell, delivery, building hit, effect or
+        // fall cannot come back from the source's chunks.
+        let source_falling = retailstate::falling(&dump, world);
+        let source_running = retailstate::running(&dump, world);
+        let source_carries_running = !source_falling.is_empty()
+            || source_running.max_used != 0
+            || source_running.last_effect != 0
+            || !source_running.slots.is_empty()
+            || !source_running.lists.is_empty()
+            || !source_running.chains.is_empty()
+            || !source_running.deliveries.is_empty()
+            || !source_running.building_hits.is_empty()
+            || !source_running.shots.is_empty()
+            || !source_running.effects.is_empty();
+        let originals = self.is_the_originals();
+        let taken_over = self.running_taken_over.get();
+        let leave_running = originals && !taken_over;
+        let running_matches =
+            taken_over && source_running.is_in(world) && source_falling == world.rts.falling;
+        let skip_running = originals && (leave_running || running_matches);
+        let explicit = extras::Skip {
+            tree: false,
+            leave_falling: false,
+            leave_spells: false,
+            explicit_running: source_carries_running,
+        };
         let extras = if skip_tree {
             // Only a save that writes every one of the source's own chunks leaves the graph out
             // (the source's image, empty for a retail save, stays then, so the file is the
             // source's byte for byte). A save that differs in anything carries the graph, so a
             // reload keeps the table our paths were computed on: the engine's graph is not a
             // build, so leaving it out would lose it.
-            let plain = extras::capture_full(world, prologue, seats, groups, true);
+            let skip = extras::Skip {
+                tree: true,
+                leave_falling: skip_running,
+                leave_spells: skip_running,
+                explicit_running: source_carries_running,
+            };
+            let plain = extras::capture_full(world, prologue, seats, groups, skip);
             if dump_unchanged
                 // The engine's own per-map files stay in the source (`trailer_edit`).
                 && platforms
@@ -977,10 +1139,28 @@ impl SaveSession {
             {
                 plain
             } else {
-                extras::capture_full(world, prologue, seats, groups, false)
+                extras::capture_full(world, prologue, seats, groups, explicit)
             }
         } else {
-            extras::capture_full(world, prologue, seats, groups, false)
+            let skip = extras::Skip {
+                tree: false,
+                leave_falling: skip_running,
+                leave_spells: skip_running,
+                explicit_running: source_carries_running,
+            };
+            let plain = extras::capture_full(world, prologue, seats, groups, skip);
+            if dump_unchanged
+                && platforms
+                    .iter()
+                    .filter(|p| !self.retail().contains(p))
+                    .eq(self.trailer_dumps())
+                && plain == self.extras
+                && frame_edit.is_none()
+            {
+                plain
+            } else {
+                extras::capture_full(world, prologue, seats, groups, explicit)
+            }
         };
         if let Some(edit) = self.trailer_edit(platforms, &extras)? {
             outer.push(edit);
@@ -993,6 +1173,7 @@ impl SaveSession {
         // and the object manager's field list (0x29, 0x0071DB20) when the source dump has none
         // and the world holds sown fields. Each is appended at the engine's version.
         let mut append: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+        append.extend(ui_appends);
         if let Some(payload) = append_formations {
             append.push((
                 u32::from(CHUNK_FORMATIONS),
@@ -1194,6 +1375,11 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
     let stream = FigureStream::parse(&need(CHUNK_FIGURES, FIGURE_CHUNK_VERSION)?.payload)
         .map_err(|e| chunk("figures", e))?;
     let carry = savegame::apply_figures(&mut world, stream).map_err(|e| chunk("figures", e))?;
+    // The delayed-event queue (chunk `0x27` v1, loader 0x006EF990): the records resume
+    // their countdowns where the save took them.
+    if let Some(c) = dump.chunk(CHUNK_DELAYED, 0).filter(|c| c.version == 1) {
+        world.set_delayed_events(savegame::read_delayed(&c.payload));
+    }
     // The formations (chunk 0x0E, save 0x007106CD / load 0x0070FB25), after the figures they
     // name. The engine's loader also takes version 3 (no pace byte) and ignores other versions.
     if let Some(c) = dump
@@ -1235,16 +1421,32 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
     // The loot parts live in the player database. The controller's own random stream is not in
     // any chunk (SAVE-01-T4), so it restarts from the saved step.
     let loot = lootsave::read(&source, &dump, &mut world);
+    // The figure loader's ability-slot re-check (0x006AE300, FIG-STAT-T5): the avatar
+    // record's slots are collected after the figures and the player database are in, as
+    // the engine's loader does per record (the 0xFF clear of the record block is not
+    // mirrored: the resave keeps the loaded record bytes, SAVE-01 identity).
+    figrecord::migrate_avatar_slots(&carry, &mut world);
     // The map start the game had (the hero block's second position triplet, SAVE-01-T20): the
     // engine writes the initial bind point there at a start (0x005A1A40) and a load restores
     // it, so a free game's chosen seat cell and a campaign's first bindstone both come back.
     // The app's own campaign rule sets the same cell again from the map.
-    if let Some(cell) = lootsave::hero_block_start(&source) {
+    // A block whose point lies on another map holds no cell of this one.
+    if let Some(cell) = lootsave::hero_block_start(&source).filter(|_| {
+        world.platform == 0
+            || lootsave::hero_block_active(&source).is_none_or(|p| world.is_this_map(p.platform))
+    }) {
         world.map_start = Some(cell);
     }
     // The rune board, the hero records and the characters' worn items (HERO-01-10); the hero
     // slots come with the RTS state (`apply_rts`).
     let heroes = herosave::read(&source, &mut world);
+    // The active bind point (0x00650710 writes it only for an entry of the list). A save of ours
+    // from before the version kept the start point there: its active point is the list's last entry.
+    if extras::image_version(&extras_image).is_none_or(|v| v >= extras::BIND_AND_FALL) {
+        if let Some(point) = lootsave::hero_block_active(&source) {
+            world.set_active_bind_point_for(sf_game::avatar::HERO_OWNER, point);
+        }
+    }
     // The strategy AI, once the figures are in (its rebuild reads their clan bytes and leaders).
     let ai = aisave::read(&dump, &mut world);
     world.loot.rng = sf_game::loot::loot_stream(step as u16);
@@ -1283,6 +1485,7 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
         tuning: saved_tuning,
         issues,
         building_override,
+        running_taken_over: Cell::new(false),
     };
     Ok((world, session))
 }

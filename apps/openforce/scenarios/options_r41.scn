@@ -1,8 +1,7 @@
 # options_r41: the options dialog in the game, every tab once: General, Graphics, Game, Controls and
-# Mods (r70 tab order). The rows of the tabs fill two columns; the rows that are ours (the global
-# building menu, HD textures, weather, units behind objects, ragdolls, the classic-look toggles,
-# facial animation, HD models, cloth physics) sit on the Enhancements tab in two columns, so no row
-# overlaps another and no caption is clipped. Each tab is checked by its mode and captured.
+# Mods (the r70 tab order; the old Enhancements/Sound/Net tabs are gone). Each tab is checked by
+# its mode and captured; the last capture returns to Graphics to show the tab selection persists
+# across pages.
 set covers ui
 set window 1280 720
 set autostart on

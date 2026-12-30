@@ -1,0 +1,334 @@
+# stalewindow175 (UNIMPLEMENTED ui-stalewindow): a save loaded (F9) under each open window. After every
+# load the new world shows no window, the hero's own things are the save's (the copper changed over the
+# open window is back), and each partial repaint equals a fresh full one (`hud_verify`). Then an item
+# put on: the top bar's hero button shows it like the detail view does (it kept the old head).
+set covers ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+set hud_verify on
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup reveal all
+speed 3
+wait 1s
+key f7
+wait 2s
+keep purse hero.copper
+capture baseline
+
+# equipment
+key i
+wait 1s
+click charwin page equipment
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_equipment
+setup select_hero
+setup peace
+wait 1s
+
+# charinfo
+key i
+wait 1s
+click charwin page charinfo
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_charinfo
+setup select_hero
+setup peace
+wait 1s
+
+# spellbook
+key i
+wait 1s
+click charwin page spellbook
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_spellbook
+setup select_hero
+setup peace
+wait 1s
+
+# runeboard
+key i
+wait 1s
+click charwin page runeboard
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_runeboard
+setup select_hero
+setup peace
+wait 1s
+
+# plans
+key i
+wait 1s
+click charwin page plans
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_plans
+setup select_hero
+setup peace
+wait 1s
+
+# questbook
+key i
+wait 1s
+click charwin page questbook
+wait 1s
+expect ui.inventory == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_questbook
+setup select_hero
+setup peace
+wait 1s
+
+# trade
+let m = nearest merchant
+setup hero_beside figure $m at 5
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+click trade tab buy 1
+wait 1s
+expect trade.open == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_trade
+setup select_hero
+setup peace
+wait 1s
+
+# loot
+setup hero_at 166 227
+key space
+wait 2s
+rclick chest
+wait_until ui.loot == true within 30s
+wait 1s
+expect ui.loot == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_loot
+setup select_hero
+setup peace
+wait 1s
+
+# dialog
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 1s
+expect ui.dialog == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_dialog
+setup select_hero
+setup peace
+wait 1s
+
+# travel: the bindstone's window with its list of bind points
+setup hero_at 190 293
+key space
+wait 1s
+pan_to cell 187 293
+rclick cell 187 293
+wait_until bind.count == 2 within 240s
+wait 1s
+click cell 187 293
+wait 1s
+click rts BindPoints
+wait 1s
+expect travel.open == true
+setup copper 777777
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect travel.open == false
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_travel
+setup select_hero
+setup peace
+wait 1s
+
+# the load window over the character window: the load it starts closes both
+key i
+wait 1s
+setup copper 777777
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload row 0
+wait 5f
+click saveload ok
+wait_until hero.copper == %purse within 600s
+wait_until phase == InGame within 60s
+wait 2s
+expect ui.inventory == false
+expect trade.open == false
+expect ui.loot == false
+expect ui.dialog == false
+expect rts.build_menu.open == false
+expect options.open == false
+expect saveload.open == false
+expect hud.mismatches == 0
+capture after_load_window
+setup select_hero
+setup peace
+wait 1s
+
+# An item put on under the closed window, then under the open one.
+keep bare ui.hero_button_ink
+setup wear 0 625
+wait 2s
+expect ui.hero_button_ink != %bare
+expect hud.mismatches == 0
+capture hero_button_cap
+expect errors.total == 0

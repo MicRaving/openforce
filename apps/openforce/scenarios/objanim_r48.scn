@@ -12,7 +12,8 @@
 #      movie (the install's art), so the moving body must sit turned with its footprint, not a
 #      quarter turn off it.
 #   B. The chest at (132,260) - kind 1011 of the install's own Greyfell, placed at 339 degrees - shut,
-#      then emptied: its `_open` lid clip plays once over 2 s and holds.
+#      then emptied: this kind has no lid clip of its own (OBJECT-01-11), so its lid stays shut by
+#      design and the sim's open state is what the scene asserts.
 #   C. Greyfell's Liannon gate (461,320, P63): shut, then the guard's flag opens it (the ChangeObject
 #      to the open mesh and the door-leaf effect).
 set covers render

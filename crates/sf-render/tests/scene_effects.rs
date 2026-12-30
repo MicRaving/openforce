@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The scene's own effects (lane vis-objects2-r50) evaluate to what their scripts draw: the rally
-//! click's `RallyFade` (RTS-01-43). Skips without `SPELLFORCE_INSTALL`.
+//! click's `RallyFade` (RTS-01-43) and the ground click's `Cursor` dust (EFFECT-02-16). Skips
+//! without `SPELLFORCE_INSTALL`.
 
 #![allow(
     clippy::unwrap_used,
@@ -78,4 +79,44 @@ fn the_rally_fade_lays_its_ground_wave_and_lets_it_go() {
             .all(|d| matches!(d, Draw::Decal { colour, .. } if colour[3] <= 0.0)),
         "the wave is over: {over:?}"
     );
+}
+
+/// The ground click's dust (`Cursor`, 2001; EFFECT-02-16): a dust cloud, a burst of stones
+/// and a dark disc over the 1.0 s window the move tool hands the client effect list
+/// (`object_effect_init.lua` "cursor").
+#[test]
+fn the_cursor_puff_draws_its_cloud_stones_and_disc_inside_its_window() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = EffectLibrary::load(&|p: &str| art.read(p)).unwrap();
+    let cursor = lib.named("Cursor").expect("Cursor resolves");
+    let floor = |_: f32, _: f32| 5.0;
+    let draws_at = |t: f32| {
+        let mut out = Emitted::default();
+        evaluate(&lib, &instance(cursor, 0.0, 1.0, 1.0), t, &floor, &mut out);
+        out.draws
+    };
+    // Early: the dark disc decal and the cloud/stones draw.
+    let early = draws_at(0.2);
+    for d in &early {
+        eprintln!("{d:?}");
+    }
+    assert!(!early.is_empty(), "the puff draws inside its window");
+    let disc_alpha = |draws: &[Draw<'_>]| {
+        draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Decal { colour, .. } => Some(colour[3]),
+                _ => None,
+            })
+            .next()
+            .expect("the dark disc draws")
+    };
+    let a0 = disc_alpha(&early);
+    // Late in the window the disc has faded toward its max (alpha 0 over 1 s, clamped).
+    let late = draws_at(0.85);
+    let a1 = disc_alpha(&late);
+    assert!(a0 > a1, "the disc fades: {a0} -> {a1}");
 }

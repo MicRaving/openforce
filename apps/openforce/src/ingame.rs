@@ -71,9 +71,11 @@ mod portraits;
 mod quests;
 mod quickrange;
 mod spellbook;
+pub use quickrange::AttackTarget;
+pub(crate) use spellbook::listable_spells;
 pub use spellbook::BarFilter;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tooltips;
 mod trade;
 mod travel;
@@ -124,6 +126,14 @@ pub enum QueueAction {
 /// and the avatar button's.
 type InvAsked = (u32, (u32, u32), (u32, u32));
 
+/// The pictures the spell row, the quick bar and the hero columns were last listed with (mesh
+/// names), so a re-list of the same pictures repaints nothing (PERF-01-R27-perf240-1).
+pub(super) type SpellListed = (
+    Vec<Option<String>>,
+    Vec<Option<String>>,
+    Vec<Vec<Option<String>>>,
+);
+
 pub struct GameUi {
     hud: Hud,
     fonts: FontSet,
@@ -142,6 +152,10 @@ pub struct GameUi {
     /// The UI samples the clicks and notices of this tick asked for (the shell plays them).
     sounds: Vec<sf_sound::UiCue>,
     actions: Vec<HudAction>,
+    /// The mod UI's scripted buttons clicked since the last call: the Lua handler names.
+    mod_ui_actions: Vec<String>,
+    /// A press on a mod UI button is held: its release belongs to the mod UI, not the HUD.
+    mod_ui_pressed: bool,
     centre: Option<(u16, u16)>,
     /// The pointer in canvas pixels, when it is over the canvas.
     pointer: Option<(i32, i32)>,
@@ -186,6 +200,10 @@ pub struct GameUi {
     /// A transient line the HUD shows in the name slot (save and load results), with the ticks
     /// it has left.
     notice: Option<(String, u32)>,
+    /// The script's info text with the window it is laid out for (UI-01-361).
+    info: Option<(sf_ui::infobox::InfoBox, (u32, u32))>,
+    /// The player clicked the info text away.
+    info_closed: bool,
     /// Lines waiting behind it: the engine's message queue (`0x0057FCD0` shows one entry at a
     /// time, UI-01-MSGQ), which 0x00593E30 needs when a player's and a team's line fall in one
     /// pass.
@@ -198,8 +216,8 @@ pub struct GameUi {
     chat_input: Option<(u16, String)>,
     players: Option<Vec<sf_ui::PlayerRow>>,
     /// The minimap alerts (SCRIPT-02's `SetMinimapAlert`, a player figure's sighting): the cell,
-    /// the ring's tint and the ticks left (UI-01-54).
-    alerts: Vec<(Cell, [u8; 3], u16)>,
+    /// the ring's tint, the ticks left and the script's alert type (UI-01-54).
+    alerts: Vec<(Cell, [u8; 3], u16, Option<u32>)>,
     /// The throttle of the minimap's pings (UI-01-85).
     pings: pings::PingLog,
     /// The inventory panel's art, when the install has it.
@@ -235,8 +253,13 @@ pub struct GameUi {
     quest_seen: BTreeMap<u32, QuestSeen>,
     /// Whether the book was looked at before (the first look of a loaded game is silent).
     quest_baseline: bool,
+    /// The baseline sync ran in the load before the HUD's warm paint (PERF-01-R27-perf240-1): the
+    /// first real sync is as silent as a first look.
+    quest_warmed: bool,
     quest_next_order: u32,
     quest_log: Vec<QuestEvent>,
+    /// The quest book's next-step maps (HINTS-01-04), kept over the book's rebuilds.
+    quest_maps: Option<std::sync::Arc<sf_ui::quest_maps::QuestMaps>>,
     /// The tick of the last quest notice (the engine shows one at most every 5 s).
     quest_notice_tick: Option<u64>,
     quest_data: QuestbookData,
@@ -281,7 +304,9 @@ pub struct GameUi {
     detail_clip: Option<(u16, ClipKind)>,
     sel_step: u32,
     hero_step: u32,
-    /// The step the quick-select avatar button's head was last rendered for.
+    /// Counts the hero's models: the quick-select avatar button's still head is due once for each.
+    avatar_look: u32,
+    /// The [`Self::avatar_look`] that button's picture shows.
     avatar_step: u32,
     cell_step: Vec<u32>,
     portrait_epoch: u32,
@@ -319,6 +344,8 @@ pub struct GameUi {
     dialog_hero_step: u32,
     /// The groups of a multi-selection, their pictures by cell and the cell a press began on.
     portraits: Vec<portraits::Portrait>,
+    /// More than twelve groups are selected: the detail view shows `imgOverflow` (0x00A48780).
+    portraits_overflow: bool,
     portrait_pics: Vec<((u32, u32), Option<Surface>)>,
     portrait_press: Option<usize>,
     portrait_clicks: Vec<(usize, bool)>,
@@ -353,6 +380,9 @@ pub struct GameUi {
     autoset_build: u8,
     /// Whether the avatar's points are the auto-set's alone (UI-01-312).
     autoset_only: bool,
+    /// The session runs the tutorial, whose character page lists one ability line only until
+    /// a school-1 line is owned (UI-01-312, `+0xE64B`).
+    tutorial: bool,
     /// The control groups' member counts, selected slots and leaders' busts (INPUT-01-13).
     control_groups: [Option<u16>; sf_ui::hud::CONTROL_GROUPS],
     control_group_active: [bool; sf_ui::hud::CONTROL_GROUPS],
@@ -375,8 +405,26 @@ pub struct GameUi {
     inv_waiting: Option<u8>,
     hero_button_pics: Vec<((u32, u32), Option<Surface>)>,
     hero_button_facts: [Option<sf_ui::hud::HeroButton>; sf_ui::hud::HERO_BUTTONS],
-    /// The cutscene screen (letterbox and subtitles), while a cutscene runs (CUTSCENE-01-03).
+    /// The cutscene screen (letterbox, subtitles and the speaker's portrait), while a cutscene
+    /// runs (CUTSCENE-01-03, -05b).
     cutscene: Option<crate::cutscene::CutsceneScreen>,
+    /// The cutscene speakers' busts, prepared before their lines show (CUTSCENE-01-05b): the
+    /// script's speakers on the map and any speaker a line names. Keyed by figure slot.
+    cutscene_busts: BTreeMap<u16, Bust>,
+    /// The figure slots the running cutscene may show a portrait of (its script's speakers).
+    cutscene_speakers: Vec<u16>,
+    /// The portrait shown now: its speaker slot, the pixel size it was rendered for and its
+    /// picture (the HUD's own renderer, centred on the detail view's cut-out 141 x 113).
+    cutscene_pic: Option<(u16, (u32, u32), Surface)>,
+    /// The animation step `cutscene_pic` holds, and the serial of its render jobs.
+    cutscene_step: u32,
+    cutscene_epoch: u32,
+    cutscene_pic_rev: u64,
+    /// The last cutscene portrait job asked for: (epoch, slot, step, size).
+    cutscene_asked: Option<(u32, u16, u32, (u32, u32))>,
+    /// What the cutscene bust was last posed for: (slot, line talk key, speaking), so a new line
+    /// or speaker poses at once even within one animation step.
+    cutscene_pose_key: Option<(u16, u64, bool)>,
     /// The spell-bar slot whose spell the cast tool holds (UI-01-44).
     armed_slot: Option<u8>,
     /// What each spell-bar slot shows now (castable, recast left, the red tooltip lines); set by
@@ -384,6 +432,8 @@ pub struct GameUi {
     spell_states: Vec<sf_ui::SpellSlotState>,
     /// The RTS commands for the selection (UI-01-45) and the clicks on them.
     rts_view: sf_ui::rtspanel::RtsView,
+    /// The in-game confirm box while a question is up (UI-01-370), over everything but the menu.
+    confirm: Option<sf_ui::rtspanel::ConfirmBox>,
     /// A worker's plan row longer than one page of the building window: every plan button (the
     /// view above holds the shown page) and the page (O-F10, UI-01-127).
     plan_all: Option<Vec<sf_ui::rtspanel::RtsButton>>,
@@ -419,6 +469,7 @@ pub struct GameUi {
     /// The tooltip of the figure or building under the pointer in the 3D view (UI-01-44), set by
     /// the live game each frame.
     world_tip: Option<sf_ui::Tip>,
+    worker_wait: Option<sf_game::rts::hints::WorkerWait>,
     /// The spell tooltips of the scrolls by item id, for the spellbook page.
     item_spell_tips: BTreeMap<u16, sf_ui::Tip>,
     /// The hero tables the rune tooltips read (O3-2).
@@ -426,12 +477,15 @@ pub struct GameUi {
     /// The names the plan tooltips print and the facts they show (O3-4, ours).
     plan_names: PlanNames,
     plan_facts: Option<BTreeMap<u16, plantips::PlanFacts>>,
-    /// Ctrl is held: a click on a merchant stack joins or leaves the selection (O5-14).
-    multi_pick: bool,
+    /// The modifier keys of the current click, for a merchant's stacks (UI-01-180).
+    click_keys: sf_ui::ClickKeys,
     /// The merchant window, its art and the deal it shows (ITEM-01-8).
     trade: trade::TradeUi,
     /// The description of each item set (chunk 2072) for item tooltips.
     set_texts: BTreeMap<u8, String>,
+    /// The names and descriptions of the spell lines and the items' effects (chunks 2054, 2014),
+    /// for the item and figure tooltips.
+    effect_texts: tooltips::EffectTexts,
     /// The dialog window's own words, and the name of the NPC it speaks with (DIALOG-01-17).
     dialog_words: sf_ui::DialogWords,
     speaker_name: String,
@@ -442,7 +496,7 @@ pub struct GameUi {
     travel_requests: Vec<sf_ui::TravelRow>,
     /// Where the spell icons come from and the icon mesh of each spell item, to redraw the
     /// HUD's command row when the memory changes (SPELL-01-25).
-    spell_art: Option<(SpellArtLoader, BTreeMap<u16, String>)>,
+    spell_art: Option<spellbook::SpellArt>,
     /// Whether the bottom spell row currently shows the avatar's spells. The row belongs to the
     /// selected figure (`Game::sync_spell_row`); kept so a spell event only redraws a shown row
     /// and the icons are reloaded only when the row changes.
@@ -455,9 +509,16 @@ pub struct GameUi {
     quick_map: [Vec<usize>; 6],
     /// The quick spell bar's own filter: it may also follow a hover while a character is
     /// selected (the owner's round-47 finding), the bottom row's never does.
-    quick_filter: Option<BarFilter>,
+    quick_filter: Option<(BarFilter, u8)>,
+    /// Per quick-bar column its attack on the selected enemy and whether the character sees it
+    /// (QUICKSPELL-01-10); the row is the listing's ([`GameUi::set_quick_ranges`]).
+    quick_attack: [Option<(sf_ui::hud::QuickAttack, bool)>; 6],
     /// The quick bar the spell row was last drawn for (a change redraws the hero columns).
     quick_seen: Option<[Option<sf_game::quickbar::QuickColumn>; 6]>,
+    /// The pictures the spell row, the quick bar and the hero columns were last listed with
+    /// (mesh names: the spell row, the avatar's quick column, the hero columns), so a re-list of
+    /// the same pictures repaints nothing (PERF-01-R27-perf240-1).
+    spell_listed: Option<SpellListed>,
     /// The command strip state last given to the HUD (H10, H11).
     strip_state: sf_ui::StripState,
     /// The cursor art and the kind the game shows now (UI-01-35); either `None` shows no drawn
@@ -519,6 +580,8 @@ impl GameUi {
             audio: Vec::new(),
             sounds: Vec::new(),
             actions: Vec::new(),
+            mod_ui_actions: Vec::new(),
+            mod_ui_pressed: false,
             centre: None,
             pointer: None,
             pointer_window: None,
@@ -539,6 +602,8 @@ impl GameUi {
             sweep_hovers: 0,
             hud_profile: std::env::var_os("OPENFORCE_PROFILE").is_some(),
             notice: None,
+            info: None,
+            info_closed: false,
             notice_queue: std::collections::VecDeque::new(),
             notice_queued: false,
             chat: Vec::new(),
@@ -563,8 +628,10 @@ impl GameUi {
             quest_notice_text: "Your questbook has been updated".to_string(),
             quest_seen: BTreeMap::new(),
             quest_baseline: false,
+            quest_warmed: false,
             quest_next_order: 0,
             quest_log: Vec::new(),
+            quest_maps: None,
             quest_notice_tick: None,
             quest_data: QuestbookData::default(),
             quest_deleted: std::collections::BTreeSet::new(),
@@ -594,7 +661,8 @@ impl GameUi {
             detail_clip: None,
             sel_step: u32::MAX,
             hero_step: u32::MAX,
-            avatar_step: u32::MAX,
+            avatar_look: 0,
+            avatar_step: 0,
             cell_step: Vec::new(),
             portrait_epoch: 0,
             effect_clocks: portraits::EffectClocks::default(),
@@ -607,6 +675,7 @@ impl GameUi {
             dialog_hero_pic: None,
             dialog_hero_step: u32::MAX,
             portraits: Vec::new(),
+            portraits_overflow: false,
             portrait_pics: Vec::new(),
             portrait_press: None,
             portrait_clicks: Vec::new(),
@@ -619,6 +688,14 @@ impl GameUi {
             hero_name: String::new(),
             camera: None,
             cutscene: None,
+            cutscene_busts: BTreeMap::new(),
+            cutscene_speakers: Vec::new(),
+            cutscene_pic: None,
+            cutscene_step: u32::MAX,
+            cutscene_epoch: 0,
+            cutscene_pic_rev: 0,
+            cutscene_asked: None,
+            cutscene_pose_key: None,
             selected: None,
             unit_names: BTreeMap::new(),
             worker_names: BTreeMap::new(),
@@ -626,6 +703,7 @@ impl GameUi {
             worker_slots: [None; sf_ui::hud::WORKER_SLOTS],
             autoset_build: sf_game::autoset::CAMPAIGN_BUILD,
             autoset_only: false,
+            tutorial: false,
             control_groups: [None; sf_ui::hud::CONTROL_GROUPS],
             control_group_active: [false; sf_ui::hud::CONTROL_GROUPS],
             control_group_busts: std::array::from_fn(|_| None),
@@ -642,6 +720,7 @@ impl GameUi {
             armed_slot: None,
             spell_states: Vec::new(),
             rts_view: sf_ui::rtspanel::RtsView::default(),
+            confirm: None,
             plan_all: None,
             plan_page: 0,
             quick_sight_cache: std::collections::BTreeMap::new(),
@@ -658,13 +737,15 @@ impl GameUi {
             rts_press: None,
             sweep_tweak: 0,
             world_tip: None,
+            worker_wait: None,
             item_spell_tips: BTreeMap::new(),
             rune_catalog: None,
             plan_names: PlanNames::default(),
             plan_facts: None,
-            multi_pick: false,
+            click_keys: sf_ui::ClickKeys::default(),
             trade: trade::TradeUi::default(),
             set_texts: BTreeMap::new(),
+            effect_texts: tooltips::EffectTexts::default(),
             dialog_words: sf_ui::DialogWords::default(),
             speaker_name: String::new(),
             menu: menu::MenuUi::default(),
@@ -675,7 +756,9 @@ impl GameUi {
             spell_filter: None,
             quick_map: Default::default(),
             quick_filter: None,
+            quick_attack: Default::default(),
             quick_seen: None,
+            spell_listed: None,
             strip_state: sf_ui::StripState::default(),
             cursor_art: None,
             cursor_kind: None,
@@ -737,6 +820,16 @@ impl GameUi {
             self.rts_view = view;
             // The panel's text, detail window and buttons repaint from their own zone keys.
         }
+    }
+
+    /// The question the confirm box shows (`None` takes it down).
+    pub fn set_confirm(&mut self, ask: Option<sf_ui::rtspanel::ConfirmBox>) {
+        self.confirm = ask;
+    }
+
+    /// The question on the screen (the scenario probe `ui.confirm`).
+    pub fn confirm_text(&self) -> Option<&str> {
+        self.confirm.as_ref().map(|c| c.text.as_str())
     }
 
     /// The building window shows eight plans a page (`btnBuilding0..7`, 0x009A2A00) and pages the
@@ -868,6 +961,7 @@ impl GameUi {
 
     /// Show the global build menu (or close it): the app builds the entries from the plans.
     pub fn set_build_menu(&mut self, menu: Option<sf_ui::BuildMenuView>) {
+        self.hud.set_mod_build_open(menu.is_some());
         if self.build_menu != menu {
             // A held press ends only when what lies under it changed: the plan buttons, or the
             // queue's places. The view also carries a site's progress and builders, which change
@@ -1015,6 +1109,11 @@ impl GameUi {
         self.autoset_only = only;
     }
 
+    /// The tutorial's ability limit (UI-01-312, `+0xE64B`).
+    pub fn set_tutorial(&mut self, tutorial: bool) {
+        self.tutorial = tutorial;
+    }
+
     pub fn set_autoset_build(&mut self, kit: u8) {
         let held = sf_game::autoset::attribute_target(kit, 0, 1).is_some();
         self.autoset_build = if held {
@@ -1053,6 +1152,11 @@ impl GameUi {
         self.hud.build_button_shown()
     }
 
+    /// Where a mod UI places the floating build panel (`build.panel`, UI-MOD-23), if it does.
+    pub fn build_panel_place(&self) -> Option<sf_ui::PanelPlace> {
+        self.hud.mod_build_place()
+    }
+
     /// The name of a summoned hero other than the avatar: the name its hero record carries
     /// (HERO-01-12; the original's figure-name rule reads the player record's hero name for a
     /// hero figure, 0x006FDECB). `None` for any other figure.
@@ -1063,10 +1167,31 @@ impl GameUi {
             .filter(|n| !n.is_empty())
     }
 
+    /// The name a figure carries itself, whatever its unit type: a summoned hero's
+    /// ([`GameUi::hero_title`]) or, for an illusion (Self Illusion, Mirage), its **player's** -
+    /// the avatar's copies so read like the avatar (0x006FDECB tests the figure flag 0x20000000
+    /// after the hero and the avatar kinds and before the unit row). `None` for any other figure
+    /// and for the copy of a figure whose owner is no player: the original leaves that one
+    /// without a name, ours calls it by its creature.
+    pub(crate) fn given_name(&self, world: &World, slot: u16, hero: u16) -> Option<String> {
+        Self::hero_title(world, slot).or_else(|| {
+            let f = world
+                .figure(slot)
+                .filter(|f| f.has_flag(sf_game::spells::illusion::ILLUSION))?;
+            let avatar = world.avatar_of(f.owner)?;
+            if avatar == hero {
+                (!self.hero_name.is_empty()).then(|| self.hero_name.clone())
+            } else {
+                self.avatar_names.get(&avatar).cloned()
+            }
+        })
+    }
+
     /// The name of a figure of unit type `unit_id` and race `race`: the trade an employed worker
     /// took up at its building (RTS-01-07), else the unit row's text, else the race's worker
     /// name (a unit-less worker is made from a creature), else - for another player's avatar -
-    /// its player's name (0x006FDECB, kind 10 -> 0x006A2770), else `Figure N`.
+    /// its player's name (0x006FDECB, kind 10 -> 0x006A2770), else empty: the original shows no
+    /// name at all when none of those exists (round 2 rest239; "Figure N" was ours).
     pub(crate) fn figure_name(
         &self,
         unit_id: u16,
@@ -1089,7 +1214,7 @@ impl GameUi {
                     .flatten()
                     .cloned()
             })
-            .unwrap_or_else(|| format!("Figure {slot}"))
+            .unwrap_or_default()
     }
 
     /// The other players' avatars and their players' names (see `avatar_names`).
@@ -1148,6 +1273,11 @@ impl GameUi {
 
     /// Show or hide the global build menu button (the options row `GlobalBuildMenu`, D13).
     pub fn set_global_build_menu(&mut self, on: bool) {
+        // The same value again (the settings applied after a load whose warm paint already drew
+        // it; PERF-01-R27-perf240-1): nothing is shown differently, nothing is owed.
+        if self.hud.global_build() == on {
+            return;
+        }
         self.hud.set_global_build(on);
         // The button sits below the worker slots' row: that row's boxes (O5-43).
         self.damage_zones(|z| {
@@ -1161,6 +1291,10 @@ impl GameUi {
 
     /// Show or hide the command strip (the options row `UserInterface/CommandBar`, ours).
     pub fn set_command_bar(&mut self, on: bool) {
+        // Unchanged: nothing to repaint (PERF-01-R27-perf240-1).
+        if self.hud.command_bar() == on {
+            return;
+        }
         self.hud.set_command_bar(on);
         // The strip's own box, as its state does ([`ZoneKeys::strip`], O5-43).
         self.damage_zones(|z| vec![z.strip]);
@@ -1186,8 +1320,17 @@ impl GameUi {
     /// Show `text` in the HUD for [`NOTICE_TICKS`] ticks.
     pub fn set_notice(&mut self, text: impl Into<String>) {
         let text = text.into();
-        // The playtest's notice log (`notices`, `scenario/observe.rs`).
-        crate::scenario::observe::note_notice(&text);
+        // The same line set again (the load's warm paint already shows "Loaded", the load's end
+        // sets it once more; PERF-01-R27-perf240-1) only restarts its time: the notice log keeps
+        // one entry.
+        let same = self
+            .notice
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == text);
+        if !same {
+            // The playtest's notice log (`notices`, `scenario/observe.rs`).
+            crate::scenario::observe::note_notice(&text);
+        }
         self.notice = Some((text, NOTICE_TICKS));
         self.notice_queued = false;
     }
@@ -1208,6 +1351,35 @@ impl GameUi {
     /// The transient notice currently on screen, if any (UI-01-54).
     pub fn notice_text(&self) -> Option<&str> {
         self.notice.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// The script's info text in its box, laid out for `viewport` (UI-01-361).
+    pub fn set_info(&mut self, info: Option<sf_ui::infobox::InfoBox>, viewport: (u32, u32)) {
+        self.info = info.map(|b| (b, viewport));
+    }
+
+    /// What the info text's box says while it is up.
+    pub fn info(&self) -> Option<&sf_ui::infobox::InfoBox> {
+        self.info.as_ref().map(|(b, _)| b)
+    }
+
+    /// Whether the player clicked the info text away since the last call.
+    pub fn take_info_closed(&mut self) -> bool {
+        std::mem::take(&mut self.info_closed)
+    }
+
+    /// The info text's box when it is drawn and lies under the canvas point.
+    fn info_at(&self, x: i32, y: i32) -> Option<&sf_ui::infobox::InfoBox> {
+        let (info, viewport) = self.info.as_ref()?;
+        if self.hud.dialog_mode() {
+            return None;
+        }
+        let fonts = self.hud_fonts.as_ref().map_or(&self.fonts, |(_, f)| f);
+        let scale = sf_ui::skin::UiScale::filling(viewport.0, viewport.1);
+        let r = info.rect(fonts, scale)?;
+        let (px, py) = (scale.x(x) - r.x, scale.y(y) - r.y);
+        let inside = |at: i32, len: u32| u32::try_from(at).is_ok_and(|v| v < len);
+        (inside(px, r.w) && inside(py, r.h)).then_some(info)
     }
 
     /// The session's chat lines and its open input line (NET-02).
@@ -1232,14 +1404,25 @@ impl GameUi {
     }
 
     /// Ring a minimap cell for [`MAP_ALERT_TICKS`] (SCRIPT-02's `SetMinimapAlert`, and a player
-    /// figure's sighting of an enemy; UI-01-54). A second alert on the same cell refreshes it.
+    /// figure's sighting of an enemy; UI-01-54). A second alert of the same cell and colour
+    /// refreshes that ring; another colour at the same cell is a ring of its own (the player's
+    /// neutral sighting under an enemy scout's yellow report at one cell, SOUND-01-56).
     pub fn add_map_alert(&mut self, cell: Cell, colour: [u8; 3]) {
-        if let Some(alert) = self.alerts.iter_mut().find(|(c, _, _)| *c == cell) {
-            alert.1 = colour;
+        self.add_map_alert_kind(cell, colour, None);
+    }
+
+    /// [`GameUi::add_map_alert`] carrying the script's `SetMinimapAlert` type (`0x00A2F7D0`):
+    /// kind 8 has its own fixed square and alpha (round 2 rest239).
+    pub fn add_map_alert_kind(&mut self, cell: Cell, colour: [u8; 3], kind: Option<u32>) {
+        if let Some(alert) = self
+            .alerts
+            .iter_mut()
+            .find(|(c, k, _, t)| *c == cell && *k == colour && *t == kind)
+        {
             alert.2 = MAP_ALERT_TICKS;
             return;
         }
-        self.alerts.push((cell, colour, MAP_ALERT_TICKS));
+        self.alerts.push((cell, colour, MAP_ALERT_TICKS, kind));
         if self.alerts.len() > 16 {
             self.alerts.remove(0);
         }
@@ -1249,12 +1432,19 @@ impl GameUi {
     pub fn map_alerts(&self) -> Vec<sf_ui::MapAlert> {
         self.alerts
             .iter()
-            .map(|(cell, colour, left)| sf_ui::MapAlert {
+            .map(|(cell, colour, left, kind)| sf_ui::MapAlert {
                 cell: (cell.x, cell.y),
                 colour: *colour,
                 age: MAP_ALERT_TICKS.saturating_sub(*left),
+                kind: *kind,
             })
             .collect()
+    }
+
+    /// Whether the detail view's level row is shown for the current selection (0x00A48A70,
+    /// round 2 rest239): the avatar's and a hostile figure's, not an own/friendly/neutral unit's.
+    pub fn detail_level_row(&self, world: &World, hero: u16) -> bool {
+        sf_ui::hud::detail_level_row(&self.state(world, hero))
     }
 
     /// The HUD state: the hero's numbers, the selected name and level, the clock, the camera
@@ -1294,7 +1484,7 @@ impl GameUi {
             .selected_other(world, hero)
             .filter(|s| world.figure(*s).is_some())
             .unwrap_or(hero);
-        self.fill_effect_clocks(&mut state, world, shown);
+        self.fill_effect_clocks(&mut state, world, shown, shown == hero);
         state.nothing_selected = !self.detail_shown(world, hero);
         if !self.hero_name.is_empty() && self.selected_other(world, hero).is_none() {
             state.name = self.hero_name.clone();
@@ -1302,6 +1492,7 @@ impl GameUi {
         if let Some((text, _)) = &self.notice {
             state.notice = text.clone();
         }
+        state.info = self.info.as_ref().map(|(b, _)| b.clone());
         // The session's chat and player list (NET-02).
         state.chat = self.chat.clone();
         state.chat_input = self.chat_input.clone();
@@ -1321,6 +1512,7 @@ impl GameUi {
         }
         state.camera = self.camera;
         state.multi = self.multi_cells(world);
+        state.multi_overflow = self.portraits_overflow && !state.multi.is_empty();
         // The detail view's rune power indicator (`CUiMainDetailView` 0x00A43510: `imgIconRunePower`
         // and `lbRunePower`; the owner's round-35 finding). The player's rune power in percent,
         // shown while a figure of the player is the selection.
@@ -1349,6 +1541,15 @@ impl GameUi {
     /// take the script's talk steps, advance the turn state machine and carry out its commands.
     pub fn step(&mut self, world: &mut World, script: &mut Option<ScriptApi>, hero: u16) {
         crate::cutscene::tick(&mut self.cutscene, world.tick);
+        // The letterbox is gone (the end slid out, or a cutscene ended without its end event):
+        // its portrait and the prepared busts go with it.
+        if self.cutscene.is_none()
+            && (!self.cutscene_busts.is_empty()
+                || !self.cutscene_speakers.is_empty()
+                || self.cutscene_pic.is_some())
+        {
+            self.reset_cutscene_portrait(true);
+        }
         if let Some((_, left)) = self.notice.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
@@ -1518,14 +1719,18 @@ impl GameUi {
     /// figure therefore shows the same number as a healthy one (UI-01-148).
     pub fn rune_power_percent(world: &World, hero: u16, selected: Option<u16>) -> Option<u32> {
         let player = world.figure(hero).map(|f| f.owner)?;
-        let own = selected
-            .and_then(|s| world.figure(s))
-            .is_some_and(|f| f.owner == player && !f.is_free());
-        if !own {
+        // The sign is the avatar's alone: the single view of every other figure hides it
+        // (0x00A48A70 -> 0x00A49520 with 0).
+        if selected != Some(hero) {
             return None;
         }
         let (power, max) = world.rts.power_of(player);
         (max > 0).then(|| (power.saturating_mul(100) / max).min(100))
+    }
+
+    /// The percent the detail view's rune-power sign shows now, `None` without the sign.
+    pub fn rune_sign(&self, world: &World, hero: u16) -> Option<u32> {
+        Self::rune_power_percent(world, hero, self.selected)
     }
 
     /// What the HUD shows for this world: the hero's life and mana (current and maximum from its
@@ -1550,7 +1755,7 @@ impl GameUi {
             attacks: attacks_of(world, f),
             ..HudState::default()
         };
-        portrait_status(&mut state, world, hero);
+        portrait_status(&mut state, world, hero, true);
         state
     }
 
@@ -1571,11 +1776,12 @@ impl GameUi {
         state.life = block(AttributeId::Life);
         state.mana = block(AttributeId::Mana);
         state.level = f.level;
+        state.tip_facts = tooltips::tip_facts(world, slot, hero);
         state.attacks = attacks_of(world, f);
         state.xp = world.hero_xp_bar(slot);
         // Only the avatar's portrait shows the level row and the experience bar.
         state.unit_selected = true;
-        state.name = Self::hero_title(world, slot).unwrap_or_else(|| {
+        state.name = self.given_name(world, slot, hero).unwrap_or_else(|| {
             self.figure_name(
                 f.unit_id,
                 f.race,
@@ -1586,15 +1792,16 @@ impl GameUi {
         });
         state.buffs.clear();
         state.debuffs.clear();
-        portrait_status(&mut state, world, slot);
+        portrait_status(&mut state, world, slot, false);
         state
     }
 }
 
 /// Fill `state`'s portrait status icons (UI-01-81) from the figure's lasting spells: the line's
-/// icon in the buff or debuff column, in the figure's effect order.
-fn portrait_status(state: &mut HudState, world: &World, figure: u16) {
-    for e in world.portrait_effects(figure) {
+/// icon in the buff or debuff column, in the figure's effect order. `avatar`: see
+/// [`World::portrait_effects`].
+fn portrait_status(state: &mut HudState, world: &World, figure: u16, avatar: bool) {
+    for e in world.portrait_effects(figure, avatar) {
         if e.debuff {
             state.debuffs.push(e.line);
         } else {

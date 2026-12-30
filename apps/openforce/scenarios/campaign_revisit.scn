@@ -1,9 +1,11 @@
 # campaign_revisit: a map keeps its state when the player comes back (CAMPAIGN-01-08/-09).
 #
 # Greyfell -> Liannon through portal 1117, a quicksave and quickload on Liannon, then back to
-# Greyfell through Liannon's portal 1048 (target (470, 338)). What the map owned survives: the
-# worker produced at the monument, the stock, a Greyfell script's quest state and the fog a
-# reveal uncovered. The avatar itself comes from the player carry at the arrival cell.
+# Greyfell through Liannon's portal 1048 (target (470, 338)). What the map owned by its own scripts
+# survives: a Greyfell script's quest state and the fog a reveal uncovered. What the player held
+# on Greyfell is taken off when the player leaves it (CAMPAIGN-01-24, 0x007270C0): on the revisit
+# the claimed monument is free again, the worker produced at it is gone and the stock is reset.
+# The avatar itself comes from the player carry at the arrival cell.
 set covers campaign,ui,save
 set window 1280 720
 set autostart on
@@ -43,8 +45,8 @@ capture greyfell_worker
 
 # A reveal the revisit must keep: the whole map uncovered, which a fresh Greyfell would not be.
 setup reveal all
-# The goods are the map's (r63 0b3dcf854, SAVE-01-13): gathered here, they stay here, and the
-# revisit reads them back from Greyfell's own dump.
+# The goods are the map's (r63 0b3dcf854, SAVE-01-13); leaving resets the player's slot before the
+# dump is written (CAMPAIGN-01-24), so the revisit finds the reset slot.
 setup stock wood 250
 wait 1s
 print minimap.side
@@ -81,6 +83,8 @@ expect script.quest.424 > -1
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 2s
 expect map.stem == "001_liannon"
@@ -105,18 +109,13 @@ expect hero.cell == [470, 338]
 expect hero.dead == false
 capture greyfell_again
 
-# What Greyfell owned is back: the claimed monument, the worker produced before leaving, the
-# stock the player carried and the fog that was uncovered.
-expect rts.claimed >= 1
-expect figure.$w.exists == true
-expect figure.$w.owner == 1
-expect rts.workers >= 1
-print figure.$w.cell
-# The worker stands where it stood before the circuit (printed on the first visit: [188, 287];
-# the first expectation of [189, 287] guessed the stand cell, which the monument's exit walk decides).
-expect figure.$w.cell == [188, 287]
+# What the player's leaving took off Greyfell (CAMPAIGN-01-24, 0x007270C0): the claimed monument
+# is free again, the worker produced before leaving is gone and the stock is reset. The map's own
+# state stays: the fog that was uncovered and the scripts' quest state.
+expect rts.claimed == 0
+expect rts.workers == 0
 print rts.stock.wood
-expect rts.stock.wood == 250
+expect rts.stock.wood == 0
 expect minimap.explored == 262144
 # The script host's machines and the quest's state are the ones the map ran before it was left.
 print script.machines
@@ -124,7 +123,7 @@ print script.active
 print script.quest.424
 expect script.machines > 0
 expect script.quest.424 == 3
-# The worker stands where it was left; a fixture brings the hero there for the capture.
+# The spot beside the free monument, for the capture: no worker stands here on the revisit.
 setup hero_at 189 290
 wait 1s
 key space

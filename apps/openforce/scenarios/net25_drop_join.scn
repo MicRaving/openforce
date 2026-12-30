@@ -7,7 +7,7 @@ set retired a child scenario: the run of net25_drop starts it and it cannot play
 set window 1280 720
 set mp_controls on
 set mp_port 25432
-set timeout 300s
+set timeout 900s
 
 wait_until phase == FreeGame within 240s
 click button Box(Network)

@@ -123,8 +123,9 @@ fn the_campaign_save_holds_five_heroes_on_its_board() {
     assert!(carry.is_active());
     let board = world.heroes.board(1);
     assert_eq!(board.heroes, [4756, 4717, 4788, 4635, 4727]);
-    // Pages 0x12..0x17 as the save holds them: human, dwarf, elf, dark elf, orc, troll.
-    assert_eq!(board.workers, [4334, 4314, 4322, 4293, 4342, 4352]);
+    // The save's slots 2..=7 hold human, dwarf, elf, dark elf, orc, troll; the places run human,
+    // dwarf, elf, orc, troll, dark elf (pages 0x12..=0x17), so the last three swap.
+    assert_eq!(board.workers, [4334, 4314, 4322, 4342, 4352, 4293]);
     let r = &world.heroes.records[&(1, 0)];
     assert_eq!((r.creo, r.level, r.head, r.flags), (2195, 29, 4, 1));
     assert_eq!(r.name, "Hexe Nuala");
@@ -145,6 +146,125 @@ fn the_campaign_save_holds_five_heroes_on_its_board() {
     assert!(herosave::db_edits(&save, &carry, &world)
         .unwrap()
         .is_empty());
+}
+
+/// SAVE-01-80: six worker runes placed in OpenForce are written into the engine's page slots -
+/// the dark elves' page `0x17` in slot 5, the orcs' and trolls' in 6 and 7 - and come back in
+/// their places; the character save built from that file names each by its page.
+#[test]
+fn six_worker_runes_save_into_the_engines_slots_and_reload() {
+    let (Some(env), Some(bytes)) = (env(), t001("Grarg~000_Greyfell.sav")) else {
+        println!("skip: install, corpus or the T-001 save absent");
+        return;
+    };
+    let (mut world, session) = env.load(&bytes);
+    let mut board = world.heroes.board(1);
+    // Human, dwarf, elf, orc, troll, dark elf: the board items of `MicRaving~AUTOSAVE`.
+    let workers = [4334, 4314, 4322, 4342, 4352, 4293];
+    for (place, item) in workers.iter().enumerate() {
+        let race = env.heroes.items[item].race;
+        assert_eq!(
+            sf_game::heroes::worker_slot_of_rune_race(race),
+            Some(place),
+            "item {item} of rune race {race}"
+        );
+    }
+    board.workers = workers;
+    world.heroes.boards.insert(1, board);
+
+    let written = session.save(&world).unwrap();
+    let (back, again) = env.load(&written);
+    assert_eq!(back.heroes.board(1), board);
+    assert_eq!(
+        again.save(&back).unwrap(),
+        written,
+        "a second save is equal"
+    );
+    let file = sf_save::SaveFile::parse(&written).unwrap();
+    let db = file.dump("DB.sav").unwrap();
+    let held: Vec<u16> = (2..=7u16)
+        .map(|slot| {
+            let rows = &db.chunk(herosave::BOARD_CHUNK, slot).unwrap().payload;
+            sf_gamesave::lootsave::decode_rows(rows).unwrap()[0].item
+        })
+        .collect();
+    assert_eq!(held, [4334, 4314, 4322, 4293, 4342, 4352]);
+
+    let avatar = world.avatar().unwrap();
+    let file =
+        sf_gamesave::charbook::character_save(&written, &world, avatar, "SIX", r"C:\six.sav", 1)
+            .unwrap();
+    let char_save = sf_save::SaveFile::parse(&file).unwrap();
+    let kinds: Vec<(u8, u16)> = char_save
+        .char_save()
+        .unwrap()
+        .items
+        .iter()
+        .filter(|r| (0x12..=0x17).contains(&r.bytes[0]))
+        .filter_map(|r| r.item_id().map(|i| (r.bytes[0], i)))
+        .collect();
+    let want: Vec<(u8, u16)> = (0x12u8..)
+        .zip(workers)
+        .map(|(kind, item)| (kind, env.heroes.rune_of(item).unwrap()))
+        .collect();
+    assert_eq!(kinds, want);
+}
+
+/// SAVE-01-80 in the shipped files: every worker rune of every retail map and character save
+/// stands on its own race's page.
+#[test]
+fn every_retail_worker_rune_stands_on_its_races_page() {
+    let Ok(db) = sf_data::Database::load(&install().join("data").join("GameData.cff")) else {
+        println!("skip: no install");
+        return;
+    };
+    let catalog = HeroCatalog::from_database(&db);
+    let mut seen = [0usize; 6];
+    let mut check = |page: u8, item: u16, what: &Path| {
+        let Some(rune) = catalog.items.get(&item) else {
+            return;
+        };
+        let place = usize::from(page - 0x12);
+        assert_eq!(
+            sf_game::heroes::worker_slot_of_rune_race(rune.race),
+            Some(place),
+            "{}: item {item} on page {page:#x}",
+            what.display()
+        );
+        seen[place] += 1;
+    };
+    let mut stack = vec![install().join("save")];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let Ok(file) = sf_save::SaveFile::load(&path) else {
+                continue;
+            };
+            if let Some(char_save) = file.char_save() {
+                for r in &char_save.items {
+                    if (0x12..=0x17).contains(&r.bytes[0]) {
+                        if let Some(item) = r.item_id() {
+                            check(r.bytes[0], item, &path);
+                        }
+                    }
+                }
+            } else if let Ok(db) = file.dump("DB.sav") {
+                for (slot, page) in herosave::BOARD_PAGES.into_iter().skip(1) {
+                    let Some(c) = db.chunk(herosave::BOARD_CHUNK, slot) else {
+                        continue;
+                    };
+                    for r in sf_gamesave::lootsave::decode_rows(&c.payload).unwrap() {
+                        check(page, r.item, &path);
+                    }
+                }
+            }
+        }
+    }
+    println!("worker runes by place: {seen:?}");
 }
 
 #[test]

@@ -1,0 +1,104 @@
+# faction167_same: two seats with the same race, one of them a computer player (FACTION-02-4).
+#
+# Coop_02_dark (shipped): the human on the first start (Dark Elves) and a computer player on the
+# second (Trolls, 251 418) both choose the Undead in the stage's Race column. The load re-kinds
+# both seats' monuments - (150, 381) dark elf and (247, 422) troll - to the Undead's 0x1000; the
+# computer player plays race 7 (its Undead AI profile) and claims its own, the hero claims the
+# other. The two are enemies in the single game, so the original's same-clan refusal (error 3,
+# FACTION-02-2) does not apply.
+#
+# prepare cargo test -p editor --bin editor generate_two_race_fixture -- --ignored
+# Run: cargo xtask scenarios --only faction167_same --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 2400
+set speed 12
+set mods target/faction167/mods_faction167
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 255
+wait 1s
+expect lobby.map == Coop_02_dark
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+# The second seat becomes a computer player.
+click canvas 850 226
+wait 1s
+expect lobby.open == Some(Seat(1))
+click canvas 850 254
+wait 1s
+expect lobby.slots.1 == Computer
+# The human's race: the Undead.
+click canvas 384 195
+wait 1s
+expect lobby.open == Some(Race(0))
+click canvas 384 397
+wait 1s
+expect lobby.races.0 == 7
+# The computer seat's race: the Undead too.
+click canvas 384 226
+wait 1s
+expect lobby.open == Some(Race(1))
+capture faction167_same_list
+click canvas 384 428
+wait 1s
+expect lobby.races.1 == 7
+capture faction167_same_stage
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Coop_02_dark
+expect rts.rekinds.len == 2
+expect rts.rekinds.0.x == 150
+expect rts.rekinds.0.to == 4096
+expect rts.rekinds.1.x == 247
+expect rts.rekinds.1.y == 422
+expect rts.rekinds.1.from == 776
+expect rts.rekinds.1.to == 4096
+expect computer.0.race == 7
+expect computer.0.profile.automatic == false
+print rts.monument_list
+wait 2s
+
+# The hero claims its own Undead monument.
+setup select_hero
+setup peace
+setup vip
+setup hero_at 145 378
+pan_to cell 150 381
+rclick cell 150 381
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_race == 7
+wait 2s
+capture faction167_same_human
+# The computer player claims the other one and builds as the Undead.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 1s
+speed 30
+wait_until computer.0.monuments >= 1 within 600s
+pan_to cell 247 422
+wait 2s
+print computer.0
+print rts.monument_list
+capture faction167_same_computer
+wait_until computer.0.buildings >= 3 within 1500s
+pan_to cell 247 422
+wait 2s
+print computer.0
+capture faction167_same_computer_base

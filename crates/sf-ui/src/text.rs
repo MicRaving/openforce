@@ -152,6 +152,19 @@ impl UiStrings {
             .map(|(h, b)| (h.as_str(), if short { "" } else { b.as_str() }))
     }
 
+    /// The ids of chunk 2059 whose body stands in `text`, in id order (what a shown tooltip says,
+    /// whatever the language; for the scenario probe). Ids that share one text all come.
+    pub fn ext_ids_in(&self, text: &str) -> Vec<u16> {
+        let mut ids: Vec<u16> = self
+            .ext
+            .iter()
+            .filter(|(_, (_, body))| !body.trim().is_empty() && text.contains(body.as_str()))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// The extended tooltip `id` as a [`crate::Tip`] (header, body).
     pub fn ext_tip(&self, id: u16) -> Option<crate::Tip> {
         self.ext_tooltip(id)
@@ -288,6 +301,8 @@ pub(crate) fn clamp_digit_slips(width: u32, rgba: &mut [u8]) -> Vec<u8> {
 #[derive(Debug, Default)]
 pub struct FontSet {
     faces: BTreeMap<u8, FontAtlas>,
+    /// The face of the names over the world: the plain sheet over its `_outline` sibling.
+    label: Option<FontAtlas>,
 }
 
 impl FontSet {
@@ -344,6 +359,30 @@ impl FontSet {
             );
         }
         Ok(set)
+    }
+
+    /// Load the face of the names over the world for a window this high: the highlight list's own
+    /// face (0x00887810), the plain sheet of the height's size with its `_outline` sibling under
+    /// it (UI-01-339). The set goes without it when the install lacks either sheet.
+    pub fn load_label(&mut self, loader: &mut AssetLoader, screen_height: u32) {
+        let stem = face_stem_in(6, screen_height, sf_data::language::text_language());
+        self.label = stem.and_then(|stem| {
+            let plain = loader.texture(&stem)?;
+            let outline = loader.texture(&format!("{stem}_outline"))?;
+            let mut pixels = plain.rgba().to_vec();
+            clamp_digit_slips(plain.width(), &mut pixels);
+            let ring = FontAtlas::from_rgba("", outline.width(), outline.height(), &outline.rgba())
+                .ok()?;
+            let mut face =
+                FontAtlas::from_rgba(stem, plain.width(), plain.height(), &pixels).ok()?;
+            face.merge_outline(&ring);
+            Some(face)
+        });
+    }
+
+    /// The face [`Self::load_label`] loaded.
+    pub fn label(&self) -> Option<&FontAtlas> {
+        self.label.as_ref()
     }
 
     pub fn insert(&mut self, index: u8, face: FontAtlas) {

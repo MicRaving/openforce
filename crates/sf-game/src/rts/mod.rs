@@ -20,11 +20,14 @@ pub mod fishing;
 pub mod forester;
 pub mod gathering;
 pub mod goods;
+pub mod hints;
 pub mod hunters;
+pub mod job_end;
 pub mod monument;
 pub mod objects;
 pub mod plans;
 pub mod regrowth;
+pub mod substitute;
 pub mod tower;
 pub mod upgrades;
 pub mod workers;
@@ -43,7 +46,7 @@ pub use faction::Faction;
 pub use goods::{good, Stock, Stocks};
 pub use monument::{ClaimError, Monument, Production, ProductionItem, QueueError, RallyError};
 pub use objects::{Deposit, MapObjects, Resource, ResourceObject, SpecialObject, TreeRegrowth};
-pub use plans::{PlanKit, PlanTable, PlanTarget};
+pub use plans::{LearnPlan, PlanKit, PlanTable, PlanTarget};
 pub use workers::WorkerData;
 
 /// Figure kinds (job record `+2`) of the RTS civilians [trace T-001: 2 worker, 3 woodcutter,
@@ -74,15 +77,32 @@ pub mod task {
 
 /// Whether a figure kind is a civilian, whose idle job is 1 (Nothing) and not 42: the plain
 /// worker and the kinds a work place gives (0x006EDA00) but the production workers (6, 22, 30)
-/// and the tower archer (28).
+/// and the tower archer (28). Kind 12 is a pet, not a worker (0x006DF980: 12 idles in job 106).
+/// Ours: the worker-kind set the RTS part's own work searches and
+/// the idle arrival read; the engine's `IsCivilian` is narrower ([`engine_is_civilian`]).
 pub fn is_civilian(kind: u8) -> bool {
-    matches!(kind, 2..=8 | 12..=16 | 18 | 21 | 23..=27 | 29 | 32)
+    matches!(kind, 2..=8 | 13..=16 | 18 | 21 | 23..=27 | 29 | 32)
+}
+
+/// The engine's civilian test (`IsCivilian`, 0x00679CC0): true exactly when the figure kind
+/// (0x006C4DD0, the job record's task byte) is 2, the plain worker. The battle check's gates
+/// ask it (the enemy-building pick and the monument pick in 0x0075C5C1), so a gathering
+/// worker of kind 3..=8 passes those gates as the engine's does.
+pub fn engine_is_civilian(kind: u8) -> bool {
+    kind == task::WORKER
 }
 
 /// Something the RTS part did, for the UI and the tools.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RtsEvent {
     Claimed {
+        player: u16,
+        object: u16,
+    },
+    /// The bind restore pass `0x006BAFB0` (command 0xFF0 with flag 0 from 0x00627BF0, the bind
+    /// button): the slot was re-owned/held by the player and plays the 20-tick figure-to-stone
+    /// `kGdEffectPlayerBind` burst. The silent arrival hand-over (flag 1) raises no burst.
+    BindstoneBound {
         player: u16,
         object: u16,
     },
@@ -104,7 +124,10 @@ pub enum RtsEvent {
         player: u16,
         figure: u16,
     },
+    /// Goods credited by a worker (event 0x16, 0x006C3880): `figure` is the worker, and the
+    /// picture lets the amount rise over it (UI-01-360).
     Delivered {
+        figure: u16,
         player: u16,
         good: u8,
         amount: u32,
@@ -242,6 +265,11 @@ pub struct RtsState {
     /// Each player's upgrade list (RTS-01-37, the engine's `+0x165` `{u16 id, u8 flag}`):
     /// pending (0) while the building's countdown runs, learned (1) after.
     pub upgrades: BTreeMap<u16, BTreeMap<u16, u8>>,
+    /// Each player's midnight list (the engine's player-record vector `+0x171`, 8-byte entries;
+    /// WORLD-01-5): the upgraded necromancers (unit 0x50F) that died and come back once a day at
+    /// the midnight gate, consumed entry by entry. Saved in the player record of chunk `0x15`
+    /// (sf-gamesave rtssave). Hashed only while a player holds an entry.
+    pub midnight: BTreeMap<u16, Vec<crate::midnight::MidnightRecord>>,
     /// Each building's running upgrade with its ticks left and its stored summon count
     /// (the building tool box's map `+0xcb2e`, 0x006d6f50 / 0x006daef0).
     pub upgrading: BTreeMap<u16, crate::rts::upgrades::BuildingUpgrade>,
@@ -250,6 +278,10 @@ pub struct RtsState {
     /// partial record it never reads. Not saved and not hashed: it describes the map file, not
     /// the world.
     pub map_notes: Vec<String>,
+    /// The map's monuments re-kinded to the seats' chosen races (FACTION-02-4, ours): every copy
+    /// of the map document the game reads again (the renderer's, a save's) takes the same
+    /// re-kinds ([`substitute::apply`]). Not hashed: the objects and slots carry the kinds.
+    pub rekinds: Vec<substitute::Rekind>,
 }
 
 impl crate::sync::SyncHash for RtsState {
@@ -288,8 +320,11 @@ impl crate::sync::SyncHash for RtsState {
             fallen_count,
             upgrades,
             upgrading,
+            midnight,
             // A note about the map file, not world state.
             map_notes: _map_notes,
+            // The map document's patch; the objects and slots above carry its kinds.
+            rekinds: _rekinds,
         } = self;
         h.debug(stocks);
         h.debug(objects);
@@ -309,7 +344,20 @@ impl crate::sync::SyncHash for RtsState {
         if !selection_sites.is_empty() {
             h.debug(selection_sites);
         }
-        h.debug(power);
+        // The default (full) power pair is the same as no entry (the fallback of
+        // `power_of`); hash the map without those so a world that holds the full pair and one
+        // that leaves the entry out agree (SAVE-01-T16, CAMPAIGN-01-24).
+        if power.is_empty() {
+            h.debug(power);
+        } else {
+            let full = (monument::POWER_MAX, monument::POWER_MAX);
+            let canonical: std::collections::BTreeMap<u16, (u32, u32)> = power
+                .iter()
+                .filter(|(_, pair)| **pair != full)
+                .map(|(player, pair)| (*player, *pair))
+                .collect();
+            h.debug(&canonical);
+        }
         h.debug(production_workers);
         h.debug(army_level);
         h.bool(*fast_build);
@@ -325,6 +373,11 @@ impl crate::sync::SyncHash for RtsState {
         h.u32(*fallen_count);
         h.debug(upgrades);
         h.debug(upgrading);
+        // Hashed only while a player holds a midnight entry (WORLD-01-5): without one the hash
+        // is what it was.
+        if !midnight.is_empty() {
+            h.debug(midnight);
+        }
     }
 
     fn sync_outputs(&self, h: &mut crate::sync::SyncHasher) {
@@ -376,6 +429,15 @@ impl RtsState {
             .or_insert((monument::POWER_MAX, monument::POWER_MAX));
         e.0 = e.0.saturating_add(amount).min(e.1);
         e.0
+    }
+
+    /// Take `amount` raw points off a player's current rune power (0x006A1C60), down to 0.
+    pub fn spend_power(&mut self, player: u16, amount: u32) {
+        let e = self
+            .power
+            .entry(player)
+            .or_insert((monument::POWER_MAX, monument::POWER_MAX));
+        e.0 = e.0.saturating_sub(amount);
     }
 
     pub fn take_events(&mut self) -> Vec<RtsEvent> {

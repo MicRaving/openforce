@@ -13,8 +13,8 @@
 //!   every 4.0 native and every host function) receive normalised arguments - an integer
 //!   becomes a float, `true` becomes `1`, `false` becomes `nil` - so the existing host
 //!   surface runs unchanged.
-//! * **Not provided** (ours): coroutines, error *objects* (an error carries its message
-//!   text), `global` strictness, `goto` into a nested block.
+//! * **Not provided** (ours): coroutines (a tree walker cannot suspend across Rust frames;
+//!   `docs/spec/LUA-55-PLAN.md` §7).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,6 +70,10 @@ enum Flow {
 struct Frame {
     varargs: Vec<Value>,
     ov: Rc<RefCell<Table>>,
+    /// The environment a `load`ed chunk runs with (`load(..., env)`): all its globals
+    /// read and write through it instead of the state's table (a non-table env is kept
+    /// as given, so indexing it raises like the reference). `None` for ordinary chunks.
+    chunk_env: Option<Value>,
     /// The dialect the running chunk speaks: 5.0 and 5.5 differ in how a number becomes
     /// text (5.0's `LUAI_NUMFMT` is `%.14g`, 5.5's spelling here is the 4.0 one).
     dialect: Dialect,
@@ -80,6 +84,7 @@ pub struct Closure55 {
     func: Rc<Func>,
     env: Scope,
     ov: Rc<RefCell<Table>>,
+    chunk_env: Option<Value>,
     /// The function's name as a call frame shares it (built once per closure, not per call).
     frame_name: Rc<str>,
     dialect: Dialect,
@@ -146,6 +151,7 @@ impl Closure55 {
         let fr = Frame {
             varargs,
             ov: Rc::clone(&self.ov),
+            chunk_env: self.chunk_env.clone(),
             dialect: self.dialect,
         };
         match run_stats(st, &mut env, &fr, &f.body)? {
@@ -179,7 +185,7 @@ fn stat_line(stat: &Stat) -> Option<usize> {
         Stat::If(arms, _) => arms.first().and_then(|(c, _)| expr_line(c)),
         Stat::NumFor(_, first, _, _, _) => expr_line(first),
         Stat::GenFor(_, exprs, _, _) => exprs.first().and_then(expr_line),
-        Stat::LocalFunction(_, _) | Stat::Do(_) | Stat::Break | Stat::Goto(_) | Stat::Label(_) => {
+        Stat::LocalFunction(_, _) | Stat::Do(_) | Stat::Break | Stat::Goto(_) | Stat::Label(..) => {
             None
         }
     }
@@ -213,6 +219,7 @@ fn run_chunk_in(st: &mut State, chunk: &Chunk, dialect: Dialect) -> R<Vec<Value>
         func: Rc::clone(&chunk.main),
         env: None,
         ov,
+        chunk_env: None,
         frame_name: Rc::from(chunk.main.name.as_str()),
         dialect,
     };
@@ -230,8 +237,27 @@ fn overlay_for(st: &mut State, dialect: Dialect) -> Rc<RefCell<Table>> {
 /// The main function of a parsed chunk as a value, ready to call: the `loadstring` form.
 /// Its environment is the state's globals plus the dialect's library overlay.
 pub fn chunk_function(st: &mut State, chunk: &Chunk, dialect: Dialect) -> Value {
+    chunk_function_env(st, chunk, dialect, None)
+}
+
+/// [`chunk_function`] with an environment: every global the chunk (and every function it
+/// defines) reads or writes goes through `env` instead of the state's (the
+/// `load(chunk, name, mode, env)` form).
+pub fn chunk_function_env(
+    st: &mut State,
+    chunk: &Chunk,
+    dialect: Dialect,
+    env: Option<Value>,
+) -> Value {
     let ov = overlay_for(st, dialect);
-    closure(&chunk.main, &None, &ov, dialect)
+    Value::Function(Rc::new(Closure55 {
+        func: Rc::clone(&chunk.main),
+        env: None,
+        ov,
+        chunk_env: env,
+        frame_name: Rc::from(chunk.main.name.as_str()),
+        dialect,
+    }))
 }
 
 // ------------------------------------------------------------------ statements
@@ -246,11 +272,15 @@ fn run_stats(st: &mut State, env: &mut Scope, fr: &Frame, stats: &[Stat]) -> R<F
     let mut result = r;
     while let Some(v) = closes.pop() {
         let err = match &result {
-            Err(e) => Value::str(&e.message),
-            Ok(_) => Value::Nil,
+            Err(e) => Some(e.error_value()),
+            Ok(_) => None,
         };
         if let Some(h) = meta(&v, "__close") {
-            if let Err(e) = call(st, &h, vec![v, err]) {
+            let args = match err {
+                Some(e) => vec![v, e],
+                None => vec![v],
+            };
+            if let Err(e) = call(st, &h, args) {
                 result = Err(e);
             }
         }
@@ -276,7 +306,7 @@ fn run_stats_inner(
         if let Some(line) = stat_line(stat) {
             st.set_line(u32::try_from(line).unwrap_or(0));
         }
-        if let Stat::Label(n) = stat {
+        if let Stat::Label(n, _) = stat {
             labels.push((n.clone(), env.clone()));
         }
         match exec_stat(st, env, fr, stat, closes)? {
@@ -287,13 +317,18 @@ fn run_stats_inner(
                     *env = saved.clone();
                     i = stats
                         .iter()
-                        .position(|s| matches!(s, Stat::Label(n) if *n == l))
+                        .position(|s| matches!(s, Stat::Label(n, _) if *n == l))
                         .map_or(stats.len(), |p| p + 1);
                 } else if let Some(p) = stats
                     .iter()
-                    .position(|s| matches!(s, Stat::Label(n) if *n == l))
+                    .position(|s| matches!(s, Stat::Label(n, _) if *n == l))
                 {
-                    i = p + 1;
+                    // A forward label (the parser has proved no local enters scope on
+                    // the way): leave the scopes the jump skips, run the label, go on.
+                    if let Some(Stat::Label(_, nactvar)) = stats.get(p) {
+                        cut_scope(env, *nactvar);
+                    }
+                    i = p;
                 } else {
                     return Ok(Flow::Goto(l));
                 }
@@ -310,6 +345,31 @@ fn block(st: &mut State, env: &Scope, fr: &Frame, b: &[Stat]) -> R<Flow> {
     run_stats(st, &mut inner, fr, b)
 }
 
+/// The number of variables in scope.
+fn scope_len(s: &Scope) -> usize {
+    let mut n = 0usize;
+    let mut cur = s;
+    while let Some(e) = cur {
+        n = n.saturating_add(1);
+        cur = &e.parent;
+    }
+    n
+}
+
+/// Drop scopes until `nactvar` variables are in scope: a `goto` landing on a label
+/// leaves the blocks it jumped over, so their locals are no longer visible.
+fn cut_scope(env: &mut Scope, nactvar: usize) {
+    let mut len = scope_len(env);
+    while len > nactvar {
+        let parent = match env {
+            Some(e) => e.parent.clone(),
+            None => None,
+        };
+        *env = parent;
+        len -= 1;
+    }
+}
+
 fn exec_stat(
     st: &mut State,
     env: &mut Scope,
@@ -321,7 +381,7 @@ fn exec_stat(
         Stat::Call(e) => {
             eval_multi(st, env, fr, e)?;
         }
-        Stat::Label(_) => {}
+        Stat::Label(..) => {}
         Stat::Break => return Ok(Flow::Break),
         Stat::Goto(l) => return Ok(Flow::Goto(l.clone())),
         Stat::Return(es) => return Ok(Flow::Return(eval_list(st, env, fr, es)?)),
@@ -329,7 +389,12 @@ fn exec_stat(
             if !es.is_empty() {
                 let vals = eval_list(st, env, fr, es)?;
                 for (i, n) in names.iter().enumerate() {
-                    st.set_global(n, vals.get(i).cloned().unwrap_or(Value::Nil));
+                    // §3.3.7: the initialiser of a global declaration is an error when
+                    // the variable is already defined (non-nil).
+                    if !global_get(st, fr, n)?.is_nil() {
+                        return Err(rt(format!("global '{n}' is already defined")));
+                    }
+                    global_set(st, fr, n, vals.get(i).cloned().unwrap_or(Value::Nil))?;
                 }
             }
         }
@@ -375,7 +440,7 @@ fn exec_stat(
         Stat::LocalFunction(name, f) => {
             let (scope, cell) = push(env, name, Value::Nil);
             *env = scope;
-            *cell.borrow_mut() = closure(f, env, &fr.ov, fr.dialect);
+            *cell.borrow_mut() = closure(f, env, &fr.ov, fr.dialect, &fr.chunk_env);
         }
         Stat::Local(names, es) => {
             let vals = eval_list(st, env, fr, es)?;
@@ -416,10 +481,14 @@ fn exec_stat(
                         Some(c) => *c.borrow_mut() = v,
                         None => {
                             let key = Value::str(&n);
-                            if !fr.ov.borrow().raw_get(&key).is_nil() {
-                                let _ = fr.ov.borrow_mut().raw_set(key, v.clone());
+                            if let Some(chunk_env) = fr.chunk_env.clone() {
+                                set_index(st, &chunk_env, key, v)?;
+                            } else {
+                                if !fr.ov.borrow().raw_get(&key).is_nil() {
+                                    let _ = fr.ov.borrow_mut().raw_set(key, v.clone());
+                                }
+                                st.set_global(&n, v);
                             }
-                            st.set_global(&n, v)
                         }
                     },
                     T::Index(o, k) => set_index(st, &o, k, v)?,
@@ -430,11 +499,18 @@ fn exec_stat(
     Ok(Flow::Normal)
 }
 
-fn closure(f: &Rc<Func>, env: &Scope, ov: &Rc<RefCell<Table>>, dialect: Dialect) -> Value {
+fn closure(
+    f: &Rc<Func>,
+    env: &Scope,
+    ov: &Rc<RefCell<Table>>,
+    dialect: Dialect,
+    chunk_env: &Option<Value>,
+) -> Value {
     Value::Function(Rc::new(Closure55 {
         func: Rc::clone(f),
         env: env.clone(),
         ov: Rc::clone(ov),
+        chunk_env: chunk_env.clone(),
         frame_name: Rc::from(f.name.as_str()),
         dialect,
     }))
@@ -568,7 +644,7 @@ fn gen_for(
         // Lua 5.0's `OP_TFORPREP` keeps one compatibility form: when the iterator
         // expression is a table, the loop iterates it with `next` (`for k,v in t do`).
         if let Some(Value::Table(t)) = vals.first().cloned() {
-            let next = lookup(st, env, fr, "next");
+            let next = lookup(st, env, fr, "next")?;
             let ctl = vals.get(2).cloned().unwrap_or(Value::Nil);
             vals = vec![next, Value::Table(t), ctl];
         }
@@ -616,8 +692,11 @@ fn gen_for(
 fn close_value(st: &mut State, v: &Value, err: Option<&LuaError>) -> R<()> {
     if truthy(v) {
         if let Some(h) = meta(v, "__close") {
-            let e = err.map_or(Value::Nil, |e| Value::str(&e.message));
-            call(st, &h, vec![clone_of(v), e])?;
+            let args = match err {
+                Some(e) => vec![clone_of(v), e.error_value()],
+                None => vec![clone_of(v)],
+            };
+            call(st, &h, args)?;
         }
     }
     Ok(())
@@ -625,18 +704,43 @@ fn close_value(st: &mut State, v: &Value, err: Option<&LuaError>) -> R<()> {
 
 // ----------------------------------------------------------------- expressions
 
-fn lookup(st: &State, env: &Scope, fr: &Frame, name: &str) -> Value {
+/// A global as the running chunk sees it: the chunk's own environment when `load` gave
+/// it one, else the state's global table.
+fn global_get(st: &mut State, fr: &Frame, name: &str) -> R<Value> {
+    match fr.chunk_env.clone() {
+        Some(env) => index(st, &env, Value::str(name)),
+        None => Ok(st.get_global(name)),
+    }
+}
+
+/// [`global_get`]'s write side.
+fn global_set(st: &mut State, fr: &Frame, name: &str, v: Value) -> R<()> {
+    match fr.chunk_env.clone() {
+        Some(env) => set_index(st, &env, Value::str(name), v),
+        None => {
+            st.set_global(name, v);
+            Ok(())
+        }
+    }
+}
+
+fn lookup(st: &mut State, env: &Scope, fr: &Frame, name: &str) -> R<Value> {
     if let Some(c) = find(env, name) {
-        return c.borrow().clone();
+        return Ok(c.borrow().clone());
+    }
+    let key = Value::str(name);
+    if let Some(chunk_env) = fr.chunk_env.clone() {
+        // A loaded chunk's environment: a table honours __index (the sandbox idiom),
+        // anything else raises as the reference does.
+        return index(st, &chunk_env, key);
     }
     // One key for both probes: the overlay (the 5.5 library) first, then the real globals.
-    let key = Value::str(name);
     let b = fr.ov.borrow().raw_get(&key);
-    if b.is_nil() {
+    Ok(if b.is_nil() {
         st.globals_ref().borrow().raw_get(&key)
     } else {
         b
-    }
+    })
 }
 
 fn eval_list(st: &mut State, env: &Scope, fr: &Frame, es: &[Expr]) -> R<Vec<Value>> {
@@ -734,7 +838,7 @@ fn eval(st: &mut State, env: &Scope, fr: &Frame, e: &Expr) -> R<Value> {
         Expr::Num(n) => Value::Number(*n),
         Expr::Str(s) => Value::Str(Rc::new(s.clone())),
         Expr::Vararg => fr.varargs.first().cloned().unwrap_or(Value::Nil),
-        Expr::Name(n) | Expr::Upval(n) => lookup(st, env, fr, n),
+        Expr::Name(n) | Expr::Upval(n) => lookup(st, env, fr, n)?,
         Expr::Index(o, k) => {
             let ov = eval(st, env, fr, o)?;
             let kv = eval(st, env, fr, k)?;
@@ -744,7 +848,7 @@ fn eval(st: &mut State, env: &Scope, fr: &Frame, e: &Expr) -> R<Value> {
             .into_iter()
             .next()
             .unwrap_or(Value::Nil),
-        Expr::Function(f) => closure(f, env, &fr.ov, fr.dialect),
+        Expr::Function(f) => closure(f, env, &fr.ov, fr.dialect, &fr.chunk_env),
         Expr::Paren(inner) => eval(st, env, fr, inner)?,
         Expr::Bin(BinOp::And, a, b, _) => {
             let l = eval(st, env, fr, a)?;

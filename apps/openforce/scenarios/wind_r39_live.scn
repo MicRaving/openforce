@@ -18,6 +18,7 @@
 #           the front raises the wind, then it settles.
 #   ORIGINAL - `environment original`: the shipped rules (the table's gentle sway at its fixed
 #           amplitude, the water as baked, no calm mirror) for the same storm, then modern again.
+# owner-review: how plants and water move per wind strength and direction
 set covers render
 set windowmode borderless
 set daylight on
@@ -76,6 +77,8 @@ weather clear
 wait 20s
 weather storm
 wait 45s
+# expect: the storm weather is not in force; source: header (KIND)
+expect weather contains kind storm
 weather clear
 wait 30s
 
@@ -83,7 +86,11 @@ wait 30s
 environment original
 weather storm
 wait 40s
+# expect: the original environment is not in force; source: header (ORIGINAL)
+expect weather contains modern false
 environment modern
 wait 30s
+# expect: the modern environment did not come back; source: header (ORIGINAL)
+expect weather contains modern true
 weather clear
 wait 5s

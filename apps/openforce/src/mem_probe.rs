@@ -326,7 +326,8 @@ pub fn mark(label: &str) {
         };
         let live = LIVE.load(Ordering::Relaxed);
         let peak = PEAK.load(Ordering::Relaxed);
-        let (ws, private) = process_bytes();
+        let memory = crate::process_memory::read();
+        let (ws, private) = (memory.working_set, memory.private);
         // Copy under the lock, resolve outside it.
         let blocks: Vec<(usize, Arc<Backtrace>)> = BLOCKS
             .lock()
@@ -374,41 +375,4 @@ pub fn mark(label: &str) {
             }
         }
     });
-}
-
-/// `(working set, private bytes)` of this process.
-#[cfg(windows)]
-fn process_bytes() -> (usize, usize) {
-    #[repr(C)]
-    struct Counters {
-        cb: u32,
-        faults: u32,
-        peak_ws: usize,
-        ws: usize,
-        quota_peak_paged: usize,
-        quota_paged: usize,
-        quota_peak_nonpaged: usize,
-        quota_nonpaged: usize,
-        pagefile: usize,
-        peak_pagefile: usize,
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
-    }
-    let mut c: Counters = unsafe { std::mem::zeroed() };
-    c.cb = std::mem::size_of::<Counters>() as u32;
-    // SAFETY: the structure is the documented PROCESS_MEMORY_COUNTERS and `cb` is its size.
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    if ok == 0 {
-        (0, 0)
-    } else {
-        (c.ws, c.pagefile)
-    }
-}
-
-#[cfg(not(windows))]
-fn process_bytes() -> (usize, usize) {
-    (0, 0)
 }

@@ -27,6 +27,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+// The heavy loads off the UI thread (EDAUD-46): a Job runs on its own thread, the status bar
+// names it with its progress, and its Cancel abandons the result.
+mod background;
 // The Assets hub (UX-20): browse the project's and the game's pictures, sounds, models and
 // videos as tiles, import by drag and drop, and the UI skins and layouts tools.
 mod assets;
@@ -55,6 +58,10 @@ mod original;
 // pointer and base mount (`base.ofpak`, the folder packs and the patches), so every reader works
 // on a 0.1.6 archive-only install as it does on the original tree.
 mod install;
+// The guard against shipped game text (GAMEDATA-UNDEAD): the test-only scan of every tracked
+// file against the install's Lua sources' string literals.
+#[cfg(test)]
+mod shipped_guard;
 // The Lua data writer (M-E3/M-E4): a table's values, a text patch that changes only the edited
 // row or field, and the two mod files it writes (a mesh name, a spell cue).
 mod luadata;

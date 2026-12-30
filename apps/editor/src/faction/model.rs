@@ -60,8 +60,9 @@ pub const OBJECT_OUTLINES: u16 = 2057;
 pub const BUILDING_OUTLINES: u16 = 2030;
 /// Extended descriptions (2059).
 pub const DESCRIPTIONS: u16 = 2059;
-/// OpenForce's race extension (2037).
+/// OpenForce's race extension (2037) and race body extension (2038).
 pub const RACE_EXTENSION: u16 = sf_game::rts::catalog::RACE_EXTENSION;
+pub const RACE_BODY_EXTENSION: u16 = sf_game::rts::catalog::RACE_BODY_EXTENSION;
 pub const BUILDING_EXTENSION: u16 = sf_game::rts::catalog::BUILDING_EXTENSION;
 pub const UNIT_EXTENSION: u16 = sf_game::rts::catalog::UNIT_EXTENSION;
 pub const UPGRADE_EXTENSION: u16 = sf_game::rts::catalog::UPGRADE_EXTENSION;
@@ -160,6 +161,9 @@ pub struct Faction {
     /// Why the project's `ai/profiles.json` cannot be read, when it cannot (filled like `ai`).
     pub ai_error: Option<String>,
     pub rune_race: u8,
+    /// The race's own worker body items (plain, employed) from chunk 2038, when it has them;
+    /// `None` means the engine race's hard-coded pair.
+    pub worker_body: Option<(u16, u16)>,
     pub headquarters: Option<(u8, u8, u8)>,
     pub monument: Option<Monument>,
     pub buildings: Vec<Building>,
@@ -192,6 +196,14 @@ impl Faction {
             ));
         }
         let rune_race = rune_race_of(doc, race);
+        let worker_body = doc
+            .row_exists(RACE_BODY_EXTENSION, key)
+            .then(|| {
+                let plain = u16_at(doc, RACE_BODY_EXTENSION, key, "BodyPlain");
+                let employed = u16_at(doc, RACE_BODY_EXTENSION, key, "BodyEmployed");
+                (plain != 0).then_some((plain, if employed == 0 { plain } else { employed }))
+            })
+            .flatten();
         let headquarters = headquarters_of(doc, race);
         let monument_kind = monument_of(doc, race);
         let monument = monument_kind.and_then(|kind| {
@@ -323,7 +335,11 @@ impl Faction {
                 let building = u16_at(doc, ITEMS, id, "BuildingID");
                 let unit = u16_at(doc, ITEMS, id, "UnitID");
                 let belongs = match kind {
-                    7 | 9 => building_set.contains(&building),
+                    7 | 9 => {
+                        rune_race != 0
+                            && building_set.contains(&building)
+                            && u8_at(doc, ITEMS, id, "ItemType2") == rune_race
+                    }
                     6 | 8 => roster_units.contains(&unit),
                     _ => false,
                 };
@@ -363,6 +379,7 @@ impl Faction {
             ai: None,
             ai_error: None,
             rune_race,
+            worker_body,
             headquarters,
             monument,
             buildings,
@@ -456,13 +473,10 @@ fn costs(
 }
 
 fn icon_of(doc: &TableDoc, item: u16) -> Option<String> {
-    doc.child_rows(ITEM_UI, i64::from(item))
-        .first()
-        .and_then(|row| row.fields.iter().find(|f| f.name == "MeshName"))
-        .and_then(|f| f.value.as_str())
-        .map(str::trim)
+    doc.value_of(ITEM_UI, i64::from(item), "MeshName")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .map(|mesh| mesh.trim().to_string())
         .filter(|mesh| !mesh.is_empty())
-        .map(str::to_string)
 }
 
 fn headquarters_of(doc: &TableDoc, race: u8) -> Option<(u8, u8, u8)> {

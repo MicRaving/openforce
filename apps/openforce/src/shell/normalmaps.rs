@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `normal_maps` setting (ours, `RENDER-01-R26-visnorm31-2`; owner decision 2026-12-06):
+//! The `normal_maps` setting (ours, `RENDER-01-90`; owner decision 2026-12-06):
 //! whether the renderer draws the **generated** tangent-space normal maps the HD tier carries
 //! beside its colour textures (`<stem>_n.ktx2`), and how strongly. The key is `[Graphic]
 //! NormalMaps`: 0 off (the SF1 look), 1 low (0.6), 2 medium (1.0), 3 high (1.5), **off** when the
@@ -17,7 +17,7 @@ static FORCED: Mutex<Option<NormalMaps>> = Mutex::new(None);
 
 /// Force the setting for the scenario run (`None`: the settings file decides). Applied at once:
 /// a scripted run without `set config` never reaches [`super::settings`]'s graphics pass, so the
-/// scenario's word is the only place the renderer hears it (RENDER-01-R26-visnorm31-2).
+/// scenario's word is the only place the renderer hears it (RENDER-01-90).
 pub fn force(mode: Option<NormalMaps>) {
     if let Ok(mut forced) = FORCED.lock() {
         *forced = mode;

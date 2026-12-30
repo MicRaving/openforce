@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Generated tangent-space normal maps for the HD texture tier (ours,
-//! `RENDER-01-R26-visnorm31-2`).
+//! `RENDER-01-90`).
 //!
 //! SF1 has no normal maps: its material image names none, its second texture stage is a detail
-//! atlas (RENDER-01-R26-visnorm31-1). A modern look can still take a **generated** tangent-space
+//! atlas (RENDER-01-89). A modern look can still take a **generated** tangent-space
 //! normal map from a colour texture: the picture's luminance becomes a **multi-scale height
 //! field** (a small Laplacian pyramid, [`BAND_WEIGHTS`]), a Sobel gradient becomes the slope, and
 //! the slope is folded into a tangent-space normal (`x` into red, `y` into green, `z` rebuilt in
@@ -18,16 +18,19 @@
 //! and the coarsest is damped too (painted light and shade, which the map must not shade twice).
 //!
 //! **Which textures.** A **ground** (`landscape_island_*`, the terrain's own pictures), a
-//! **building** (`building_*`, without a decal) and a **worn equipment piece** (`equipment_*`
-//! that a figure wears: weapons and shields, helmets, armour attachments) — never a figure, a
-//! face, a carried good, a decal, a UI picture, an effect or cut-out foliage: those either carry
-//! a painted face, a soft shape or a cut-out that a height field would invent relief into.
-//! [`eligible`] is the name rule.
+//! **building** (`building_*`, without a decal), a **worn equipment piece** (`equipment_*`
+//! that a figure wears: weapons and shields, helmets, armour attachments) and a **rock**
+//! ([`is_rock`], `RENDER-01-R27-relief205-1`) - never a figure, a face, a carried good, a decal,
+//! a UI picture, an effect, bark or cut-out foliage: those either carry a painted face, a soft
+//! shape or a cut-out that a height field would invent relief into, or (body armour, bark) show
+//! no difference at the game's distances. [`eligible`] is the name rule.
 //!
 //! **Painted lighting (ours).** A picture whose luminance varies strongly at a large scale has its
 //! light and shade painted into the colour (a dark wall side, a bright roof); a normal map from it
 //! would shade the same slope a second time. [`painted_lighting`] measures the low-pass luminance's
 //! standard deviation and skips those pictures. A picture with no relief at all is skipped too.
+//! A rock is exempt from the painted-light skip ([`skip_reason`]): its wide spread is dirt, moss
+//! and snow on the stone, and the height field stops below that scale.
 //!
 //! The threshold and the strength are **ours** — a look, not a rule of the game.
 
@@ -75,7 +78,7 @@ impl Default for Settings {
 /// Why a texture was left alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
-    /// Not a ground or a building ([`eligible`]).
+    /// Not a ground, a building, a worn piece or a rock ([`eligible`]).
     NotEligible,
     /// Painted lighting: the colour already carries the light.
     PaintedLighting,
@@ -103,9 +106,27 @@ impl Report {
     }
 }
 
-/// Whether `stem` belongs to the ground, building or worn-equipment family a generated normal
-/// map is made for. Never a figure, a face, a carried good, a decal, a UI picture, an effect or
-/// cut-out foliage.
+/// Whether `stem` is a rock's picture (ours, `RENDER-01-R27-relief205-1`): a `nature_prop_*`
+/// with the word `granite` or one that begins with `rock`. Not a decal; not a lava rock (painted
+/// almost black, so a bent normal shows nothing); not a desert rock (no shipped map places one).
+pub fn is_rock(stem: &str) -> bool {
+    let name = stem.to_ascii_lowercase();
+    let Some(rest) = name.strip_prefix("nature_prop_") else {
+        return false;
+    };
+    let mut rock = false;
+    for word in rest.split('_') {
+        match word {
+            "lava" | "desert" | "decal" => return false,
+            _ => rock |= word == "granite" || word.starts_with("rock"),
+        }
+    }
+    rock
+}
+
+/// Whether `stem` belongs to the ground, building, worn-equipment or rock family a generated
+/// normal map is made for. Never a figure, a face, a carried good, a decal, a UI picture, an
+/// effect, bark or cut-out foliage.
 pub fn eligible(stem: &str) -> bool {
     let name = stem.to_ascii_lowercase();
     if name.ends_with("_n") {
@@ -128,7 +149,7 @@ pub fn eligible(stem: &str) -> bool {
         // soft or round, and its little mesh is not the surface the close view sees.
         return !name.starts_with("equipment_good_");
     }
-    false
+    is_rock(&name)
 }
 
 /// The luminance of `rgba` (sRGB, `0..=1` by the perceptual weights).
@@ -276,6 +297,21 @@ pub fn flat_texture(rgba: &[u8], w: u32, h: u32) -> bool {
     sd < FLAT_DETAIL_SD
 }
 
+/// Why the picture of `stem` gets no map, or `None` when it gets one. A rock is asked only for
+/// relief: the dirt and snow on a stone read as painted light ([`painted_lighting`]), and a
+/// low-pass that wide never enters the height field; without the exemption three of the eight
+/// granite pictures would stay flat beside their mapped neighbours
+/// (`RENDER-01-R27-relief205-1`).
+pub fn skip_reason(stem: &str, rgba: &[u8], w: u32, h: u32) -> Option<Skip> {
+    if !eligible(stem) {
+        return Some(Skip::NotEligible);
+    }
+    if !is_rock(stem) && painted_lighting(rgba, w, h) {
+        return Some(Skip::PaintedLighting);
+    }
+    flat_texture(rgba, w, h).then_some(Skip::Flat)
+}
+
 /// The normal of one texel from a height field: the Sobel slope at `(x, y)`, scaled by
 /// `strength`, into the map's `x`/`y` convention (`x` along `+u`, `y` along `+v`, rising height
 /// tilts the normal against the slope).
@@ -398,7 +434,7 @@ pub fn output_stem(stem: &str) -> String {
     stem.to_string()
 }
 
-/// Every ground and building the HD tier holds a colour file for, with its generated normal map
+/// Every [`eligible`] picture the HD tier holds a colour file for, with its generated normal map
 /// written beside it (`textures_hd/<stem>_n.ktx2`). `only` filters the stems further (a pilot's
 /// substring); `force` writes a map that already exists again.
 pub fn generate_for_folder(
@@ -462,12 +498,8 @@ pub fn generate_for_folder(
             }
         };
         let (w, h) = (image.width, image.height);
-        if painted_lighting(&image.pixels, w, h) {
-            report.skipped.push((target_stem, Skip::PaintedLighting));
-            continue;
-        }
-        if flat_texture(&image.pixels, w, h) {
-            report.skipped.push((target_stem, Skip::Flat));
+        if let Some(why) = skip_reason(&stem, &image.pixels, w, h) {
+            report.skipped.push((target_stem, why));
             continue;
         }
         let normal = normal_ktx2(&image.pixels, w, h, settings)?;
@@ -560,6 +592,62 @@ mod tests {
         assert!(!eligible("landscape_island_002_grass_n"));
         assert!(!eligible("equipment_helmet_male_knight_gold_n"));
         assert!(!eligible("face_human_male1"));
+    }
+
+    #[test]
+    fn a_rock_is_eligible_and_bark_armour_and_lava_are_not() {
+        for rock in [
+            "nature_prop_greenland_rock3_extra_large",
+            "nature_prop_greenland_rock_menhir",
+            "nature_prop_mountain_granite_large1",
+            "nature_prop_rock_great_red",
+            "Nature_Prop_Mountain_Granite_Medium1",
+        ] {
+            assert!(is_rock(rock) && eligible(rock), "{rock}");
+        }
+        for other in [
+            "nature_prop_lava_rock_01_id1",
+            "nature_prop_lava_stones_grey_id1",
+            "nature_prop_desert_rock_group_02_id3",
+            "nature_prop_stone_sword",
+            "nature_prop_mountain_stonemushroom_medium_id1",
+            "nature_prop_rock_decal",
+            "nature_prop_greenland_rock1_large_n",
+            "nature_tree_mountain_pine_id1",
+            "figure_human_paladin_cold_id1",
+            "figure_hero_female_chest_plate_knight_silver_id1",
+        ] {
+            assert!(!eligible(other), "{other}");
+        }
+    }
+
+    /// `RENDER-01-R27-relief205-1`: a stone with a wide bright patch (snow, lichen) reads as
+    /// painted light; a rock is mapped all the same, a building with the same picture is not, and
+    /// a flat picture is skipped even when it is a rock's.
+    #[test]
+    fn a_rock_with_a_wide_pale_patch_is_not_painted_light() {
+        let stone = noisy(64, 64);
+        let sheet = rgba(64, 64, |x, y| {
+            if x < 32 {
+                [250, 250, 250, 255]
+            } else {
+                let at = ((y * 64 + x) * 4) as usize;
+                [stone[at], stone[at + 1], stone[at + 2], 255]
+            }
+        });
+        assert!(painted_lighting(&sheet, 64, 64));
+        let rock = "nature_prop_greenland_rock_menhir";
+        assert_eq!(skip_reason(rock, &sheet, 64, 64), None);
+        assert_eq!(
+            skip_reason("building_human_house_id1", &sheet, 64, 64),
+            Some(Skip::PaintedLighting)
+        );
+        assert_eq!(
+            skip_reason("nature_tree_beech_large_id1", &sheet, 64, 64),
+            Some(Skip::NotEligible)
+        );
+        let flat = rgba(64, 64, |_, _| [120, 130, 90, 255]);
+        assert_eq!(skip_reason(rock, &flat, 64, 64), Some(Skip::Flat));
     }
 
     #[test]

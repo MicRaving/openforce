@@ -307,6 +307,11 @@ fn the_mount_root_is_the_install_or_the_environment() {
     assert_eq!(mods_root(install), install.to_path_buf());
     std::env::set_var("OPENFORCE_MODS_ROOT", "D:/mods-test");
     assert_eq!(mods_root(install), PathBuf::from("D:/mods-test"));
+    // MODREPO-01-76: a relative root is made absolute once, here, so no later join doubles.
+    std::env::set_var("OPENFORCE_MODS_ROOT", "relative/mods-root");
+    let relative_root = mods_root(install);
+    assert!(relative_root.is_absolute(), "{relative_root:?}");
+    assert!(relative_root.ends_with(Path::new("relative").join("mods-root")));
     match saved {
         Some(value) => std::env::set_var("OPENFORCE_MODS_ROOT", value),
         None => std::env::remove_var("OPENFORCE_MODS_ROOT"),
@@ -548,5 +553,124 @@ fn event_scripts_follow_the_platform_the_load_order_and_run_once() {
         "the platform-7 entry stays off another platform"
     );
     assert!(ModSet::default().event_scripts(7).is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The LAN identity's fixture: an add-on option, an overlay option and one that binds nothing
+/// (a look), in the order `keys` lists them.
+fn options_mod(root: &Path, keys: [&str; 3]) -> ModSet {
+    let options: Vec<String> = keys
+        .iter()
+        .map(|k| format!(r#"{{ "key": "{k}", "kind": "bool" }}"#))
+        .collect();
+    write(
+        root,
+        "mods/layers/sfmod.json",
+        format!(
+            r#"{{ "id": "layers", "version": "1", "options": [ {} ],
+                 "addons": [ {{ "option": "story", "platform": 7, "script": "script/p7/a.lua" }} ],
+                 "overlays": [ {{ "option": "wares", "data": "data/wares" }} ] }}"#,
+            options.join(", ")
+        )
+        .as_bytes(),
+    );
+    write(root, "mods/layers/script/p7/a.lua", b"x = 1\n");
+    write(root, "mods/layers/data/wares/2005.json", b"{}");
+    write(root, "mods/layers/textures/bird.dds", b"bird");
+    list(root, &[("layers", "mods/layers")]);
+    let set = ModSet::resolve(root);
+    assert!(!set.is_empty(), "{:?}", set.notes());
+    set
+}
+
+/// MODREPO-01-162: every gameplay option and its value is part of the LAN identity, whichever way
+/// the option reaches the game and in whatever order the manifest lists it; a presentation option
+/// never is, on its own or beside others.
+#[test]
+fn the_lan_identity_holds_every_gameplay_option_and_no_presentation_option() {
+    let root = scratch("lan-options");
+    let set = options_mod(&root, ["story", "wares", "birds"]);
+    let with = |on: &[(&str, i32)]| {
+        on.iter()
+            .fold(set.clone(), |s, (k, v)| s.with_option("layers", k, *v))
+    };
+    // All off: nothing counts, but the list still names the mod and its options.
+    assert_eq!(set.gameplay_hash(), "");
+    assert!(set.gameplay_mods().is_empty());
+    let lan = set.lan_mods();
+    assert_eq!(lan.len(), 1);
+    assert!(lan[0].inert);
+    assert_eq!(
+        lan[0].options,
+        vec![("story".to_string(), 0), ("wares".to_string(), 0)],
+        "the look is not listed"
+    );
+    // Presentation only: still no difference.
+    assert_eq!(with(&[("birds", 1)]).gameplay_hash(), "");
+    assert_eq!(with(&[("birds", 1)]).lan_mods(), lan);
+
+    let story = with(&[("story", 1)]).gameplay_hash();
+    let wares = with(&[("wares", 1)]).gameplay_hash();
+    let both = with(&[("story", 1), ("wares", 1)]).gameplay_hash();
+    assert!(!story.is_empty() && !wares.is_empty());
+    assert!(story != wares && both != story && both != wares);
+    assert_eq!(with(&[("story", 1), ("birds", 1)]).gameplay_hash(), story);
+    assert!(!with(&[("story", 1)]).lan_mods()[0].inert);
+
+    let other = scratch("lan-options-order");
+    let swapped = options_mod(&other, ["birds", "wares", "story"]);
+    assert_eq!(
+        swapped.with_option("layers", "story", 1).gameplay_hash(),
+        story
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
+/// MODREPO-01-162: the settings file's values now are the ones a map load reads for an add-on; an
+/// overlay's option keeps the value the database was merged with.
+#[test]
+fn a_changed_option_counts_as_the_game_reads_it() {
+    let root = scratch("lan-options-now");
+    let set = options_mod(&root, ["story", "wares", "birds"]);
+    let now: std::collections::BTreeMap<String, i32> = [
+        ("layers.story".to_string(), 1),
+        ("layers.wares".to_string(), 1),
+    ]
+    .into();
+    let options = set.with_current_options(&now).lan_mods()[0].options.clone();
+    assert_eq!(
+        options,
+        vec![("story".to_string(), 1), ("wares".to_string(), 0)]
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// MODREPO-01-162: "Play versus maps solo" binds no file; the program reads it, so it is listed.
+#[test]
+fn an_option_the_program_reads_is_a_gameplay_option() {
+    let root = scratch("lan-options-program");
+    let one = r#""options": [ { "key": "versus-solo", "kind": "bool" } ]"#;
+    for id in ["restored-content", "another"] {
+        write(
+            &root,
+            &format!("mods/{id}/sfmod.json"),
+            format!(r#"{{ "id": "{id}", "version": "1", {one} }}"#).as_bytes(),
+        );
+    }
+    list(
+        &root,
+        &[
+            ("restored-content", "mods/restored-content"),
+            ("another", "mods/another"),
+        ],
+    );
+    let set = ModSet::resolve(&root)
+        .with_option("restored-content", "versus-solo", 1)
+        .with_option("another", "versus-solo", 1);
+    let lan = set.lan_mods();
+    assert_eq!(lan.len(), 1, "the same key of another mod is nothing");
+    assert_eq!(lan[0].id, "restored-content");
+    assert_eq!(lan[0].options, vec![("versus-solo".to_string(), 1)]);
     let _ = std::fs::remove_dir_all(&root);
 }

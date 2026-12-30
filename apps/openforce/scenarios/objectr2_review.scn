@@ -3,6 +3,8 @@
 #   1. the human foodstore's crane, 2. the sawmill's saw, 3. the smelting works' ramp,
 #   4. the poison plant, 5. a chest opened (the lid swings up once and holds).
 # Each moving part must move as a block; the rest of the object must stand.
+# owner-review: each animated part moves as a block while the rest stands
+# no check: no probe addresses one animated part; rigid motion of a part is seen, not read.
 set covers render
 set windowmode borderless
 set hdmodels on

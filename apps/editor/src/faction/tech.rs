@@ -618,6 +618,28 @@ fn u16_field(doc: &TableDoc, chunk: u16, key: u16, field: &str) -> u16 {
         .unwrap_or(0)
 }
 
+/// The research row's `ProductionTime` (a u32 column).
+pub(super) fn u32_field(doc: &TableDoc, chunk: u16, key: u16, field: &str) -> u32 {
+    doc.value_of(chunk, i64::from(key), field)
+        .and_then(|value| value.as_u64())
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0)
+}
+
+/// A research cost column's field name by its column number (1..=7 in record order, not a good
+/// id; RTS-01-47 names the good each column is paid as, `buildtree::UPGRADE_COST_COLUMNS`).
+pub(super) fn column_field(column: u8) -> &'static str {
+    match column {
+        1 => "ResWood",
+        2 => "ResStone",
+        3 => "ResIron",
+        4 => "ResLenya",
+        5 => "ResAria",
+        6 => "ResMithril",
+        _ => "ResFood",
+    }
+}
+
 fn u8_field(doc: &TableDoc, chunk: u16, key: u16, field: &str) -> u8 {
     doc.value_of(chunk, i64::from(key), field)
         .and_then(|value| value.as_i64())
@@ -649,6 +671,8 @@ pub struct TechState {
     pub(crate) below_width: f32,
     /// Why the last edit was refused, shown under the header.
     pub notice: Option<(bool, String)>,
+    /// A scripted scroll for the inspector's next frame (`faction:scroll=N`), consumed once.
+    pub pending_scroll: Option<f32>,
     /// The graph for `(race, document revision)`, so a redraw does not rescan the tables.
     cache: Option<(u8, u64, std::rc::Rc<TechGraph>)>,
     /// The project folder the layout file lives in (`None` while no project is open).
@@ -784,6 +808,7 @@ mod tests {
             ai: None,
             ai_error: None,
             rune_race: 7,
+            worker_body: None,
             headquarters,
             monument: None,
             buildings,

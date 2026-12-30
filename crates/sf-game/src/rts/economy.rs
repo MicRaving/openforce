@@ -330,19 +330,21 @@ impl World {
             let d = self.rts.building_data.entry(to).or_default();
             d.loads = d.loads.saturating_add(1);
         }
-        self.add_good(owner, race, good::FOOD, DELIVERY);
+        self.add_good(index, owner, race, good::FOOD, DELIVERY);
         if let Some(f) = self.figure_mut(index) {
             f.good = 0;
         }
     }
 
-    /// Add to a player's goods on the side of `race` (0x006A2A80) and tell the UI.
-    pub(crate) fn add_good(&mut self, owner: u16, race: u8, g: u8, amount: u32) {
+    /// Add to a player's goods on the side of `race` (0x006A2A80) and tell the UI which worker
+    /// `figure` brought them (0x006C3880).
+    pub(crate) fn add_good(&mut self, figure: u16, owner: u16, race: u8, g: u8, amount: u32) {
         self.rts
             .stocks
             .get_mut(owner)
             .add(side_of_race(race), g, amount);
         self.rts.events.push(RtsEvent::Delivered {
+            figure,
             player: owner,
             good: g,
             amount,
@@ -404,24 +406,13 @@ impl World {
     /// (FIG-JOB-07): 84 -> 85, 86 -> 82, 89 -> 65, 22 / 91 -> 64, 96 -> 98, 99 / 100 -> 101,
     /// 9 -> 11, 15 -> 68 (the breeder goes in and starts again, 134), 58 -> 59, 61 / 66 -> 67,
     /// 53 -> 94, 55 -> 4. The steps, waits and swaps are the walk-step handler's
-    /// (`crate::collision`). A walk out to work that finds no way lets its target go and the
-    /// worker searches again (draft: the engine sets `NO_WAY_TO_TARGET` and job 3); a walk home or
-    /// to a store with no way ends as its arrival (as the hunters', RTS-01-19).
+    /// (`crate::collision`). A walk that finds no way ends the job ([`World::walk_failed`]).
     fn economy_walk(&mut self, index: u16, id: JobId, planner: &mut dyn Planner) {
         match self.walk_step(index, planner) {
             crate::collision::Walked::Moving => return,
             crate::collision::Walked::NoWay => {
-                let outward = [
-                    jobs::FARMER_WALK_TO_SOW,
-                    jobs::FARMER_WALK_TO_HARVEST,
-                    jobs::FISHER_WALK,
-                    jobs::GATHERER_WALK,
-                    jobs::SHRINE_WALK,
-                ];
-                if outward.contains(&id) {
-                    self.lose_work_target(index, id);
-                    return;
-                }
+                self.walk_failed(index);
+                return;
             }
             crate::collision::Walked::Arrived => {}
         }
@@ -446,35 +437,29 @@ impl World {
             }
             jobs::FISHER_WALK_HOME | jobs::FISHER_WALK_TO_STORE => self.fisher_drop(index),
             jobs::BREEDER_WALK_TO_STORE => self.breeder_drop(index),
-            jobs::BREEDER_WALK_HOME => self.enter_search(index, jobs::BREEDER_SEARCH),
+            // 15 -> 68 (0x007693A0, case 0xF): the breeder goes in at its farm's door — job 68
+            // with the building's door dwell (0x006E25A0), no door-type test on this arm —
+            // and job 68's end starts the work again (134 for the breeder). Before, it fed
+            // from outside at once.
+            jobs::BREEDER_WALK_HOME => {
+                let building = self.figure(index).map_or(0, |f| f.building);
+                let ticks = self.leave_ticks(building);
+                let at = self.figure(index).map_or(Cell::default(), |f| f.cell);
+                self.enter(
+                    index,
+                    crate::rts::workers::jobs::ENTER_BUILDING,
+                    0,
+                    building_target(building),
+                    at,
+                    0,
+                    ticks,
+                );
+            }
             jobs::GATHERER_WALK => self.gatherer_check(index),
             jobs::GATHERER_WALK_HOME | jobs::GATHERER_WALK_TO_STORE => self.gatherer_drop(index),
             jobs::SHRINE_WALK => self.shrine_check(index),
             jobs::SHRINE_WALK_HOME => self.shrine_drop(index),
             _ => self.civilian_idle(index),
-        }
-    }
-
-    /// A walk out to work found no way: the chosen field, fish, bush or deposit (or the cell to
-    /// sow) is free again and the worker goes back to its search.
-    fn lose_work_target(&mut self, index: u16, id: JobId) {
-        let (target, cell) = self
-            .rts
-            .workers
-            .get(&index)
-            .map_or((0, Cell::default()), |d| (d.target, d.area));
-        if id == jobs::FARMER_WALK_TO_SOW {
-            self.unmark_work(cell);
-        } else {
-            self.rts.reserved.remove(&target);
-        }
-        match id {
-            jobs::FARMER_WALK_TO_SOW | jobs::FARMER_WALK_TO_HARVEST => {
-                self.enter_timed(index, jobs::FARMER_WAIT, JobTarget::default())
-            }
-            jobs::FISHER_WALK => self.enter_timed(index, jobs::FISHER_SEARCH, JobTarget::default()),
-            jobs::GATHERER_WALK => self.enter_search(index, jobs::GATHERER_SEARCH),
-            _ => self.enter_search(index, jobs::SHRINE_SEARCH),
         }
     }
 
@@ -526,7 +511,7 @@ impl World {
                     refined_good(self.engine_building(r.kind), self.engine_race(race))
                 });
             if let Some(g) = made {
-                self.add_good(owner, race, g, DELIVERY);
+                self.add_good(index, owner, race, g, DELIVERY);
             }
         }
         self.enter_search(index, search);
@@ -556,23 +541,35 @@ impl World {
             f.good = good::MEAT;
         }
         self.rts.building_data.entry(building).or_default().fed = 0;
+        if self.breeder_carry(index) {
+            self.hold_tools(index, 0, 0);
+            return;
+        }
+        self.add_good(index, owner, race, good::FOOD, DELIVERY);
+        if let Some(f) = self.figure_mut(index) {
+            f.good = 0;
+        }
+        self.enter_search(index, jobs::BREEDER_SEARCH);
+    }
+
+    /// The breeder's walk with its meat (0x006DEC50): a food store of its race within
+    /// [`STORE_RADIUS`] of its building (9); `false` without one.
+    pub(crate) fn breeder_carry(&mut self, index: u16) -> bool {
+        let Some(f) = self.figure(index) else {
+            return false;
+        };
+        let (building, owner, race) = (f.building, f.owner, f.race);
         let home = self.rts.records.get(&building).map(|r| r.cell);
         let store = home.and_then(|h| {
             food_store(self.engine_race(race))
                 .and_then(|k| self.store_near(h, self.faction_building(race, k), owner))
         });
-        if let Some(store) = store {
-            if self.walk_to_building(index, jobs::BREEDER_WALK_TO_STORE, store) {
-                self.rts.workers.entry(index).or_default().deliver_to = store;
-                self.hold_tools(index, 0, 0);
-                return;
-            }
+        let Some(store) = store else { return false };
+        if !self.walk_to_building(index, jobs::BREEDER_WALK_TO_STORE, store) {
+            return false;
         }
-        self.add_good(owner, race, good::FOOD, DELIVERY);
-        if let Some(f) = self.figure_mut(index) {
-            f.good = 0;
-        }
-        self.enter_search(index, jobs::BREEDER_SEARCH);
+        self.rts.workers.entry(index).or_default().deliver_to = store;
+        true
     }
 
     /// A feed (0x006E7A30, after the job's 10000 ms): the building counts it (x-data 5 + 1).
@@ -753,6 +750,52 @@ mod tests {
         w.rts.records.insert(1, store(Cell::new(42, 30)));
         w.rts.records.insert(2, store(Cell::new(18, 30)));
         assert_eq!(w.store_near(home, 8, 1), Some(1));
+    }
+
+    /// FIG-JOB-58 (0x007693A0 case 15 -> 68; dispatcher arm 0x006E4820): the
+    /// breeder's walk home ends in the enter-building job at the farm door, not straight in
+    /// the search — job 68's end starts the work (134) again.
+    #[test]
+    #[allow(clippy::expect_used, clippy::indexing_slicing)]
+    fn a_breeder_walking_home_goes_in_at_the_door() {
+        use crate::figure::Cell;
+        use crate::job::JobTable;
+        use crate::map::MapGrid;
+        use crate::rts::construction::building_flags;
+        use crate::Figure;
+
+        let mut world = World::new(MapGrid::flat(48), JobTable::from_millis(&[]));
+        world.rts.records.insert(
+            5,
+            crate::rts::construction::BuildingRecord {
+                cell: Cell::new(20, 20),
+                owner: 1,
+                kind: 12,
+                race: 1,
+                flags: building_flags::COMPLETE | building_flags::STANDING,
+                health: 100,
+                ..Default::default()
+            },
+        );
+        let mut breeder = Figure {
+            owner: 1,
+            race: 1,
+            cell: Cell::new(21, 20),
+            building: 5,
+            ..Figure::default()
+        };
+        breeder.job.id = jobs::BREEDER_WALK_HOME;
+        breeder.job.walk_to = (21, 20);
+        let slot = world.free_slot().expect("a slot");
+        world.insert(slot, breeder);
+
+        world.economy_walk(slot, jobs::BREEDER_WALK_HOME, &mut crate::GridPlanner);
+
+        assert_eq!(
+            world.figure(slot).map(|f| f.job.id),
+            Some(crate::rts::workers::jobs::ENTER_BUILDING),
+            "arriving home enters job 68 at the door"
+        );
     }
 
     /// econ12 (a): a store whose queue is empty pays nothing. The engine starts the work only

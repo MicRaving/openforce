@@ -335,7 +335,7 @@ fn hostile_slots(world: &World, avatar: u16, pick: impl Fn(&sf_game::Figure) -> 
             *i != avatar
                 && !f.is_free()
                 && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
-                && rules.hostile(me, f, |m| world.master_race(m))
+                && rules.hostile(me, f, |m| world.master_race(m), |o| world.clan_of(o))
                 && pick(f)
         })
         .map(|(i, _)| i)
@@ -710,7 +710,14 @@ impl Chooser {
 /// when a monument is already held or none is free.
 pub fn economy_claim_candidate(world: &World, avatar: u16) -> Option<Candidate> {
     let owner = world.figure(avatar).map(|f| f.owner)?;
-    if world.rts.monuments.values().any(|m| m.owner == owner) {
+    // A race monument the player holds is the seat's home; a bindstone (owner 1 from the start's
+    // hand-over, CAMPAIGN-01-13) and the hero monument are not race monuments and do not count.
+    if world
+        .rts
+        .monuments
+        .values()
+        .any(|m| m.owner == owner && world.monument_slot_race(m).is_some())
+    {
         return None;
     }
     let here = world.figure(avatar).map(|f| f.cell)?;

@@ -1,8 +1,9 @@
 # gates_r47_live: the live review of lane gates-r47, real time (`--realtime`), borderless at the
 # monitor's resolution (preview-gates-r47.bat). Each state is held 22 s of real time.
-#   A0. A chest's lid (SCRIPT-02-13): the chest at (132,260) stays shut for 22 s, then its loot is
-#       taken and the install's `_open` clip plays once (2 s) and holds. The HUD's chest list is
-#       fixed at load (seven entries; `chest_r47_list` proves it over 60 s).
+#   A0. A chest without an open clip (LOOT-01-19): the chest at (132,260), kind 1011, is one of the
+#       looks the install's `_open` clip does not fit, so its lid stays shut when its loot is taken;
+#       only its state changes. The HUD's chest list is fixed at load (seven entries;
+#       `chest_r47_list` proves it over 60 s).
 #   A. Greyfell's three scripted city gates (P63 n3773/n3774/n3775), one after the other:
 #      closed for 22 s, then the guard's flag opens it - watch the door leaf slide away over the
 #      next 22 s, the leaf's 5 s movie inside it.
@@ -12,6 +13,7 @@
 #   B. The tutorial's first stone gate (P78 n3276 at 157,426): closed 22 s, then `OpenDoor3276`
 #      and the two carved slabs sink into the ground. The remaining fifteen are proven by the
 #      capture run `gates_r47_tutorial`.
+# owner-review: the motion of gate leaves, stone slabs and moving building parts
 set covers render
 set windowmode borderless
 set wallclock on
@@ -30,14 +32,22 @@ setup reveal all
 # A0. The chest at (132,260): shut 22 s, then emptied.
 setup hero_at 130 260
 view 185,35.5,359.5,185,32.8,364
+# expect: the chest list is not the fixed seven; source: header (A0)
+expect chests.len == 7
+# expect: the chest at (132,260) does not start shut; source: header (A0); chest_r47.scn (chests.0)
+expect chests.0.open == false
 wait 22s
 setup empty_chest 132 260
 wait 22s
+# expect: taking the loot did not empty the chest; source: header (A0)
+expect chests.0.open == true
 
 # A1. The Liannon gate (461,320).
 setup hero_at 470 330
 view 600,90,390,645,55,448
 wait 22s
+# expect: the Liannon gate does not start closed; source: header (A1); SCRIPT-02-12
+expect object.461.320.kind == 2114
 setup flag GreyfellLiannonGateOpen on
 wait 22s
 
@@ -45,6 +55,10 @@ wait 22s
 setup hero_at 457 212
 view 600,90,310,640,55,325
 wait 22s
+# expect: the flag did not open the Liannon gate; source: SCRIPT-02-12
+expect object.461.320.kind == 2014
+# expect: the Farlorn gate does not start closed; source: header (A2); SCRIPT-02-12
+expect object.457.232.kind == 2114
 setup flag GreyfellFarlornGateOpen on
 wait 22s
 
@@ -52,12 +66,18 @@ wait 22s
 setup hero_at 419 140
 view 548,90,240,587,55,221
 wait 22s
+# expect: the flag did not open the Farlorn gate; source: SCRIPT-02-12
+expect object.457.232.kind == 2014
+# expect: the windwalls gate does not start closed; source: header (A3); SCRIPT-02-12
+expect object.419.158.kind == 2114
 setup flag GreyfellNWindwallsGateOpen on
 wait 22s
 
 # A4. A building's own looped movie (RENDER-01-31): the human sawmill's saw and the foodstore's
 # crane. Greyfell places no human sawmill, so the harness draws the install's own art beside the
 # hero; hold each long enough to judge the motion.
+# expect: the flag did not open the windwalls gate; source: SCRIPT-02-12
+expect object.419.158.kind == 2014
 setup scenery_building 5 184 287
 setup scenery_building 8 193 280
 setup hero_at 184 291
@@ -75,5 +95,9 @@ setup reveal all
 setup hero_at 157 440
 view 208,70,584,222,58,598
 wait 22s
+# expect: the tutorial's stone gate does not start closed; source: header (B); gates_r47_tutorial.scn
+expect object.157.426.kind == 2141
 setup flag OpenDoor3276 on
 wait 22s
+# expect: the flag did not open the tutorial's stone gate; source: header (B); gates_r47_tutorial.scn
+expect object.157.426.kind == 2162

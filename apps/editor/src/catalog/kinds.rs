@@ -180,6 +180,9 @@ pub struct Category {
     pub group: &'static str,
     /// The word a player reads, e.g. "Human".
     pub label: String,
+    /// The data's own label the display name came from, when the two differ ("Player Race
+    /// Darkelf" behind "Darkelf", EDAUD-42): the flyout shows it on hover.
+    pub raw: Option<String>,
 }
 
 impl Category {
@@ -194,6 +197,25 @@ impl Category {
             id: format!("{prefix}:{slug}"),
             group,
             label: label.into(),
+            raw: None,
+        }
+    }
+
+    /// A category that also knows the data's own label (the race rows, EDAUD-42).
+    pub fn with_raw(
+        group: &'static str,
+        prefix: &str,
+        slug: &str,
+        label: impl Into<String>,
+        raw: impl Into<String>,
+    ) -> Category {
+        let raw = raw.into();
+        let label: String = label.into();
+        Category {
+            id: format!("{prefix}:{slug}"),
+            group,
+            raw: (raw != label).then_some(raw),
+            label,
         }
     }
 }
@@ -368,16 +390,10 @@ impl Filter {
     }
 
     /// The search alone: every whitespace-separated word must occur somewhere in the entry's
-    /// text (case-insensitive).
+    /// text (the shared rule, `widgets::search_matches`).
     pub fn matches_text(&self, entry: &Entry) -> bool {
-        let needle = self.search.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return true;
-        }
-        let haystack = entry.haystack();
-        needle
-            .split_whitespace()
-            .all(|word| haystack.contains(word))
+        let needle = self.search.trim();
+        needle.is_empty() || crate::ui::widgets::search_matches(needle, &entry.haystack())
     }
 
     /// The category flyout alone: inside one group the chosen categories are alternatives;
@@ -431,9 +447,9 @@ impl PlacedSet {
     }
 }
 
-/// The display names of the races (`racevalues` 2022 `CreoID` -> its `StringID` text), in plain
-/// words: the shipped labels prefix the kind ("Player Race Human", "Clan Orc 1 (Grarg)",
-/// "Animal Wolf"), and the editor shows what the race is called, not the table's bookkeeping.
+/// The data's own race names by race byte (`racevalues` 2022 `CreoID` -> its `StringID` text,
+/// as the table spells them: "Player Race Darkelf", "Clan Dark Elf 1 (24)"). The display label
+/// a flyout shows is [`plain_race_name`] of it; the raw name stays on hover (EDAUD-42).
 fn race_names(db: &Database) -> BTreeMap<u8, String> {
     let mut out = BTreeMap::new();
     let Some(table) = db.table(RACES) else {
@@ -447,8 +463,7 @@ fn race_names(db: &Database) -> BTreeMap<u8, String> {
             .u16("StringID")
             .and_then(|id| db.text(id, LANGUAGE))
             .unwrap_or_default();
-
-        out.insert(race, plain_race_name(&name));
+        out.insert(race, name);
     }
     out
 }
@@ -489,9 +504,21 @@ pub fn plain_race_name(name: &str) -> String {
 /// A race's human name, or "Race N" where the data names none.
 fn race_label(races: &BTreeMap<u8, String>, race: u8) -> String {
     match races.get(&race).map(|s| s.trim()) {
-        Some(name) if !name.is_empty() => name.to_string(),
+        Some(name) if !name.is_empty() => plain_race_name(name),
         _ if race == 0 => "No race".to_string(),
         _ => format!("Race {race}"),
+    }
+}
+
+/// The Race category of one entry: the display label a player reads, the data's own name on
+/// hover (EDAUD-42).
+fn race_category(races: &BTreeMap<u8, String>, race: u8) -> Category {
+    let label = race_label(races, race);
+    match races.get(&race).map(|s| s.trim()) {
+        Some(raw) if !raw.is_empty() => {
+            Category::with_raw("Race", "race", &slug(&label), label, raw)
+        }
+        _ => Category::new("Race", "race", &slug(&label), label),
     }
 }
 
@@ -620,12 +647,7 @@ fn building_entries(db: &Database, races: &BTreeMap<u8, String>) -> Vec<Entry> {
         };
         let race = row.u8("RaceID").unwrap_or(0);
         let race_name = race_label(races, race);
-        let mut categories = vec![Category::new(
-            "Race",
-            "race",
-            &slug(&race_name),
-            race_name.clone(),
-        )];
+        let mut categories = vec![race_category(races, race)];
         let (function_id, function) = match building_function(id) {
             Some(pair) => pair,
             None if upgrade_hosts.contains(&id) => ("upgrades", "Offers upgrades"),
@@ -746,7 +768,7 @@ fn unit_entries(db: &Database, races: &BTreeMap<u8, String>) -> Vec<Entry> {
             ("creature", "Creature")
         };
         let mut categories = vec![
-            Category::new("Race", "race", &slug(&race_name), race_name.clone()),
+            race_category(races, race),
             Category::new("Role", "role", role.0, role.1),
         ];
         if db
@@ -1151,7 +1173,12 @@ fn summarise(entries: &[Entry]) -> Vec<CategorySummary> {
     counts
         .into_iter()
         .map(|((id, group, label), count)| CategorySummary {
-            category: Category { id, group, label },
+            category: Category {
+                id,
+                group,
+                label,
+                raw: None,
+            },
             count,
         })
         .collect()

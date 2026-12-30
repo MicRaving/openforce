@@ -1,0 +1,104 @@
+# requires sound :: the cue log and the music director's track exist only with the mixer (--packed)
+# sound216: what the original plays and ours did not (SOUND-01-53 to -56): the order clicks, the building's
+# select sound, the attack jingle, the night's ambience and music, the death's music. Everything is read
+# from the cue log and the music director's track; nobody has to listen. The opener that waits for a
+# cutscene is sound216_opener (Greyfell has none).
+set covers ui,audio,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+hour 12
+setup hero_at 190 297
+wait 2s
+# (1) By day the map's plain piece (SndTracks.lua: Greyfell PlainId 73).
+wait_until music.track == 73 within 60s
+# (2) The walk's click, the avatar alone. The cue is logged when the next sim tick takes it
+# from the order click, so wait for the cue, not for a fixed number of frames. `key space` is
+# the jump to the fight (it selects and centres the strongest enemy in view, INPUT-02), so the
+# camera is put on the avatar and the avatar selected directly.
+#
+# The avatar is the clicked figure: a plain right click on one's own figure is the walk order to
+# its cell (0x00A3F780; the follow order is Shift's, INPUT-01-06) and answers 0x13B. The first
+# right click on the start monument's projected model (object 1718) is the instant claim of the
+# free stone in reach instead (RTS-01-34), which is silent; the second is the walk order. A figure
+# target is pressed and released in one frame; a ground cell's press is held frames, which on a
+# slow machine passes the 0.3 s right-click threshold (0x00A35ED0) and becomes a drag.
+setup select_hero
+setup centre_camera
+wait 2s
+rclick hero
+wait 1s
+rclick hero
+wait_until sound.played contains ui_default_click.wav within 10s
+print sound.played
+expect sound.played contains ui_default_click.wav
+# (3) A second figure of the player follows the avatar: follow is Shift + right click on a
+# friendly figure (INPUT-01-06, behaviour 0x00A38C30, command 0xFB9); a plain right click on it
+# is the walk to its cell.
+setup spawn 777 188 294 1
+let b = nearest ally
+wait 1s
+click figure $b
+expect figure.$b.selected == true
+keydown shift
+rclick hero
+keyup shift
+wait_until sound.played contains ui_follow_success.wav within 10s
+print sound.played
+expect sound.played contains ui_follow_success.wav
+# (4) A building: selecting it sounds, selecting it again does not.
+setup building 4 198 304 complete
+wait 2s
+pan_to building 4
+click building 4
+wait_until sound.played contains ui_select_building.wav within 10s
+print sound.played
+expect sound.played contains ui_select_building.wav
+# (5) The attack: the order's own sound, then the jingle when a blow falls on the player's side, and
+# the fight's music.
+key space
+setup select_hero
+setup spawn 783 193 297 0
+let m = nearest hostile
+wait 1s
+rclick figure $m
+wait_until sound.played contains ui_attack_success.wav within 10s
+print sound.played
+expect sound.played contains ui_attack_success.wav
+wait_until sound.played contains ui_jingle_attack.wav within 60s
+wait_until music.fight != null within 30s
+wait_until music.track != 73 within 30s
+print music
+capture attacked
+# (6) The avatar falls: the death's piece over everything else.
+setup kill
+wait_until post_mortem == true within 10s
+wait_until music.track == 6 within 30s
+print music
+wait 2s
+click left px 640 400
+wait_until post_mortem == false within 10s
+# (7) Night: the night's piece, and the ambience of the night side only.
+setup peace
+hour 23
+wait_until music.track == 62 within 120s
+print music
+wait 60s
+print sound.ambience_onsets
+# A few takes of DrwSound.lua's battle voice lists are named by the script and not shipped by
+# the install (SOUND-01-5; the run above drew battle_hero01_m_hit_04 and battle_hero03_m_att_02):
+# a draw of one plays the dummy silence and its name stays in sound.missing once (SOUND-01-11,
+# SOUND-01-22). Every cue this scenario checks resolved.
+print sound.missing
+expect sound.missing lacks sample 'ui_default_click.wav' is not in the install
+expect sound.missing lacks sample 'ui_follow_success.wav' is not in the install
+expect sound.missing lacks sample 'ui_select_building.wav' is not in the install
+expect sound.missing lacks sample 'ui_attack_success.wav' is not in the install
+expect sound.missing lacks sample 'ui_jingle_attack.wav' is not in the install

@@ -1,0 +1,103 @@
+# sight224: the sight of the hero's own avatar in the real window (FOG-01-AVATAR, round 26).
+# The original's fog cycle gives the local player's own avatar a fixed sight of 80 cells at eye
+# +175 (0x0089A40B step 0x21, 0x0089A8CD(pos, 0x50, 0xAF)) whatever its race's day/night sight and
+# whatever the time of day; the hero's race 0 sight is 20 cells by day and 10 by night.
+#
+# Night light: the harness pins the drawn sun and sky at the golden hour (10:00) for every
+# scenario (OPENFORCE_HOUR), so the night tick below would otherwise show the HUD clock at night
+# over a day-lit picture. `set daylight on` runs the water, cloud and wind clock on the sim
+# clock, and the step `hour 22 run` (after the clock has reached tick 9000, 22:00) gives the
+# drawn sun and sky back to the game day from hour 22 on: the night state is drawn dark (mean
+# picture luminance about 23 against 88 by day).
+#
+#   1. day   (fresh Greyfell start, hero placed at (190, 297)): the veil, the minimap and the
+#            near-far edge over LAND: along the ray at 300 degrees from the hero the 80-cell
+#            sight reaches its full range with land beyond - (226, 236), 71 cells away, is lit,
+#            and (231, 227), 81 cells away, stands in the fog on open ground (the open sea lies
+#            north of the hero, where the veil's edge cannot be seen). A goblin 70 cells east is
+#            in the light, one 90 cells east is cloaked;
+#   2. night (the world clock run on to tick 9000, 22:00, daylight 0): the same 80-cell patch is
+#            lit around the hero although the race's night sight is 10 cells; the minimap patch
+#            and the edge over the same land are captured again.
+#
+# Every state is held for 20 s or more (review: borderless fullscreen, walls are wall-clock
+# seconds). For the lead's before/after: captures with this build against the old captures of
+# fog2_r39_shots (the hut at 26 cells was cloaked under the 20-cell rule and is lit now).
+set covers render,ui
+set windowmode borderless
+set daylight on
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1100s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup hero_at 190 297
+# The race-0 sight alone is 20 cells by day: an enemy at 70 cells east is outside it.
+setup spawn 161 260 297 0
+# An enemy at 90 cells east is outside the avatar's 80-cell sight as well.
+setup spawn 161 280 297 0
+# The farthest strategic zoom, the camera on the hero.
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wait 2s
+print tick
+print hero.cell
+print fog
+print minimap
+expect fog.enabled == true
+expect fog.drawn == true
+# A 20-cell sight holds 1,245 cells at most on open ground (plus the three-cell rim); the fresh
+# sight here is the 80-cell one, so the explored map is far past that.
+expect minimap.explored > 2000
+capture day_minimap
+wait 20s
+capture day_view
+
+# The edge of the 80-cell sight over land, north-east of the hero: 71 cells away (226, 236) is
+# lit, 81 cells away (231, 227) is in the fog with open land beyond it.
+pan_to cell 226 236
+wait 20s
+capture day_edge_71
+pan_to cell 231 227
+wait 20s
+capture day_edge_81
+
+# The clock run on to the night: tick 9000 is 22:00, daylight 0 (night runs from tick 8470,
+# 21:07, to 11930). A live run (wallclock) advances the sim one tick per frame, about 60 ticks
+# a second, so the wait budget is 900 s of game time (9000 ticks) - about two minutes here.
+# The hero's race sight drops to 10 cells at night, the 80-cell patch stays.
+wait_until tick >= 9000 within 900s
+hour 22 run
+wait 1s
+print tick
+print fog
+print minimap
+expect fog.lit_cells > 3000
+# The hero's 80-cell patch on the minimap at night, and the same land edge as by day.
+pan_to cell 190 297
+wait 20s
+capture night_minimap
+wait 20s
+capture night_view
+pan_to cell 226 236
+wait 20s
+capture night_edge_71
+pan_to cell 231 227
+wait 20s
+capture night_edge_81
+
+# East of the hero at 70 cells: a goblin spawned there now stands in the night light.
+setup spawn 161 260 297 0
+pan_to cell 262 297
+wait 20s
+capture night_enemy_70

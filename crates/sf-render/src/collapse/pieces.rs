@@ -46,8 +46,8 @@ pub const GUARD_PIECE: u16 = u16::MAX;
 #[derive(Debug)]
 pub struct TemplatePieces {
     /// The pieces mesh's own vertex buffer at the bind pose: each piece carries its own copy
-    /// of the vertices its triangles use (welded seam vertices are duplicated, so a piece can
-    /// never tear a neighbour's triangle), then the cap centres, then the guards.
+    /// of the source vertices its triangles use (so a piece can never tear a neighbour's
+    /// triangle, and a texture or normal seam stays one), then the cap centres, then the guards.
     pub vertices: Vec<Vertex>,
     /// Per vertex of that buffer, the piece that poses it. [`GUARD_PIECE`] marks a guard,
     /// which never moves.
@@ -94,18 +94,20 @@ impl Rng {
 
 /// The mesh's triangles in canonical vertex ids, plus the weld and the originals the assembly
 /// needs.
-struct Welded {
+pub(crate) struct Welded {
     /// Per source vertex, the first source vertex at its position (1 mm grid).
     weld: Vec<u32>,
     /// Per triangle: its three vertices in canonical ids.
-    canonical: Vec<[u32; 3]>,
-
+    pub(crate) canonical: Vec<[u32; 3]>,
+    /// Per triangle: its three source vertices, which carry the texture coordinate and the normal
+    /// of its side of a seam.
+    source: Vec<[u32; 3]>,
     /// Per triangle: its source submesh.
     submesh_of: Vec<usize>,
     positions: Vec<Vec3>,
 }
 
-fn weld_mesh(mesh: &Mesh) -> Welded {
+pub(crate) fn weld_mesh(mesh: &Mesh) -> Welded {
     let mut lookup: BTreeMap<[i64; 3], u32> = BTreeMap::new();
     let mut weld = Vec::with_capacity(mesh.vertices.len());
     for v in &mesh.vertices {
@@ -124,6 +126,7 @@ fn weld_mesh(mesh: &Mesh) -> Welded {
         .map(|v| Vec3::from_array(v.position))
         .collect();
     let mut canonical = Vec::new();
+    let mut source = Vec::new();
     let mut submesh_of = Vec::new();
     for (s, sm) in mesh.submeshes.iter().enumerate() {
         let end = (sm.first_index + sm.index_count).min(mesh.indices.len());
@@ -133,6 +136,7 @@ fn weld_mesh(mesh: &Mesh) -> Welded {
             let b = mesh.indices[i + 1] as usize;
             let c = mesh.indices[i + 2] as usize;
             canonical.push([weld[a], weld[b], weld[c]]);
+            source.push([a as u32, b as u32, c as u32]);
             submesh_of.push(s);
             i += 3;
         }
@@ -140,23 +144,24 @@ fn weld_mesh(mesh: &Mesh) -> Welded {
     Welded {
         weld,
         canonical,
+        source,
         submesh_of,
         positions,
     }
 }
 
-struct UnionFind {
+pub(crate) struct UnionFind {
     parent: Vec<u32>,
 }
 
 impl UnionFind {
-    fn new(n: usize) -> UnionFind {
+    pub(crate) fn new(n: usize) -> UnionFind {
         UnionFind {
             parent: (0..n as u32).collect(),
         }
     }
 
-    fn find(&mut self, x: u32) -> u32 {
+    pub(crate) fn find(&mut self, x: u32) -> u32 {
         let mut root = x;
         while self.parent[root as usize] != root {
             root = self.parent[root as usize];
@@ -170,7 +175,7 @@ impl UnionFind {
         root
     }
 
-    fn union(&mut self, a: u32, b: u32) {
+    pub(crate) fn union(&mut self, a: u32, b: u32) {
         let (ra, rb) = (self.find(a), self.find(b));
         if ra != rb {
             self.parent[ra as usize] = rb;
@@ -431,24 +436,32 @@ fn assemble(
     // The pieces mesh's own vertex buffer: every piece carries its own copy of the vertices
     // its triangles use. A vertex welded between two parts (or left on both sides of a plane
     // cut) exists twice, one per piece: a triangle then always poses with one piece, and
-    // nothing can tear across the map when the pieces fly apart. Piece-major order, then the
+    // nothing can tear across the map when the pieces fly apart. The copy is of the source
+    // vertex, not of the welded one: a seam's two sides keep their own texture coordinate and
+    // normal (the weld is for what hangs together, and for the caps' loops). Piece-major order, then the
     // cap centres (each with its piece), then the eight bounds guards.
     let mut vertices: Vec<Vertex> =
         Vec::with_capacity(mesh.vertices.len() + mesh.vertices.len() / 8);
     let mut vertex_piece: Vec<u16> = Vec::with_capacity(vertices.capacity());
-    // Per piece: original/canonical vertex -> the piece's copy of it.
+    // Per piece: source vertex -> the piece's copy of it (a welded vertex is the first of the
+    // source vertices in its place, and gets a copy for the caps only when no triangle used it).
     let mut copies: Vec<BTreeMap<u32, u32>> = vec![BTreeMap::new(); piece_count];
     for (p, piece) in pieces.iter().enumerate() {
         for &t in &piece.triangles {
-            for v in welded.canonical[t] {
-                let seen = copies[p].get(&v);
-                if seen.is_none() {
-                    let new = vertices.len() as u32;
+            for v in welded.source[t] {
+                copies[p].entry(v).or_insert_with(|| {
                     vertices.push(mesh.vertices[v as usize]);
                     vertex_piece.push(p as u16);
-                    copies[p].insert(v, new);
-                }
+                    vertices.len() as u32 - 1
+                });
             }
+        }
+        for v in piece.caps.iter().flat_map(|(rim, _)| rim) {
+            copies[p].entry(*v).or_insert_with(|| {
+                vertices.push(mesh.vertices[*v as usize]);
+                vertex_piece.push(p as u16);
+                vertices.len() as u32 - 1
+            });
         }
     }
     let mut cap_offsets = vec![0usize; piece_count];
@@ -513,7 +526,7 @@ fn assemble(
                 if welded.submesh_of[t] != s {
                     continue;
                 }
-                for v in welded.canonical[t] {
+                for v in welded.source[t] {
                     indices.push(copies[p][&v]);
                 }
             }
@@ -693,6 +706,44 @@ mod tests {
             assert!(c.x < 15.0 || c.x > 25.0, "a piece between the boxes: {c:?}");
         }
         assert!(table.piece_centroids.iter().any(|c| c.x > 25.0));
+    }
+
+    /// DEBRIS-SEAMS: the two sides of a texture or normal seam share a position, not a vertex.
+    #[test]
+    fn a_seam_keeps_both_its_sides() {
+        let mut mesh = two_patches();
+        // A third patch folded onto the first one's edge x = 10: other uvs, another normal.
+        let from = mesh.vertices.len();
+        patch(&mut mesh, 10, 10, [10.0, 0.0, 0.0], 0);
+        for v in &mut mesh.vertices[from..] {
+            v.normal = [1.0, 0.0, 0.0];
+            v.uv = [0.75, 0.25];
+        }
+        let table = extract(&mesh, 7).expect("pieces");
+        let corner = |v: &Vertex| (v.position, v.normal, v.uv).to_owned();
+        let sorted = |mut all: Vec<_>| {
+            all.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+            all
+        };
+        let source = sorted(
+            mesh.indices
+                .iter()
+                .map(|i| corner(&mesh.vertices[*i as usize]))
+                .collect(),
+        );
+        // Every corner of the source is drawn with its own values; only the caps come on top.
+        let mut drawn = sorted(
+            table
+                .indices
+                .iter()
+                .map(|i| corner(&table.vertices[*i as usize]))
+                .collect(),
+        );
+        assert_eq!(drawn.len(), source.len() + 3 * table.cap_triangles);
+        for want in &source {
+            let at = drawn.iter().position(|d| d == want).expect("a lost corner");
+            drawn.remove(at);
+        }
     }
 
     #[test]

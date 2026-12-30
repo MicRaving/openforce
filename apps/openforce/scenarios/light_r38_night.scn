@@ -2,6 +2,7 @@
 # NewLight (Att1 = Att2 = 1: near = far, the engine's step light) was dropped by the effect
 # evaluator; the special's own object effect was never hung on the chunk 0x1E bindstones. Each
 # state held 25 s (preview-light-r38.bat night).
+# owner-review: the bindstone's light at night
 set covers render
 set windowmode borderless
 set autostart on
@@ -23,4 +24,6 @@ wait 1s
 pan_to cell 187 293
 wheel 3
 wait 25s
+# expect: the bindstone's own effect is not drawn; source: header; RENDER-02-11
+expect render.effects.named contains Bindstone
 capture r38_night_bindstone

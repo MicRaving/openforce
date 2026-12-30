@@ -1,8 +1,11 @@
-# hud_r63c_claim: the unclaimed monument's claim button draws the bottom bar's own monument
-# art (`<>btToggleMonumentM`, `ui_btn_bottom_monument_*`, each quad 28 x 46, 0x00A4AEE0 /
-# 0x009CC110) at its authored size - the owner's check list item (the claim icon against
-# heromonumenticon.png). Capture only: the review pair for the report.
+# hud_r63c_claim: the unclaimed race monument's claim button is the race's rune place (r66 hud,
+# UI-01-113): `ui_btn_rune_slot_<race>_default` while the player's rune board holds a rune of
+# the race, else `..._empty`, drawn at its authored size, centred in the 46 x 46 slot (alpha 1.0
+# while the claim test passes, 0.7 otherwise; the click claims or opens the rune board). The
+# bottom-bar `ui_btn_bottom_monument_*` art stays only as the fallback of a monument without a
+# race. Capture only: the review pair for the report.
 set covers rts,ui
+set retired suite243, covered elsewhere: expect rts.monument!=null
 set window 1280 720
 set autostart on
 set speed 6

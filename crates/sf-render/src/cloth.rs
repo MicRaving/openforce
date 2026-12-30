@@ -9,6 +9,9 @@
 //!
 //! * **Particles** are the cloth's vertices welded by bind position, each with a *pin*: how hard
 //!   it is pulled to the skinned pose (`1` at the shoulder or waist, falling to `0` at the hem).
+//! * Where a refined figure has too many of them, the corners of the **shipped file's polygons**
+//!   ([`FileTable`]) are the particles and the vertices between them follow by their place in the
+//!   file's triangle (RENDER-10-L).
 //! * **Links** are the mesh's edges plus a second ring (bending) with their bind-pose lengths.
 //! * **Capsules** around the body's bones (spine, thighs, calves, arms) keep the cloth out of
 //!   the body; their ends are the posed bones, so they move with the pose.
@@ -27,6 +30,7 @@
 
 use crate::math::Vec3;
 use crate::scene::{Skeleton, SkinVertex, Vertex};
+use sf_assets::gltf::FILE_STEPS;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,6 +63,23 @@ static SCENARIO_CLOCK: AtomicU64 = AtomicU64::new(u64::MAX);
 /// back (`None`).
 pub fn set_scenario_clock(seconds: Option<f64>) {
     SCENARIO_CLOCK.store(seconds.map_or(u64::MAX, f64::to_bits), Ordering::Relaxed);
+}
+
+/// The game speed (CORE-01-15) as `f32` bits: the wall-clock step is this many times long.
+static PACE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// Run the cloth's wall-clock step `rate` times as fast (1: the plain game).
+pub fn set_pace(rate: f32) {
+    let rate = if rate.is_finite() && rate > 0.0 {
+        rate
+    } else {
+        1.0
+    };
+    PACE.store(rate.to_bits(), Ordering::Relaxed);
+}
+
+fn pace() -> f32 {
+    f32::from_bits(PACE.load(Ordering::Relaxed))
 }
 
 fn scenario_clock() -> Option<f64> {
@@ -101,6 +122,51 @@ static FIGURES: [std::sync::atomic::AtomicU32; 3] =
 /// The last step's cloth figures as `[running, resting small, unseen]` (the probes').
 pub fn figure_counts() -> [u32; 3] {
     [0, 1, 2].map(|i| FIGURES.get(i).map_or(0, |a| a.load(Ordering::Relaxed)))
+}
+
+/// How often seen figures changed side since [`reset_switch_counts`] (the step `measure`,
+/// PERF-01-R27-measure208-3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SwitchCounts {
+    /// Figures of the last step whose size lies inside the switch's margin.
+    pub in_margin: u32,
+    /// Changes to running cloth.
+    pub up: u32,
+    /// Changes to the stiff body.
+    pub down: u32,
+    /// Of both, those that undid the same figure's change of less than [`BACK_SECONDS`] before: a
+    /// flicker.
+    pub back: u32,
+}
+
+/// A change undone within this time counts as a flicker.
+pub const BACK_SECONDS: f64 = 2.0;
+
+/// In the order of [`SwitchCounts`].
+static SWITCHES: [std::sync::atomic::AtomicU32; 4] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+/// The counts since the last reset.
+pub fn switch_counts() -> SwitchCounts {
+    let [in_margin, up, down, back] = SWITCHES.each_ref().map(|n| n.load(Ordering::Relaxed));
+    SwitchCounts {
+        in_margin,
+        up,
+        down,
+        back,
+    }
+}
+
+/// Count from 0 again.
+pub fn reset_switch_counts() {
+    for n in &SWITCHES {
+        n.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Whether `share` lies where a figure keeps the side it has ([`lod_weight`]).
+fn in_margin(share: f32, threshold: f32) -> bool {
+    threshold > 0.0 && share >= threshold * 0.9 && share <= threshold * 1.1
 }
 
 /// Turn the cloth on or off (the `cloth_physics` setting).
@@ -193,6 +259,17 @@ const FOOT_WEIGHT: f32 = 0.5;
 /// 0.16..1.30, the same on both meshes (r67's edge share fell from 0.52 to 0.30 on the HD calf).
 const MAX_PATCH_AREA: f32 = 0.1;
 
+/// A refined figure whose head is more than this times as far before the hip as above it goes bent
+/// or on all fours: its free chains are wings, tails and jaws (RENDER-10-L). Measured over every
+/// figure with such chains: the reptile man 2.06, the scorpion, dogs and dragons more; the giant
+/// ape 1.83, the skerg 1.04, all others 0.5 and less.
+const MAX_LEAN: f32 = 1.95;
+/// A free bone that alone carries more than this share of a refined figure's file corners, in
+/// percent, holds a solid piece - a pack, a sack, a wing - and the figure has no cape
+/// (RENDER-10-L). Measured likewise: the throwers 18.1, the orc siege unit 17.7, Belial 12.5, the
+/// dark elf siege unit 9.9; the orc drummer 7.5, the dark elf shoulders 6.5 and less.
+const MAX_LUMP_PERCENT: usize = 9;
+
 /// One particle: the vertex whose skinned position is its target and the neighbour range.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -220,13 +297,50 @@ pub struct ClothSource {
     pub body_part: usize,
     pub particles: Vec<Particle>,
     pub links: Vec<Link>,
-    /// `(vertex, particle)`: every cloth vertex and the particle that moves it.
-    pub verts: Vec<[u32; 2]>,
+    /// Every vertex the cloth moves: the vertex, the particles at the corners of its triangle
+    /// (ten bits each, [`NO_PARTICLE`] for a corner the cloth does not have) and how far it is
+    /// towards each corner (a byte each, of [`FILE_STEPS`]). See [`follower`].
+    pub verts: Vec<[u32; 3]>,
     /// The wearer's body measured from the skinned mesh (RENDER-10-I): the cloth collides with it.
     pub capsules: Vec<BodyCapsule>,
     /// How many of [ClothSource::capsules] are the body's (the rest are the figure's weapon and
     /// shield, RENDER-10-J).
     pub body_capsules: usize,
+}
+
+/// A corner of a follower's triangle that is no cloth: it stays on its skinned place.
+const NO_PARTICLE: u32 = 1023;
+
+/// One entry of [`ClothSource::verts`]. A place is written in one way, whichever of the file's
+/// triangles its vertex was cut from and at whichever of its corners it stands: only the corners it
+/// has steps towards, a particle once, in the particles' order. So the copies of a point (a uv
+/// seam, a fold, two submeshes) move as one, and one that stands on a corner is that particle.
+fn follower(vertex: u32, corners: [Option<u32>; 3], steps: [u8; 3]) -> [u32; 3] {
+    let mut towards: BTreeMap<u32, u32> = BTreeMap::new();
+    for (p, s) in corners.into_iter().zip(steps).filter(|(_, s)| *s > 0) {
+        let p = p.unwrap_or(NO_PARTICLE).min(NO_PARTICLE);
+        *towards.entry(p).or_default() += u32::from(s);
+    }
+    let mut out = [
+        vertex,
+        NO_PARTICLE | NO_PARTICLE << 10 | NO_PARTICLE << 20,
+        0,
+    ];
+    for (k, (p, s)) in (0u32..).zip(towards) {
+        out[1] ^= (NO_PARTICLE ^ p) << (10 * k);
+        out[2] |= s << (8 * k);
+    }
+    out
+}
+
+/// Where the vertices of a refined part lie on the shipped file's polygons
+/// (`sf_assets::gltf::FilePolygons`, its submeshes joined).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileTable {
+    /// The file's triangles, as the part's vertices standing at their corners.
+    pub triangles: Vec<[u32; 3]>,
+    /// Per vertex the steps towards its triangle's second and third corner, and the triangle.
+    pub at: Vec<([u8; 2], u32)>,
 }
 
 /// How far the cloth went into the body in one frame ([`ClothSource::penetration`]).
@@ -247,9 +361,49 @@ pub struct PartInput<'a> {
     pub stem: &'a str,
     /// The part's vertices in the whole model's vertex array.
     pub range: Range<usize>,
+    /// A refined part's places on the shipped file's polygons, indexed like `skin`.
+    pub file: Option<&'a FileTable>,
     /// The part's skin, indexed from the start of `range`.
     pub skin: Option<&'a [SkinVertex]>,
     pub skeleton: &'a Skeleton,
+}
+
+impl PartInput<'_> {
+    /// The table, when it describes this part's vertices.
+    fn table(&self) -> Option<&FileTable> {
+        self.file.filter(|f| f.at.len() == self.range.len())
+    }
+
+    /// The vertices the cloth is made of: all of them, or in a `coarse` cloth the corners of the
+    /// file's polygons.
+    fn corners(&self, coarse: bool) -> Vec<usize> {
+        match self.table().filter(|_| coarse) {
+            Some(file) => {
+                let all: BTreeSet<u32> = file.triangles.iter().flatten().copied().collect();
+                all.into_iter()
+                    .map(|v| self.range.start + v as usize)
+                    .collect()
+            }
+            None => self.range.clone().collect(),
+        }
+    }
+}
+
+/// The triangles of a coarse cloth: a refined part's are the file's.
+fn polygons(indices: &[u32], parts: &[PartInput<'_>]) -> Vec<u32> {
+    let refined: Vec<(&PartInput<'_>, &FileTable)> =
+        parts.iter().filter_map(|p| Some((p, p.table()?))).collect();
+    let drawn = indices.as_chunks::<3>().0.iter().filter(|t| {
+        !refined
+            .iter()
+            .any(|(part, _)| part.range.contains(&(t[0] as usize)))
+    });
+    let mut out: Vec<u32> = drawn.flatten().copied().collect();
+    for (part, file) in &refined {
+        let start = part.range.start as u32;
+        out.extend(file.triangles.iter().flatten().map(|v| v + start));
+    }
+    out
 }
 
 fn lower(name: &str) -> String {
@@ -317,6 +471,29 @@ fn body_weight(parts: &[PartInput<'_>], v: usize) -> f32 {
 /// Whether a part is a robe (its skirt becomes cloth).
 fn is_robe(stem: &str) -> bool {
     stem.contains("_robe_")
+}
+
+/// Whether one free bone alone carries more than [`MAX_LUMP_PERCENT`] of the corners of the file's
+/// polygons among the part's `capes`. The refined vertices do not count, in neither cloth: a uv
+/// seam gives them copies the file has not, and the share is measured on the file.
+fn has_lump(part: &PartInput<'_>, capes: &[u32]) -> bool {
+    let corners: BTreeSet<usize> = part.corners(true).into_iter().collect();
+    let mut carried: BTreeMap<u32, usize> = BTreeMap::new();
+    for &v in capes.iter().filter(|v| corners.contains(&(**v as usize))) {
+        let skin = part.skin.and_then(|s| s.get(v as usize - part.range.start));
+        let bones = skin.into_iter().flat_map(|s| s.bone.iter().zip(s.weight));
+        let strongest = bones
+            .filter(|(b, _)| {
+                let bone = part.skeleton.bones.get(**b as usize);
+                bone.is_some_and(|b| is_cloth_bone(&b.name))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((b, _)) = strongest {
+            *carried.entry(*b).or_default() += 1;
+        }
+    }
+    let most = carried.values().copied().max().unwrap_or(0);
+    most * 100 > corners.len() * MAX_LUMP_PERCENT
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -565,7 +742,27 @@ fn body_only(
 /// The cloth of a model: the capes (vertices skinned mostly to the free cloth bones) and the
 /// skirts of the robes (a robe part's vertices below the waist). `None` when the model has none,
 /// or more than [`MAX_PARTICLES`] particles' worth.
+///
+/// Every drawn vertex of it is a particle. Where that is too many for one figure, the corners of
+/// the file's polygons are and the refined vertices between them follow (RENDER-10-L).
 pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> Option<ClothSource> {
+    let mut too_many = false;
+    let fine = made_of(vertices, indices, parts, false, &mut too_many);
+    if !too_many || parts.iter().all(|p| p.table().is_none()) {
+        return fine;
+    }
+    made_of(vertices, &polygons(indices, parts), parts, true, &mut false)
+}
+
+/// The cloth of the triangles `polygons`, in a `coarse` cloth the file's. `too_many` is set when
+/// they are more than one cloth may have.
+fn made_of(
+    vertices: &[Vertex],
+    polygons: &[u32],
+    parts: &[PartInput<'_>],
+    coarse: bool,
+    too_many: &mut bool,
+) -> Option<ClothSource> {
     let body_part = parts.iter().position(|p| p.skeleton.bone_count() > 0)?;
     let body = parts.get(body_part)?.skeleton;
     let world = body.world_reference();
@@ -579,6 +776,11 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
     for need in ["l thigh", "r thigh", "l calf", "r calf", "spine1"] {
         bone_ending(body, need)?;
     }
+    let stooped = bone_ending(body, "head").and_then(at).is_some_and(|head| {
+        let hip = bone_ending(body, "pelvis").and_then(at).unwrap_or(head);
+        let ahead = (head[0] - hip[0]).hypot(head[1] - hip[1]);
+        ahead > MAX_LEAN * (head[2] - hip[2]).max(0.0)
+    });
     // The limbs' bind-pose capsules: a vertex inside one is the limb's, never a cape's.
     let limbs: Vec<([f32; 3], [f32; 3], f32)> = CAPSULE_BONES
         .iter()
@@ -630,7 +832,9 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
             .iter()
             .map(|b| is_foot_bone(&b.name))
             .collect();
-        for (k, v) in part.range.clone().enumerate() {
+        let corners = part.corners(coarse);
+        for &v in &corners {
+            let k = v - part.range.start;
             let Some(vertex) = vertices.get(v) else {
                 continue;
             };
@@ -668,7 +872,8 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
         }
         // A cape is a small part of a mesh: a part whose free bones carry a third of it is
         // body (a troll's belly and legs), not cloth.
-        if capes.len() * 100 <= part.range.len() * MAX_CAPE_PERCENT {
+        let whole = part.table().is_some() && (stooped || has_lump(part, &capes));
+        if !whole && capes.len() * 100 <= corners.len() * MAX_CAPE_PERCENT {
             kind.extend(capes.drain(..).map(|v| (v, Kind::Cape)));
         }
         capes.clear();
@@ -700,7 +905,7 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
     let skirt_before = kind.values().filter(|k| **k == Kind::Skirt).count();
     let islands: BTreeSet<u32> = body_islands(
         vertices,
-        indices,
+        polygons,
         &kind.iter().map(|(&v, &k)| (v, k == Kind::Skirt)).collect(),
     );
     kind.retain(|v, _| !islands.contains(v));
@@ -719,7 +924,7 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
     let mut particle_pos: Vec<[f32; 3]> = Vec::new();
     let mut particle_vertex: Vec<u32> = Vec::new();
     let mut particle_kind: Vec<Kind> = Vec::new();
-    let mut verts: Vec<[u32; 2]> = Vec::new();
+    let mut pid: BTreeMap<u32, u32> = BTreeMap::new();
     for (&v, &k) in &kind {
         let p = vertices.get(v as usize)?.position;
         let id = *particle_of_key.entry(quant(p)).or_insert_with(|| {
@@ -728,15 +933,15 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
             particle_kind.push(k);
             (particle_pos.len() - 1) as u32
         });
-        verts.push([v, id]);
+        pid.insert(v, id);
     }
     if particle_pos.len() > MAX_PARTICLES {
+        *too_many = true;
         return None;
     }
     // Edges between particles from the triangles whose three vertices are cloth.
     let mut near: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); particle_pos.len()];
-    let pid: BTreeMap<u32, u32> = verts.iter().map(|x| (x[0], x[1])).collect();
-    for tri in indices.chunks_exact(3) {
+    for tri in polygons.chunks_exact(3) {
         let ids: Vec<Option<u32>> = tri.iter().map(|v| pid.get(v).copied()).collect();
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
             if let (Some(Some(pa)), Some(Some(pb))) = (ids.get(a), ids.get(b)) {
@@ -825,12 +1030,37 @@ pub fn build(vertices: &[Vertex], indices: &[u32], parts: &[PartInput<'_>]) -> O
             pin: pins[i],
         });
     }
+    // What the cloth moves: its own vertices, and in a refined part every vertex of a file triangle
+    // that has a cloth corner.
+    let mut verts: Vec<[u32; 3]> = Vec::new();
+    for part in parts {
+        let start = part.range.start as u32;
+        if let Some(file) = part.table().filter(|_| coarse) {
+            for (v, &([b, c], t)) in (start..).zip(&file.at) {
+                let Some(corners) = file.triangles.get(t as usize) else {
+                    continue;
+                };
+                let steps = [FILE_STEPS.saturating_sub(b + c), b, c];
+                let corners = corners.map(|v| pid.get(&(v + start)).copied());
+                if corners.iter().zip(steps).any(|(p, s)| p.is_some() && s > 0) {
+                    verts.push(follower(v, corners, steps));
+                }
+            }
+        } else {
+            let own = part.range.clone().map(|v| v as u32);
+            verts.extend(own.filter_map(|v| {
+                let id = pid.get(&v).copied()?;
+                Some(follower(v, [Some(id), None, None], [FILE_STEPS, 0, 0]))
+            }));
+        }
+    }
+    let moved: BTreeSet<u32> = verts.iter().map(|v| v[0]).collect();
     let (measured, body_capsules) = body_of(
         vertices,
         parts,
         body,
         body_part,
-        &|v| kind.contains_key(&v),
+        &|v| moved.contains(&v),
         &particle_pos,
     );
     if std::env::var_os("OPENFORCE_CLOTH_DEBUG").is_some() {
@@ -1030,7 +1260,8 @@ struct Job {
 @group(0) @binding(0) var<storage, read> particles: array<Particle>;
 @group(0) @binding(1) var<storage, read> links: array<Link>;
 @group(0) @binding(2) var<storage, read> capsules: array<Capsule>;
-@group(0) @binding(3) var<storage, read> verts: array<vec2<u32>>;
+// Three numbers a vertex: itself, its triangle's particles, its steps towards them (`follower`).
+@group(0) @binding(3) var<storage, read> verts: array<u32>;
 @group(0) @binding(4) var<storage, read_write> sim_state: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> dst: array<f32>;
 @group(1) @binding(0) var<uniform> job: Job;
@@ -1046,6 +1277,9 @@ const SKIN: f32 = 0.012;
 // How far past the body's surface plus skin a free particle keeps its skinned clearance, metres
 // of the model (r70 cloth2, `collide` and `touch`; RENDER-10-K).
 const KEEP: f32 = 0.08;
+// A corner that is no particle, and the steps of a vertex standing at its first corner (`follower`).
+const NO_PARTICLE: u32 = 1023u;
+const ALL_STEPS: u32 = 12u;
 // A particle pinned this hard is the skinned pose's (body.rs FIRM_PIN).
 const FIRM: f32 = 0.95;
 // The cross-section of a body capsule: sectors round, bands along (body.rs).
@@ -1389,12 +1623,47 @@ fn cloth(@builtin(local_invocation_id) lid: vec3<u32>) {
             sim_state[2u * i + 1u] = vec4<f32>(prior[k], 1.0);
         }
     }
+    // From here `pos` holds how far each particle is from its skinned place (read before any vertex
+    // is written).
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let i = t + k * 128u;
+        if (i < n) {
+            pos[i] = pos[i] - target_of(i);
+        }
+    }
+    workgroupBarrier();
+    storageBarrier();
     for (var v = t; v < job.counts.y; v = v + 128u) {
-        let m = verts[v];
-        var p = pos[m.y];
+        let o = verts[3u * v] * 8u;
+        let corners = verts[3u * v + 1u];
+        let steps = verts[3u * v + 2u];
+        let tg = vec3<f32>(dst[o], dst[o + 1u], dst[o + 2u]);
+        var p = tg;
+        if (steps == ALL_STEPS) {
+            p = sim_state[2u * (corners & NO_PARTICLE)].xyz;
+        } else {
+            // Between the corners of its file triangle: as far from its own skinned place as they
+            // are from theirs, a corner that is no cloth not at all (RENDER-10-L).
+            var pin = 0.0;
+            for (var c = 0u; c < 3u; c = c + 1u) {
+                let i = (corners >> (10u * c)) & NO_PARTICLE;
+                let w = f32((steps >> (8u * c)) & 255u) / f32(ALL_STEPS);
+                if (i == NO_PARTICLE) {
+                    pin = pin + w;
+                } else {
+                    pin = pin + w * particles[i].pin;
+                    p = p + w * pos[i];
+                }
+            }
+            // The corners are outside the body, the triangle between them may cut into it: the same
+            // contact and the same push as theirs, less where the cloth is held.
+            if (pin < FIRM) {
+                p = mix(p, tg, touch(tg));
+                p = mix(p, collide(collide(p, tg), tg), min((FIRM - pin) * 4.0, 1.0));
+            }
+        }
         // A particle that left the pose by more than two metres (or is not a number) is drawn
         // at its skinned place: a vertex is never lost (r44 figanim).
-        let tg = vec3<f32>(dst[m.x * 8u], dst[m.x * 8u + 1u], dst[m.x * 8u + 2u]);
         let off = p - tg;
         if (!(dot(off, off) <= 4.0)) {
             p = tg;
@@ -1403,7 +1672,6 @@ fn cloth(@builtin(local_invocation_id) lid: vec3<u32>) {
         if (job.carry.w < 1.0) {
             p = mix(tg, p, job.carry.w);
         }
-        let o = m.x * 8u;
         dst[o] = p.x;
         dst[o + 1u] = p.y;
         dst[o + 2u] = p.z;
@@ -1466,6 +1734,30 @@ fn lod_weight(held: Option<(f32, bool)>, share: f32, threshold: f32, dt: f32) ->
     (weight, full)
 }
 
+#[cfg(test)]
+mod switch_tests {
+    use super::{in_margin, lod_weight};
+
+    /// The margin the counter names is the one the rule keeps a figure's side in.
+    #[test]
+    fn inside_the_margin_a_figure_keeps_its_side() {
+        let threshold = 0.028;
+        for share in [0.0253, 0.028, 0.0307] {
+            assert!(in_margin(share, threshold), "{share}");
+            for full in [false, true] {
+                let held = Some((f32::from(u8::from(full)), full));
+                assert_eq!(lod_weight(held, share, threshold, 0.1).1, full, "{share}");
+            }
+        }
+        for (share, side) in [(0.0251, false), (0.0309, true)] {
+            assert!(!in_margin(share, threshold), "{share}");
+            let held = Some((f32::from(u8::from(!side)), !side));
+            assert_eq!(lod_weight(held, share, threshold, 0.1).1, side, "{share}");
+        }
+        assert!(!in_margin(0.028, 0.0), "the rule is off");
+    }
+}
+
 /// One figure's job this frame, as the skinner hands it over.
 pub struct ClothJob<'a> {
     pub mesh: usize,
@@ -1487,6 +1779,8 @@ pub struct GpuCloth {
     views: std::collections::HashMap<usize, ClothView>,
     /// Each seen cloth figure's `(weight, wants full cloth)` ([`lod_weight`]).
     lod: std::collections::HashMap<usize, (f32, bool)>,
+    /// When a seen figure last changed side, by the pass's clock ([`SwitchCounts::back`]).
+    switched: std::collections::HashMap<usize, f64>,
     /// The threshold `lod` was decided with.
     lod_threshold: Option<f32>,
     /// Poses a figure's capsules for the cloth of the figures near it (RENDER-10-J).
@@ -1574,6 +1868,7 @@ impl GpuCloth {
             pipeline,
             views: Default::default(),
             lod: Default::default(),
+            switched: Default::default(),
             lod_threshold: None,
             pose_pipeline,
             posed: None,
@@ -1622,7 +1917,7 @@ impl GpuCloth {
             let dt = fixed_step()
                 .unwrap_or_else(|| {
                     self.clock
-                        .map_or(1.0 / 60.0, |c| now.duration_since(c).as_secs_f32())
+                        .map_or(1.0 / 60.0, |c| now.duration_since(c).as_secs_f32() * pace())
                 })
                 .clamp(0.002, 0.05);
             (dt, ((dt * 60.0).round() as u32).clamp(1, 3))
@@ -1639,9 +1934,11 @@ impl GpuCloth {
         if self.lod_threshold.replace(threshold) != Some(threshold) {
             // A changed rule decides every figure anew: the margin belongs to the old one.
             self.lod.clear();
+            self.switched.clear();
         }
         let mut weights: std::collections::HashMap<usize, f32> = Default::default();
         let mut counts = [0u32; 3];
+        let mut margin = 0u32;
         for job in jobs.iter().filter(|j| !j.source.particles.is_empty()) {
             let view = self.views.get(&job.mesh).copied().unwrap_or(ClothView {
                 visible: true,
@@ -1650,6 +1947,7 @@ impl GpuCloth {
             if !view.visible {
                 counts[2] += 1;
                 self.lod.remove(&job.mesh);
+                self.switched.remove(&job.mesh);
                 if let Some(entry) = self.meshes.get_mut(&job.mesh) {
                     entry.last = None;
                 }
@@ -1658,6 +1956,18 @@ impl GpuCloth {
             let held = self.lod.get(&job.mesh).copied();
             let (weight, full) = lod_weight(held, view.screen_share, threshold, dt);
             self.lod.insert(job.mesh, (weight, full));
+            margin += u32::from(in_margin(view.screen_share, threshold));
+            if held.is_some_and(|(_, before)| before != full) {
+                let [_, up, down, back] = &SWITCHES;
+                if full { up } else { down }.fetch_add(1, Ordering::Relaxed);
+                if self
+                    .switched
+                    .insert(job.mesh, self.seconds)
+                    .is_some_and(|at| self.seconds - at < BACK_SECONDS)
+                {
+                    back.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             if weight > 0.0 {
                 counts[0] += 1;
                 weights.insert(job.mesh, weight);
@@ -1671,6 +1981,7 @@ impl GpuCloth {
         for (held, now) in FIGURES.iter().zip(counts) {
             held.store(now, Ordering::Relaxed);
         }
+        SWITCHES[0].store(margin, Ordering::Relaxed);
         let mut active: Vec<&ClothJob<'_>> = jobs
             .iter()
             .filter(|j| weights.contains_key(&j.mesh))
@@ -1933,7 +2244,7 @@ impl GpuCloth {
         if fresh {
             let capacity = job.vertex_buffer.vertices();
             let source = job.source;
-            let verts: Vec<[u32; 2]> = source
+            let verts: Vec<[u32; 3]> = source
                 .verts
                 .iter()
                 .copied()
@@ -2016,7 +2327,11 @@ mod tests {
     #[test]
     fn the_shader_sizes_follow_max_capsules() {
         let n = MAX_CAPSULES;
+        assert!(MAX_PARTICLES <= NO_PARTICLE as usize);
         for want in [
+            format!("var<workgroup> pos: array<vec3<f32>, {MAX_PARTICLES}>;"),
+            format!("const NO_PARTICLE: u32 = {NO_PARTICLE}u;"),
+            format!("const ALL_STEPS: u32 = {FILE_STEPS}u;"),
             format!("var<workgroup> cap_a: array<vec3<f32>, {n}>;"),
             format!("var<workgroup> cap_max: array<f32, {n}>;"),
             format!("array<array<f32, 24>, {n}>;"),
@@ -2093,6 +2408,202 @@ mod tests {
             }
         }
         base
+    }
+
+    /// RENDER-10-L: a coarse cloth is made of the file's polygons, a plain part's of its own.
+    #[test]
+    fn a_refined_part_offers_the_files_polygons_as_cloth() {
+        let skeleton = Skeleton { bones: Vec::new() };
+        // One plain triangle, then a file triangle cut into four (corners 3, 4, 5).
+        let indices = [0, 1, 2, 3, 6, 8, 6, 4, 7, 8, 7, 5, 6, 7, 8];
+        let half = FILE_STEPS / 2;
+        let file = FileTable {
+            triangles: vec![[0, 1, 2]],
+            at: vec![
+                ([0, 0], 0),
+                ([FILE_STEPS, 0], 0),
+                ([0, FILE_STEPS], 0),
+                ([half, 0], 0),
+                ([half, half], 0),
+                ([0, half], 0),
+            ],
+        };
+        let part = |range: Range<usize>, file| PartInput {
+            stem: "figure",
+            range,
+            file,
+            skin: None,
+            skeleton: &skeleton,
+        };
+        let parts = [part(0..3, None), part(3..9, Some(&file))];
+        assert_eq!(polygons(&indices, &parts), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(parts[0].corners(true), [0, 1, 2]);
+        assert_eq!(parts[1].corners(true), [3, 4, 5]);
+        assert_eq!(parts[1].corners(false), [3, 4, 5, 6, 7, 8]);
+        // A table of another mesh is not believed.
+        let parts = [part(0..3, None), part(3..8, Some(&file))];
+        assert_eq!(polygons(&indices, &parts), indices);
+        // Packed as the shader reads it: in the particles' order, the corner without cloth last.
+        let read = |corners, steps| {
+            let [vertex, corners, steps] = follower(9, corners, steps);
+            assert_eq!(vertex, 9);
+            let corners = [0, 10, 20].map(|by| (corners >> by) & NO_PARTICLE);
+            (corners, [0, 8, 16].map(|by| (steps >> by) & 255))
+        };
+        let none = NO_PARTICLE;
+        let (a, b, c) = (Some(4), Some(7), Some(511));
+        assert_eq!(read([a, None, c], [2, 3, 7]), ([4, 511, none], [2, 7, 3]));
+        // On a corner, whichever: that particle and nothing else, the shader's `ALL_STEPS`.
+        for (corners, steps) in [
+            ([a, b, c], [12, 0, 0]),
+            ([None, a, b], [0, 12, 0]),
+            ([c, b, a], [0, 0, 12]),
+        ] {
+            assert_eq!(read(corners, steps), ([4, none, none], [12, 0, 0]));
+        }
+        // On an edge, seen from the triangles at its two sides.
+        assert_eq!(read([a, b, c], [4, 8, 0]), read([b, None, a], [8, 0, 4]));
+        // Two corners the cloth welds are one particle.
+        assert_eq!(read([b, b, None], [5, 7, 0]), ([7, none, none], [12, 0, 0]));
+    }
+
+    /// RENDER-10-L: a sheet of two file triangles in two submeshes, each with its own vertices and
+    /// its corners in an order of its own: every vertex at one place has the same entry.
+    #[test]
+    fn copies_of_a_place_hang_on_the_cloth_alike() {
+        let bone = |(index, (name, at)): (usize, (&str, [f32; 3]))| crate::scene::SkeletonBone {
+            index,
+            name: format!("Bip01 {name}"),
+            id: None,
+            parent: None,
+            reference_position: Vec3::from_array(at),
+            reference_rotation: crate::math::Quat::IDENTITY,
+        };
+        let bones = [
+            ("Pelvis", [0.0, 0.0, 1.0]),
+            ("Spine1", [0.0, 0.0, 1.3]),
+            ("L Thigh", [0.1, 0.0, 1.0]),
+            ("R Thigh", [-0.1, 0.0, 1.0]),
+            ("L Calf", [0.1, 0.0, 0.5]),
+            ("R Calf", [-0.1, 0.0, 0.5]),
+        ];
+        let skeleton = Skeleton {
+            bones: bones.into_iter().enumerate().map(bone).collect(),
+        };
+        // The file's corners, half a metre before the body; the two triangles share the edge 1-2.
+        let corner = [
+            [-0.4, 0.5, 0.9],
+            [0.4, 0.5, 0.8],
+            [-0.4, 0.5, 0.1],
+            [0.4, 0.5, 0.0],
+        ];
+        let cuts = 3u8;
+        let step = FILE_STEPS / cuts;
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let mut file = FileTable::default();
+        for (t, tri) in [[0usize, 1, 2], [3, 2, 1]].into_iter().enumerate() {
+            let mut own = BTreeMap::new();
+            for i in 0..=cuts {
+                for j in 0..=cuts - i {
+                    // From the smaller corner to the larger, as the refinement numbers an edge:
+                    // both sides compute one place with the same bits.
+                    let mut share = [cuts - i - j, i, j].map(f32::from);
+                    share = share.map(|s| s / f32::from(cuts));
+                    let mut by: Vec<(usize, f32)> = tri.into_iter().zip(share).collect();
+                    by.sort_by_key(|(c, _)| *c);
+                    let position =
+                        [0, 1, 2].map(|k| by.iter().map(|(c, s)| corner[*c][k] * s).sum());
+                    own.insert((i, j), vertices.len() as u32);
+                    file.at.push(([i * step, j * step], t as u32));
+                    vertices.push(Vertex {
+                        position,
+                        normal: [0.0, 1.0, 0.0],
+                        uv: [t as f32, 0.0],
+                    });
+                }
+            }
+            file.triangles
+                .push([own[&(0, 0)], own[&(cuts, 0)], own[&(0, cuts)]]);
+            for (&(i, j), &a) in &own {
+                if let (Some(&b), Some(&c)) = (own.get(&(i + 1, j)), own.get(&(i, j + 1))) {
+                    indices.extend([a, b, c]);
+                    if let Some(&d) = own.get(&(i + 1, j + 1)) {
+                        indices.extend([b, d, c]);
+                    }
+                }
+            }
+        }
+        let parts = [PartInput {
+            stem: "figure_robe_test",
+            range: 0..vertices.len(),
+            file: Some(&file),
+            skin: None,
+            skeleton: &skeleton,
+        }];
+        let polygons = polygons(&indices, &parts);
+        let cloth = made_of(&vertices, &polygons, &parts, true, &mut false);
+        assert!(cloth.is_some(), "the robe's polygons gave no cloth");
+        let Some(cloth) = cloth else { return };
+        assert_eq!(cloth.particles.len(), 4);
+        assert_eq!(cloth.verts.len(), vertices.len());
+        let mut at: BTreeMap<[u32; 3], Vec<[u32; 2]>> = BTreeMap::new();
+        for &[v, corners, steps] in &cloth.verts {
+            let place = vertices[v as usize].position.map(f32::to_bits);
+            at.entry(place).or_default().push([corners, steps]);
+        }
+        // Four places on the shared edge, two of them corners.
+        assert_eq!(at.values().filter(|all| all.len() == 2).count(), 4);
+        for all in at.values() {
+            assert!(all.iter().all(|e| *e == all[0]), "{all:?}");
+        }
+        let whole = u32::from(FILE_STEPS);
+        assert_eq!(cloth.verts.iter().filter(|v| v[2] == whole).count(), 6);
+    }
+
+    /// RENDER-10-L: the solid piece is measured on the file's corners, however finely it is drawn.
+    #[test]
+    fn a_solid_piece_is_measured_on_the_files_corners() {
+        let bone = |(index, name): (usize, &str)| crate::scene::SkeletonBone {
+            index,
+            name: name.into(),
+            id: None,
+            parent: None,
+            reference_position: Vec3::ZERO,
+            reference_rotation: crate::math::Quat::IDENTITY,
+        };
+        let names = ["Bip01 Spine", "Bip01 Bone01"];
+        let skeleton = Skeleton {
+            bones: names.into_iter().enumerate().map(bone).collect(),
+        };
+        let on = |bone: u32| SkinVertex {
+            bone: [bone, 0, 0, 0],
+            weight: [1.0, 0.0, 0.0, 0.0],
+        };
+        // Twelve file corners and 48 vertices between them.
+        let file = FileTable {
+            triangles: vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]],
+            at: vec![([0, 0], 0); 60],
+        };
+        let lump = |capes: &[u32]| {
+            let mut skin = vec![on(0); 60];
+            capes.iter().for_each(|&v| skin[v as usize] = on(1));
+            let part = PartInput {
+                stem: "figure",
+                range: 0..60,
+                file: Some(&file),
+                skin: Some(&skin),
+                skeleton: &skeleton,
+            };
+            has_lump(&part, capes)
+        };
+        assert!(
+            lump(&[3, 4]),
+            "two of twelve corners, though two of sixty vertices"
+        );
+        assert!(
+            !lump(&(1..2).chain(20..40).collect::<Vec<_>>()),
+            "one of twelve"
+        );
     }
 
     #[test]

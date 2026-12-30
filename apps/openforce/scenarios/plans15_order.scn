@@ -6,6 +6,7 @@
 # the fix the page-less add used the lowest slot free in the whole bag: the plans landed at cells
 # unrelated to the board and the eighth cell stayed empty.
 set covers ui,rts
+set retired suite243, covered elsewhere: no expects; golden subject held by polish12_hud12_travel:18-29
 set window 1280 720
 set autostart on
 set speed 6

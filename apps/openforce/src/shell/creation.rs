@@ -902,8 +902,7 @@ impl Shell {
                 self.creator = None;
                 if self.game_type == GameType::FreeGame {
                     // The free game's hero step is over: the lobby comes next (UI-01-66), on its
-                    // map list - the created hero is the hero step's, not a pick of the page.
-                    self.free_predefined_first = false;
+                    // map list - the created hero is the hero step's, not a pick of a page.
                     if let Err(e) = self.open_free_game() {
                         self.note(format!("cannot open the free-game screen: {e}"));
                     }
@@ -985,7 +984,33 @@ impl Shell {
             .as_ref()
             .map_or_else(String::new, |ui| ui.screen.hover_hint().to_string())
     }
+
+    /// The hint bar of the menu page that is up (character screen, free game and LAN pages,
+    /// creation) and the options window's tooltip: the text and its chunk-2059 ids, `[0xc0]`.
+    pub(crate) fn hint_probe(&self) -> (String, String) {
+        let pregame = self.pregame.as_ref().filter(|_| self.pregame_up);
+        let text = if let Some((tip, _)) = self.options_window().and_then(|w| w.hover_tip()) {
+            tip.body
+        } else if let Some(ui) = self.free_ui.as_ref() {
+            ui.panel.hover_hint().to_string()
+        } else if self.creator.is_some() {
+            self.creator_hint()
+        } else {
+            pregame.map_or_else(String::new, |ui| ui.screen.hover_hint().to_string())
+        };
+        let ids = self
+            .boot
+            .as_ref()
+            .map_or_else(String::new, |b| id_list(&b.strings.ext_ids_in(&text)));
+        (text, ids)
+    }
 }
+
+/// Tooltip ids as a scenario asks for them: `expect tip.ids contains "[0xaa]"`.
+pub(crate) fn id_list(ids: &[u16]) -> String {
+    ids.iter().map(|id| format!("[{id:#x}]")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

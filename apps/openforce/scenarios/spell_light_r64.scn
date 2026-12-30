@@ -50,7 +50,10 @@ move frac 0.5 0.15
 click hud Command(1)
 expect armed_spell == 45
 click hero
-wait 5f
+# The cast's own light ramps with the movie time: wait for the cast light to appear, then take
+# its early phase (the cast job's approach/dispatch may take a tick or two after the click).
+wait_until render.effects.named contains CastWhite within 2s
+wait 3f
 capture c_heal_start
 print render.effects.lights
 print render.effects.light_summary

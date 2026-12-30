@@ -1,0 +1,76 @@
+# speed197: the player's game speed (ours, CORE-01-15). The note below the top bar, the speed held at
+# 1x in a dialog (cutscene: speed197_cut), pause at 3x, and 1x again after a load.
+# The scenario's own clock is the fixed one, so the tick rate itself is proven by the headless tests
+# (play::tests::the_game_speed_changes_the_frames_a_tick_takes_and_nothing_in_the_sim).
+set covers ui,campaign
+set window 1920 1080
+set autostart on
+set timeout 900
+set map map/campaign2/P101_Mirraw_Thur.map
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 2
+wait 2s
+setup select_hero
+setup reveal all
+setup peace
+repeat 3 key numpadplus
+wait 1s
+expect game_speed.chosen == 3
+expect game_speed.running == 3
+capture note_3x
+
+key numpadstar
+wait 1s
+expect game_speed.chosen == 1
+expect game_speed.running == 1
+capture normal_1x
+
+repeat 2 key numpadminus
+wait 1s
+expect game_speed.chosen == 0.5
+expect game_speed.running == 0.5
+capture note_05x
+
+repeat 5 key numpadplus
+wait 1s
+expect game_speed.chosen == 3
+key p
+wait 5f
+expect game_speed.running == 1
+capture paused_3x
+key p
+wait 5f
+expect game_speed.running == 3
+
+# A load starts at 1x again.
+quicksave
+wait 2s
+load quick
+wait_until phase == InGame within 300s
+wait 3s
+expect game_speed.chosen == 1
+expect game_speed.running == 1
+capture loaded_1x
+repeat 3 key numpadplus
+setup select_hero
+setup reveal all
+setup peace
+
+key space
+wait 1s
+let n = nearest npc 5539
+setup flag P101AedarDialogAn on
+wait 6s
+setup hero_beside figure $n at 3
+key space
+wait 2s
+rclick figure $n
+wait_until ui.dialog == true within 30s
+wait 3s
+expect game_speed.chosen == 3
+expect game_speed.running == 1
+capture dialog_3x

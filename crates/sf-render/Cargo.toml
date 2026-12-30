@@ -105,6 +105,11 @@ path = "tests/face_head_light.rs"
 
 
 [[test]]
+name = "face_head_rest"
+path = "tests/face_head_rest.rs"
+
+
+[[test]]
 name = "face_head_seam"
 path = "tests/face_head_seam.rs"
 

@@ -149,10 +149,13 @@ fn story_fields(
     ui.horizontal(|ui| {
         ui.label("NPC id");
         let mut value = npc;
-        if ui
-            .add(egui::DragValue::new(&mut value).range(0..=u16::MAX))
-            .changed()
-        {
+        let field = ui.add(egui::DragValue::new(&mut value).range(0..=u16::MAX));
+        // The Campaign tab's link-unit button sent the user here: the field takes the focus once.
+        if state.focus_story {
+            field.request_focus();
+            state.focus_story = false;
+        }
+        if field.changed() {
             match state.set_unit_npc(map, index, value) {
                 Ok(changed) => edited |= changed,
                 Err(e) => problem = Some(e),
@@ -653,6 +656,9 @@ mod tests {
             }
         }
         assert!(seen > 0, "no unit of Ashvale carries a catalogue race word");
-        println!("Ashvale: {seen} unit(s) read as a role and a race");
+        println!(
+            "Ashvale: {seen} unit{} read as a role and a race",
+            crate::ui::widgets::plural_suffix(seen)
+        );
     }
 }

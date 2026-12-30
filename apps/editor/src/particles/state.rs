@@ -46,13 +46,19 @@ const HINT: egui::Color32 = crate::ui::style::EMBER_FORGE.accent;
 /// The room the preview's controls take above the picture, and the picture's height range.
 const PREVIEW_CONTROLS: f32 = 112.0;
 const PREVIEW_SMALLEST: f32 = 160.0;
+
+/// How many names the copy-effect picker shows before it says how many it hid.
+const PICKER_RESULTS: usize = 60;
 const PREVIEW_LARGEST: f32 = 260.0;
 
-/// The install's effects: the library the shipped scripts build, the art its meshes come from,
-/// the mesh names its elements use and the names an effect can be copied by.
+/// The install's effects: the library the shipped scripts build, the database the UI's own art
+/// handle opens over, the mesh names its elements use and the names an effect can be copied by.
+/// The art itself stays on the UI thread (EDAUD-46): its streaming state is not `Send`, so the
+/// load's thread builds the library over its own mount and drops it.
 struct Shipped {
     library: EffectLibrary,
-    art: Rc<Art>,
+    /// The loaded database, for the UI's own art handle (`Self::shipped_art`).
+    db: sf_data::Database,
     /// Every mesh name a shipped effect's elements draw, sorted.
     catalog: Vec<String>,
     /// Every effect name the library resolves, sorted (from the spell cues' registrations and the
@@ -71,11 +77,23 @@ pub struct ParticlesState {
     /// The official Lua text the mod's copy is patched from.
     lua_root: String,
     shipped: Option<Result<Shipped, String>>,
+    /// The install's art handle, opened once on the UI thread for the preview and the writes
+    /// (EDAUD-46): the load's thread builds the library over its own mount.
+    art: Option<Rc<Art>>,
+    /// The effects load running off the UI thread (EDAUD-46).
+    load_job: Option<crate::background::Job<Result<Shipped, String>>>,
     doc: Option<FxDoc>,
     /// What the user sees as the effect's name (the document's name follows it).
     name: String,
     /// The text the copy picker filters effect names by.
     copy_search: String,
+    /// The text the "Your mod's effects" pane filters its rows by (EDAUD-12).
+    mod_search: String,
+    /// A Find or Rename command asked to focus the effect's name or the copy search (EDAUD-29).
+    focus_name: bool,
+    focus_search: bool,
+    /// The effect document's save-validation error, cached by revision.
+    problem_cache: Option<(u64, Option<String>)>,
     selection: Selection,
     params: ParamsState,
     pub preview: Preview,
@@ -97,8 +115,14 @@ pub struct ParticlesState {
     /// The edits waiting for the project History.
     steps: Hook,
     notice: Option<(bool, String)>,
+    /// A second effect the user asked to open while the editor holds unsaved changes
+    /// (EDAUD-05): the shell raises the save-first question, then this opens.
+    pending_open: Option<String>,
     /// Whether the one automatic load from `SPELLFORCE_INSTALL` was tried.
     autoload: bool,
+    /// The library read failed or was abandoned (EDAUD-46 review): the pending Show in
+    /// Effects asks so, instead of waiting for a library that will not come.
+    read_lost: bool,
 }
 
 impl Default for ParticlesState {
@@ -122,9 +146,15 @@ impl ParticlesState {
             mod_dir: String::new(),
             lua_root,
             shipped: None,
+            art: None,
+            load_job: None,
             doc: None,
             name: String::new(),
             copy_search: String::new(),
+            mod_search: String::new(),
+            focus_name: false,
+            focus_search: false,
+            problem_cache: None,
             selection: Selection::Object(0),
             params: ParamsState::default(),
             preview: Preview::new(),
@@ -139,7 +169,9 @@ impl ParticlesState {
             mod_stale: true,
             steps: Hook::new(),
             notice: None,
+            pending_open: None,
             autoload: false,
+            read_lost: false,
         }
     }
 
@@ -158,43 +190,123 @@ impl ParticlesState {
     }
 
     /// Load `<install>/data/GameData.cff`, the install's art and the effect library the shipped
-    /// scripts build.
+    /// scripts build. The reads run off the UI thread (EDAUD-46): the thread opens its own art
+    /// mount for the library build and drops it; the preview's art opens on the UI when the
+    /// result is applied.
     pub fn load(&mut self, install: &Path) {
         self.install = install.display().to_string();
         self.autoload = true;
+        self.read_lost = false;
         self.lua_root = lua_sources::root(install).display().to_string();
-        let loaded = (|| -> Result<Shipped, String> {
-            let db =
-                sf_data::Database::load(&crate::install::data_dir(install).join("GameData.cff"))
-                    .map_err(|e| format!("{}: {e}", install.display()))?;
-            let art = Rc::new(crate::install::open_art(install, &db).map_err(|e| e.to_string())?);
-            let library = EffectLibrary::load(&|path: &str| art.read(path))?;
-            let mut catalog: BTreeSet<String> = BTreeSet::new();
-            for object in 0..library.objects.len() {
-                catalog.extend(library.meshes_of(object));
-            }
-            let mut names: BTreeSet<String> =
-                library.script_effect_names().keys().cloned().collect();
-            for relative in [lua_sources::EFFECT_REGISTER] {
-                let text = std::fs::read(Path::new(&self.lua_root).join(relative)).ok();
-                if let Some(text) = text {
-                    for reg in lua_cue::registrations(&text).unwrap_or_default() {
-                        if let Some(name) = reg.name {
-                            names.insert(name);
+        self.art = None;
+        let folder = install.to_path_buf();
+        let lua_root = self.lua_root.clone();
+        self.load_job = Some(crate::background::Job::start(
+            "Loading the game's effects",
+            move |report| {
+                report.step("reading GameData.cff");
+                let build = (|| -> Result<Shipped, String> {
+                    let db = sf_data::Database::load(
+                        &crate::install::data_dir(&folder).join("GameData.cff"),
+                    )
+                    .map_err(|e| format!("{}: {e}", folder.display()))?;
+                    report.step("reading the effect library over the install's paks");
+                    let art = sf_render::Art::open(&folder, &db).map_err(|e| e.to_string())?;
+                    let library = EffectLibrary::load(&|path: &str| art.read(path))?;
+                    let mut catalog: BTreeSet<String> = BTreeSet::new();
+                    for object in 0..library.objects.len() {
+                        catalog.extend(library.meshes_of(object));
+                    }
+                    let mut names: BTreeSet<String> =
+                        library.script_effect_names().keys().cloned().collect();
+                    for relative in [lua_sources::EFFECT_REGISTER] {
+                        let text = std::fs::read(Path::new(&lua_root).join(relative)).ok();
+                        if let Some(text) = text {
+                            for reg in lua_cue::registrations(&text).unwrap_or_default() {
+                                if let Some(name) = reg.name {
+                                    names.insert(name);
+                                }
+                            }
                         }
                     }
-                }
+                    names.retain(|name| library.named(name).is_some());
+                    let lines = assign::line_rows(db.clone());
+                    Ok(Shipped {
+                        library,
+                        db,
+                        catalog: catalog.into_iter().collect(),
+                        names: names.into_iter().collect(),
+                        lines,
+                    })
+                })();
+                build
+            },
+        ));
+    }
+
+    /// Apply the effects load's result when its thread has ended (EDAUD-46). A thread that
+    /// never started or died without a result (a panic included) clears the job and says so
+    /// (EDAUD-46 review).
+    pub fn follow_load(&mut self) {
+        let Some(job) = self.load_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.load_job = None;
+                self.read_lost = true;
+                self.notice = Some((
+                    true,
+                    format!("the effects read failed: {}", failure.describe()),
+                ));
             }
-            names.retain(|name| library.named(name).is_some());
-            let lines = assign::line_rows(db);
-            Ok(Shipped {
-                library,
-                art,
-                catalog: catalog.into_iter().collect(),
-                names: names.into_iter().collect(),
-                lines,
-            })
-        })();
+            crate::background::Polled::Done(loaded) => {
+                self.load_job = None;
+                self.apply_load(loaded);
+            }
+        }
+    }
+
+    /// Wait for the load's thread and apply its result: the scripted `particles:install=` step
+    /// uses this, so the run's next steps (copy, play) see the library (EDAUD-46).
+    pub fn follow_load_blocking(&mut self) {
+        let Some(job) = self.load_job.take() else {
+            return;
+        };
+        match job.finish() {
+            Some(loaded) => self.apply_load(loaded),
+            None => self.read_lost = true,
+        }
+    }
+
+    pub fn cancel_load(&mut self) {
+        if let Some(job) = self.load_job.as_mut() {
+            job.cancel();
+        }
+        self.load_job = None;
+        self.read_lost = true;
+    }
+
+    /// The library read's status line for the shell's bar (EDAUD-46); the state type is private, so
+    /// the line is what is shared.
+    pub fn load_job_line(&self) -> Option<String> {
+        self.load_job.as_ref().map(crate::background::Job::line)
+    }
+
+    /// Whether the library read failed or was abandoned since its thread ran (EDAUD-46
+    /// review): the pending Show in Effects is answered with a message instead of waiting for
+    /// a library that will not come.
+    pub fn read_lost(&self) -> bool {
+        self.read_lost
+    }
+
+    /// A new request tries the read again: an older read's failure does not answer it.
+    pub fn forget_lost_read(&mut self) {
+        self.read_lost = false;
+    }
+
+    fn apply_load(&mut self, loaded: Result<Shipped, String>) {
         self.mod_stale = true;
         match loaded {
             Ok(shipped) => {
@@ -202,14 +314,30 @@ impl ParticlesState {
                 self.shipped = Some(Ok(shipped));
                 self.notice = Some((
                     false,
-                    format!("{count} shipped effect(s) can be copied; start fresh or copy one"),
+                    format!(
+                        "{count} shipped effect{} can be copied; start fresh or copy one",
+                        crate::ui::widgets::plural_suffix(count)
+                    ),
                 ));
             }
             Err(error) => {
+                self.read_lost = true;
                 self.shipped = Some(Err(error.clone()));
                 self.notice = Some((true, error));
             }
         }
+    }
+
+    /// The install's art handle, opened once on the UI thread (EDAUD-46): the preview's meshes
+    /// and the mod's effect writes read through it.
+    fn shipped_art(&mut self) -> Option<Rc<Art>> {
+        if self.art.is_none() {
+            let shipped = self.shipped()?;
+            let install = PathBuf::from(self.install.trim());
+            let art = crate::install::open_art(&install, &shipped.db).ok()?;
+            self.art = Some(Rc::new(art));
+        }
+        self.art.clone()
     }
 
     /// The shipped side, when it loaded.
@@ -233,6 +361,38 @@ impl ParticlesState {
         ));
     }
 
+    /// Whether an effect is open (the Duplicate command's check).
+    pub fn has_open_effect(&self) -> bool {
+        self.doc.is_some()
+    }
+
+    /// Duplicate the effect being edited (the Duplicate command, EDAUD-18): a copy of its whole
+    /// tree under `<name>Copy`, one undo step.
+    pub fn duplicate_effect(&mut self) {
+        let (doc_name, copy) = match self.doc.as_ref() {
+            Some(doc) => {
+                let mut copy = doc.clone();
+                copy.name = format!("{}Copy", doc.name);
+                let objects = copy.objects.len();
+                let tracks = copy.tracks.len();
+                let notice = format!(
+                    "duplicated '{}': {objects} object{}, {tracks} track{}",
+                    doc.name,
+                    crate::ui::widgets::plural_suffix(objects),
+                    crate::ui::widgets::plural_suffix(tracks)
+                );
+                (doc.name.clone(), (copy, notice))
+            }
+            None => {
+                self.notice = Some((true, "no effect is open to duplicate".to_string()));
+                return;
+            }
+        };
+        let (copy, notice) = copy;
+        self.take_document(copy, &format!("duplicated '{doc_name}'"));
+        self.notice = Some((false, notice));
+    }
+
     /// Copy a shipped effect by name into the editor.
     pub fn copy_effect(&mut self, name: &str) {
         let Some(shipped) = self.shipped() else {
@@ -252,7 +412,11 @@ impl ParticlesState {
         self.take_document(doc, &format!("copied '{name}'"));
         self.notice = Some((
             false,
-            format!("copied '{name}': {objects} object(s), {tracks} track(s)"),
+            format!(
+                "copied '{name}': {objects} object{}, {tracks} track{}",
+                crate::ui::widgets::plural_suffix(objects),
+                crate::ui::widgets::plural_suffix(tracks)
+            ),
         ));
     }
 
@@ -432,6 +596,15 @@ impl ParticlesState {
 
     /// Write the effect into the mod, load it back and compare.
     pub fn save(&mut self) -> Result<(), String> {
+        if self.shipped().is_none() {
+            return Err(
+                "load an install first: the mod's script is patched from its text".to_string(),
+            );
+        }
+        // The write reads the effect's meshes through the install's art (the UI's own handle).
+        let art = self
+            .shipped_art()
+            .ok_or_else(|| "load an install first: the install's art is not open".to_string())?;
         let Some(shipped) = self.shipped.as_ref().and_then(|s| s.as_ref().ok()) else {
             return Err(
                 "load an install first: the mod's script is patched from its text".to_string(),
@@ -445,18 +618,18 @@ impl ParticlesState {
             return Err("save the project first: the effect goes into its mod folder".to_string());
         }
         let root = PathBuf::from(self.lua_root.trim());
-        let written =
-            lua::write_and_verify(&shipped.art, &mod_dir, &root, doc, Some(&shipped.library))?;
+        let written = lua::write_and_verify(&art, &mod_dir, &root, doc, Some(&shipped.library))?;
         self.dirty = false;
         self.mod_stale = true;
         self.notice = Some((
             false,
             format!(
-                "wrote '{}' into your mod's {} ({} bytes; reads back as {} object(s))",
+                "wrote '{}' into your mod's {} ({} bytes; reads back as {} object{})",
                 written.name,
                 lua::EFFECT_TESTS,
                 written.bytes,
-                written.reloaded.0
+                written.reloaded.0,
+                crate::ui::widgets::plural_suffix(written.reloaded.0)
             ),
         ));
         Ok(())
@@ -590,7 +763,7 @@ impl ParticlesState {
     /// The effects the dialog offers that match `needle`: the one being edited, the mod's, then at
     /// most `limit` of the game's, each with where it comes from.
     pub(super) fn effect_choices(&self, needle: &str, limit: usize) -> Vec<(String, &'static str)> {
-        let fits = |name: &str| needle.is_empty() || name.to_lowercase().contains(needle);
+        let fits = |name: &str| crate::ui::widgets::search_matches(needle, name);
         let mut out: Vec<(String, &'static str)> = Vec::new();
         if let Some(doc) = self.doc.as_ref().filter(|doc| fits(&doc.name)) {
             out.push((doc.name.clone(), "being edited"));
@@ -628,11 +801,18 @@ impl ParticlesState {
         if !self.mod_stale {
             return;
         }
+        if self.shipped().is_none() {
+            return;
+        }
+        // The scan reads the mod's effects through the install's art (the UI's own handle).
+        let Some(art) = self.shipped_art() else {
+            return;
+        };
         let Some(Ok(shipped)) = self.shipped.as_ref() else {
             return;
         };
         self.mod_effects = mod_effects::scan(
-            &shipped.art,
+            &art,
             Path::new(self.mod_dir.trim()),
             Path::new(self.lua_root.trim()),
             &shipped.library,
@@ -643,6 +823,32 @@ impl ParticlesState {
     /// What the mod defines and changes, as last read.
     pub fn mod_effects(&self) -> &ModEffects {
         &self.mod_effects
+    }
+
+    /// The user asked to open `name` (a click in the mod's list). With unsaved changes this
+    /// does not refuse any more: the save-first question takes the answer and
+    /// [`Self::open_effect_now`] opens the effect (EDAUD-05).
+    pub fn open_effect_requested(&mut self, name: &str) {
+        if self.dirty {
+            self.pending_open = Some(name.to_string());
+            self.notice = Some((
+                true,
+                "unsaved changes in this effect: Save, Discard or Cancel first".to_string(),
+            ));
+            return;
+        }
+        self.open_mod_effect(name);
+    }
+
+    /// The asked-for open the guard is about; taken once.
+    pub fn take_pending_open(&mut self) -> Option<String> {
+        self.pending_open.take()
+    }
+
+    /// Open the effect the guard let through: the editor was saved or discarded (EDAUD-05).
+    pub fn open_effect_now(&mut self, name: &str) {
+        self.pending_open = None;
+        self.open_mod_effect(name);
     }
 
     /// Open an effect of the mod's list in the editor. The editor's own block is edited in place
@@ -708,7 +914,15 @@ impl ParticlesState {
                 .mod_effects
                 .effects
                 .iter()
-                .map(|e| format!("{} ({}, {} cue(s))", e.name, e.kind.label(), e.uses.len()))
+                .map(|e| {
+                    format!(
+                        "{} ({}, {} cue{})",
+                        e.name,
+                        e.kind.label(),
+                        e.uses.len(),
+                        crate::ui::widgets::plural_suffix(e.uses.len())
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("; "),
             "cues.count" => self.mod_effects.cues.len().to_string(),
@@ -752,6 +966,9 @@ impl ParticlesState {
         match verb {
             "install" if !argument.is_empty() => {
                 self.load(Path::new(argument));
+                // The step's next verbs (copy, play) need the library: wait for the load's
+                // thread (EDAUD-46); the panel's Load button stays async.
+                self.follow_load_blocking();
                 match self.notice_error() {
                     Some(error) => Err(error),
                     None => Ok(()),
@@ -1000,6 +1217,81 @@ impl ParticlesState {
         self.doc.as_ref()
     }
 
+    /// Whether the effect library is loaded, so the effect checks know what the mod defines.
+    pub fn is_loaded(&self) -> bool {
+        self.shipped.is_some()
+    }
+
+    /// Whether the effect library's read landed and can copy (`Self::is_loaded` also reads
+    /// true for a read that failed; the pending Show in Effects waits for a real library).
+    pub fn library_ready(&self) -> bool {
+        self.shipped().is_some()
+    }
+
+    /// Whether a library read is on its thread (EDAUD-46): the copy waits for its result.
+    pub fn is_reading(&self) -> bool {
+        self.load_job.is_some()
+    }
+
+    /// Whether an effect is open (a Find or Rename command needs one).
+    pub fn has_document(&self) -> bool {
+        self.doc.is_some()
+    }
+
+    /// EDAUD-29: the Find command focuses the copy picker's search field.
+    pub fn request_find(&mut self) {
+        self.focus_search = true;
+    }
+
+    /// EDAUD-29: the Rename command focuses the effect name field.
+    pub fn request_rename(&mut self) {
+        self.focus_name = true;
+    }
+
+    /// The effect check as Problems-dock rows (EDAUD-33): the mod's effect scripts when they do
+    /// not load, and the open effect when the writer would refuse it (a bad name, a cycle, a
+    /// missing piece). An adapter only: the writer's own rule stays in [`super::lua::source`].
+    pub fn problems(&mut self) -> Vec<crate::ui::problems::Problem> {
+        use crate::ui::problems::{Jump, Problem, Severity, Source};
+        let mut rows = Vec::new();
+        if let Some(error) = &self.mod_effects.error {
+            rows.push(
+                Problem::new(Severity::Error, Source::Effect, "effects", error.as_str())
+                    .going_to(Jump::Effect { name: None }),
+            );
+        }
+        let rev = self.revision;
+        if self
+            .problem_cache
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != rev || self.doc.is_none())
+        {
+            let error = match &self.doc {
+                Some(doc) if !doc.name.trim().is_empty() => super::lua::source(doc).err(),
+                _ => None,
+            };
+            self.problem_cache = Some((rev, error));
+        }
+        if let Some(Some(error)) = self.problem_cache.as_ref().map(|(_, error)| error) {
+            let place = self
+                .doc
+                .as_ref()
+                .map(|doc| doc.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "effect".to_string());
+            rows.push(
+                Problem::new(
+                    Severity::Error,
+                    Source::Effect,
+                    place,
+                    format!("cannot be saved: {error}"),
+                )
+                .going_to(Jump::Effect { name: None }),
+            );
+        }
+        rows
+    }
+
     /// The one automatic load (a scripted run or a machine with the install set).
     fn autoload(&mut self) {
         if self.autoload || self.doc.is_some() {
@@ -1041,9 +1333,11 @@ fn mod_list(
     lines: &[LineRow],
     current: Option<&str>,
     height: f32,
+    search: &mut String,
 ) -> Option<ListAction> {
     let theme = style::theme(ui.ctx());
     let mut action = None;
+    crate::ui::widgets::search_field(ui, search, "Filter your effects");
     egui::ScrollArea::vertical()
         .id_salt("particle-mod-list")
         .max_height(height)
@@ -1059,7 +1353,22 @@ fn mod_list(
                         .color(theme.mute),
                 );
             }
-            for effect in &mine.effects {
+            let shown = mine
+                .effects
+                .iter()
+                .filter(|effect| {
+                    search.trim().is_empty()
+                        || crate::ui::widgets::search_matches(search.trim(), &effect.name)
+                })
+                .collect::<Vec<_>>();
+            if shown.len() < mine.effects.len() && shown.is_empty() {
+                ui.label(
+                    RichText::new("No effect of yours matches the filter.")
+                        .small()
+                        .color(theme.mute),
+                );
+            }
+            for effect in &shown {
                 let selected = current == Some(effect.name.as_str());
                 let uses = match effect.uses.as_slice() {
                     [] => "no spell uses it".to_string(),
@@ -1153,6 +1462,7 @@ fn describe(before: &FxDoc, after: &FxDoc) -> String {
 /// The frame's change to the effect is journalled for undo: a change made while the pointer is
 /// held or a text field has focus continues the step the gesture began (one drag is one undo).
 pub fn show(ui: &mut egui::Ui, state: &mut ParticlesState) -> bool {
+    state.follow_load();
     state.autoload();
     state.refresh_mod();
     let before = state.doc.clone();
@@ -1162,6 +1472,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut ParticlesState) -> bool {
     // After the journal: an assignment records its own step and may save the effect.
     assign::window(ui.ctx(), state);
     edited
+}
+
+/// The copy picker's filtered names, capped at [`PICKER_RESULTS`] — with how many the cap hid,
+/// so the picker says the count instead of ending in silence.
+fn picker_names(needle: &str, shipped: &[String]) -> (Vec<String>, usize) {
+    let mut names: Vec<String> = shipped
+        .iter()
+        .filter(|name| needle.is_empty() || crate::ui::widgets::search_matches(needle, name))
+        .cloned()
+        .collect();
+    let hidden = names.len().saturating_sub(PICKER_RESULTS);
+    names.truncate(PICKER_RESULTS);
+    (names, hidden)
 }
 
 /// The panels of one frame (the journal is kept by [`show`]).
@@ -1230,6 +1553,8 @@ impl ParticlesState {
             params: params_state,
             shipped,
             mod_effects,
+            mod_search,
+            art,
             ..
         } = self;
         let catalog = shipped
@@ -1237,10 +1562,8 @@ impl ParticlesState {
             .and_then(|shipped| shipped.as_ref().ok())
             .map(|shipped| shipped.catalog.clone())
             .unwrap_or_default();
-        let art = shipped
-            .as_ref()
-            .and_then(|shipped| shipped.as_ref().ok())
-            .map(|shipped| shipped.art.as_ref());
+        // The preview's art is the UI's own handle (EDAUD-46): it opens on the first ask.
+        let art = art.as_deref();
         let has_mesh = |mesh: &str| {
             shipped
                 .as_ref()
@@ -1262,7 +1585,14 @@ impl ParticlesState {
                     .and_then(|shipped| shipped.as_ref().ok())
                     .map_or(&[] as &[LineRow], |shipped| shipped.lines.as_slice());
                 let current = doc.as_ref().map(|doc| doc.name.as_str());
-                action = mod_list(ui, mod_effects, lines, current, area.height() * 0.4);
+                action = mod_list(
+                    ui,
+                    mod_effects,
+                    lines,
+                    current,
+                    area.height() * 0.4,
+                    mod_search,
+                );
                 ui.separator();
                 style::slot_title(ui, "The effect's tree");
                 if let Some(doc) = doc.as_ref() {
@@ -1331,7 +1661,7 @@ impl ParticlesState {
     /// What a click in the mod's list asked for.
     fn list_action(&mut self, action: ListAction) {
         match action {
-            ListAction::Open(name) => self.open_mod_effect(&name),
+            ListAction::Open(name) => self.open_effect_requested(&name),
             ListAction::Cue(line, field) => {
                 self.open_assign();
                 self.cue_line = line;
@@ -1345,25 +1675,30 @@ impl ParticlesState {
 impl ParticlesState {
     /// The load button and a line naming the game folder.
     fn install_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let theme = style::theme(ui.ctx());
-            ui.label(Icon::Sparkles.rich(style::ICON, theme.dim));
-            ui.label(RichText::new("Effects").strong());
-            ui.separator();
-            if self.install.trim().is_empty() {
-                ui.label(
-                    RichText::new("No game folder yet: choose it in Settings (rail, bottom)")
-                        .small()
-                        .weak(),
-                );
-            } else {
-                ui.label(
-                    RichText::new(format!("Game folder: {}", self.install))
-                        .small()
-                        .weak(),
-                );
-            }
-            if widgets::button(
+        // The section's orientation row (EDAUD-39): title, context (the game folder), actions.
+        let context = if self.install.trim().is_empty() {
+            style::NO_GAME_FOLDER.to_string()
+        } else {
+            format!("Game folder: {}", self.install)
+        };
+        widgets::section_header(ui, Icon::Sparkles, "Effects", &context, |ui| {
+            if let Some(line) = self.load_job_line() {
+                // The read runs off the UI thread (EDAUD-46): the header names it and offers
+                // the Cancel that abandons the result.
+                ui.label(RichText::new(format!("{line} — reading…")).small().weak());
+                if widgets::button(
+                    ui,
+                    ButtonKind::Ghost,
+                    None,
+                    "Cancel",
+                    true,
+                    "Abandon the load: nothing is applied",
+                )
+                .clicked()
+                {
+                    self.cancel_load();
+                }
+            } else if widgets::button(
                 ui,
                 ButtonKind::Default,
                 Some(Icon::Folder),
@@ -1428,14 +1763,18 @@ impl ParticlesState {
             ui.separator();
             let caption = self.mod_effects.effects.len().to_string();
             let height = (ui.available_height() - style::PANE_HEADER - 32.0).max(120.0);
+            let lines = self.line_rows();
+            // The filter is a local while the list's rows borrow the state immutably.
+            let mut mod_search = self.mod_search.clone();
             let action = widgets::pane(
                 ui,
                 PaneSide::List,
                 Some(Icon::Sparkles),
                 "Your mod's effects",
                 Some(&caption),
-                |ui| mod_list(ui, &self.mod_effects, self.line_rows(), None, height),
+                |ui| mod_list(ui, &self.mod_effects, lines, None, height, &mut mod_search),
             );
+            self.mod_search = mod_search;
             if let Some(action) = action {
                 self.list_action(action);
             }
@@ -1447,12 +1786,16 @@ impl ParticlesState {
         let mut edited = false;
         ui.horizontal(|ui| {
             ui.label("Effect name");
-            if ui
-                .add(
-                    crate::ui::widgets::line_edit(&mut self.name)
-                        .desired_width(180.0)
-                        .hint_text("a new name, A-Z a-z 0-9 _"),
-                )
+            let name_edit = ui.add(
+                crate::ui::widgets::line_edit(&mut self.name)
+                    .desired_width(180.0)
+                    .hint_text("a new name, A-Z a-z 0-9 _"),
+            );
+            if self.focus_name {
+                name_edit.request_focus();
+                self.focus_name = false;
+            }
+            if name_edit
                 .on_hover_text("the name EffectSave registers the effect under")
                 .changed()
             {
@@ -1488,14 +1831,16 @@ impl ParticlesState {
                 widgets::badge(ui, BadgeTone::Ok, "written");
             }
         });
-        // The copy picker: a filter over the shipped effects' names.
+        // The copy picker: a filter over the shipped effects' names (EDAUD-12's field; the
+        // picker below lists the hits).
         ui.horizontal_wrapped(|ui| {
             ui.label("Copy");
-            ui.add(
-                crate::ui::widgets::line_edit(&mut self.copy_search)
-                    .desired_width(150.0)
-                    .hint_text("find an effect"),
-            );
+            let copy_edit =
+                crate::ui::widgets::search_field(ui, &mut self.copy_search, "Find an effect");
+            if self.focus_search {
+                copy_edit.request_focus();
+                self.focus_search = false;
+            }
             if widgets::button(
                 ui,
                 ButtonKind::Default,
@@ -1508,29 +1853,41 @@ impl ParticlesState {
             {
                 self.new_named(&self.name.clone());
             }
-            let needle = self.copy_search.trim().to_lowercase();
-            let names: Vec<String> = self
+            let needle = self.copy_search.trim().to_string();
+            let (names, hidden) = self
                 .shipped()
-                .map(|shipped| {
-                    shipped
-                        .names
-                        .iter()
-                        .filter(|name| needle.is_empty() || name.to_lowercase().contains(&needle))
-                        .take(18)
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+                .map(|shipped| picker_names(&needle, &shipped.names))
+                .unwrap_or_else(|| (Vec::new(), 0));
+            // The hits in a scrolling picker, not wrapping chips over the page (EDAUD-12).
             if names.is_empty() {
                 ui.label(RichText::new("(no effect matches)").small().weak());
-            }
-            for name in names {
-                if widgets::chip(ui, &name, false)
-                    .on_hover_text("copy this shipped effect")
-                    .clicked()
-                {
-                    self.copy_effect(&name);
+            } else {
+                if hidden > 0 {
+                    ui.label(
+                        RichText::new(format!(
+                            "showing the first {} — {} more match{}: narrow the search",
+                            PICKER_RESULTS,
+                            hidden,
+                            crate::ui::widgets::plural_suffix(hidden)
+                        ))
+                        .small()
+                        .weak(),
+                    );
                 }
+                egui::ScrollArea::vertical()
+                    .id_salt("effects_copy_picker")
+                    .max_height(150.0)
+                    .show(ui, |ui| {
+                        for name in names {
+                            if ui
+                                .selectable_label(false, &name)
+                                .on_hover_text("copy this shipped effect")
+                                .clicked()
+                            {
+                                self.copy_effect(&name);
+                            }
+                        }
+                    });
             }
         });
         edited
@@ -1578,6 +1935,26 @@ mod tests {
         let output = frame(&mut state);
         assert!(!output.shapes.is_empty());
         assert!(state.document().is_none());
+    }
+
+    /// The copy picker's cap is said: over [`PICKER_RESULTS`] matches it shows the first and
+    /// names the hidden count, a narrow search hides nothing.
+    #[test]
+    fn the_copy_pickers_cap_says_what_it_hides() {
+        let shipped: Vec<String> = (0..PICKER_RESULTS + 10)
+            .map(|i| format!("effect_{i}"))
+            .collect();
+        let (names, hidden) = picker_names("", &shipped);
+        assert_eq!(names.len(), PICKER_RESULTS);
+        assert_eq!(hidden, 10);
+        // A narrow search that matches fewer than the cap hides nothing.
+        let (names, hidden) = picker_names("effect_1", &shipped);
+        assert_eq!(hidden, 0);
+        assert!(names.len() == 11 || names.len() == 12, "{}", names.len());
+        // No match at all: nothing shown, nothing hidden.
+        let (names, hidden) = picker_names("no-such-effect", &shipped);
+        assert!(names.is_empty());
+        assert_eq!(hidden, 0);
     }
 
     #[test]
@@ -1970,5 +2347,30 @@ mod tests {
         state.name = "Renamed".to_string();
         let _ = frame(&mut state);
         assert_eq!(state.document().expect("document").name, "Renamed");
+    }
+
+    /// EDAUD-46 review: an effects read whose thread dies without a result (a panic included)
+    /// is never mistaken for one still running — the job is cleared and the section says why.
+    #[test]
+    fn a_panicking_effects_read_clears_its_job_and_says_so() {
+        let mut state = ParticlesState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the effects",
+            |_: &_| -> Result<Shipped, String> {
+                panic!("the effects read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job.is_none(), "the failed slot is cleared");
+        let (is_error, text) = state.notice.as_ref().expect("the section says why");
+        assert!(is_error);
+        assert!(text.contains("the effects read failed"), "{text}");
+        assert!(text.contains("panic"), "{text}");
     }
 }

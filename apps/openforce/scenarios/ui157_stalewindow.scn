@@ -1,0 +1,44 @@
+# ui157_stalewindow (UNIMPLEMENTED ui-stalewindow): a window left open over a load. The character
+# window is open on its equipment page when the quick save (F7) is loaded back (F9); the capture
+# after the load shows whether the window or its old picture survives the new world. A second run
+# closes the window before saving and opens it after the load, for the comparison.
+set covers ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+setup peace
+wait 1s
+
+# The window open, then the save made with it open.
+key i
+wait 1s
+click charwin page equipment
+wait 10f
+capture 01_window_open_before_save
+key f7
+wait 2s
+capture 02_window_open_after_save
+
+# Load the save with the window still open.
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until phase == InGame within 600s
+wait 3s
+capture 03_after_load_window_was_open
+
+# Open and close the window after the load: no box may stay behind.
+key i
+wait 1s
+capture 04_window_reopened
+key i
+wait 1s
+capture 05_window_closed
+expect errors.total == 0

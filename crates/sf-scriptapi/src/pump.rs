@@ -876,12 +876,6 @@ fn monument_object_of(world: &World, npc: f64) -> Option<u16> {
 /// the owner's units-lost count (COMBAT-01-06 step 11).
 const KILL_DAMAGE: u16 = 0x7FFF;
 
-/// The jobs `FigureJob{Job = JobIdle}` counts as idle (0x006E3940): Nothing (1), WarriorNothing
-/// (42) and the other "stand and wait" jobs of the job table.
-const IDLE_JOBS: [u16; 20] = [
-    1, 19, 23, 28, 32, 42, 44, 47, 51, 52, 76, 82, 95, 104, 106, 112, 119, 126, 134, 140,
-];
-
 /// The spell lines `CGdsFigureIsDominated` looks for (0x008E8300).
 const DOMINATION_LINES: [u16; 3] = [120, 108, 197];
 
@@ -910,15 +904,15 @@ fn raw_check(node: &Node, r: &Reads) -> Option<bool> {
         }
         // Slot 13 (0x008E3CB0): the only job a script can ask for is `kJobIdle` (0; any other
         // value is an engine assertion and answers false). "Idle" is not a job id but a class
-        // of them (0x006E3940): the figure's current job is one of `IDLE_JOBS` and the figure
-        // has no aggro (record +22 bit 0x1000).
+        // of them (0x006E3940, sf_game::job::is_idle_class): the figure's current job is in the
+        // idle class and the figure has no aggro (record +22 bit 0x1000).
         "CGdsFigureJob" => {
             let f = r.figure_of(num(0)).and_then(|i| r.world.figure(i));
             Some(
                 num(1) == 0.0
                     && f.is_some_and(|f| {
                         !f.is_free()
-                            && IDLE_JOBS.contains(&f.job.id.0)
+                            && sf_game::job::is_idle_class(f.job.id.0)
                             && !f.has_flag(figure_flags::GOT_AGGRO)
                     }),
             )
@@ -2549,8 +2543,10 @@ impl PumpState {
                 // (take item, give item, direction, amount), seen from the npc (0x0062C7A0):
                 // `Take` (1) takes the take item from the player, who must hold it; `Give` (2)
                 // gives the give item; `Exchange` (3) does both, only when the player holds the
-                // take item; another direction does nothing. "Hold" and "take" cover the worn
-                // slots as well as the backpack (the find walks every page, `EquipmentAll`).
+                // take item and there is a give item to hand over (no row for item 0: the body
+                // looks the give item up before it removes anything, SCRIPT-02-04). Another
+                // direction does nothing. "Hold" and "take" cover the worn slots as well as
+                // the backpack (the find walks every page, `EquipmentAll`).
                 if let Some(owner) = avatar_figure(world).map(|f| f.owner) {
                     let amount = num(3).clamp(1.0, 65_535.0) as u16;
                     let (take, give) = (num(0).max(0.0) as u16, num(1).max(0.0) as u16);
@@ -2559,7 +2555,7 @@ impl PumpState {
                     match num(2) as i64 {
                         transfer::TAKE if has => transfer_item(world, owner, take, 0, amount),
                         transfer::GIVE if give != 0 => transfer_item(world, owner, 0, give, amount),
-                        transfer::EXCHANGE if has => {
+                        transfer::EXCHANGE if has && give != 0 => {
                             transfer_item(world, owner, take, give, amount);
                         }
                         _ => {}
@@ -2879,27 +2875,20 @@ impl PumpState {
             "CGdsSetObject" => {
                 let cell = Cell::new(num(0).max(0.0) as u16, num(1).max(0.0) as u16);
                 let (kind, delete) = (num(2).max(0.0) as u16, num(4) != 0.0);
-                if !world.set_map_object(cell, kind, num(3).max(0.0) as u16, delete, num(5) != 0.0)
-                {
+                let angle = num(3).max(0.0) as u16;
+                // The figure goes before the object comes (0x00757B70).
+                let free = delete || clear_for_object(world, cell, kind, num(5) != 0.0);
+                if !free || !world.set_map_object(cell, kind, angle, delete, false) {
                     self.refused.push((
                         owner_npc,
                         format!(
                             "SetObject refused at ({}, {}) for kind {kind} ({}): the cell has no \
-                             such object or the cell is taken",
+                             such object, a figure stands on it or the cell is taken",
                             cell.x,
                             cell.y,
                             if delete { "delete" } else { "place" }
                         ),
                     ));
-                }
-                if let Some(kill) = world.map_objects.take_pending_kill() {
-                    let slot = world
-                        .figures()
-                        .find(|(_, f)| !f.is_free() && f.cell == kill && f.npc_id != 0)
-                        .map(|(i, _)| i);
-                    if let Some(slot) = slot {
-                        world.vanish(slot);
-                    }
                 }
             }
             "CGdsSpecialSetObject" => {
@@ -2914,10 +2903,19 @@ impl PumpState {
                     })
                     .collect();
                 let mut refused = Vec::new();
+                // One type the script may not place stops the whole list (0x00757CF0).
+                let valid = objects.iter().all(|o| sf_game::objects::is_misc(o.2));
                 for &(x, y, kind, angle) in &objects {
-                    if !world.set_map_object(Cell::new(x, y), kind, angle, false, false) {
+                    let cell = Cell::new(x, y);
+                    if !valid
+                        || !clear_for_object(world, cell, kind, true)
+                        || !world.set_map_object(cell, kind, angle, false, false)
+                    {
                         refused.push((x, y, kind));
                     }
+                }
+                if valid {
+                    drop_cut_off_base_points(world);
                 }
                 if !refused.is_empty() {
                     self.refused.push((
@@ -2966,11 +2964,13 @@ impl PumpState {
                     num(2).clamp(0.0, 255.0) as u8,
                 );
             }
-            // The world's strategy AI takes both (AI-01-15); the outputs stay for the shell.
+            // The world's strategy AI takes both (AI-01-15). The goal is set here and nowhere else:
+            // a second application would throw the clan's groups away once more. The free game's
+            // `GdsRtsCoopSpawnSystem.lua` gives each creep camp its goal this way, ten seconds
+            // after the camp's first units.
             "CGdsAiChangeGoal" => {
                 let (clan, goal) = (num(0).max(0.0) as u32, num(1).max(0.0) as u32);
                 world.ai_change_goal(clan.min(255) as u8, goal);
-                self.outputs.push(ScriptOut::AiChangeGoal { clan, goal });
             }
             "CGdsAttackWave" => {
                 let (source_race, target_race, percent) = (
@@ -3202,6 +3202,62 @@ fn spawn_offset(draw: u32, range: u16) -> i32 {
         -d
     } else {
         d
+    }
+}
+
+/// Take the figure off a cell an object is to be placed on (0x00757B70, 0x00757CF0;
+/// SCRIPT-02-06). `true`: the object may be placed. A type a script may not place moves nobody,
+/// and without `remove` (the script's `DestroyNpc`) a figure on the cell keeps the object away.
+/// Else the figure vanishes, whoever owns it; the avatar instead takes 30000 damage from nobody
+/// and its body goes to the first place no figure holds in the rings 1..=10 around the cell.
+fn clear_for_object(world: &mut World, cell: Cell, kind: u16, remove: bool) -> bool {
+    /// The damage the avatar takes (0x00757B70 -> 0x006F4A57).
+    const CRUSH_DAMAGE: u16 = 30_000;
+    /// The rings the body is moved within (0x0074EAE0 with 0xA0001).
+    const BODY_RINGS: u16 = 10;
+    if !sf_game::objects::is_misc(kind) {
+        return false;
+    }
+    let standing = world.figures().find(|(_, f)| {
+        !f.is_free()
+            && f.cell == cell
+            && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+    });
+    let Some((slot, avatar)) =
+        standing.map(|(i, f)| (i, f.job.task == sf_game::figure::KIND_AVATAR))
+    else {
+        return true;
+    };
+    if !remove {
+        return false;
+    }
+    if !avatar {
+        world.vanish(slot);
+        return true;
+    }
+    world.deal_damage(0, slot, CRUSH_DAMAGE);
+    if let Some(to) = world.standing_place_from(slot, cell, 1, BODY_RINGS, true) {
+        if let Some(f) = world.figure_mut(slot) {
+            f.cell = to;
+        }
+    }
+    true
+}
+
+/// After a list of placements every figure whose base point lies in another sector than the
+/// figure itself loses it (0x00757CF0): the new objects may have cut the way back.
+fn drop_cut_off_base_points(world: &mut World) {
+    let cut: Vec<u16> = world
+        .figures()
+        .filter(|(_, f)| {
+            !f.is_free() && world.grid.sector(f.cell) != world.grid.sector(f.destination)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    for i in cut {
+        if let Some(f) = world.figure_mut(i) {
+            f.destination = Cell::default();
+        }
     }
 }
 
@@ -3628,6 +3684,110 @@ mod tests {
             "refused: {:?}",
             pump.refused
         );
+    }
+
+    /// Run one action of npc 7 on a flat world with `figures` in it.
+    fn world_after(action: Node, figures: &[(u16, sf_game::Figure)]) -> World {
+        let mut m = Model::default();
+        let machine = m.add_machine(Machine {
+            name: "_NPC_7".into(),
+            npc_id: 7,
+            kind: 1,
+            states: Vec::new(),
+            current: None,
+            pos: (0, 0),
+            header: None,
+        });
+        let s = m.add_state(machine, "_IDLE".into()).unwrap();
+        let done = m.add_state(machine, "DONE".into()).unwrap();
+        let t = m.add_transition(s, "start".into(), done).unwrap();
+        let a = m.add_node(action);
+        m.transitions[t].actions = vec![a];
+        let mut world = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+        for (slot, f) in figures {
+            world.insert(*slot, f.clone());
+        }
+        let (mut vars, mut cov) = (Vars::default(), Coverage::default());
+        let mut pump = PumpState::new();
+        for tick in 1..=3 {
+            world.tick = tick;
+            pump.run(
+                &mut m,
+                &mut vars,
+                &mut cov,
+                &mut world,
+                &EquippedItems,
+                &crate::cutscene::Silent,
+            );
+        }
+        world
+    }
+
+    fn living(kind: u8, owner: u16, cell: Cell) -> sf_game::Figure {
+        let mut f = sf_game::Figure {
+            owner,
+            cell,
+            ..Default::default()
+        };
+        f.job.task = kind;
+        f.stats.life.base = 200;
+        f
+    }
+
+    fn place(x: u16, y: u16, destroy: f64) -> Node {
+        let args = [f64::from(x), f64::from(y), 852.0, 0.0, 0.0, destroy];
+        node("CGdsSetObject", args.map(Val::Num).to_vec())
+    }
+
+    /// SCRIPT-02-06 (0x00757B70): with `DestroyNpc` any figure on the cell goes, a player's
+    /// soldier without an npc id too; without it the figure stays and no object comes.
+    #[test]
+    fn an_object_placed_on_a_figure_removes_it_only_with_destroy_npc() {
+        let at = Cell::new(9, 9);
+        let soldier = [(3u16, living(sf_game::figure::KIND_UNIT, 1, at))];
+        let w = world_after(place(9, 9, 1.0), &soldier);
+        assert!(w.map_objects.at(at).is_some(), "the rock lies there");
+        assert!(w
+            .figure(3)
+            .is_some_and(|f| f.has_flag(figure_flags::DEAD) && World::is_released(f)));
+
+        let w = world_after(place(9, 9, 0.0), &soldier);
+        assert!(w.map_objects.at(at).is_none(), "the cell is held");
+        assert!(w.figure(3).is_some_and(|f| !f.has_flag(figure_flags::DEAD)));
+    }
+
+    /// The avatar under the rock dies of 30000 damage and its body lies beside it.
+    #[test]
+    fn an_object_placed_on_the_avatar_kills_it_and_moves_the_body() {
+        let at = Cell::new(9, 9);
+        let avatar = [(3u16, living(sf_game::figure::KIND_AVATAR, 1, at))];
+        let w = world_after(place(9, 9, 1.0), &avatar);
+        assert!(w.map_objects.at(at).is_some());
+        let f = w.figure(3).unwrap();
+        assert!(f.has_flag(figure_flags::DEAD) && !World::is_released(f));
+        assert_ne!(f.cell, at);
+        assert!(f.cell.x.abs_diff(9) <= 10 && f.cell.y.abs_diff(9) <= 10);
+    }
+
+    /// `SpecialPlaceObjects` (0x00757CF0) needs no flag, and one type it may not place stops the
+    /// whole list.
+    #[test]
+    fn a_list_of_objects_clears_its_cells_or_places_nothing() {
+        let at = Cell::new(9, 9);
+        let npc = [(3u16, living(sf_game::figure::KIND_UNIT, 0, at))];
+        let list = |second: f64| {
+            let mut n = node("CGdsSpecialSetObject", Vec::new());
+            n.units = vec![9.0, 9.0, 852.0, 0.0, 15.0, 15.0, second, 0.0];
+            n
+        };
+        let w = world_after(list(852.0), &npc);
+        assert!(w.map_objects.at(at).is_some());
+        assert!(w.map_objects.at(Cell::new(15, 15)).is_some());
+        assert!(w.figure(3).is_some_and(|f| f.has_flag(figure_flags::DEAD)));
+        // 0x301 is a bindstone.
+        let w = world_after(list(769.0), &npc);
+        assert!(w.map_objects.at(at).is_none());
+        assert!(w.figure(3).is_some_and(|f| !f.has_flag(figure_flags::DEAD)));
     }
 
     #[test]

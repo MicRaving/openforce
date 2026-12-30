@@ -1,0 +1,48 @@
+# apps/editor/scenarios/undead184_example.scn - the Undead example opens from its entrance.
+#
+# The lane undead184 acceptance (round 28, item 4): the Undead example is not committed any
+# more - it is built from its recipe and the player's install. The scenario opens it the way a
+# modder does, through the entrance the start page's and the Factions page's "Open the Undead
+# example" button makes: the start page's button is clicked itself first (the centre the probe
+# names) and the folder ask it opens is cancelled - the button is proven before the scripted
+# step. `undead:open=DIR` presses the same editor folder dialog's OK with DIR typed in (a
+# native folder dialog cannot be scripted; a script answers the editor's own modal with
+# `confirm` or, here, names the folder the OK would carry), waits for the build's background
+# job, and shows the project: the Factions page with the Undead race (7) and one roster unit
+# selected.
+#
+# Run: cargo xtask editor-scenarios --only undead184_example --profile dev --no-golden
+# Captures (PENDING; the lead approves): undead_example_factions, undead_example_unit.
+
+set window 1440 1000
+set timeout 3000s
+
+start
+wait 1s
+probe start.undead-button
+click:227,256
+wait 1s
+expect dialog.undead == yes
+press:Esc
+wait 1s
+expect dialog.undead == no
+
+undead:open=@work/undead-example
+wait 5s
+expect project.open == yes
+file work/undead-example/undead.sfedit exists
+file work/undead-example/sfmod.json exists
+file work/undead-example/script/sql_object.lua exists
+
+faction:load=@install
+wait 2s
+faction:race=7
+wait 1s
+capture undead_example_factions
+expect faction.race == 7
+
+faction:tab=roster
+faction:select=unit:1
+wait 1s
+capture undead_example_unit
+expect faction.roster == 1

@@ -1795,6 +1795,21 @@ pub fn fog_end(curve: [f32; 5], shift: f32) -> f32 {
 /// standard camera's far plane, CAM-01-08, is 30000; this cut keeps the view bounded).
 pub const FOG_NEVER_ENDS: f32 = 3000.0;
 
+/// How far a weather closes the far view in, `0.0..=1.0`: 0 at the clear weather's `oceanfog`
+/// (3000, `script/Weather0.lua`), 1 at the cloudy one's (600, `script/Weather1.lua`) and nearer.
+///
+/// The engine keeps that value and never draws with it (RENDER-01-99); ours is the weight that
+/// hands the modern sea and sky over to the engine's own fog laws, so a clear day keeps its long
+/// view and a dull one has no pale land standing against clear water.
+pub fn weather_closing(oceanfog: f32) -> f32 {
+    ((CLEAR_OCEANFOG - oceanfog) / (CLEAR_OCEANFOG - CLOUDY_OCEANFOG)).clamp(0.0, 1.0)
+}
+
+/// `oceanfog` of the clear weather (`script/Weather0.lua`).
+const CLEAR_OCEANFOG: f32 = 3000.0;
+/// `oceanfog` of the cloudy weather (`script/Weather1.lua`).
+const CLOUDY_OCEANFOG: f32 = 600.0;
+
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         lerp(a[0], b[0], t),
@@ -1969,6 +1984,57 @@ pub fn flat_ground_stages(angle: f32, terms: &FlatGround) -> [f32; 3] {
         1.0,
     );
     light.map(|l| (2.0 * l).min(terms.cap).powf(terms.exponent / ENGINE_TONE))
+}
+
+/// The linear factor one frame's landscape light multiplies flat, open, unshadowed, clear-sky
+/// ground by (the terrain shader's `factor` before the display gamma): the frame's own sun and
+/// sky columns (`map_sun`, `map_sky`, `ratio`, `brightness`), the light map's sun plane for a
+/// level cell under `params` (`contrast` at the sun's sine) and its sky plane at the whole
+/// sky (1), doubled, capped and raised to the mode's exponent (`frame.ambient.w`). The fog
+/// veil's own mist follows this level (FOG-01-VEIL-4).
+#[allow(clippy::too_many_arguments)]
+pub fn flat_ground_linear(
+    map_sun: [f32; 3],
+    map_sky: [f32; 3],
+    ratio: f32,
+    brightness: f32,
+    cap: f32,
+    exponent: f32,
+    params: &LightmapParams,
+) -> [f32; 3] {
+    let sin = params.sin.clamp(0.0, 1.0);
+    let sun_plane = contrast(sin, params.sin, params.bump).clamp(0.0, 1.0);
+    let lit = lightmap_combine(map_sun, map_sky, ratio, brightness, sun_plane, 1.0);
+    lit.map(|l| (2.0 * l).min(cap).powf(exponent))
+}
+
+/// The clear day's [`flat_ground_linear`] at the golden hour scenario runs draw at (10:00,
+/// `docs/TESTING.md`, `apps/openforce`'s `GOLDEN_HOUR`) under the window's light scales
+/// ([`crate::devtweak::tweak_light`]): the day the veil's mist look was calibrated under, so
+/// the mist is unchanged there and follows the frame's ground light away from it
+/// (FOG-01-VEIL-4).
+pub fn veil_day_linear() -> [f32; 3] {
+    veil_day_linear_mode(lighting_mode())
+}
+
+fn veil_day_linear_mode(mode: LightingMode) -> [f32; 3] {
+    let (mut light, params) = SceneLight::at_day_fraction_mode(10.0 / 24.0, mode);
+    crate::devtweak::tweak_light_reference(&mut light);
+    let exponent = if mode == LightingMode::Modern {
+        sf_config::f32(sf_config::light::EXPONENT)
+    } else {
+        ENGINE_TONE
+    };
+    let cap = light.exposure()[0];
+    flat_ground_linear(
+        light.map_sun,
+        light.map_sky,
+        light.ratio,
+        light.brightness,
+        cap,
+        exponent,
+        &params,
+    )
 }
 
 /// The correction of the Modern ground (ours, RENDER-01-76; the tuning key
@@ -2433,19 +2499,28 @@ pub struct Lightmap {
 /// Raw height units per cell of horizontal distance (cell 1.4 world units, height 0.01).
 const RAW_PER_CELL: f32 = 140.0;
 
-/// The weather's contrast curve over the sun facing `d` (`0..=1`) (0x0088FE90). With a negative
-/// first bump value the facing runs through a cubic whose two inner control values come from the
-/// bump pair around the sun's sine; a non-negative first value is not decoded beyond its level
-/// (draft).
+/// The weather's contrast curve over the sun facing `d` (`0..=1`) (0x0088FE90, RENDER-01-06).
+/// With a negative first bump value the facing runs through a cubic whose two inner control values
+/// come from the bump pair around the sun's sine. With any other (the pair `{0, 1}`, which the
+/// shipped weathers carry in the key of sunset) level ground takes a level between the sun's sine
+/// and full, a slope that faces the sun more rises from it to full along a sine, and one that
+/// faces it less falls to nothing along `1 - cos`, faster while the sun stands high
+/// (0x0088FE90 at +0x61D to +0x700).
 fn contrast(d: f32, sin: f32, bump: [f32; 2]) -> f32 {
     if bump[0] >= 0.0 {
-        // Draft: the read shows the level `(1 - b0) * sin + b0` reached where the facing is at
-        // least the sun's sine, and a quarter-sine ramp below it.
-        let level = ((1.0 - bump[0]) * sin + bump[0]).clamp(0.0, 1.0);
-        if d >= sin || sin <= 0.0 {
-            return level;
+        let level = (1.0 - bump[0]) * sin + bump[0];
+        if d >= sin {
+            let above = 1.0 - sin;
+            if above <= 0.0 {
+                return level;
+            }
+            return level + (1.0 - level) * ((d - sin) / above * std::f32::consts::FRAC_PI_2).sin();
         }
-        return level * (d / sin * std::f32::consts::FRAC_PI_2).sin();
+        let mut d = d;
+        if sin > 0.5 {
+            d = ((d - sin) * ((2.0 * sin - 1.0) * 3.0 + 1.0) + sin).clamp(0.0, 1.0);
+        }
+        return level * (1.0 - (d / sin * std::f32::consts::FRAC_PI_2).cos());
     }
     let mut lo = bump[0] + sin;
     let mut hi = bump[1] + sin;
@@ -2650,6 +2725,18 @@ fn horizon_rise(hull: &mut Vec<(f32, f32)>, pos: f32, h: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// RENDER-01-99: a clear day keeps the modern long view, the cloudy and the stormy weather
+    /// close it in whole, and the ramp between two weathers passes through the middle.
+    #[test]
+    fn a_dull_weather_closes_the_far_view_in_and_a_clear_one_does_not() {
+        assert!(SKY_CLEAR.iter().all(|k| weather_closing(k.oceanfog) == 0.0));
+        assert!(SKY_CLOUDY
+            .iter()
+            .all(|k| weather_closing(k.oceanfog) == 1.0));
+        assert!(SKY_STORM.iter().all(|k| weather_closing(k.oceanfog) == 1.0));
+        assert!((weather_closing(1800.0) - 0.5).abs() < 1.0e-6);
+    }
+
     /// RENDER-01-74: the original's ground pixel is `saturate(2 * ground * light)`
     /// on the raw bytes, each channel clipping on its own.
     #[test]
@@ -2744,6 +2831,72 @@ mod tests {
                     of(LightingMode::Original),
                     of(LightingMode::Modern)
                 );
+            }
+        }
+    }
+
+    /// FOG-01-VEIL-4: the veil's own mist takes the ground's flat light. The clear day at the
+    /// pinned golden hour (10:00) is the look's reference; the night is a fraction of it, the
+    /// drop through sunset is continuous (no step at the night flag), and the mist never gets
+    /// more light than the noon ground.
+    #[test]
+    fn the_mist_light_follows_the_ground_light() {
+        let factor = |mode: LightingMode, hour: f32| {
+            let (mut l, params) = SceneLight::at_day_fraction_mode(hour / 24.0, mode);
+            l.ambient = l.ambient.map(|v| v * crate::devtweak::DEFAULT_AMBIENT);
+            l.map_sky = l.map_sky.map(|v| v * crate::devtweak::DEFAULT_AMBIENT);
+            let exponent = if mode == LightingMode::Modern {
+                MODERN_EXPONENT
+            } else {
+                2.2
+            };
+            flat_ground_linear(
+                l.map_sun,
+                l.map_sky,
+                l.ratio,
+                l.brightness,
+                l.exposure()[0],
+                exponent,
+                &params,
+            )
+        };
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let golden = factor(LightingMode::Classic, 10.0);
+        let reference = veil_day_linear_mode(LightingMode::Classic);
+        for c in 0..3 {
+            assert!(
+                (reference[c] - golden[c]).abs() < 1e-4,
+                "channel {c}: reference {} against the frame's golden day {}",
+                reference[c],
+                golden[c]
+            );
+        }
+        for mode in [LightingMode::Classic, LightingMode::Modern] {
+            let noon = luma(factor(mode, 12.0));
+            // The night is a small fraction of the noon light (the exact moon key may rise a
+            // little from 21 to 22: it is the scene light itself that is followed).
+            for hour in [19.0, 20.0, 21.0, 22.0] {
+                let share = luma(factor(mode, hour)) / noon;
+                assert!(share < 0.5, "{mode:?} {hour} is {share} of noon");
+            }
+            // Modern keeps half the night light (`MODERN_NIGHT_GAIN`) and boosts the moon.
+            let night = luma(factor(mode, 22.0)) / noon;
+            assert!(night < 0.3, "{mode:?} night is {night} of noon");
+            let dawn = luma(factor(mode, 5.0)) / noon;
+            assert!(dawn < 0.7, "{mode:?} pre-dawn is {dawn} of noon");
+            // Continuous through sunset and dusk: a one-minute step moves the light by a small
+            // fraction, never a jump (the `night` flag alone would step at the boundary).
+            let mut last = factor(mode, 17.0);
+            for i in 1..=360 {
+                let hour = 17.0 + i as f32 / 60.0;
+                let now = factor(mode, hour);
+                for c in 0..3 {
+                    let a = last[c].max(1e-4);
+                    let b = now[c].max(1e-4);
+                    let ratio = (a / b).max(b / a);
+                    assert!(ratio < 1.2, "{mode:?} h{hour} c{c}: {a} -> {b}");
+                }
+                last = now;
             }
         }
     }
@@ -2913,6 +3066,29 @@ mod tests {
             "{:?}",
             dusk.map_sun
         );
+    }
+
+    /// The arm of the contrast curve for a bump pair that does not start negative (0x0088FE90).
+    /// The numbers are the engine's formula worked out by hand.
+    #[test]
+    fn the_plain_bump_pair_lifts_slopes_to_the_sun_and_darkens_the_others() {
+        let bump = [0.0, 1.0];
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} against {b}");
+        // Level ground keeps the sun's sine, a slope square to the sun is fully lit.
+        near(contrast(0.6, 0.6, bump), 0.6);
+        near(contrast(1.0, 0.6, bump), 1.0);
+        // Halfway between the two: 0.6 + 0.4 * sin(45 degrees).
+        near(contrast(0.8, 0.6, bump), 0.882_843);
+        // Turned away under a low sun: 0.4 * (1 - cos(45 degrees)).
+        near(contrast(0.2, 0.4, bump), 0.117_157);
+        // Under a high sun the fall is steeper: 0.7 becomes 0.8 - 0.1 * 2.8 = 0.52, and
+        // 0.8 * (1 - cos(58.5 degrees)) is left; further round nothing is.
+        near(contrast(0.7, 0.8, bump), 0.382_002);
+        near(contrast(0.4, 0.8, bump), 0.0);
+        // The first value lifts the level.
+        near(contrast(0.5, 0.5, [0.2, 1.0]), 0.6);
+        // A sun straight above divides by nothing.
+        near(contrast(1.0, 1.0, bump), 1.0);
     }
 
     #[test]

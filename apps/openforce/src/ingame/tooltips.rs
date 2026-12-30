@@ -1,21 +1,145 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tooltips: the world tip, the figure tip and the spell and item tips.
 
+use sf_ui::hud::TipFacts;
+
 use super::*;
 
-/// The title of the tooltip the last HUD paint drew (`None`: none), for the scenario probes.
-static DRAWN_TIP: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The tooltip the last HUD paint drew (`None`: none), for the scenario probes.
+static DRAWN_TIP: std::sync::Mutex<Option<sf_ui::Tip>> = std::sync::Mutex::new(None);
+
+/// `ItemType2` of a two-handed weapon: the item tooltip's name carries `(2H)` (0x009D1D30).
+pub(super) const TWO_HANDED: u8 = 8;
+/// The item type of a robe, which covers the legs' slot (chunk 2003 `ItemType2`, 0x009BD9B0).
+pub(super) const ROBE: u8 = 10;
+
+/// The character an item tooltip is read for: what the requirement rows, the class gate and the
+/// numbers of his blows need (0x009D1D30, 0x009BCC30).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ItemUser {
+    pub(super) level: u8,
+    pub(super) slots: Vec<[u8; 3]>,
+    pub(super) strength: u16,
+    pub(super) dexterity: u16,
+    pub(super) intelligence: u16,
+    /// The `EquipMode` of the character's creature; 1 for the avatar.
+    pub(super) equip_mode: u8,
+}
+
+impl ItemUser {
+    pub(super) fn of_figure(f: &sf_game::Figure, slots: Vec<[u8; 3]>, equip_mode: u8) -> ItemUser {
+        ItemUser {
+            level: f.level,
+            slots,
+            strength: f.stats.strength.max(),
+            dexterity: f.stats.dexterity.max(),
+            intelligence: f.stats.intelligence.max(),
+            equip_mode,
+        }
+    }
+
+    /// What a blow of `raw` weapon damage deals before the target's armour: `raw * 3 * strength *
+    /// (level + 9) / 1000`, rounded (0x00717050; the number `World::weapon_rows` shows too).
+    pub(super) fn damage(&self, raw: u16) -> i32 {
+        i32::from(sf_game::combat::physical_damage(
+            self.strength,
+            self.level,
+            raw,
+            0,
+            sf_game::combat::DamageModifiers {
+                sharpness: 100,
+                blunt: 100,
+                slash: 100,
+            },
+            false,
+        ))
+    }
+}
+
+/// How much the tooltip of figure `slot` tells the player of `hero` (0x00A47A70, UI-01-373).
+pub(super) fn tip_facts(world: &World, slot: u16, hero: u16) -> TipFacts {
+    match (world.figure(hero), world.figure(slot)) {
+        (Some(h), Some(f)) if h.owner != f.owner => {
+            if crate::looting::is_hostile(world, h, f) {
+                TipFacts::Hostile
+            } else {
+                TipFacts::NameOnly
+            }
+        }
+        _ => TipFacts::Own,
+    }
+}
+
+/// One effect spell of an item: its line, the line's name and what it does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffectText {
+    pub line: u16,
+    pub name: String,
+    pub text: String,
+}
+
+/// The words of the spell effects the item and figure tooltips list (0x009D1D30, 0x009D0070).
+#[derive(Clone, Debug, Default)]
+pub struct EffectTexts {
+    /// The effects of the items of chunk 2014 whose line has a description.
+    pub items: BTreeMap<u16, Vec<EffectText>>,
+    /// Spell line -> its name and its description's template; lines without a description are
+    /// left out, as the original skips them.
+    pub lines: BTreeMap<u16, (String, String)>,
+}
 
 impl GameUi {
     /// The title of the tooltip last drawn on the HUD picture.
     pub fn drawn_tip_title(&self) -> Option<String> {
-        DRAWN_TIP.lock().ok().and_then(|t| t.clone())
+        DRAWN_TIP
+            .lock()
+            .ok()
+            .and_then(|t| t.as_ref().map(|t| t.title.clone()))
+    }
+
+    /// What the tooltip last drawn says, a line each, with what it prints red in `[red ...]`.
+    pub fn drawn_tip_lines(&self) -> Option<Vec<String>> {
+        let tip = DRAWN_TIP.lock().ok()?.clone()?;
+        let red = |text: &str, red: bool| {
+            if red {
+                format!("[red {}]", text.trim())
+            } else {
+                text.trim().to_string()
+            }
+        };
+        let fact = |f: &sf_ui::tooltip::Fact| {
+            let mut words = vec![f.label.trim().to_string()];
+            if f.runs.is_empty() {
+                words.push(red(&f.value, f.red));
+            } else {
+                words.extend(f.runs.iter().map(|(t, r)| red(t, *r)));
+            }
+            words.retain(|w| !w.is_empty());
+            words.join(" ")
+        };
+        let mut out = vec![format!("{} {}", tip.title, tip.head_value)
+            .trim()
+            .to_string()];
+        out.extend(tip.facts.iter().map(fact));
+        out.extend(tip.body.lines().map(str::to_string));
+        out.extend(tip.alerts.iter().map(|a| red(a, true)));
+        out.extend(tip.rows.iter().map(|r| match &r.line {
+            Some(line) => fact(line),
+            None => format!("{} {}", r.label, r.value),
+        }));
+        Some(out)
     }
 
     /// The tooltip of what the 3D view shows under the pointer (`None`: nothing); only the
     /// tooltip repaints when it changes.
     pub fn set_world_tip(&mut self, tip: Option<sf_ui::Tip>) {
         self.world_tip = tip;
+    }
+
+    /// What the worker command's tooltip says about the wait (ours, HINTS-01): `None` without
+    /// the extra hints or an own monument.
+    pub fn set_worker_wait(&mut self, wait: Option<sf_game::rts::hints::WorkerWait>) {
+        self.worker_wait = wait;
     }
 
     /// A copy of the HUD picture without the transient overlays (the hover tooltip, the
@@ -48,9 +172,35 @@ impl GameUi {
         self.world_tip.as_ref().map(|t| t.title.clone())
     }
 
+    /// Whether the drawn box beside the pointer lies on the name over the pointed thing (the
+    /// scenario harness reads it; `None`: no box, or no name).
+    pub fn world_tip_on_name(&self) -> Option<bool> {
+        let name = self.world_tip.as_ref()?.keep_clear?;
+        let tip = self.cache.as_ref()?.tip?;
+        Some(super::hud_minimap::overlaps(tip, name))
+    }
+
     /// The body of the world tooltip now set (the scenario harness reads it).
     pub fn world_tip_body(&self) -> Option<String> {
         self.world_tip.as_ref().map(|t| t.body.clone())
+    }
+
+    /// What a figure of the world is called (0x006FDECB): the title of its tooltip and the name
+    /// over it under the pointer.
+    pub fn name_of_figure(&self, world: &World, slot: u16, hero: u16) -> Option<String> {
+        let f = world.figure(slot)?;
+        if slot == hero && !self.hero_name.is_empty() {
+            return Some(self.hero_name.clone());
+        }
+        Some(self.given_name(world, slot, hero).unwrap_or_else(|| {
+            self.figure_name(
+                f.unit_id,
+                f.race,
+                world.is_worker(slot),
+                slot,
+                world.worker_role(slot),
+            )
+        }))
     }
 
     /// The tooltip of a figure of the world: its name and level, life, mana and weapon, then
@@ -61,20 +211,10 @@ impl GameUi {
             let a = f.stats.get(id);
             (a.current(), i32::from(a.max()))
         };
-        let name = if slot == hero && !self.hero_name.is_empty() {
-            self.hero_name.clone()
-        } else if let Some(title) = Self::hero_title(world, slot) {
-            title
-        } else {
-            self.figure_name(
-                f.unit_id,
-                f.race,
-                world.is_worker(slot),
-                slot,
-                world.worker_role(slot),
-            )
-        };
+        let name = self.name_of_figure(world, slot, hero)?;
+        let tip_facts = tip_facts(world, slot, hero);
         let state = HudState {
+            tip_facts,
             life: block(AttributeId::Life),
             mana: block(AttributeId::Mana),
             name,
@@ -83,9 +223,13 @@ impl GameUi {
             ..HudState::default()
         };
         let mut tip = self.hud.figure_tip(&state);
+        for line in self.figure_effects(world, slot, hero) {
+            tip.body.push('\n');
+            tip.body.push_str(&line);
+        }
         if let Some((_, text)) = sf_ui::tipdata::unit_ext(f.unit_id)
             .and_then(|id| self.ext_text(id))
-            .filter(|(_, text)| !text.is_empty())
+            .filter(|(_, text)| !text.is_empty() && tip_facts != TipFacts::NameOnly)
         {
             tip.body = format!(
                 "{}
@@ -94,6 +238,67 @@ impl GameUi {
             );
         }
         Some(tip)
+    }
+
+    /// The words of the spell effects the item and figure tooltips list.
+    pub fn set_effect_texts(&mut self, texts: EffectTexts) {
+        self.effect_texts = texts;
+        self.touch_windows();
+    }
+
+    /// The effect lines of a figure's tooltip (0x009D0070): each effect of its worn weapons with
+    /// the chance a blow sets it off, then "Spells:" over every spell that runs on it, a name and
+    /// its description each. Line 0xF1 alone does not open the list. A friend's or a neutral
+    /// figure's say none ([`TipFacts::NameOnly`], 0x00A47A70).
+    pub(super) fn figure_effects(&self, world: &World, slot: u16, hero: u16) -> Vec<String> {
+        let Some(f) = world.figure(slot) else {
+            return Vec::new();
+        };
+        if tip_facts(world, slot, hero) == TipFacts::NameOnly {
+            return Vec::new();
+        }
+        let effect = self.ui_word(0x1996);
+        let mut out = Vec::new();
+        for at in [1usize, 3] {
+            let item = f.equipment.get(at).copied().unwrap_or(0);
+            for e in self.effect_texts.items.get(&item).into_iter().flatten() {
+                let chance = sf_game::combat::enchant_chance(
+                    f.stats.dexterity.max(),
+                    f.stats.intelligence.max(),
+                    e.line,
+                );
+                out.push(format!(
+                    "{effect}: {} ({}.{}%)",
+                    e.name,
+                    chance / 100,
+                    chance % 100 / 10
+                ));
+                out.push(e.text.clone());
+            }
+        }
+        let table = &world.handlers.spell_table;
+        let running: Vec<&sf_game::spells::SpellSlot> = table
+            .on_figure(slot)
+            .iter()
+            .filter_map(|i| table.get(*i))
+            .take(15)
+            .collect();
+        if running.iter().any(|s| s.line != 0xF1) {
+            let lines: Vec<String> = running
+                .iter()
+                .filter_map(|s| {
+                    let (name, text) = self.effect_texts.lines.get(&s.line)?;
+                    let params = world.handlers.spells.row(s.spell)?.params;
+                    Some([name.clone(), sf_ui::spelltip::fill(text, &params)])
+                })
+                .flatten()
+                .collect();
+            if !lines.is_empty() {
+                out.push(format!("{}:", self.ui_word(0x12c2)));
+                out.extend(lines);
+            }
+        }
+        out
     }
 
     /// The spell tooltips of the scrolls (item id) the spellbook page shows.
@@ -141,10 +346,13 @@ impl GameUi {
             .unwrap_or_default()
     }
 
-    /// A rune's (or its board item's) tooltip as the original builds it (UI-01-135, the builder
-    /// 0x009D5B90): `<name> <Level>: n`, the summon time, and for a hero its abilities,
-    /// attributes, resistances and speeds, each line a gold label over white values; `general`
-    /// is the green text under them. A worker rune shows the name, the level and the time.
+    /// A rune's (or its board item's) tooltip as the original builds it (UI-01-135): the name with
+    /// the level, the conditions if the item asks any, the summon time; a creature of no race - in
+    /// the data every hero - then has its abilities, attributes, resistances and speeds
+    /// (0x009D5B90), each line a gold label over white values, and any other - every worker - has
+    /// nothing more (0x009D77F0). The switch is the creature row's race (record byte `+0xDB`,
+    /// copied by 0x0062D900 out of chunk 2005), not the `ExtendedTooltips` option. `general` is
+    /// the green text under them.
     fn rune_with_facts(&self, item: u16, general: String) -> Option<sf_ui::Tip> {
         use sf_ui::tooltip::Fact;
         let catalog = self.rune_catalog.as_ref()?;
@@ -171,14 +379,18 @@ impl GameUi {
                 .collect::<Vec<_>>()
                 .join(sep)
         };
-        let mut facts = vec![Fact {
-            label: label(0x11c2),
-            value: format!("{:.1}", f64::from(creature.cast_ms) / 1000.0),
-            grey: true,
-        }];
-        // Only the ability block is the hero's (the record's id is non-zero, 0x009D5B90); the
-        // attribute, resistance and speed lines are built for every creature and shown when the
-        // record has a non-zero value.
+        let mut asks = ItemStats::default();
+        self.ask_conditions(item, None, &mut asks);
+        let mut facts: Vec<Fact> = self
+            .window
+            .as_ref()
+            .and_then(|w| sf_ui::itemtip::conditions(&asks, &w.tip_words()))
+            .into_iter()
+            .collect();
+        facts.push(Fact::grey(
+            label(0x11c2),
+            format!("{:.1}", f64::from(creature.cast_ms) / 1000.0),
+        ));
         let abilities: Vec<String> = if rune.is_hero() {
             creature
                 .abilities
@@ -193,13 +405,7 @@ impl GameUi {
         let pick = |ix: &[usize]| -> Vec<u16> {
             ix.iter().map(|i| b.get(*i).copied().unwrap_or(0)).collect()
         };
-        // The short twin (0x009D77F0): with the extended tooltips switched off the engine shows
-        // the name, the requirement line and the casting time only - no ability, attribute,
-        // resistance or speed block. It is chosen by the flag argument of
-        // `CUiMain::SetExtendedTooltip`'s unit case (0x009F4C20), the same "extended" that the
-        // `UserInterface.ExtendedTooltips` row switches (UI-01-135, UIG-06).
-        let extended = self.hud.strings().extended_tooltips();
-        let sections = if extended {
+        let sections = if creature.race == 0 {
             [
                 (0x11c6, format!(" {}", abilities.join(",  "))),
                 (
@@ -226,26 +432,35 @@ impl GameUi {
                 ),
             ]
         } else {
-            [
-                (0x11c6, String::new()),
-                (0x112a, String::new()),
-                (0x11bd, String::new()),
-                (0x1134, String::new()),
-            ]
+            Default::default()
         };
         for (id, value) in sections {
             if !value.trim().is_empty() {
-                facts.push(Fact {
-                    label: label(id),
-                    value,
-                    grey: false,
-                });
+                facts.push(Fact::gold(label(id), value));
             }
         }
         Some(
             sf_ui::Tip::new(format!("{name} {}", label(0x1149)), general)
                 .with_facts(creature.level.to_string(), facts),
         )
+    }
+
+    /// The avatar of `owner` as an item's user.
+    pub(super) fn avatar_user(&self, world: &World, owner: u16) -> ItemUser {
+        let slots = world
+            .xp
+            .abilities(owner)
+            .unwrap_or(&self.abilities)
+            .to_vec();
+        match world.avatar_of(owner).and_then(|a| world.figure(a)) {
+            Some(f) => ItemUser::of_figure(f, slots, 1),
+            None => ItemUser {
+                level: 1,
+                slots,
+                equip_mode: 1,
+                ..ItemUser::default()
+            },
+        }
     }
 
     /// Whether the avatar of `owner` meets a rune's requirements: the original checks character 0
@@ -257,12 +472,8 @@ impl GameUi {
     /// `0x009BEE50` tests only the requirements; the drop's own guard is the refusal this tip
     /// answers, so the words are the engine's and the state is ours.
     pub(super) fn rune_usable(&self, world: &World, owner: u16, item: u16) -> bool {
-        let level = world
-            .avatar_of(owner)
-            .and_then(|a| world.figure(a))
-            .map_or(1, |f| f.level);
-        let slots = world.xp.abilities(owner).unwrap_or(&self.abilities);
-        if !self.can_use(item, level, slots) {
+        let user = self.avatar_user(world, owner);
+        if !self.can_use(item, &user) {
             return false;
         }
         let Some(catalog) = self.rune_catalog.as_ref() else {
@@ -279,8 +490,8 @@ impl GameUi {
 
     /// The tips of the runes that sit on the board, by board item (the places' setters, hero
     /// 0x009C2C60 and worker 0x009C3410): a hero place says 0x23, or 0x2E once the hero is
-    /// summoned; a worker place says 0x24 (its "activated" state 0x2C is not decoded: the
-    /// original reads it from the place's own state word, so the tip stays 0x24).
+    /// summoned; a worker place says 0x24, or 0x2C once a monument holds its place (the place's
+    /// content tag 2, 0x009C09D0; UI-01-332).
     pub(super) fn board_rune_tips(
         &self,
         board: &sf_ui::charwin::RuneBoardView,
@@ -306,11 +517,25 @@ impl GameUi {
                     },
                 )
             });
+        // A worker place is "activated" (content tag 2, written by 0x009C09D0 on UI message
+        // 0x10, whose byte is the place code) once a monument holds its place code: the board's
+        // `held` (`World::places_holding`, the same `category*16 + index + 1` packing).
         let workers = board
             .workers
             .iter()
-            .filter(|item| **item != 0)
-            .filter_map(|item| tip(*item, w::RUNE_WORKER_PLACED));
+            .enumerate()
+            .filter(|(_, item)| **item != 0)
+            .filter_map(|(i, item)| {
+                let active = board.held.get(i).copied().unwrap_or(false);
+                tip(
+                    *item,
+                    if active {
+                        w::RUNE_WORKER_ACTIVE
+                    } else {
+                        w::RUNE_WORKER_PLACED
+                    },
+                )
+            });
         heroes.chain(workers).collect()
     }
     /// The items that have a name, by id, with the name the inventory shows (the dev menu's
@@ -348,6 +573,13 @@ impl GameUi {
             .map(|(h, b)| (h.to_string(), b.to_string()))
     }
 
+    /// The extended tooltips whose text stands in `text` ([`UiStrings::ext_ids_in`]).
+    ///
+    /// [`UiStrings::ext_ids_in`]: sf_ui::text::UiStrings::ext_ids_in
+    pub fn ext_ids_in(&self, text: &str) -> Vec<u16> {
+        self.hud.strings().ext_ids_in(text)
+    }
+
     /// The tooltip of what is under the pointer, over everything else (UI-01-44): an item or spell
     /// of the open window, else the HUD control or the minimap. Returns the box it took.
     pub(super) fn draw_tooltip(
@@ -360,7 +592,7 @@ impl GameUi {
         let at = self.pointer?;
         let tip = self.current_tip(ctx);
         if let Ok(mut last) = DRAWN_TIP.lock() {
-            *last = tip.as_ref().map(|t| t.title.clone());
+            *last = tip.clone();
         }
         sf_ui::tooltip::draw(surface, fonts, scale, &tip?, at)
     }
@@ -381,9 +613,9 @@ impl GameUi {
             (self.inventory_open, self.window.as_ref(), char_view)
         {
             if CharWindow::contains(at.0, at.1) {
-                // A step row of the quest book's detail column carries its hint: the step's
-                // title in the hint colour 0x120 over its long text in 0x11B (0x009C7750 builds
-                // "title \n text" and sets it as the row's hint, which the screen's hint label
+                // A quest row of the quest book, in the list as in the detail column, carries its
+                // hint: the title in the hint colour 0x120 over the long text in 0x11B (0x009C7BD0
+                // and 0x009C7750 build "title \n text" and set it as the row's hint, which the screen's hint label
                 // shows at the pointer like every other control's; UI-01-108).
                 if let Some(entry) = self
                     .window_hover()
@@ -396,12 +628,21 @@ impl GameUi {
         }
         if let (Some(win), true) = (self.window.as_ref(), self.loot_open()) {
             if CharWindow::loot_click(at.0, at.1, 0).is_some() {
+                let user = ctx
+                    .world
+                    .and_then(|w| Some(self.avatar_user(w, w.figure(ctx.hero)?.owner)));
                 return win.loot_tip(
                     at,
                     ctx.loot,
                     &|i| self.item_name(i),
-                    &|i| self.item_stats(i),
-                    &|i| self.rune_tip(i, true).or_else(|| self.plan_tip(i)),
+                    &|i| match &user {
+                        Some(u) => self.item_stats_for(i, u),
+                        None => self.item_stats(i, None),
+                    },
+                    &|i| {
+                        self.rune_tip(i, true)
+                            .or_else(|| ctx.world.and_then(|w| self.plan_tip(w, ctx.hero, i)))
+                    },
                 );
             }
         }
@@ -418,11 +659,59 @@ impl GameUi {
                 .and_then(|id| self.ext_text(id))
                 .map(|(h, b)| if h.is_empty() { b } else { format!("{h}\n{b}") })
                 .unwrap_or_default();
+            // "The unit limit will increase to %i units. The upgrade costs %i food." (0x119,
+            // 0x00A46AC0), filled with the level the button buys.
+            let body = match button.action {
+                sf_ui::rtspanel::RtsAction::ArmyLevel { level, .. } => {
+                    use sf_game::rts::monument::{ARMY_CAP, ARMY_LEVEL_FOOD};
+                    let of = |t: &[u16]| t.get(usize::from(level)).copied().unwrap_or(0);
+                    body.replacen("%i", &of(&ARMY_CAP).to_string(), 1).replacen(
+                        "%i",
+                        &of(&ARMY_LEVEL_FOOD).to_string(),
+                        1,
+                    )
+                }
+                _ => body,
+            };
+            let (title, head, facts) = ctx
+                .world
+                .and_then(|w| self.command_facts(w, ctx.hero, button))
+                .unwrap_or_else(|| (button.tip.clone(), String::new(), Vec::new()));
+            // A disabled button's alert that repeats the extended body (a bindstone out of reach:
+            // row 0x114 is both) is not printed twice; the body carries the words.
+            let body_trim = body.trim();
+            let alerts: Vec<String> = button
+                .alerts
+                .iter()
+                .filter(|a| a.trim() != body_trim)
+                .cloned()
+                .collect();
             return Some(
-                sf_ui::Tip::new(button.tip.clone(), body).with_alerts(button.alerts.clone()),
+                sf_ui::Tip::new(title, body)
+                    .with_facts(head, facts)
+                    .with_alerts(alerts),
             );
         }
-        if let Some(tip) = self.hud.hover_tip(at, state) {
+        // The monument window's parts and a bindstone's detail view (0x00A4AEE0, UI-01-362).
+        if let Some(id) = self.rts_view.part_tip(at.0, at.1) {
+            return self
+                .ext_text(id)
+                .map(|(title, body)| sf_ui::Tip::new(title, body))
+                .filter(|t| !t.is_empty());
+        }
+        if let Some(mut tip) = self.hud.hover_tip(at, state) {
+            // The detail view's own tooltip is the figure's (0x00A47A70 -> 0x009D0070): its
+            // effects follow the weapons. The avatar's symbol shows the same lines under its
+            // own text.
+            let figure = self.hud.figure_tip(state);
+            let shows_figure = tip.title == figure.title && tip.body.ends_with(&figure.body);
+            if let Some(world) = ctx.world.filter(|_| shows_figure) {
+                let slot = self.selected_other(world, ctx.hero).unwrap_or(ctx.hero);
+                for line in self.figure_effects(world, slot, ctx.hero) {
+                    tip.body.push('\n');
+                    tip.body.push_str(&line);
+                }
+            }
             return Some(tip);
         }
         if self.hud.blocks_pointer(at.0, at.1) {
@@ -524,6 +813,42 @@ impl<'a> SpellTipper<'a> {
             &facts,
             reference.as_ref(),
         ))
+    }
+
+    /// The names and descriptions of the spell lines, and every item's effects (chunk 2014, the
+    /// walk of 0x009D1D30: the list ends at the first empty word).
+    pub fn effect_texts(&self) -> EffectTexts {
+        let mut out = EffectTexts::default();
+        for (line, d) in &self.desc {
+            let Some(text) = self.strings.resolve(*d).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let name = self
+                .catalog
+                .line(*line)
+                .and_then(|l| self.db.text(l.text_id, self.language))
+                .unwrap_or_default();
+            out.lines.insert(*line, (name, text.to_string()));
+        }
+        for (item, spells) in self.catalog.effect_items() {
+            let effects: Vec<EffectText> = spells
+                .iter()
+                .take_while(|s| **s != 0)
+                .filter_map(|s| {
+                    let row = self.catalog.row(*s)?;
+                    let (name, text) = out.lines.get(&row.line)?;
+                    Some(EffectText {
+                        line: row.line,
+                        name: name.clone(),
+                        text: sf_ui::spelltip::fill(text, &row.params),
+                    })
+                })
+                .collect();
+            if !effects.is_empty() {
+                out.items.insert(item, effects);
+            }
+        }
+        out
     }
 
     /// The tooltips of the spell items of the install, by item id (the spellbook page and the

@@ -32,6 +32,25 @@ pub const SHAFT_GAIN: f32 = 0.14;
 /// The volume's radius as a share of the light's reach on surfaces (ours).
 pub const RADIUS_SHARE: f32 = 0.6;
 
+/// The share of the weather's fog in a blend from `from` to `to` at eased share `t` (ours, lane
+/// xlight62): the sun shafts' strength follows it, 0 on a clear day whatever the map's distance
+/// fog, 1 in settled fog.
+pub fn fog_weather_share(
+    from: crate::weather::WeatherKind,
+    to: crate::weather::WeatherKind,
+    t: f32,
+) -> f32 {
+    let fog = |k: crate::weather::WeatherKind| {
+        if k == crate::weather::WeatherKind::Fog {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let t = t.clamp(0.0, 1.0);
+    fog(from) * (1.0 - t) + fog(to) * t
+}
+
 /// What the frame puts in the air.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -158,7 +177,11 @@ fn cs_volume(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let uv = (vec2<f32>(q) + vec2<f32>(0.5)) / vec2<f32>(f32(W), f32(H));
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let d = textureLoad(t_depth, q * 2 + vec2<i32>(1), 0);
+    // The depth at the pixel's middle, whatever the depth image's size (the screen image's 960 x
+    // 540 or the drawn frame's own).
+    let dims = vec2<f32>(textureDimensions(t_depth));
+    let at = vec2<i32>((vec2<f32>(q) + vec2<f32>(0.5)) * dims / vec2<f32>(f32(W), f32(H)));
+    let d = textureLoad(t_depth, at, 0);
     let near = p.lens.x;
     let far = p.lens.y;
     var z = near * far / max(far - d * (far - near), 1e-6);
@@ -227,6 +250,14 @@ pub fn source() -> String {
     )
 }
 
+/// [`source`] reading a multisampled depth (the drawn frame's, its first sample; lane xlight62).
+pub fn source_multisampled() -> String {
+    source().replace(
+        "var t_depth: texture_depth_2d;",
+        "var t_depth: texture_depth_multisampled_2d;",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -234,15 +265,30 @@ mod tests {
 
     #[test]
     fn the_volume_shader_is_valid() {
-        let source = source();
-        let module = naga::front::wgsl::parse_str(&source).unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
+        let multisampled = source_multisampled();
+        assert!(multisampled.contains("texture_depth_multisampled_2d"));
+        for source in [source(), multisampled] {
+            let module = naga::front::wgsl::parse_str(&source).unwrap();
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+        }
         assert_eq!(std::mem::size_of::<Volume>(), 64 + 6 * 16 + MAX_LIGHTS * 32);
+    }
+
+    /// Lane xlight62: the sun shafts follow the weather's fog, not the map's distance fog (on
+    /// in clear weather too): none on a clear day, all in settled fog, and a blend's share.
+    #[test]
+    fn the_shafts_follow_the_weathers_fog() {
+        use crate::weather::WeatherKind as W;
+        assert_eq!(fog_weather_share(W::Clear, W::Clear, 1.0), 0.0);
+        assert_eq!(fog_weather_share(W::Fog, W::Fog, 1.0), 1.0);
+        assert_eq!(fog_weather_share(W::Clear, W::Fog, 0.25), 0.25);
+        assert_eq!(fog_weather_share(W::Fog, W::Clear, 0.25), 0.75);
+        assert_eq!(fog_weather_share(W::Clear, W::Fog, 7.0), 1.0);
     }
 
     #[test]

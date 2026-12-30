@@ -52,7 +52,7 @@ setup building 3 214 308 complete for 1
 setup building 2 224 308 complete for 2
 setup building 32 234 308 complete for 2
 setup building 2 204 278 complete for 2
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup spawn 783 67 258 1 1
 setup spawn 783 69 260 1 1
 setup hero_at 72 261

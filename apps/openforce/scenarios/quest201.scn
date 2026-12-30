@@ -1,0 +1,125 @@
+# quest201 (ours, HINTS-01-04): the quest book says on which map the chosen quest goes on, and
+# the travel window marks the bind points on that map.
+#
+# "To Greyfell" (424) and its steps are solved by Greyfell's scripts (platform 63): the line says
+# "on this map" on Greyfell and, after the portal to Liannon, the visited map Greyfell.
+# The list's row 0 is the heading and row 1 the heading's trailing line break (mapinfo223,
+# UI-01-37: 0x009C7BD0 writes the heading with a line break), so "To Greyfell" is row 2.
+set covers ui,campaign
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 2s
+key space
+wait 1s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click charwin quest 2
+wait 1s
+wait_until ui.quest_maps_ready == true within 120s
+wait 5f
+expect ui.quest_chosen == 424
+expect ui.quest_line == "Next step: on this map"
+capture book_greyfell
+click hud Inventory
+wait 1s
+
+# A second stone on Greyfell, then through the portal to Liannon (as campaign_bindtravel).
+setup clear cell 187 293
+setup clear cell 62 249
+setup hero_at 190 293
+key space
+wait 1s
+pan_to cell 187 293
+rclick cell 187 293
+wait_until bind.count == 2 within 240s
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "001_liannon"
+setup peace
+key space
+wait 1s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click charwin quest 2
+wait 1s
+wait_until ui.quest_maps_ready == true within 120s
+wait 5f
+expect ui.quest_chosen == 424
+expect ui.quest_line == "Next step: Greyfell"
+capture book_liannon
+click hud Inventory
+wait 1s
+setup clear cell 131 116
+setup hero_at 128 116
+wait 1s
+pan_to cell 131 116
+rclick cell 131 116
+wait_until bind.count == 3 within 240s
+click cell 131 116
+wait 10f
+click rts BindPoints
+wait 10f
+# The clicked Liannon stone's own row is dropped (UI-01-377): the two Greyfell points remain.
+expect travel.count == 2
+expect travel.rows.0.quest == true
+expect travel.rows.1.quest == true
+capture travel_marked
+key escape
+wait 5f
+
+# The switch off on the Game page: no line, no mark.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 5f
+expect options.value.Game.ExtraHints == 1
+click options row 16
+wait 5f
+expect options.value.Game.ExtraHints == 0
+click options accept
+wait 5f
+expect options.open == false
+key space
+wait 1s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click charwin quest 2
+wait 1s
+wait_until ui.quest_maps_ready == true within 120s
+wait 5f
+expect ui.quest_line == null
+capture book_off
+click hud Inventory
+wait 1s
+# The key space above jumped to the strongest enemy the view showed (a goblin), not the hero:
+# the camera is on that enemy now. Bring it back to the bindstone before the click.
+pan_to cell 131 116
+click cell 131 116
+wait 10f
+click rts BindPoints
+wait 10f
+expect travel.rows.0.quest == false
+capture travel_off

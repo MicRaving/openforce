@@ -11,17 +11,11 @@
 #   #26 FigureDead{3442}              the fire elemental killed (FireElementalDead)
 #   #27 IsGlobalCounter{FeuerwesenItemCounter} == 5   all five drops looted
 #   #28..#29                          the rune board open, the hero rune (3231) placed
-#   #30                               the equipment page (state 31's heroes'-equipment gate is
-#                                     our open gap - see the note at the end)
+#   #30                               the equipment page (the state-31 waiting-hero equip and the
+#                                     chain from there are walked in tutorial_r62_equip)
 # The equips go through the engine's wear fixture (the drag is the UI lanes' work, as in the walk).
 set covers campaign,ui
-set window 1280 720
-set autostart on
-set tutorial on
-set speed 6
-set timeout 1800
-
-set covers campaign,ui
+set retired suite243, covered elsewhere: tutorial_r62_equip.scn: expects 43,50-52,115,118,137,168,187-188,237,363; all 16 capture subjects at lines 94,109,120,131,139,170,178,191,201,232,239,257,263,285,317,364
 set window 1280 720
 set autostart on
 set tutorial on
@@ -47,17 +41,20 @@ rclick cell 176 436
 wait_until script.flags.gfPlayerInRangeBindstone == 1 within 240s
 wait_until script.states._NPC_3358 contains "Tutorial\u00233" within 60s
 
-key space
+key enter
 wait 1s
 pan_to cell 183 443
 click cell 183 443
 wait_until script.states._NPC_3358 contains "Tutorial\u00234" within 60s
 
-rclick cell 183 443
-wait_until rts.claimed >= 1 within 120s
+# The player's action the tutorial text teaches: the Bind button of the selected soul stone
+# (0x00A4E9D0 -> 0x1F95 -> 0x00627BF0, CAMPAIGN-01-15; a bindstone is never claimed, RTS-01-04).
+click rts BindStone
+wait_until rts.bindstones >= 2 within 30s
+expect bind.last == [183, 443]
 wait_until script.states._NPC_3358 contains "Tutorial\u00235" within 60s
 
-key space
+key enter
 wait 1s
 click hero
 pan_to cell 205 419
@@ -65,7 +62,11 @@ rclick cell 205 419
 wait_until script.flags.gfPlayerInRange3rdPersonArea == 1 within 240s
 wait_until script.states._NPC_3358 contains "Tutorial\u00236" within 60s
 
-key space
+key enter
+wait 1s
+# The pan stops within a band of the screen, so centre on the avatar first: the hand-over to
+# third person needs the hero within HANDOVER_RANGE of the view target (CAM-01-11).
+setup centre_camera
 wait 1s
 wheel 1
 wheel 1
@@ -74,8 +75,12 @@ wait_until camera.third_person == true within 60s
 wait_until script.states._NPC_3358 contains "Tutorial\u00237" within 60s
 
 pan_to cell 270 423
-rclick cell 262 423
+# The close-up view steers the avatar with the walk keys (W/A/S/D or the arrow keys, the
+# tutorial's TutInfo029): a ground walk click leaves the avatar out of the order group
+# (INPUT-01-18b, 0x00A27C70, 9767b5b93). Hold W east along the path until the end-area gate fires.
+keydown w
 wait_until script.flags.gfPlayerInRange3rdPersonEndArea == 1 within 240s
+keyup w
 wait_until script.states._NPC_3358 contains "Tutorial\u00238" within 60s
 
 wheel -1
@@ -90,7 +95,12 @@ let g = nearest npc 3440
 print figure.$g.cell
 setup hero_beside figure $g at 4
 setup one_hit figure $g
-key space
+key enter
+# The hero was placed beside the goblin by the fixture: centre the view on it deterministically
+# (Space first takes the battle watch when a hostile is in view, fd1d04d4d) and keep the avatar
+# selected for the blow.
+setup select_hero
+pan_to hero
 # The click comes at once: the goblin hunts the avatar and dies to its first blow (one_hit), which
 # can land within a second of the fixture; a corpse without loot yet is no click target.
 rclick figure $g
@@ -235,7 +245,7 @@ print figure.$m.cell
 # The avatar stands in reach first (state 23 is n0's FigureInRangeNpc{Avatar, 3441}), then the
 # vanish takes him and the FigureDead condition latches.
 setup hero_beside figure $m at 3
-key space
+key enter
 wait 1s
 wait_until script.states._NPC_3358 contains "Tutorial\u002323" within 240s
 setup clear figure $m
@@ -253,7 +263,7 @@ capture 25_elemental_gate
 let e = nearest npc 3442
 print figure.$e.cell
 setup hero_beside figure $e at 1
-key space
+key enter
 wait 1s
 wait_until script.states._NPC_3358 contains "Tutorial\u002325" within 240s
 setup clear figure $e
@@ -312,10 +322,8 @@ key escape
 wait 1s
 expect ui.inventory == false
 capture 28_equipment_page
-# **Open (this lane's finding, item 36):** state 31 asks
-# `PlayerHasItem{ItemId=693/2325/3265/3266, Equipment=EquipmentHero}` - the *heroes'* equipment,
-# the summoned hero's four worn items. The hero is not summoned yet (that is state 35); the
-# original equips him on the rune board's paperdoll. Our item source answers `Heroes` with 0
-# (`sf-scriptapi` `EquippedItems`: "heroes are not modelled"), so the gate cannot fire and the
-# chain stops here until the heroes' equipment store exists. States 32+ (the hero monument, the
-# undead fight, the merchant, the RTS economy, the extro) sit behind it.
+# This scene stops at the state-30 capture. The state-31 gate asks
+# `PlayerHasItem{ItemId=693/2325/3265/3266, Equipment=EquipmentHero}` (the heroes' equipment);
+# the heroes' equipment store and the waiting hero's paperdoll were added in r62 game-r62
+# (SCRIPT-02-16, d4955f557 and d961a2c00), and tutorial_r62_equip walks from there to the last
+# state 94 (the hero monument, undead fight, merchant, RTS economy and extro).

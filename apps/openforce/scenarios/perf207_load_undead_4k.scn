@@ -1,0 +1,37 @@
+# perf207_load_undead_4k (PERF-01-R27-perf207-2, -6, -9): the load of the Undead free game at 3840 x 2160,
+# the one whose log left 13 s after the last refused HD sheet without a name, and the first
+# frame in the game (the 548 ms hud_sync). Run the exe with OPENFORCE_PROFILE=1 and
+# OPENFORCE_PAINT_SPANS=1 and with a data folder that holds the HD textures: the "hud build",
+# "HUD warm paint", "spans character window" and "slow frame" lines on stderr are the measurement.
+# It uses no step of the lane, so it also runs on a build without the changes.
+# The mod is the one undead146_play uses (its prepare line makes it); the run needs a working
+# folder that holds target/undead146/mods_undead146.
+set covers perf
+set retired a measuring rig, run by name
+set window 3840 2160
+set scripts off
+set timeout 1200
+set speed 1
+set mods target/undead146/mods_undead146
+
+wait_until phase == MainMenu within 120s
+click button FreeGame
+wait_until phase == CharCreate within 120s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 120s
+# Row 1 of the mod maps, then the lobby's buttons, as in undead146_play.
+click canvas 450 255
+wait 1s
+expect lobby.map == Mod_Undead_Play
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+click canvas 451 647
+wait_until phase == Loading within 60s
+wait_until phase == InGame within 600s
+# expect: the Undead map is the one loaded (else the numbers are another load's); source: header
+expect map.stem == Mod_Undead_Play
+wait 5s
+capture 01_in_game

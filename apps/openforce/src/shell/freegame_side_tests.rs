@@ -18,7 +18,12 @@
 // *monument*, which on Coop_08_light lies toward the player, so a medium headquarters stood at
 // (272,249) - 8 cells from the player's monument - and the army mustered at (257,248), between the
 // two bases. Both now go through `on_own_side` against the seat's home (AI-02-30).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use super::*;
 use sf_game::Cell;
@@ -44,12 +49,14 @@ fn free_game_screen(no_scripts: bool) -> Option<Shell> {
         return None;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -106,7 +113,7 @@ fn free_game_shell_with(stem: &str, no_scripts: bool, difficulty: i32) -> Option
         usize::try_from(difficulty).unwrap_or(0),
     ));
     // The playtester's hero: the lobby's Ready-made avatar, not the created level-1 hero.
-    panel.act(sf_ui::FreeGameAction::PickHero(0));
+    panel.choose_first_ready_made();
     let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
         panic!("the free game starts");
     };
@@ -1302,6 +1309,27 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
         .unwrap()
         .world_for_script()
         .set_avatar_chase(true);
+    // Since CAMPAIGN-01-15 the first placement hands the seat's start bindstone to the human.
+    // An undefended bindstone standing on the active point is reset by the wave's blows and the
+    // reset's rebirth hand-over (CAMPAIGN-01-16c, RTS-01-04) re-owns it at power 1000 while the
+    // avatar waits inside, so the wave never finds the place empty. This test watches the wave's
+    // march, fight and return, not the rebirth cycle: give the stone up and drop the start point
+    // so the fixture stays the undefended seat without a bindstone, as before the hand-over.
+    {
+        let world = shell.game.as_deref_mut().unwrap().world_for_script();
+        let owner = play::HERO_OWNER;
+        let stone = world
+            .rts
+            .monuments
+            .values()
+            .find(|m| m.owner == owner && m.is_bindstone())
+            .map(|m| m.object);
+        if let Some(stone) = stone {
+            assert!(world.release_monument(owner, stone));
+        }
+        world.bind_points.clear();
+        world.active_bind_points.clear();
+    }
     let (human_start, seat_home) = {
         let game = shell.game.as_deref().unwrap();
         let world = game.world_ref();
@@ -1329,6 +1357,10 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
     let mut life: Vec<(u16, i32)> = Vec::new();
     // The pool the wave was drawn from (the wave is the pool above the home crew of 5, AI-01-36).
     let mut wave_pool = 0usize;
+    // The pool at the second wave's launch (AI-01-34's formula reads the pool then, and
+    // production grows it between waves).
+    let mut wave2_pool = 0usize;
+    let mut wave2_wave: Vec<u16> = Vec::new();
     // The first wave waits 12000 ticks after the pool (AI-01-36), so the loop runs 18000 longer
     // than when the wait was 6000.
     for _ in 0..40_000u32 {
@@ -1457,6 +1489,10 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
                 .iter()
                 .filter(|(_, n)| n.starts_with("attack "))
                 .count();
+            if waves >= 2 && wave2_pool == 0 {
+                wave2_pool = walking_soldiers(world, 2).len();
+                wave2_wave = seat.brain.wave.clone();
+            }
             if home_at.is_some() && waves >= 2 {
                 break;
             }
@@ -1526,9 +1562,13 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
     let home_delta = home_at as i64 - last_fight as i64;
     // The next wave follows the engine's `AttackFrequency` (3000 ticks). The launch rule is
     // `surplus * 100 / MaximalHomePointCrew + waited * 100 / AttackFrequency >= 101`
-    // (AI-01-34, 0x007708E0): with a pool of seven and a maximal crew of 20 the time term needs
-    // 91 % (2730 ticks), but a pool of ten already supplies 25 %, so 2280 ticks is the earliest
-    // legal launch. Derive the bound from the pool the wave was drawn from, not from one pool.
+    // (AI-01-34, wave routine 0x00772AE0), where the surplus is the pool **at the launch**
+    // above the home crew: production and the first wave's survivors join the pool between
+    // waves, so the bound derives from the second wave's pool (measured at its launch), not
+    // the first wave's. Since rtsjobs117 (bisected: the first merge that moves this test)
+    // the pool grows 9 -> 10 before the second launch: spare 25 + waited 76 = 101 at a gap
+    // of 2282 ticks, exactly the engine's threshold (the seat's own step is
+    // `brain::military`, military.rs:690).
     let game = shell.game.as_deref().unwrap();
     let seat = game.computer().and_then(|c| c.seat(2)).expect("elf seat");
     let times: Vec<u64> = seat
@@ -1566,12 +1606,24 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
         owned(2),
         world.tick
     );
-    let spare = u64::from(wave_pool.saturating_sub(5) as u16) * 100 / 20;
-    let min_gap = (101u64.saturating_sub(spare)) * 3_000 / 100;
     assert!(
-        times.get(1).copied().unwrap_or(0) - times.first().copied().unwrap_or(0) >= min_gap,
-        "the second wave left too soon after the first ({times:?}); the pool of {wave_pool} \
-         supplies {spare}% of AI-01-34's 101%, so `AttackFrequency` needs {min_gap} ticks"
+        wave2_pool > 0,
+        "the second wave's pool was never measured (first wave pool {wave_pool})"
+    );
+    assert_eq!(
+        wave2_wave.len(),
+        wave2_pool.saturating_sub(5).max(1),
+        "the second wave is the pool of {wave2_pool} above the home crew of 5 (AI-01-36): \
+         {wave2_wave:?}"
+    );
+    let spare = u64::from(wave2_pool.saturating_sub(5) as u16) * 100 / 20;
+    let gap = times.get(1).copied().unwrap_or(0) - times.first().copied().unwrap_or(0);
+    let waited = gap * 100 / 3_000;
+    assert!(
+        spare + waited >= 101,
+        "the second wave left too soon after the first ({times:?}); the pool of {wave2_pool} \
+         at its launch supplies {spare}% of AI-01-34's 101% and the wait {waited}%, so the \
+         sum stays under 101"
     );
     println!(
         "wave of {} left t{left} for ({}, {}), fought ({fighting:?}, one hurt {hurt:?}, building \
@@ -2061,10 +2113,16 @@ pub(crate) fn quiet_creep_clans(shell: &mut Shell) {
 /// player-death rule and comes back at its bind point, which in a free game is the seat's start
 /// (FREEGAME-01-05, `0x00628630` -> `0x00630340`), with its life filled, and the defeat is not
 /// announced again (the engine's flag latches until a new game start, `0x00599040`).
+///
+/// Until 2026-12-26 this test asserted that the human owns no bindstone. The first placement
+/// hands the free bindstone on the start point to the player (0x00628320 -> `0xFF0`,
+/// CAMPAIGN-01-16b), so the avatar's death alone is no defeat; the test gives the stone up first.
+/// The rebirth then takes the stone's wait (CAMPAIGN-01-16c), not the bare heartbeat.
 #[test]
 fn a_lost_free_game_announces_itself_once_and_the_avatar_returns() {
-    // Coop_08_light without its scripts: the human's side is the avatar alone, so its death is
-    // the engine's defeat (no bindstone owned, no other live figure; `0x0096780E`).
+    // Coop_08_light without its scripts: the human's side is the avatar and its start stone;
+    // without the stone the avatar's death is the engine's defeat (no bindstone owned, no other
+    // live figure; `0x0096780E`).
     let Some(mut shell) = free_game_shell_with("Coop_08_light", true, 0) else {
         return;
     };
@@ -2082,17 +2140,21 @@ fn a_lost_free_game_announces_itself_once_and_the_avatar_returns() {
                 1,
                 "the human's side is the avatar alone: {own:?}"
             );
-            let stones = world
+            let stones: Vec<(u16, sf_game::Cell)> = world
                 .rts
                 .monuments
-                .values()
-                .filter(|m| m.owner == owner && m.is_bindstone())
-                .count();
-            assert_eq!(stones, 0, "the free-game human owns no bindstone");
+                .iter()
+                .filter(|(_, m)| m.owner == owner && m.is_bindstone())
+                .map(|(id, m)| (*id, m.cell))
+                .collect();
+            assert_eq!(stones.len(), 1, "the human owns its start stone");
+            assert_eq!(Some(stones[0].1), world.map_start);
             assert!(
                 !freegame::defeated(world, owner),
                 "the game starts undecided"
             );
+            let world = shell.game.as_deref_mut().unwrap().world_for_script();
+            assert!(world.release_monument(owner, stones[0].0));
         }
         assert_eq!(shell.phase(), Phase::InGame);
         let avatar = shell
@@ -2154,11 +2216,28 @@ fn a_lost_free_game_announces_itself_once_and_the_avatar_returns() {
     assert_eq!(after, before + 40, "the sim still runs after the defeat");
     assert_eq!(shell.phase(), Phase::InGame);
     assert_eq!(shell.free_outcome(), Some(FreeOutcome::Lost));
-    // The engine's 0x1F94 heartbeat (200 ticks) closes the death screen and places the avatar:
-    // the same figure again, life, mana and stamina filled, on its bind point (the seat's start).
-    for _ in 0..260 {
-        shell.tick();
-    }
+    // The engine's 0x1F94 heartbeat (200 ticks) closes the death screen and puts the avatar into
+    // its bindstone, which lets it out 600 ticks after the death at full rune power: the same
+    // figure again, life, mana and stamina filled, by its bind point (the seat's start).
+    let stands_again = |shell: &mut Shell| {
+        for _ in 0..1500 {
+            shell.tick();
+            let world = shell.game.as_deref().unwrap().world_ref();
+            if world.figure(avatar).is_some_and(|f| {
+                f.flags
+                    & (sf_game::figure::figure_flags::DEAD
+                        | sf_game::figure::figure_flags::RESERVED_ONLY)
+                    == 0
+            }) {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(
+        stands_again(&mut shell),
+        "the bindstone lets the avatar out"
+    );
     {
         let game = shell.game.as_deref().unwrap();
         let world = game.world_ref();
@@ -2188,18 +2267,9 @@ fn a_lost_free_game_announces_itself_once_and_the_avatar_returns() {
         let world = shell.game.as_deref_mut().unwrap().world_for_script();
         world.deal_damage(0, avatar, 0x7FFF);
     }
-    for _ in 0..260 {
-        shell.tick();
-    }
+    assert!(stands_again(&mut shell), "the avatar comes back again");
     assert_eq!(shell.free_outcome(), Some(FreeOutcome::Lost), "posted once");
     assert_eq!(shell.phase(), Phase::InGame);
-    let back = {
-        let world = shell.game.as_deref().unwrap().world_ref();
-        world
-            .figure(avatar)
-            .is_some_and(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD))
-    };
-    assert!(back, "the avatar answers the heartbeat again");
     // Leaving the free game is the session end, and that is where the statistics panel is
     // (`0x00583660`'s free-game branch -> `0x00599B80`): the in-game menu's Main Menu.
     shell.leave_running_game();

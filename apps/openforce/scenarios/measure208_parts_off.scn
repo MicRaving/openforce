@@ -1,0 +1,394 @@
+# measure208_parts_off (PERF-01-R27-measure208-2): what "Dynamic buildings" costs over six races, with
+# the option off; measure208_parts_on is the same run with it on. The option is set in the settings
+# file, so the load already goes by it. Three buildings of each race go up and are torn down, then
+# the game is saved and loaded three times. The "measure" lines on stderr are the numbers: the
+# difference between the two runs is the cost of the option. Written by a generator; change both.
+set covers perf
+set retired a measuring rig, run by name
+set config apps/openforce/scenarios/fixtures/measure208/parts_off.cfg.txt
+set window 3840 2160
+set autostart on
+set wallclock on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+setup peace
+setup alone
+setup reveal all
+setup hero_at 176 300
+weather clear
+hour 11
+speed 1
+print load_phases
+measure start
+wait 10sw
+measure loaded
+
+# ---- human ----
+measure start
+setup clear_workers
+setup building 3 200 270
+setup building 4 190 287
+setup building 14 211 287
+setup building_damage 3 0
+setup building_damage 4 0
+setup building_damage 14 0
+setup worker 1 1 194 278
+setup worker 1 1 195 279
+setup worker 1 1 196 278
+setup worker 1 1 197 279
+setup worker 1 1 198 278
+setup worker 1 1 199 279
+setup worker 1 1 200 278
+setup worker 1 1 201 279
+setup worker 1 1 202 278
+setup worker 1 1 203 279
+setup worker 1 1 204 278
+setup worker 1 1 205 279
+setup worker 1 1 186 291
+setup worker 1 1 187 291
+setup worker 1 1 188 291
+setup worker 1 1 189 291
+setup worker 1 1 190 291
+setup worker 1 1 208 291
+setup worker 1 1 209 291
+setup worker 1 1 210 291
+setup worker 1 1 211 291
+setup worker 1 1 212 291
+setup worker 1 1 186 293
+setup worker 1 1 187 293
+setup worker 1 1 188 293
+setup worker 1 1 189 293
+setup worker 1 1 190 293
+setup worker 1 1 208 293
+setup worker 1 1 209 293
+setup worker 1 1 210 293
+setup worker 1 1 211 293
+setup worker 1 1 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.3 >= 1 within 400s
+wait_until rts.complete.4 >= 1 within 400s
+wait_until rts.complete.14 >= 1 within 400s
+speed 1
+wait 3sw
+measure human_built
+measure start
+setup fell 3
+setup fell 4
+setup fell 14
+wait 12sw
+measure human_felled
+
+# ---- dwarf ----
+measure start
+setup clear_workers
+setup building 43 200 270
+setup building 44 190 287
+setup building 51 211 287
+setup building_damage 43 0
+setup building_damage 44 0
+setup building_damage 51 0
+setup worker 1 2 194 278
+setup worker 1 2 195 279
+setup worker 1 2 196 278
+setup worker 1 2 197 279
+setup worker 1 2 198 278
+setup worker 1 2 199 279
+setup worker 1 2 200 278
+setup worker 1 2 201 279
+setup worker 1 2 202 278
+setup worker 1 2 203 279
+setup worker 1 2 204 278
+setup worker 1 2 205 279
+setup worker 1 2 186 291
+setup worker 1 2 187 291
+setup worker 1 2 188 291
+setup worker 1 2 189 291
+setup worker 1 2 190 291
+setup worker 1 2 208 291
+setup worker 1 2 209 291
+setup worker 1 2 210 291
+setup worker 1 2 211 291
+setup worker 1 2 212 291
+setup worker 1 2 186 293
+setup worker 1 2 187 293
+setup worker 1 2 188 293
+setup worker 1 2 189 293
+setup worker 1 2 190 293
+setup worker 1 2 208 293
+setup worker 1 2 209 293
+setup worker 1 2 210 293
+setup worker 1 2 211 293
+setup worker 1 2 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.43 >= 1 within 400s
+wait_until rts.complete.44 >= 1 within 400s
+wait_until rts.complete.51 >= 1 within 400s
+speed 1
+wait 3sw
+measure dwarf_built
+measure start
+setup fell 43
+setup fell 44
+setup fell 51
+wait 12sw
+measure dwarf_felled
+
+# ---- elf ----
+measure start
+setup clear_workers
+setup building 22 200 270
+setup building 28 190 287
+setup building 199 211 287
+setup building_damage 22 0
+setup building_damage 28 0
+setup building_damage 199 0
+setup worker 1 3 194 278
+setup worker 1 3 195 279
+setup worker 1 3 196 278
+setup worker 1 3 197 279
+setup worker 1 3 198 278
+setup worker 1 3 199 279
+setup worker 1 3 200 278
+setup worker 1 3 201 279
+setup worker 1 3 202 278
+setup worker 1 3 203 279
+setup worker 1 3 204 278
+setup worker 1 3 205 279
+setup worker 1 3 186 291
+setup worker 1 3 187 291
+setup worker 1 3 188 291
+setup worker 1 3 189 291
+setup worker 1 3 190 291
+setup worker 1 3 208 291
+setup worker 1 3 209 291
+setup worker 1 3 210 291
+setup worker 1 3 211 291
+setup worker 1 3 212 291
+setup worker 1 3 186 293
+setup worker 1 3 187 293
+setup worker 1 3 188 293
+setup worker 1 3 189 293
+setup worker 1 3 190 293
+setup worker 1 3 208 293
+setup worker 1 3 209 293
+setup worker 1 3 210 293
+setup worker 1 3 211 293
+setup worker 1 3 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.22 >= 1 within 400s
+wait_until rts.complete.28 >= 1 within 400s
+wait_until rts.complete.199 >= 1 within 400s
+speed 1
+wait 3sw
+measure elf_built
+measure start
+setup fell 22
+setup fell 28
+setup fell 199
+wait 12sw
+measure elf_felled
+
+# ---- troll ----
+measure start
+setup clear_workers
+setup building 76 200 270
+setup building 77 218 269
+setup building 202 190 287
+setup building_damage 76 0
+setup building_damage 77 0
+setup building_damage 202 0
+setup worker 1 4 194 278
+setup worker 1 4 195 279
+setup worker 1 4 196 278
+setup worker 1 4 197 279
+setup worker 1 4 198 278
+setup worker 1 4 199 279
+setup worker 1 4 200 278
+setup worker 1 4 201 279
+setup worker 1 4 202 278
+setup worker 1 4 203 279
+setup worker 1 4 204 278
+setup worker 1 4 205 279
+setup worker 1 4 186 291
+setup worker 1 4 187 291
+setup worker 1 4 188 291
+setup worker 1 4 189 291
+setup worker 1 4 190 291
+setup worker 1 4 208 291
+setup worker 1 4 209 291
+setup worker 1 4 210 291
+setup worker 1 4 211 291
+setup worker 1 4 212 291
+setup worker 1 4 186 293
+setup worker 1 4 187 293
+setup worker 1 4 188 293
+setup worker 1 4 189 293
+setup worker 1 4 190 293
+setup worker 1 4 208 293
+setup worker 1 4 209 293
+setup worker 1 4 210 293
+setup worker 1 4 211 293
+setup worker 1 4 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.76 >= 1 within 400s
+wait_until rts.complete.77 >= 1 within 400s
+wait_until rts.complete.202 >= 1 within 400s
+speed 1
+wait 3sw
+measure troll_built
+measure start
+setup fell 76
+setup fell 77
+setup fell 202
+wait 12sw
+measure troll_felled
+
+# ---- orc ----
+measure start
+setup clear_workers
+setup building 60 200 270
+setup building 61 190 287
+setup building 71 211 287
+setup building_damage 60 0
+setup building_damage 61 0
+setup building_damage 71 0
+setup worker 1 5 194 278
+setup worker 1 5 195 279
+setup worker 1 5 196 278
+setup worker 1 5 197 279
+setup worker 1 5 198 278
+setup worker 1 5 199 279
+setup worker 1 5 200 278
+setup worker 1 5 201 279
+setup worker 1 5 202 278
+setup worker 1 5 203 279
+setup worker 1 5 204 278
+setup worker 1 5 205 279
+setup worker 1 5 186 291
+setup worker 1 5 187 291
+setup worker 1 5 188 291
+setup worker 1 5 189 291
+setup worker 1 5 190 291
+setup worker 1 5 208 291
+setup worker 1 5 209 291
+setup worker 1 5 210 291
+setup worker 1 5 211 291
+setup worker 1 5 212 291
+setup worker 1 5 186 293
+setup worker 1 5 187 293
+setup worker 1 5 188 293
+setup worker 1 5 189 293
+setup worker 1 5 190 293
+setup worker 1 5 208 293
+setup worker 1 5 209 293
+setup worker 1 5 210 293
+setup worker 1 5 211 293
+setup worker 1 5 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.60 >= 1 within 400s
+wait_until rts.complete.61 >= 1 within 400s
+wait_until rts.complete.71 >= 1 within 400s
+speed 1
+wait 3sw
+measure orc_built
+measure start
+setup fell 60
+setup fell 61
+setup fell 71
+wait 12sw
+measure orc_felled
+
+# ---- darkelf ----
+measure start
+setup clear_workers
+setup building 87 200 270
+setup building 88 190 287
+setup building 197 211 287
+setup building_damage 87 0
+setup building_damage 88 0
+setup building_damage 197 0
+setup worker 1 6 194 278
+setup worker 1 6 195 279
+setup worker 1 6 196 278
+setup worker 1 6 197 279
+setup worker 1 6 198 278
+setup worker 1 6 199 279
+setup worker 1 6 200 278
+setup worker 1 6 201 279
+setup worker 1 6 202 278
+setup worker 1 6 203 279
+setup worker 1 6 204 278
+setup worker 1 6 205 279
+setup worker 1 6 186 291
+setup worker 1 6 187 291
+setup worker 1 6 188 291
+setup worker 1 6 189 291
+setup worker 1 6 190 291
+setup worker 1 6 208 291
+setup worker 1 6 209 291
+setup worker 1 6 210 291
+setup worker 1 6 211 291
+setup worker 1 6 212 291
+setup worker 1 6 186 293
+setup worker 1 6 187 293
+setup worker 1 6 188 293
+setup worker 1 6 189 293
+setup worker 1 6 190 293
+setup worker 1 6 208 293
+setup worker 1 6 209 293
+setup worker 1 6 210 293
+setup worker 1 6 211 293
+setup worker 1 6 212 293
+pan_to cell 200 280
+speed 4
+wait_until rts.complete.87 >= 1 within 400s
+wait_until rts.complete.88 >= 1 within 400s
+wait_until rts.complete.197 >= 1 within 400s
+speed 1
+wait 3sw
+measure darkelf_built
+measure start
+setup fell 87
+setup fell 88
+setup fell 197
+wait 12sw
+measure darkelf_felled
+
+# ---- the loads ----
+setup clear_workers
+quicksave
+wait 2sw
+measure start
+load quick
+wait_until phase == InGame within 600s
+measure load1
+print load_phases
+measure start
+wait 15sw
+measure load1_after
+measure start
+load quick
+wait_until phase == InGame within 600s
+measure load2
+print load_phases
+measure start
+wait 15sw
+measure load2_after
+measure start
+load quick
+wait_until phase == InGame within 600s
+measure load3
+print load_phases
+measure start
+wait 15sw
+measure load3_after

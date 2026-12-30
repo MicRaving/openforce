@@ -14,6 +14,10 @@ workspace = true
 [dependencies]
 sf-lua = { path = "../sf-lua" }
 
+[dev-dependencies]
+# The shipped compiled chunks live in the install PAKs (tests/decompress.rs).
+sf-io = { path = "../sf-io" }
+
 [[test]]
 name = "all"
 path = "tests/main.rs"

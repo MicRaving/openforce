@@ -27,7 +27,7 @@ expect faction.own-look == yes
 probe faction.race
 probe faction.score
 probe faction.names
-expect faction.names contains language(s)
+expect faction.names contains languages, 0 missing
 
 # The identity: a colour from the field and a crest from the picker.
 faction:look=#3d9c99
@@ -43,7 +43,7 @@ expect history.lastowner == faction
 faction:rename=2,Ashen Kinfolk
 wait 2s
 capture look_renamed
-expect faction.names contains language(s)
+expect faction.names contains languages, 0 missing
 probe history.last
 
 # Fill missing needs a gap: the copy has every language, the shipped Human race does not. Show its

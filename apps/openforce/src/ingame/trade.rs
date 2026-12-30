@@ -25,9 +25,8 @@ pub(super) struct TradeUi {
     window: Option<TradeWindow>,
     session: Option<Session>,
     view: TradeView,
-    /// The hero's level and ability slots as the last refresh saw them (the tooltips' marks).
-    level: u8,
-    slots: Vec<[u8; 3]>,
+    /// What the item tooltips ask of the hero, as the last refresh saw them (the tooltips' marks).
+    user: ItemUser,
     /// Every completed or refused deal, for the smoke runs and the scenarios.
     log: Vec<String>,
 }
@@ -64,6 +63,22 @@ impl GameUi {
                 .as_ref()
                 .and_then(|w| sf_ui::charwin::left_page(w.page())),
         }
+    }
+
+    /// The `(page, slot)` every entry of `owner`'s bag has after the sort of the shown page
+    /// (UI-01-372): the window computes it on a copy and the command carries it (MP-01-17).
+    /// `None` when the sort writes nothing.
+    pub(super) fn sorted_places(&self, world: &World, owner: u16) -> Option<Vec<(u8, u16)>> {
+        let shown = self.sort_page()?;
+        let mut entries = world.loot.inventory(owner)?.entries.clone();
+        let catalog = world.loot.catalog.as_ref()?;
+        sf_ui::itemsort::sort_inventory(
+            &mut entries,
+            shown,
+            |item| catalog.item(item).map_or(0, |row| row.page()),
+            |item| sort_key(world, item),
+        )
+        .then(|| entries.iter().map(|e| (e.page, e.slot)).collect())
     }
 
     /// The cell of the stack of `item` on `side`'s page, for a scenario that names an item
@@ -169,8 +184,8 @@ impl GameUi {
             .abilities(me.owner)
             .unwrap_or(&self.abilities)
             .to_vec();
-        self.trade.level = me.level;
-        self.trade.slots.clone_from(&slots);
+        let user = ItemUser::of_figure(me, slots, self.equip_mode_of(world, hero));
+        self.trade.user = user.clone();
         // Only what a tab shows is listed (ITEM-01-17): the page of the item picks the tab.
         let row = |item: u16, count: u16, unit: u32, entry: usize| {
             let r = catalog.items.row(item)?;
@@ -180,11 +195,11 @@ impl GameUi {
                 count,
                 name: self.item_name(item),
                 unit,
-                usable: self.can_use(item, me.level, &slots),
+                usable: self.can_use(item, &user),
                 locked: r.flags & QUEST_FLAG != 0,
                 tab,
                 entry,
-                tip: self.trade_item_tip(world, me.owner, item),
+                tip: self.trade_item_tip(world, hero, item),
             })
         };
         let mut goods: Vec<TradeRow> = world
@@ -255,12 +270,12 @@ impl GameUi {
         }
     }
 
-    /// The primary button over the merchant window. Returns whether the window took it.
-    /// Ctrl is held for the next click: a merchant stack joins or leaves the selection (O5-14).
-    pub fn set_multi_pick(&mut self, on: bool) {
-        self.multi_pick = on;
+    /// The modifier keys of the next click on a merchant's stack (UI-01-180).
+    pub fn set_click_keys(&mut self, keys: sf_ui::ClickKeys) {
+        self.click_keys = keys;
     }
 
+    /// The primary button over the merchant window. Returns whether the window took it.
     pub(super) fn trade_button(&mut self, pressed: bool, world: &mut World, hero: u16) -> bool {
         let Some(session) = self.trade.session.clone() else {
             return false;
@@ -279,17 +294,17 @@ impl GameUi {
             return true;
         }
         let view = self.trade.view.clone();
-        let multi = self.multi_pick;
+        let keys = self.click_keys;
         let Some(action) = self
             .trade
             .window
             .as_mut()
-            .and_then(|w| w.press_with(x, y, &view, multi))
+            .and_then(|w| w.press(x, y, &view, keys))
         else {
             self.trade.view.notice.clear();
             return true;
         };
-        // One deal or the several a multi-selection made (O5-14), each its own command.
+        // One deal or the several the picks made, each its own command.
         let deals = match action {
             TradeAction::Many(deals) => deals,
             other => vec![other],
@@ -324,37 +339,11 @@ impl GameUi {
             TradeAction::Close => self.close_trade(),
             TradeAction::Buy { .. } | TradeAction::Sell { .. } | TradeAction::Many(_) => {}
             TradeAction::Sort => {
-                // The inventory window's sort button over the trade page: sort the backpack
-                // page the shown tab lists, and only that one (0x0062A9C0; the goods side has no
-                // sort in the engine). The window computes the sort on a copy - its tie-break
-                // reads the localized names - and the command carries the `(page, slot)` per
-                // entry (MP-01-17).
-                if let (Some(owner), Some(shown)) =
-                    (world.figure(hero).map(|f| f.owner), self.sort_page())
-                {
-                    if let Some(inv) = world.loot.inventory(owner).cloned() {
-                        let catalog = world.loot.catalog.clone();
-                        let page_of = |item: u16| {
-                            catalog
-                                .as_ref()
-                                .and_then(|c| c.item(item))
-                                .map_or(0, |row| row.page())
-                        };
-                        let mut sorted = inv.clone();
-                        sf_ui::charwin::sort_inventory(
-                            &mut sorted.entries,
-                            shown,
-                            page_of,
-                            |item| {
-                                catalog
-                                    .as_ref()
-                                    .and_then(|c| c.item(item))
-                                    .map_or((0, 0), |row| (row.kind, row.kind2))
-                            },
-                            |item| self.item_names.get(&item).cloned().unwrap_or_default(),
-                        );
-                        let places: Vec<(u8, u16)> =
-                            sorted.entries.iter().map(|e| (e.page, e.slot)).collect();
+                // The inventory window's sort button over the trade page: the backpack page the
+                // shown tab lists, and only that one (0x0062A9C0; the goods side has no sort in
+                // the engine).
+                if let Some(owner) = world.figure(hero).map(|f| f.owner) {
+                    if let Some(places) = self.sorted_places(world, owner) {
                         self.pending
                             .push(sf_game::Command::SortInventory { owner, places });
                     }
@@ -395,9 +384,6 @@ impl GameUi {
                 eprintln!("spellforce: {line}");
                 self.trade.log.push(line);
                 self.trade.view.notice.clear();
-                if let Some(w) = self.trade.window.as_mut() {
-                    w.state_mut().clear();
-                }
             }
             Err(e) => {
                 self.play_sound(sf_sound::UiCue::Error);
@@ -408,23 +394,23 @@ impl GameUi {
                 self.trade.view.notice = refusal;
             }
         }
+        // Every answer, a refusal too, drops the picks (0x009CACE0).
+        if let Some(w) = self.trade.window.as_mut() {
+            w.state_mut().clear();
+        }
         self.refresh_trade(world, hero);
         self.touch_windows();
     }
 
     /// The tooltip a merchant row carries (TradeRow::tip): a scroll's spell tip, a rune's name
     /// over the rune page's text (UI-01-135), else none (the stat table is built on hover).
-    pub(super) fn trade_item_tip(
-        &self,
-        world: &World,
-        owner: u16,
-        item: u16,
-    ) -> Option<sf_ui::Tip> {
+    pub(super) fn trade_item_tip(&self, world: &World, hero: u16, item: u16) -> Option<sf_ui::Tip> {
+        let owner = world.figure(hero).map_or(1, |f| f.owner);
         self.item_spell_tips
             .get(&item)
             .cloned()
             .or_else(|| self.rune_tip(item, self.rune_usable(world, owner, item)))
-            .or_else(|| self.plan_tip(item))
+            .or_else(|| self.plan_tip(world, hero, item))
     }
 
     /// The tooltip of what the pointer is over in the open merchant window.
@@ -433,10 +419,13 @@ impl GameUi {
         let win = self.trade.window.as_ref()?;
         let char_win = self.window.as_ref()?;
         let words = char_win.tip_words();
-        let level = self.trade.level;
-        let slots = self.trade.slots.clone();
+        if let Some((title, id)) = win.control_ext(&self.trade.view) {
+            let (head, body) = self.ext_text(id).unwrap_or_default();
+            let title = if title.is_empty() { head } else { title };
+            return Some(sf_ui::Tip::new(title, body)).filter(|t| !t.is_empty());
+        }
         win.hover_tip(&self.trade.view, &|item| {
-            let stats = self.item_stats_for(item, level, &slots)?;
+            let stats = self.item_stats_for(item, &self.trade.user)?;
             Some(sf_ui::itemtip::tip(
                 &self.item_name(item),
                 &stats,
@@ -519,6 +508,27 @@ impl GameUi {
             w.pointer_move(at);
         }
     }
+}
+
+/// What the bag's sorters read of `item` (UI-01-372); `None` for an item without a row.
+pub(crate) fn sort_key(world: &World, item: u16) -> Option<sf_ui::itemsort::SortKey> {
+    let rules = world.units.as_ref()?.item_rules();
+    let row = rules.row(item)?;
+    let spells = &world.handlers.spells;
+    Some(sf_ui::itemsort::SortKey {
+        kind2: row.kind2,
+        price: row.paid,
+        quest: row.flags & QUEST_FLAG != 0,
+        requirement: rules
+            .requirements(item)
+            .first()
+            .map(|r| [r.skill, r.sub, r.level]),
+        spell: world
+            .item_effects(item)
+            .and_then(|e| spells.row(e[0]))
+            .map(|s| s.requirements[0]),
+        race: world.plan_race(item),
+    })
 }
 
 /// Whether an open merchant window (the figure it is for, if any) belongs to another merchant

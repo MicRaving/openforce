@@ -11,7 +11,7 @@
 //! An editor keeps one undo stack of its own (e-mapview's terrain journal, e-place's placement
 //! history, the table document's snapshots). It joins the project history with a [`Hook`]: at the
 //! exact moment it pushes an undo entry it calls [`Hook::note`] with the [`Owner`] and a sentence
-//! a person can read ("raise: 480 cell(s)"). The shell drains the hook after the frame
+//! a person can read ("raise: 480 cells"). The shell drains the hook after the frame
 //! ([`Hook::take`]) and records each name with [`History::record`]. One edit, one step; an undo or
 //! a redo of that editor must not note anything, or the list would count the same edit twice.
 //!
@@ -63,6 +63,13 @@ pub enum Owner {
     Scripts,
     /// The Effects editor: one edit of the effect, or one spell cue assignment (EDT-06).
     Effect,
+    /// The saved-game quest book (EDAUD-02): one applied edit of the open save, shown on the
+    /// Campaign tab like the Campaign editor's own steps.
+    SaveGame,
+    /// The Assets hub's import records: one licence write (EDAUD-06).
+    Assets,
+    /// The project file's own fields: name, version, dependencies, Play settings (EDAUD-06).
+    Project,
 }
 
 impl Owner {
@@ -77,6 +84,9 @@ impl Owner {
             Owner::Campaign => "Campaign",
             Owner::Scripts => "Scripts",
             Owner::Effect => "Effects",
+            Owner::SaveGame => "Save game",
+            Owner::Assets => "Assets",
+            Owner::Project => "Project",
         }
     }
 
@@ -94,6 +104,9 @@ impl Owner {
             Owner::Campaign => "campaign",
             Owner::Scripts => "scripts",
             Owner::Effect => "effect",
+            Owner::SaveGame => "save-game",
+            Owner::Assets => "assets",
+            Owner::Project => "project",
         }
     }
 
@@ -115,6 +128,11 @@ impl Owner {
             Owner::Campaign => Route::tab(Tab::Campaign),
             Owner::Scripts => Route::tab(Tab::Scripts),
             Owner::Effect => Route::tab(Tab::Particles),
+            // The book is a fold of the Campaign tab (UX-18); its steps open it there.
+            Owner::SaveGame => Route::tab(Tab::Campaign),
+            Owner::Assets => Route::tab(Tab::Assets),
+            // The project's fields live on the Project rail item (UX-22).
+            Owner::Project => Route::tab(Tab::ModSettings),
         }
     }
 }
@@ -325,9 +343,9 @@ mod tests {
         let mut history = History::new();
         assert!(!history.can_undo());
         assert!(!history.can_redo());
-        history.record(Owner::MapTerrain, "raise: 4 cell(s)");
+        history.record(Owner::MapTerrain, "raise: 4 cells");
         history.record(Owner::GameData, "cost 120 -> 100");
-        assert_eq!(names(&history), ["raise: 4 cell(s)", "cost 120 -> 100"]);
+        assert_eq!(names(&history), ["raise: 4 cells", "cost 120 -> 100"]);
         assert_eq!(history.cursor(), 2);
         assert_eq!(history.undo_step().map(Step::name), Some("cost 120 -> 100"));
         assert_eq!(history.undo_step().map(Step::owner), Some(Owner::GameData));
@@ -475,6 +493,9 @@ mod tests {
             Owner::Campaign,
             Owner::Scripts,
             Owner::Effect,
+            Owner::SaveGame,
+            Owner::Assets,
+            Owner::Project,
         ] {
             assert!(!owner.title().is_empty());
             assert!(!owner.id().is_empty());
@@ -489,6 +510,9 @@ mod tests {
                 && !Owner::Campaign.is_map()
                 && !Owner::Scripts.is_map()
                 && !Owner::Effect.is_map()
+                && !Owner::SaveGame.is_map()
+                && !Owner::Assets.is_map()
+                && !Owner::Project.is_map()
         );
         assert_eq!(
             Owner::Faction.route(),
@@ -524,21 +548,34 @@ mod tests {
         assert_eq!(Owner::Cutscene.title(), "Cutscenes");
         assert_eq!(Owner::Campaign.title(), "Campaign");
         assert_eq!(Owner::Scripts.title(), "Scripts");
+        assert_eq!(Owner::SaveGame.title(), "Save game");
+        assert_eq!(
+            Owner::SaveGame.route(),
+            Route::tab(Tab::Campaign),
+            "a save-game step shows the Campaign tab's book"
+        );
+        assert_eq!(
+            Owner::Assets.route(),
+            Route::tab(Tab::Assets),
+            "an assets step shows the Assets hub"
+        );
+        assert_eq!(
+            Owner::Project.route(),
+            Route::tab(Tab::ModSettings),
+            "a project step shows the Project rail item"
+        );
     }
 
     #[test]
     fn forgetting_the_scripts_keeps_the_other_steps_and_the_cursor() {
         let mut history = History::new();
         history.record(Owner::Scripts, "Quest.lua: typed");
-        history.record(Owner::MapTerrain, "raise: 4 cell(s)");
+        history.record(Owner::MapTerrain, "raise: 4 cells");
         history.record(Owner::Scripts, "Patch.lua: typed");
         assert_eq!(history.cursor(), 3);
         history.forget_scripts();
-        assert_eq!(names(&history), ["raise: 4 cell(s)"]);
+        assert_eq!(names(&history), ["raise: 4 cells"]);
         assert_eq!(history.cursor(), 1);
-        assert_eq!(
-            history.undo_step().map(Step::name),
-            Some("raise: 4 cell(s)")
-        );
+        assert_eq!(history.undo_step().map(Step::name), Some("raise: 4 cells"));
     }
 }

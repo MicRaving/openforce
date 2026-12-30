@@ -1,0 +1,43 @@
+# claimrefusal172 (RTS-01-15, the claim's enemy test 0x006B8D60): the claim of a free monument with
+# an enemy beside it is refused: the race's rune place dims (0x00A4FBB0 state 2) and does not
+# take the click, and the monument's window names the reason. Greyfell's human stone
+# at (194,293), the hero in reach at (190,297), one monster by the stone.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+wait 1s
+click cell 194 293
+wait 10f
+expect rts.monument != null
+capture free_stone
+setup spawn 783 196 296 0 1
+wait 5f
+expect rts.claim_enabled == false
+expect rts.claim_icon contains "possible: false"
+click rts Claim
+wait 10f
+expect rts.claimed == 0
+capture refused
+expect rts.panel_lines contains Enemies are
+# With no enemy left the reason goes and the same click takes the stone.
+setup kill nearest hostile
+wait 5s
+expect rts.panel_lines contains right click with the hero
+expect rts.claim_enabled == true
+capture enemy_gone
+click rts Claim
+wait_until rts.claimed >= 1 within 30s

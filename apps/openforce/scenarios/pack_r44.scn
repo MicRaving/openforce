@@ -2,7 +2,9 @@
 # (the archive against the loose game folder). Headless art, no captures: the numbers are the
 # point, and the scenario is run twice by the harness (`--twice`) so the two passes show the
 # warm-cache cost.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers smoke
+set retired suite243, timing measurement, play it by name on a quiet machine: timing measurement only; expect guards log lines
 set window 1280 720
 set autostart on
 set speed 6
@@ -10,3 +12,6 @@ set timeout 600
 
 wait_until cutscene == true within 180s
 print load_phases
+# expect: the load phases the measurement reads are recorded (an empty list would measure
+# nothing); source: this header.
+expect load_phases.len >= 1

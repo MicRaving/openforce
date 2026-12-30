@@ -163,10 +163,14 @@ impl Discovery {
     /// is measured from the probe's send (`started`), so a host that answers twice keeps the
     /// first, lowest value.
     fn collect(&mut self, ms: u64, started: Instant) -> Vec<Found> {
-        let deadline = started + Duration::from_millis(ms);
+        // The collection window starts here, after all probes went out (a slow send on a loaded
+        // machine must not eat the time meant for answers), and every pass drains the sockets
+        // before asking whether the window ended: a thread scheduled out for longer than `ms`
+        // still reads the answers that arrived while it waited.
+        let deadline = Instant::now() + Duration::from_millis(ms);
         let mut found = Vec::new();
         let mut buf = vec![0u8; 4096];
-        while Instant::now() < deadline {
+        loop {
             let mut quiet = true;
             for socket in [&self.v4, &self.v6].into_iter().flatten() {
                 loop {
@@ -219,8 +223,13 @@ impl Discovery {
                     });
                 }
             }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
             if quiet {
-                std::thread::sleep(Duration::from_millis(10));
+                let left = deadline.saturating_duration_since(now);
+                std::thread::sleep(left.min(Duration::from_millis(10)));
             }
         }
         found

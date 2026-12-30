@@ -53,9 +53,10 @@ fn worker(art: &Art, race: u8, building: u8) -> Option<FigureModel> {
         ..Figure::default()
     };
     f.job.task = 3;
-    let body = f.race;
+    let body = sf_game::rts::workers::worker_body(f.race);
     sf_game::rts::workers::dress_worker(&mut f, body, true);
-    let (hand, ranged) = sf_game::rts::workers::work_tools(building, race, race);
+    let (hand, ranged) = sf_game::rts::workers::work_tools(building, race, race)
+        .unwrap_or((sf_game::rts::workers::HAND_TOOL, 0));
     for (slot, column) in [
         (sf_game::units::MELEE_SLOT, hand),
         (sf_game::units::RANGED_SLOT, ranged),

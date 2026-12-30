@@ -2,6 +2,7 @@
 # screen. Review scenario (no golden): the time is read from the steps' `ms` in log.json, the
 # click step to the `wait_until phase == PreGame` step. Run it cold (first run after a reboot or
 # a cleared cache) and warm (a second run).
+# measurement: the Campaign click's time, warm (read from the steps' `ms` in log.json).
 set covers ui
 set window 1280 720
 set intro off
@@ -16,3 +17,6 @@ wait 5f
 click button StartCampaign(OrderOfDawn)
 wait_until phase == PreGame within 30s
 wait 5f
+# expect: the warm click builds no screen on the window thread (else the time measures the
+# build); source: MENU click rule J6 as menu_click_latency (PERF-01).
+expect menu.window_builds == 0

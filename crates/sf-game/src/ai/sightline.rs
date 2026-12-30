@@ -238,7 +238,139 @@ fn raise(horizon: &mut [i32; BUCKETS], lo: usize, hi: usize, slope: i32) {
     }
 }
 
+/// What a horizon sweep calls for each cell it reaches (0x00750C25): the sight fields and the
+/// long-reach approach goal set read the same sweep with their own rules.
+pub(crate) trait Sweep {
+    /// Whether the cell is passed over without reading its height: no horizon is raised and no
+    /// shade falls from it. `None` tests no cell (the sight fields).
+    fn skip(&self, cell: Cell) -> bool {
+        let _ = cell;
+        false
+    }
+    /// A cell the sweep tests: `single` is the radius-1 test (no horizon, flags and distance
+    /// only); otherwise `seen` is the horizon's verdict. The answer is whether the caller takes
+    /// the cell.
+    fn cell(&mut self, cell: Cell, dist: u32, flags: u16, single: Option<bool>, seen: bool)
+        -> bool;
+}
+
+/// The horizon sweep of `origin` within `radius` with eye height `eye` (0x00750C25) over
+/// `grid`: the circle `dx^2 + dy^2 <= max(2, radius^2)` in the engine's scan order (the row
+/// of `x`, then for each `dy` the row below and the row above). Every cell `sweep` does not
+/// skip is tested against the buckets its angle covers (0x0075083D); a cell the horizon passes
+/// raises it over the corners' buckets (0x00750644) to `(top - eye) / distance`. A blocked
+/// cell, never seen, raises `top` by 500 as a building or building field, by the object type's
+/// height as an object anchor, and by 500 more for the footprint bit 0x0008.
+///
+/// `radius == 1` is the single-cell test of 0x0075083D (`argument 6 == 1`): no horizon, and
+/// the sweep's answer is `seen`.
+pub(crate) fn sweep_grid(
+    grid: &crate::map::MapGrid,
+    origin: Cell,
+    radius: u16,
+    eye: u16,
+    sweep: &mut dyn Sweep,
+) {
+    let mut horizon = [NO_HORIZON; BUCKETS];
+    let offsets = (radius > 1 && origin.x > radius && origin.y > radius)
+        .then(|| BucketTable::of(radius))
+        .flatten();
+    let eye_top = grid.height(origin).wrapping_add(eye);
+    let size = grid.size();
+    let r2 = {
+        let r2 = radius.wrapping_mul(radius);
+        if r2 < 3 {
+            2
+        } else {
+            r2
+        }
+    };
+    let mut look = |x: u16, y: u16| {
+        if x >= size || y >= size {
+            return;
+        }
+        let cell = Cell::new(x, y);
+        let dx = u32::from(x.abs_diff(origin.x));
+        let dy = u32::from(y.abs_diff(origin.y));
+        if dx * dx + dy * dy > u32::from(r2) {
+            return;
+        }
+        let dist = heuristic(origin, cell);
+        let flags = grid.flags(cell);
+        if sweep.skip(cell) {
+            return;
+        }
+        if radius == 1 {
+            let single = flags & cf::BLOCKED == 0;
+            let _ = sweep.cell(cell, dist, flags, Some(single), single);
+            return;
+        }
+        let mut top = grid.height(cell);
+        let blocked = flags & cf::BLOCKED != 0;
+        if blocked {
+            if flags & cf::OBJECT == 0 {
+                if flags & (cf::BUILDING_FIELD | cf::BUILDING) != 0 {
+                    top = top.wrapping_add(SHADE);
+                }
+            } else {
+                top = top.wrapping_add(grid.object_top(cell));
+            }
+        }
+        if flags & cf::BIT3 != 0 {
+            top = top.wrapping_add(SHADE);
+        }
+        let (middle, lo, hi) = match offsets.as_ref().and_then(|t| t.get(origin, cell)) {
+            Some(found) => found,
+            None => {
+                let middle = bucket(
+                    u32::from(origin.x) << 8,
+                    u32::from(origin.y) << 8,
+                    u32::from(x) << 8,
+                    u32::from(y) << 8,
+                );
+                let (lo, hi) = corner_buckets(origin, cell);
+                (middle, lo, hi)
+            }
+        };
+        let over = u32::from(top).wrapping_sub(u32::from(eye_top));
+        let step = dist.max(1) as i32;
+        let current = horizon.get(middle).copied().unwrap_or(NO_HORIZON);
+        let seen = if current < (over.wrapping_add(SEEN_MARGIN) as i32) / step {
+            let slope = (over as i32 / step).max(current);
+            raise(&mut horizon, lo, hi, slope);
+            !blocked
+        } else {
+            false
+        };
+        let _ = sweep.cell(cell, dist, flags, None, seen);
+    };
+    let (x0, y0) = (origin.x, origin.y);
+    for d in 1..=radius {
+        look(x0.wrapping_add(d), y0);
+        look(x0.wrapping_sub(d), y0);
+    }
+    for dy in 1..=radius {
+        let below = y0.wrapping_add(dy);
+        look(x0, below);
+        for d in 1..=radius {
+            look(x0.wrapping_add(d), below);
+            look(x0.wrapping_sub(d), below);
+        }
+        let above = y0.wrapping_sub(dy);
+        look(x0, above);
+        for d in 1..=radius {
+            look(x0.wrapping_add(d), above);
+            look(x0.wrapping_sub(d), above);
+        }
+    }
+}
+
 impl World {
+    /// [`sweep_grid`] for the world's grid.
+    pub(crate) fn sight_sweep(&self, origin: Cell, radius: u16, eye: u16, sweep: &mut dyn Sweep) {
+        sweep_grid(&self.grid, origin, radius, eye, sweep)
+    }
+
     /// The cells a figure standing on `origin` sees within `radius` (0x00750C25), its eye `eye`
     /// above the ground there. The sight pass and the lookout pass 0; the target score's
     /// single-cell test passes 1 (`0x0075C5C1`).
@@ -257,101 +389,37 @@ impl World {
             side,
             seen: vec![false; side * side],
         };
-        let mut horizon = [NO_HORIZON; BUCKETS];
-        let offsets = (radius > 1 && origin.x > radius && origin.y > radius)
-            .then(|| BucketTable::of(radius))
-            .flatten();
-        let eye_top = self.grid.height(origin).wrapping_add(eye);
-        let sector = self.grid.sector(origin);
-        let size = self.grid.size();
-        let r2 = {
-            let r2 = radius.wrapping_mul(radius);
-            if r2 < 3 {
-                2
-            } else {
-                r2
-            }
-        };
-        let mut visit = |x: u16, y: u16, field: &mut SightField| {
-            if x >= size || y >= size {
-                return;
-            }
-            let cell = Cell::new(x, y);
-            let dx = u32::from(x.abs_diff(origin.x));
-            let dy = u32::from(y.abs_diff(origin.y));
-            if dx * dx + dy * dy > u32::from(r2) {
-                return;
-            }
-            let dist = heuristic(origin, cell);
-            let flags = self.grid.flags(cell);
-            if radius == 1 {
-                // The single-cell test has no horizon and no sector: a free cell at least the
-                // minimum distance away is seen (0x0075083D's `argument 6 == 1` branch).
-                if flags & cf::BLOCKED == 0 && dist >= u32::from(min_distance) {
-                    field.mark(cell);
-                }
-                return;
-            }
-            let mut top = self.grid.height(cell);
-            let mut seen = true;
-            if flags & cf::BLOCKED != 0 {
-                if flags & cf::OBJECT == 0 {
-                    if flags & (cf::BUILDING_FIELD | cf::BUILDING) != 0 {
-                        top = top.wrapping_add(SHADE);
-                    }
-                } else {
-                    top = top.wrapping_add(self.grid.object_top(cell));
-                }
-                seen = false;
-            }
-            let (middle, lo, hi) = match offsets.as_ref().and_then(|t| t.get(origin, cell)) {
-                Some(found) => found,
-                None => {
-                    let middle = bucket(
-                        u32::from(origin.x) << 8,
-                        u32::from(origin.y) << 8,
-                        u32::from(x) << 8,
-                        u32::from(y) << 8,
-                    );
-                    let (lo, hi) = corner_buckets(origin, cell);
-                    (middle, lo, hi)
-                }
-            };
-            if flags & cf::BIT3 != 0 {
-                top = top.wrapping_add(SHADE);
-            }
-            let over = u32::from(top).wrapping_sub(u32::from(eye_top));
-            let step = dist.max(1) as i32;
-            let current = horizon.get(middle).copied().unwrap_or(NO_HORIZON);
-            if current < (over.wrapping_add(SEEN_MARGIN) as i32) / step {
-                let slope = (over as i32 / step).max(current);
-                raise(&mut horizon, lo, hi, slope);
-            } else {
-                seen = false;
-            }
-            if seen && dist >= u32::from(min_distance) && self.grid.sector(cell) == sector {
-                field.mark(cell);
-            }
-        };
-        let (x0, y0) = (origin.x, origin.y);
-        for d in 1..=radius {
-            visit(x0.wrapping_add(d), y0, &mut field);
-            visit(x0.wrapping_sub(d), y0, &mut field);
+        struct Field<'a> {
+            grid: &'a crate::map::MapGrid,
+            field: &'a mut SightField,
+            sector: u16,
+            min_distance: u16,
         }
-        for dy in 1..=radius {
-            let below = y0.wrapping_add(dy);
-            visit(x0, below, &mut field);
-            for d in 1..=radius {
-                visit(x0.wrapping_add(d), below, &mut field);
-                visit(x0.wrapping_sub(d), below, &mut field);
-            }
-            let above = y0.wrapping_sub(dy);
-            visit(x0, above, &mut field);
-            for d in 1..=radius {
-                visit(x0.wrapping_add(d), above, &mut field);
-                visit(x0.wrapping_sub(d), above, &mut field);
+        impl Sweep for Field<'_> {
+            fn cell(
+                &mut self,
+                cell: Cell,
+                dist: u32,
+                _: u16,
+                single: Option<bool>,
+                seen: bool,
+            ) -> bool {
+                let ok = seen && dist >= u32::from(self.min_distance);
+                // The single-cell test has no sector (0x0075083D's `argument 6 == 1` branch).
+                let sector_ok = single.is_some() || self.grid.sector(cell) == self.sector;
+                if ok && sector_ok {
+                    self.field.mark(cell);
+                }
+                ok && sector_ok
             }
         }
+        let mut sweep = Field {
+            grid: &self.grid,
+            field: &mut field,
+            sector: self.grid.sector(origin),
+            min_distance,
+        };
+        self.sight_sweep(origin, radius, eye, &mut sweep);
         field
     }
 

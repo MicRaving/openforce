@@ -1,6 +1,7 @@
 # flow_r41_live: the review run of lane flow-r41 (borderless, real time). The Greyfell opening
 # plays at speed 1 so the following camera's glide can be judged; then the captain's dialog with
 # its "ESC Exit" row (held 20 s, then Escape), then a death (held, then Escape).
+# owner-review: the following camera's glide, the ESC Exit row and the death screen
 set covers ui,input,campaign,cutscene
 set windowmode borderless
 set autostart on
@@ -17,9 +18,13 @@ wait 2s
 rclick figure 44
 wait_until ui.dialog == true within 20s
 wait_until ui.answers.len == 1 within 30s
+# expect: the captain's dialog has no ESC Exit row; source: header
+expect ui.esc_ends == true
 wait 20s
 key escape
 wait 3s
+# expect: Escape does not close the dialog; source: header (ESC Exit, then Escape)
+expect ui.dialog == false
 setup xp 400
 print hero.xp
 setup kill

@@ -174,9 +174,10 @@ fn walk(library: &EffectLibrary, object: ObjectId, depth: u8, out: &mut Vec<CueL
                 out,
                 depth + 1,
                 format!(
-                    "movie: {} particles, {} transform track(s)",
+                    "movie: {} particles, {} transform track{}",
                     movie.particles,
-                    movie.transforms.len()
+                    movie.transforms.len(),
+                    crate::ui::widgets::plural_suffix(movie.transforms.len())
                 ),
             );
             for (role, track) in [
@@ -258,7 +259,11 @@ fn track_text(library: &EffectLibrary, id: TrackId) -> Option<String> {
             format!("colour {} -> {}", rgba(*from), rgba(*to))
         }
         TrackKind::Float { from, to } => format!("value {from} -> {to}"),
-        TrackKind::Table { points } => format!("path table of {} point(s)", points.len()),
+        TrackKind::Table { points } => format!(
+            "path table of {} point{}",
+            points.len(),
+            crate::ui::widgets::plural_suffix(points.len())
+        ),
         TrackKind::Choose => "chooses one element".to_string(),
         TrackKind::Sound { id } => format!("sound cue {id}"),
         TrackKind::Other => "sound or mesh animation".to_string(),

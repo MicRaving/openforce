@@ -1,0 +1,385 @@
+# perf207_hud_4k (PERF-01-R27-perf207-7, -8, -9): what a click and a hover on the HUD cost at 3840 x 2160,
+# the case of the owner's Undead session of 2026-12-21 (176 slow frames, 100-430 ms, in hl_rects).
+# Three parts: ten units are selected one after the other, ten workers are queued at the
+# monument, and the pointer goes over twenty plans of the open build menu, then presses one.
+#
+# The one step of the lane it uses is `window W H`, a commit of its own that the build without the
+# changes takes over too (target/review/perf207/evening.md); so the same file runs on both: compare. OPENFORCE_PROFILE=1 prints the measurement on stderr: the
+# "profile: HUD repaint ... zones: ..." lines between two "scenario: line N: hud.repaints" marks belong
+# to the part the mark opens. With OPENFORCE_HUD_VERIFY=1 every partial repaint is compared with a
+# full one instead (do not read times from that run); hud.mismatches stays 0.
+# The captures are the pixel check between the two builds, which the self-check cannot make for the
+# kept pictures (-7): every capture must be the same byte for byte.
+set covers perf,ui
+set retired a measuring rig, run by name
+set window 3840 2160
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup peace
+weather clear
+
+# The hero claims the monument first, while it is the player's only figure.
+speed 6
+setup select_hero
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+speed 1
+
+# Ten different units in a row, each remembered while it is the one beside the hero.
+setup hero_at 181 288
+setup spawn 783 181 289 1
+wait 5f
+let u0 = nearest ally
+setup hero_at 183 288
+setup spawn 161 183 289 1
+wait 5f
+let u1 = nearest ally
+setup hero_at 185 288
+setup spawn 777 185 289 1
+wait 5f
+let u2 = nearest ally
+setup hero_at 187 288
+setup spawn 750 187 289 1
+wait 5f
+let u3 = nearest ally
+setup hero_at 189 288
+setup spawn 454 189 289 1
+wait 5f
+let u4 = nearest ally
+setup hero_at 191 288
+setup spawn 1377 191 289 1
+wait 5f
+let u5 = nearest ally
+setup hero_at 193 288
+setup spawn 390 193 289 1
+wait 5f
+let u6 = nearest ally
+setup hero_at 195 288
+setup spawn 1035 195 289 1
+wait 5f
+let u7 = nearest ally
+setup hero_at 197 288
+setup spawn 475 197 289 1
+wait 5f
+let u8 = nearest ally
+setup hero_at 199 288
+setup spawn 1402 199 289 1
+wait 5f
+let u9 = nearest ally
+setup hero_at 190 285
+key space
+pan_to cell 190 289
+wait 3s
+
+# ---- part 1: ten selections ----
+print hud.repaints
+click figure $u0
+wait 1s
+click figure $u1
+wait 1s
+click figure $u2
+wait 1s
+click figure $u3
+wait 1s
+click figure $u4
+wait 1s
+click figure $u5
+wait 1s
+click figure $u6
+wait 1s
+click figure $u7
+wait 1s
+click figure $u8
+wait 1s
+click figure $u9
+wait 1s
+# expect: the last click selected its unit (else the part measured nothing); source: this header
+expect selection.len == 1
+print hud.repaints
+capture 01_unit_selected
+setup select_army
+wait 1s
+print selection.len
+capture 01b_group_portraits
+# Some of the ten are of monster races, which strike the player's own stone (0x0069B5E0: inside a clan the
+# race decides): they leave, and the monument is the player's again.
+setup vanish 783
+setup vanish 161
+setup vanish 777
+setup vanish 750
+setup vanish 454
+setup vanish 1377
+setup vanish 390
+setup vanish 1035
+setup vanish 475
+setup vanish 1402
+setup claim 1718 for 1
+expect rts.claimed >= 1
+
+# ---- part 2: ten workers queued ----
+pan_to cell 194 293
+setup stock food 2000
+setup stock wood 2000
+setup stock stone 2000
+click monument
+wait 1s
+speed 1
+print hud.repaints
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+click rts QueueWorker
+wait 1s
+print rts.workers
+print hud.repaints
+capture 02_workers_queued
+
+# ---- part 3: twenty plans under the pointer ----
+# Every human plan of the first two tiers, so that the menu shows them all on one page. The first
+# worker brings the menu's button.
+speed 6
+wait_until rts.workers >= 1 within 240s
+setup give 167 1
+setup give 169 1
+setup give 171 1
+setup give 250 1
+setup give 262 1
+setup give 264 1
+setup give 270 1
+setup give 272 1
+setup give 276 1
+setup give 280 1
+setup give 2321 1
+setup give 4692 1
+setup give 248 1
+setup give 256 1
+setup give 258 1
+setup give 260 1
+setup give 266 1
+setup give 268 1
+setup give 278 1
+setup give 948 1
+setup give 2929 1
+wait 1s
+speed 1
+click hud BuildMenu
+wait 2s
+expect rts.build_menu.open == true
+expect rts.build_menu.entries >= 20
+print rts.build_menu.kinds
+print hud.repaints
+move buildmenu 9
+wait 30f
+move buildmenu 10
+wait 30f
+move buildmenu 6
+wait 30f
+move buildmenu 11
+wait 30f
+move buildmenu 13
+wait 30f
+move buildmenu 7
+wait 30f
+move buildmenu 2
+wait 30f
+move buildmenu 14
+wait 30f
+move buildmenu 75
+wait 30f
+move buildmenu 4
+wait 30f
+move buildmenu 136
+wait 30f
+move buildmenu 200
+wait 30f
+move buildmenu 12
+wait 30f
+move buildmenu 17
+wait 30f
+move buildmenu 1
+wait 30f
+move buildmenu 8
+wait 30f
+move buildmenu 5
+wait 30f
+move buildmenu 16
+wait 30f
+move buildmenu 15
+wait 30f
+move buildmenu 32
+wait 30f
+print hud.repaints
+# The second round: nothing is met for the first time.
+move buildmenu 9
+wait 30f
+move buildmenu 10
+wait 30f
+move buildmenu 6
+wait 30f
+move buildmenu 11
+wait 30f
+move buildmenu 13
+wait 30f
+move buildmenu 7
+wait 30f
+move buildmenu 2
+wait 30f
+move buildmenu 14
+wait 30f
+move buildmenu 75
+wait 30f
+move buildmenu 4
+wait 30f
+move buildmenu 136
+wait 30f
+move buildmenu 200
+wait 30f
+move buildmenu 12
+wait 30f
+move buildmenu 17
+wait 30f
+move buildmenu 1
+wait 30f
+move buildmenu 8
+wait 30f
+move buildmenu 5
+wait 30f
+move buildmenu 16
+wait 30f
+move buildmenu 15
+wait 30f
+move buildmenu 32
+wait 30f
+print hud.repaints
+capture 03_plan_hovered
+# A plan held down, chosen, and the menu's own button under the pointer.
+down left
+wait 5f
+capture 04a_plan_held
+up left
+wait 5f
+click buildmenu 4
+wait 1s
+expect rts.build_menu.selected == 4
+capture 04b_plan_chosen
+move hud BuildMenu
+wait 30f
+capture 05_menu_button_hovered
+
+# ---- part 4: the queue's places ----
+click buildmenu 13
+wait 10f
+pan_to monument
+wait 1s
+speed 0.1
+keydown shift
+click site 13
+wait 10f
+click site 13
+wait 10f
+keyup shift
+print rts.build_queue
+expect rts.build_menu.queue_len >= 2
+capture 06_queue_row
+print hud.repaints
+move buildqueue 0
+wait 10f
+expect rts.build_menu.queue_hover == 0
+capture 07a_queue_place_hovered
+move buildqueue 1
+wait 10f
+expect rts.build_menu.queue_hover == 1
+capture 07b_next_queue_place_hovered
+move buildmenu 9
+wait 10f
+expect rts.build_menu.queue_hover == null
+capture 07c_plan_after_queue_place
+print hud.repaints
+
+# ---- part 5: another window size and back, the menu open ----
+window 1920 1080
+wait 60f
+expect viewport.0 == 1920
+move buildmenu 10
+wait 30f
+capture 08a_window_1080
+window 3840 2160
+wait 60f
+expect viewport.0 == 3840
+move buildmenu 10
+wait 30f
+capture 08b_window_4k_again
+click hud BuildMenu
+wait 1s
+print hud.repaints
+print hud.mismatches
+expect hud.mismatches == 0
+capture 09_menu_closed
+
+# ---- part 6: another language (French), by the options page ----
+# With plans waiting the first Escape takes them back (RTS-01-104); only the next one opens the menu.
+key escape
+wait 1s
+expect rts.build_queue.len == 0
+expect rts.placing == null
+setup select_hero
+wait 1s
+capture 10a_hero_before_language
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Language.Text == 2
+capture 10b_options_page
+click options accept
+wait 30f
+expect options.open == false
+capture 10c_hero_french
+click hud BuildMenu
+wait 1s
+expect rts.build_menu.open == true
+move buildmenu 9
+wait 30f
+capture 10d_menu_french
+click hud BuildMenu
+wait 1s
+
+# The inventory window draws through the older cache; its capture is the counter-check.
+click hud Inventory
+wait 1s
+capture 11_inventory
+print hud.mismatches
+expect hud.mismatches == 0

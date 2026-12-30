@@ -1,0 +1,31 @@
+# perf240_load_first4k (PERF-01-R27-perf240-1): the first frames after a save load at 3840 x 2160, captured
+# for the pixel comparison of main and the perf240 build: the menu load and an in-game reload of the
+# owner's save. A capture repaints the whole HUD once (the kept-picture path), so equal PNG bytes show
+# that the warmed picture carries the same look and state; the partial-repaint self-check is the same
+# scenario with OPENFORCE_HUD_VERIFY=1 (hud.mismatches stays 0).
+# Fixture: cargo xtask scenarios builds target/races12-save from the owner's save; running the exe itself
+# needs that folder below the working folder.
+set covers perf
+set retired a measuring rig, run by name
+set config apps/openforce/scenarios/fixtures/measure208/parts_off.cfg.txt
+set window 3840 2160
+set speed 1
+set timeout 1800
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+capture load1_frame1
+capture load1_frame2
+capture load1_frame3
+wait 60f
+capture load1_steady
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+capture load2_frame1
+capture load2_frame2
+capture load2_frame3
+wait 60f
+capture load2_steady
+expect hud.mismatches == 0

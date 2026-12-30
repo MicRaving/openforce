@@ -6,7 +6,7 @@
 set covers render
 set window 1280 720
 set autostart on
-set map D:\spellforce_reconstruction\game_data\gamefiles_shard\map\lanfreegame\Questplace.map
+set map map/lanfreegame/Questplace.map
 set daylight on
 set hour 12
 set speed 8

@@ -10,6 +10,10 @@ set timeout 400
 wait_until cutscene == true within 120s
 wait_until cutscene == false within 240s
 speed 1
+# The town is full of hostile orcs; a hero dying here waits in the bindstone and the camera
+# jumps to it (CAMPAIGN-01-16c). Keep the observer's hero out of fights.
+setup peace
+setup vip
 setup hero_at 181 156
 key space
 wait 1s

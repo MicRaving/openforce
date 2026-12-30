@@ -69,6 +69,8 @@ const TAG_NPC: u64 = 3;
 /// square); it plays per step while a dialog is open. A high tag of its own: the selection cells
 /// count up from [`TAG_CELL`].
 const TAG_DIALOG_HERO: u64 = 1 << 16;
+/// The cutscene speaker's portrait (CUTSCENE-01-05b), above the cell tags and the dialog hero.
+const TAG_CUTSCENE: u64 = 1 << 17;
 /// The equipment page's dressed hero (its detail view) and the character buttons' faces.
 pub(super) const TAG_INV_HERO: u64 = 4;
 /// The character buttons' faces: one tag per button (`TAG_INV_FACE + i`, 5..=10), because the
@@ -204,6 +206,8 @@ impl GameUi {
                 None => b,
             });
             rebuilt = true;
+            // The still avatar button shows the new look once (`pump_pics`).
+            self.avatar_look = self.avatar_look.wrapping_add(1);
         }
         if self
             .npc_bust
@@ -229,9 +233,26 @@ impl GameUi {
                 }
             }
         }
+        for (slot, bust) in self.cutscene_busts.iter_mut() {
+            if model_of(live, *slot).is_some_and(|m| !bust.matches(m)) {
+                if let Some(fresh) = super::figure_bust(live, art, *slot) {
+                    *bust = fresh.with_class(bust.class());
+                    rebuilt = true;
+                }
+            }
+        }
         if rebuilt {
             self.bust_step = u32::MAX;
         }
+        // The cutscene line's portrait state (CUTSCENE-01-05b): the speaker's slot, the tick
+        // its speech ends, the line's talk clock key and the text hash that picks its variant.
+        let cutscene_line = self
+            .cutscene
+            .as_ref()
+            .and_then(|s| s.line())
+            .map(|l| (l.slot, l.until, l.talk_key, l.text_hash));
+        let cutscene_pose_key = cutscene_line
+            .and_then(|(slot, until, talk_key, _)| slot.map(|slot| (slot, talk_key, tick < until)));
         // Game time, so a scenario's captures repeat and a paused game holds the pose.
         let mut step = (tick as u32) / (sf_game::TICKS_PER_SECOND / BUST_FPS as u32).max(1);
         let mut seconds = step as f32 / BUST_FPS;
@@ -240,7 +261,8 @@ impl GameUi {
         // second, r51) - and a speaking face head (FACE-02-20) needs it for its mouth. A picture
         // costs 3-13 ms on the bust worker without supersampling (r51), off the frame.
         // Their steps count apart from the game's.
-        let face_moving = self.controller.is_open()
+        let face_moving = (self.controller.is_open()
+            || cutscene_line.is_some_and(|(slot, _, _, _)| slot.is_some()))
             && DIALOG_WALL_CLOCK.load(std::sync::atomic::Ordering::Relaxed);
         if face_moving {
             static WALL: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -251,10 +273,11 @@ impl GameUi {
             step = (1 << 31) | ((wall * FACE_BUST_FPS) as u32 & 0x7FFF_FFFF);
             seconds = wall;
         }
-        if step == self.bust_step {
+        if step == self.bust_step && cutscene_pose_key == self.cutscene_pose_key {
             return;
         }
         self.bust_step = step;
+        self.cutscene_pose_key = cutscene_pose_key;
         let yaw = BUST_YAW;
         self.anim_hero = hero;
         // The dialog's two portraits play the speakers' clips (round 47, talk-r47 item 1):
@@ -276,7 +299,10 @@ impl GameUi {
         };
         // The talk movie runs from the start of its line (ours; see [`line_seconds`]). The clock
         // is keyed on the line's serial, so a repeated text restarts its movie too.
-        let clock_key = SPOKEN_LINES.load(std::sync::atomic::Ordering::Relaxed);
+        let clock_key = cutscene_line.map_or_else(
+            || SPOKEN_LINES.load(std::sync::atomic::Ordering::Relaxed),
+            |(_, _, key, _)| key,
+        );
         let talk_seconds = TALK_LINE.with(|c| {
             let mut started = c.get();
             let t = line_seconds(&mut started, clock_key, seconds);
@@ -312,6 +338,23 @@ impl GameUi {
                 let (clip, variant, t) = portrait_clip(None, (0, 0.0), seconds);
                 self.detail_clip = Some((*slot, clip));
                 *bust = bust.reposed_variant(model, clip, variant, t, yaw);
+            }
+        }
+        // The cutscene speaker's portrait (CUTSCENE-01-05b): the same renderer and clip pick as
+        // the dialog speaker, speaking for its line (the sim sets IS_TALKING while the speech
+        // plays) and standing in the idle once the speech ends (the line stays until the next
+        // line or the end; the original's line timer is never started).
+        if let Some((Some(slot), until, _, text_hash)) = cutscene_line {
+            if let Some(bust) = self.cutscene_busts.get_mut(&slot) {
+                if let Some(model) = model_of(live, slot) {
+                    let (clip, variant, t) = if tick < until {
+                        let n = model.variant_count(ClipKind::Talk).max(1) as u64;
+                        (ClipKind::Talk, (text_hash % n) as u8, talk_seconds)
+                    } else {
+                        portrait_clip(None, (0, 0.0), seconds)
+                    };
+                    *bust = bust.reposed_variant(model, clip, variant, t, yaw);
+                }
             }
         }
         // The multi-selection panel's portraits stay still: their busts keep the first idle
@@ -385,12 +428,32 @@ impl GameUi {
         })
     }
 
+    /// A hash of the head the quick-select avatar button shows, for the scenario probe.
+    pub fn hero_button_ink(&self) -> Option<u32> {
+        let (_, pic, _, _) = self.busts.as_ref()?;
+        Some(pic.rgba8().iter().fold(0x811C_9DC5, |h: u32, b| {
+            (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+        }))
+    }
+
+    /// Render the hero's bust pictures from the bust as it stands now (the load's, before the
+    /// first tick poses it): what the first paint of a load does before the tick's bust step
+    /// (PERF-01-R27-perf240-1: the avatar button's still picture keeps the load's pose).
+    pub fn prime_bust_pictures(&mut self, viewport: (u32, u32)) {
+        let scale = UiScale::filling(viewport.0.max(1), viewport.1.max(1));
+        self.pump_pics(scale);
+        self.ensure_busts(scale);
+    }
+
     /// Take the finished pictures and ask for the ones the current step still lacks. Cheap when
     /// nothing changed; never renders on the calling thread.
     pub(super) fn pump_pics(&mut self, scale: UiScale) {
         for done in self.bust_worker.poll() {
             self.accept_pic(done, scale);
         }
+        // A cutscene line's portrait is ready before its frame is painted: a new speaker or size
+        // renders its first picture synchronously here; the animation steps follow on the worker.
+        self.ensure_cutscene_pic(scale);
         self.pics_pending = false;
         // The equipment page's pictures may still be rendering on the worker.
         self.pics_pending |= self.inv_pics_outstanding > 0;
@@ -400,8 +463,27 @@ impl GameUi {
         let hero = self.anim_hero;
         // The quick-select avatar button (top bar) is a STILL picture (round 62, the owner's
         // decision: it moved with the animation, the original's is still). `ensure_busts`
-        // renders it once per window size, next to the detail view's picture; nothing is
-        // renewed per step here.
+        // renders it once per window size, next to the detail view's picture; it is renewed
+        // when the hero's model changed (an item put on or off), never per step.
+        if let (Some(bust), Some((avatar, _, _, _))) = (self.bust.as_ref(), self.busts.as_ref()) {
+            let want = (0, self.avatar_look, *avatar);
+            let stale = self.avatar_step != self.avatar_look;
+            self.pics_pending |= stale;
+            if stale && self.asked.get(&TAG_AVATAR) != Some(&want) {
+                let view = bust.framing(
+                    avatar.0 as f32 / avatar.1.max(1) as f32,
+                    sf_ui::bust::ENGINE_PORTRAIT,
+                );
+                self.bust_worker.submit(
+                    TAG_AVATAR,
+                    (0, self.avatar_look, 0),
+                    bust.clone(),
+                    *avatar,
+                    view,
+                );
+                self.asked.insert(TAG_AVATAR, want);
+            }
+        }
         if n == 0 {
             // The single detail view (the multi-selection panel hides it).
             if let Some((slot, bust)) = self.sel_bust.as_ref().filter(|(s, _)| *s != hero) {
@@ -492,6 +574,35 @@ impl GameUi {
                         .submit(TAG_NPC, (0, step, 0), square, size, view);
                     self.asked.insert(TAG_NPC, want);
                 }
+            }
+        }
+        // The cutscene speaker's portrait, per step (CUTSCENE-01-05b): its first picture for a
+        // speaker or size came from `ensure_cutscene_pic`; each animation step is rendered off
+        // the frame like the dialog squares.
+        if let Some(slot) = self.cutscene.as_ref().and_then(|s| s.portrait_slot()) {
+            let size = sf_ui::hud::portrait_pixels(crate::cutscene::PORTRAIT, scale);
+            let shown = self
+                .cutscene_pic
+                .as_ref()
+                .is_some_and(|(s, z, _)| *s == slot && *z == size)
+                && self.cutscene_step == step;
+            self.pics_pending |= !shown;
+            let want = (self.cutscene_epoch, slot, step, size);
+            if !shown && self.cutscene_asked != Some(want) {
+                if let Some(bust) = self.cutscene_busts.get(&slot) {
+                    let view = bust.framing(size.0 as f32 / size.1.max(1) as f32, DETAIL_VIEW);
+                    let square = bust
+                        .clone()
+                        .with_view(crate::cutscene::PORTRAIT.2, crate::cutscene::PORTRAIT.3);
+                    self.bust_worker.submit(
+                        TAG_CUTSCENE,
+                        (self.cutscene_epoch, step, u32::from(slot)),
+                        square,
+                        size,
+                        view,
+                    );
+                }
+                self.cutscene_asked = Some(want);
             }
         }
         for i in 0..n {
@@ -622,6 +733,27 @@ impl GameUi {
                     self.dialog_hero_pic = Some((size, pic));
                     self.dialog_hero_step = meta.1;
                     self.pics_rev += 1;
+                }
+            }
+            TAG_CUTSCENE => {
+                // The cutscene speaker's portrait: a picture of an older cutscene, speaker or size
+                // is dropped; a new line of the same speaker keeps its picture until the step.
+                let current = self.cutscene.as_ref().and_then(|s| s.portrait_slot());
+                let want = sf_ui::hud::portrait_pixels(crate::cutscene::PORTRAIT, scale);
+                let slot = u16::try_from(meta.2).unwrap_or(u16::MAX);
+                if meta.0 == self.cutscene_epoch && current == Some(slot) && size == want {
+                    let changed = match self.cutscene_pic.as_ref() {
+                        Some((s, z, old)) => {
+                            *s != slot || *z != size || old.diff_bounds(&pic).is_some()
+                        }
+                        None => true,
+                    };
+                    if changed {
+                        self.cutscene_pic = Some((slot, size, pic));
+                        self.cutscene_pic_rev = self.cutscene_pic_rev.wrapping_add(1);
+                        self.pics_rev += 1;
+                    }
+                    self.cutscene_step = meta.1;
                 }
             }
             TAG_INV_HERO => {

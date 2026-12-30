@@ -1,0 +1,25 @@
+# mods_apply_banner (MODREPO-01-122, -123): a prepared, not yet applied mod transaction leaves
+# `.repo/pending-apply.json` in the mods root; the game shows the banner "Mod changes are ready"
+# in the free bottom band over the main menu (MODREPO-BANNER: strip 160,628,960,34 at 1280x720,
+# inset clear of the corner leaves; Restart now / Later at its right); Later hides it for the
+# session (the marker stays).
+# env OPENFORCE_MODS_ROOT=../../../target/modrepo/pending_root
+# prepare cargo test -p openforce --bin openforce generate_modrepo_l5_fixtures -- --ignored
+set covers ui
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+wait 3f
+expect mods_runtime.apply_banner contains "Mod changes are ready"
+expect mods_runtime.apply_banner lacks "Restart now"
+expect mods_runtime.apply_banner lacks "Later"
+expect mods_runtime.apply_restart == false
+capture mods_apply_banner
+# Later is the banner's named button (probe.rs Target::Button): the probe resolves it from
+# ModsBannerLayout (bottom band, right side), not from a pixel.
+click button Later
+wait 3f
+expect mods_runtime.apply_banner == ""
+capture mods_apply_banner_later
+expect errors.total == 0

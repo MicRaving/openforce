@@ -15,6 +15,11 @@ sf-install = { path = "../crates/sf-install" }
 sf-pack = { path = "../crates/sf-pack" }
 sf-assets = { path = "../crates/sf-assets" }
 sf-testkit = { path = "../crates/sf-testkit" }
+# The setup shots: the fixture repository is built with the repository's own formats and
+# test keys (signing stays out of every shipped program).
+sf-mod = { path = "../crates/sf-mod" }
+sf-modrepo = { path = "../crates/sf-modrepo" }
+minisign = "0.11"
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 png = "0.18"

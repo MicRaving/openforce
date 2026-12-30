@@ -1,11 +1,11 @@
 # rpg_walk_steady: a constantly held forward key keeps the close-up walk going (CAM-01-14).
 # The owner saw the RPG walk "interrupted at irregular intervals" with forward held: every leg
 # ended at its three-cell aim and the figure fell idle for a tick before the next leg was
-# switched in. This run holds W for 60 s along the long open road north of Greyfell and
-# samples the state on every tick (`print hero` then `wait 100ms` at speed 1). In the log
-# `hero.job` is the walk job (38) throughout, `hero.walk_goal` moves ahead along the view,
-# `hero.waiting`/`swapping` name a step check, and only the deliberate 180-degree view turn
-# halfway re-aims the walk. Every sample is in the scenario log.json notes.
+# switched in. This run holds W for 60 s along the long open road north of Greyfell and samples
+# the state (`print hero` then `wait 100ms` at speed 1); the samples are printed into the run log
+# for reading, not asserted. The expectations are only that the close-up camera is active and
+# that the walk never puts the hero on a blocked cell; the captures are rpg_steady_start,
+# rpg_steady_turn, rpg_steady_late and rpg_steady_end (rpg_steady_turn is an active golden).
 set covers input,sim
 set window 1280 720
 set autostart on

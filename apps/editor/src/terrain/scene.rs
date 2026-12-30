@@ -116,7 +116,16 @@ pub const WATER_LABEL: &str = "water";
 
 /// The editor's scene for one map: the textured ground plus its water and objects, and the
 /// light the map's hour gives it.
-pub fn build(doc: &MapDocument, heights: &[u16], art: Option<&Art>) -> (Scene, SceneReport) {
+///
+/// `library` is the object library the objects draw from — the caller's ([`crate::place::scene::
+/// map_library`], the install's scripts with the project mod's own rows over them), so a map
+/// opened after the library was re-read draws what the files now say.
+pub fn build(
+    doc: &MapDocument,
+    heights: &[u16],
+    art: Option<&Art>,
+    library: &ObjectLibrary,
+) -> (Scene, SceneReport) {
     let Some(side) = doc.views.tile_layer.as_ref().map(|l| l.map_size) else {
         let mut scene = Scene::empty();
         scene.notes.push("the map has no tile layer".to_string());
@@ -221,7 +230,6 @@ pub fn build(doc: &MapDocument, heights: &[u16], art: Option<&Art>) -> (Scene, S
     // from the map (`MapGrid::from_map_with`, the engine's load rule) and hands it over. The grid
     // is built for the drawing only: the editor never steps it.
     if let Some(art) = art {
-        let library = ObjectLibrary::load(art);
         let placements = map_placements(doc);
         match MapGrid::from_map(doc) {
             Ok(grid) => {
@@ -231,7 +239,7 @@ pub fn build(doc: &MapDocument, heights: &[u16], art: Option<&Art>) -> (Scene, S
                 let objects = add_objects(
                     &world,
                     art,
-                    &library,
+                    library,
                     &placements,
                     &mut scene,
                     &mut base_transforms,
@@ -343,14 +351,16 @@ pub fn build_with_passability(
     doc: &MapDocument,
     heights: &[u16],
     art: Option<&Art>,
+    library: &ObjectLibrary,
     pass: &PassabilityGrid,
 ) -> (Scene, SceneReport) {
-    let (mut scene, mut report) = build(doc, heights, art);
+    let (mut scene, mut report) = build(doc, heights, art, library);
     let cells = add_passability_overlay(&mut scene, heights, pass);
     if cells > 0 {
-        scene
-            .notes
-            .push(format!("passability overlay: {cells} non-open cell(s)"));
+        scene.notes.push(format!(
+            "passability overlay: {cells} non-open cell{}",
+            crate::ui::widgets::plural_suffix(cells)
+        ));
         report.notes = scene.notes.clone();
     }
     (scene, report)
@@ -888,9 +898,12 @@ fn add_editor_water(
         scene.environment = Some(water_environment(art));
     }
     let cells: usize = flooded.iter().map(|l| l.cells.len()).sum();
-    scene
-        .notes
-        .push(format!("water: {} lake(s), {cells} cell(s)", flooded.len()));
+    scene.notes.push(format!(
+        "water: {} lake{}, {cells} cell{}",
+        flooded.len(),
+        crate::ui::widgets::plural_suffix(flooded.len()),
+        crate::ui::widgets::plural_suffix(cells)
+    ));
     let first = scene.materials.len();
     scene.materials.push(water_material(true));
     scene.materials.push(water_material(false));
@@ -1334,9 +1347,11 @@ fn surface_terrain(
         overlay: Default::default(),
     };
     let note = format!(
-        "ground: {} ground(s) for the {} tile id(s) the table names ({} in use), {}x{} layer texels",
+        "ground: {} ground{} for the {} tile id{} the table names ({} in use), {}x{} layer texels",
         grounds.len(),
+        crate::ui::widgets::plural_suffix(grounds.len()),
         report.tile_ids,
+        crate::ui::widgets::plural_suffix(report.tile_ids),
         mixes
             .iter()
             .enumerate()
@@ -1902,10 +1917,15 @@ mod tests {
             .filter(|node| node.label == "start building outlines")
             .count();
         println!(
-            "Greyfell: {} record(s), {models} model(s) drawn, {drawn} drawn in all, {columns} \
-             column node(s), {outlines} outline node(s), {} mesh(es)",
+            "Greyfell: {} record{}, {models} model{} drawn, {drawn} drawn in all, {columns} \
+             column node{}, {outlines} outline node{}, {} mesh{}",
             list.len(),
-            scene.meshes.len()
+            crate::ui::widgets::plural_suffix(list.len()),
+            crate::ui::widgets::plural_suffix(models),
+            crate::ui::widgets::plural_suffix(columns),
+            crate::ui::widgets::plural_suffix(outlines),
+            scene.meshes.len(),
+            crate::ui::widgets::plural_es(scene.meshes.len())
         );
         for record in list.records().iter().take(8) {
             println!(
@@ -1984,7 +2004,7 @@ mod tests {
             .map(|l| l.tiles.iter().copied().filter(|t| *t != 0).collect())
             .unwrap_or_default();
         let started = std::time::Instant::now();
-        let (scene, report) = build(&doc, &heights, Some(&art));
+        let (scene, report) = build(&doc, &heights, Some(&art), &ObjectLibrary::load(&art));
         let elapsed = started.elapsed();
         let surface = scene.terrain_surface.as_ref().expect("a textured ground");
         let texels = report.tile_texels.as_ref().expect("the tile table");
@@ -2024,12 +2044,14 @@ mod tests {
         )
         .unwrap_or(0);
         eprintln!(
-            "Greyfell ground: {} ground(s) built, {} of them drawn by a cell; {} textured tile \
-             id(s) of {} defined; {} layer texels; {} MiB of ground texels (two arrays); build \
+            "Greyfell ground: {} ground{} built, {} of them drawn by a cell; {} textured tile \
+             id{} of {} defined; {} layer texels; {} MiB of ground texels (two arrays); build \
              {:.0} ms",
             report.grounds,
+            crate::ui::widgets::plural_suffix(report.grounds),
             used_layers.len(),
             textured,
+            crate::ui::widgets::plural_suffix(textured),
             (1..=254u8).filter(|t| table.is_defined(*t)).count(),
             layer_texels,
             (surface.layers.len() * layer_texels * 2) >> 20,
@@ -2083,7 +2105,7 @@ mod tests {
         if let Some(layer) = doc.views.tile_layer.as_mut() {
             layer.tiles.iter_mut().for_each(|t| *t = first);
         }
-        let (scene, mut report) = build(&doc, &heights, Some(&art));
+        let (scene, mut report) = build(&doc, &heights, Some(&art), &ObjectLibrary::load(&art));
         let surface = scene.terrain_surface.as_ref().expect("a textured ground");
         let mut book = report.ground_book.take().expect("the ground's book");
         let used = book.layers();
@@ -2091,8 +2113,9 @@ mod tests {
         let side = surface.layers.first().map_or(0, |t| t.width as usize);
         let mib = |layers: usize| (layers * side * side * 4 * 2) >> 20;
         eprintln!(
-            "one-tile Greyfell: {used} ground(s) built (before r60: {in_table}); {} MiB vs {} MiB \
+            "one-tile Greyfell: {used} ground{} built (before r60: {in_table}); {} MiB vs {} MiB \
              of ground texels (two arrays, base level)",
+            crate::ui::widgets::plural_suffix(used),
             mib(used),
             mib(in_table)
         );
@@ -2169,7 +2192,7 @@ mod tests {
         if let Some(layer) = doc.views.tile_layer.as_mut() {
             layer.tiles.iter_mut().for_each(|t| *t = first);
         }
-        let (scene, mut report) = build(&doc, &heights, Some(&art));
+        let (scene, mut report) = build(&doc, &heights, Some(&art), &ObjectLibrary::load(&art));
         let mut book = report.ground_book.take().expect("the ground's book");
         let surface = scene.terrain_surface.as_ref().expect("a textured ground");
         assert_eq!(surface.d_variant_from, surface.layers.len(), "no tail yet");
@@ -2234,7 +2257,8 @@ mod tests {
         let doc = MapDocument::load(&path).expect("Greyfell parses");
         let heights = doc.height_field().expect("heights");
         let pass = PassabilityGrid::analyse(&doc, None).expect("Greyfell analyses");
-        let (scene, report) = build_with_passability(&doc, &heights, None, &pass);
+        let (scene, report) =
+            build_with_passability(&doc, &heights, None, &ObjectLibrary::default(), &pass);
         let node = scene
             .nodes
             .iter()
@@ -2283,7 +2307,7 @@ mod tests {
         };
         let doc = MapDocument::load(&path).expect("Greyfell parses");
         let heights = doc.height_field().expect("heights");
-        let (scene, report) = build(&doc, &heights, None);
+        let (scene, report) = build(&doc, &heights, None, &ObjectLibrary::default());
         assert!(report.side > 0);
         let ground = scene
             .nodes

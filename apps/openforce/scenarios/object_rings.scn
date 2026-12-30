@@ -2,7 +2,7 @@
 # sized by the object's select size: sql_object.lua's `selectionscaling` and the deposits'
 # `SetSelectSize(shadow)` from object/object_resource_init.lua). A selected monument, deposit and
 # portal get the blue object ring (Side::Object, `kUi_csFacAllied` 0x63C6FF); a bindstone's own
-# ring and its claim picture (`ui_btn_bottom_bindmonument`) are the last two captures.
+# ring and its bind picture (`ui_btn_bottom_bindmonument`) are the last two captures.
 # Fixtures: peace (the roaming monsters stay away), the hero beside the Greyfell monument, a
 # bindstone spawned as the script's AddBindPoint does.
 set covers rts,ui
@@ -70,8 +70,8 @@ expect rts.object.ring > 3.9
 capture portal_ring
 
 # A bindstone: the script's AddBindPoint spawns one on the nearest free standing cell; the left
-# click selects it and the unclaimed bindstone's command row shows its own claim picture
-# (`ui_btn_bottom_bindmonument`, ActionIcon::ClaimBindstone).
+# click selects it and its window's first button is the Bind, whoever holds the stone
+# (`ui_btn_bottom_bindmonument`, 0x00A4FBB0; CAMPAIGN-01-14).
 setup bindpoint 150 270
 wait 1s
 setup hero_at 152 272
@@ -82,14 +82,14 @@ wait 10f
 click lastbindstone
 wait 10f
 expect rts.monument != null
-expect rts.claim_icon == ClaimBindstone
+expect rts.claim_icon == BindPoint
 capture bindstone_ring
 
-# The same stone claimed: the bind-point window's first button is the bind art too (CAMPAIGN-01-14).
+# The same stone after the bind: the player's now, the same two buttons.
 key space
 wait 1s
 rclick lastbindstone
-wait_until rts.claimed >= 1 within 240s
+wait_until bind.last == @bindstone.last within 240s
 click lastbindstone
 wait 10f
 expect rts.claim_icon == BindPoint

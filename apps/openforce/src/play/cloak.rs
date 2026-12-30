@@ -245,6 +245,22 @@ impl Game {
                 .collect();
             self.fog_cloak.nodes_for = count;
         }
+        // A site's parts and a fallen building's debris (DESTRUCT-01) stand in for the body: they
+        // show where it would.
+        for (id, node, at) in self.live.buildup.nodes().chain(self.live.collapse.nodes()) {
+            let cell = self.world.rts.records.get(&id).map_or_else(
+                || {
+                    let along = |v: f32| (v / sf_render::std_camera::CELL_SIZE).max(0.0) as u16;
+                    Cell::new(along(at.x), along(at.z))
+                },
+                |r| r.cell,
+            );
+            if !self.fog_cloak.shows(Cloaked::Building(cell)) {
+                if let Some(slot) = transforms.get_mut(node) {
+                    *slot = sf_render::hidden_transform();
+                }
+            }
+        }
         for &(node, what) in &self.fog_cloak.nodes {
             if !self.fog_cloak.shows(what) {
                 if let Some(slot) = transforms.get_mut(node) {

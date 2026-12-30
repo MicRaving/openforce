@@ -16,7 +16,7 @@ use crate::dialog::{DialogEvent, DialogOut};
 use crate::files::ScriptFiles;
 use crate::model::Model;
 use crate::pump::{Effect, Fired, PumpState};
-use crate::runtime::{build_state, run_file, Sh, Shared};
+use crate::runtime::{build_state, run_file, run_source, Sh, Shared};
 use crate::vars::{Scope, VarValue, Vars};
 
 /// The running game's build as the platform loader hands it to the script load (0x005B9810 passes
@@ -64,6 +64,10 @@ pub struct ScriptApi {
 /// at 48106 elsewhere), and below `u16::MAX`.
 pub const ADDON_NPC_BASE: u32 = 60_000;
 
+/// The first npc id [`ScriptApi::run_event_script`] gives a machine: behind the add-ons' ids and
+/// below the Questplace's 66666.
+const EVENT_NPC_BASE: u32 = 65_000;
+
 /// A script error the engine records and continues from: the file, the platform and what the
 /// script asked for that its own map's globals do not define.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +86,19 @@ pub struct FigureScript {
     pub x: u32,
     pub y: u32,
 }
+
+/// A prey animal with an npc id: what the respawn script is called with (SCRIPT-01-100).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimalSpawn {
+    pub npc_id: u32,
+    pub x: u16,
+    pub y: u16,
+    pub unit: u16,
+}
+
+/// The platform of a map the platform table (2052) does not list (0x0066CE80 answers 0x1A0A): the
+/// free game's and Coop's maps. Only there do animals come back (0x005B91F0).
+pub const UNLISTED_MAP_PLATFORM: u32 = 6666;
 
 impl ScriptApi {
     /// A fresh host for `platform` over the install at `install`.
@@ -132,7 +149,9 @@ impl ScriptApi {
             event_rng: 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(u64::from(platform).max(1)),
             event_state: Table::shared(),
             sfsf_inbox: Vec::new(),
+            weather: Vec::new(),
             sfsf_pending: crate::sfsf::Pending::default(),
+            pending_figure_actions: std::collections::BTreeMap::new(),
             sfsf_tags: std::collections::BTreeMap::new(),
             sfsf_buildings: std::collections::BTreeMap::new(),
             sfsf_building_tags: std::collections::BTreeMap::new(),
@@ -142,6 +161,13 @@ impl ScriptApi {
         }));
         let mut st =
             build_state(&sh).map_err(|e| format!("cannot build the Lua state: {}", e.message))?;
+        // `require` in a 5.5 mod script reads the mod's own files through the same mounted
+        // set, relative to the file the asking function was written in: an event handler asks
+        // long after its file ran, and a module asks from its own folder.
+        let files_for_require = Rc::clone(&sh.borrow().files);
+        sf_lua::set_module_loader(&mut st, move |asking, name| {
+            files_for_require.module_source(asking, name)
+        });
         // The host's clock until a pump sets game time: `date()` never reads the wall clock here
         // (see `sf_lua::State::set_clock`).
         st.set_clock(0.0);
@@ -379,6 +405,9 @@ impl ScriptApi {
             self.pump
                 .run(model, vars, cov, world, &*self.items, &*self.speech);
         }
+        // The `AddAction` edits the scripts made this pump (SPELL-01-50): applied to the world
+        // once the scripts have run and no script borrow stands.
+        self.apply_pending_figure_actions(world);
         crate::plap::lap("run");
         // The figure event's script load (SCRIPT-01-06): an npc whose figure appeared this pump
         // and has no machine gets `script/p<P>/n<id>.lua` through the loader. The request list is
@@ -397,6 +426,11 @@ impl ScriptApi {
         crate::plap::lap("refused");
         self.dispatch_events(world);
         crate::plap::lap("dispatch");
+        // The weather calls of this tick, from the machines, the load and the mod handlers alike.
+        let weather = std::mem::take(&mut self.sh.borrow_mut().weather);
+        for (kind, transition, rearm) in weather {
+            world.activate_weather(kind, transition, rearm);
+        }
         // The console's counts for a failure that repeats (scripts-r70): one summary line at most
         // every few seconds of game time, so a per-tick failure does not flood it.
         self.sh.borrow_mut().flush_faults(false);
@@ -495,6 +529,39 @@ impl ScriptApi {
     pub fn prepare_restore(&mut self) {
         if self.pump.restore_leaves {
             self.prepare_leaf_definitions();
+        }
+    }
+
+    /// Go on with the effects the scripts had started in a save of the original (SAVE-01-T60), after
+    /// its machines are in. An effect the host already has at that place stays as it is.
+    pub fn adopt_script_effects(&mut self, effects: &[sf_gamesave::ScriptEffect]) {
+        use sf_gamesave::ScriptEffectAt;
+        if effects.is_empty() {
+            return;
+        }
+        self.prepare_leaf_definitions();
+        for e in effects {
+            let effect = crate::cutscene::FigureEffect {
+                name: self
+                    .pump
+                    .effect_names
+                    .get(&e.number)
+                    .cloned()
+                    .unwrap_or_else(|| e.number.to_string()),
+                number: e.number,
+                since: e.since,
+                until: e.until,
+                stopped: None,
+            };
+            let cutscene = &mut self.pump.cutscene;
+            let list = match e.at {
+                ScriptEffectAt::Figure(slot) => cutscene.effects.entry(slot).or_default(),
+                ScriptEffectAt::Object(id) => cutscene.object_effects.entry(id).or_default(),
+                ScriptEffectAt::Cell(x, y) => cutscene.world_effects.entry((x, y)).or_default(),
+            };
+            if !list.contains(&effect) {
+                list.push(effect);
+            }
         }
     }
 
@@ -603,6 +670,20 @@ impl ScriptApi {
         if !pending.actions.is_empty() {
             world.apply_mod_actions(pending.actions);
         }
+        self.apply_pending_figure_actions(world);
+    }
+
+    /// Apply the `CGdFigure:AddAction` edits queued since the last call to `world` (SPELL-01-50):
+    /// each figure's final action list is written and a unit figure's spell bar follows its
+    /// spell actions (recasts unchanged). Returns how many figures were updated. The pump calls
+    /// this itself after the scripts ran; a host that evaluates scripts directly calls it too.
+    pub fn apply_pending_figure_actions(&mut self, world: &mut World) -> usize {
+        let pending = std::mem::take(&mut self.sh.borrow_mut().pending_figure_actions);
+        let n = pending.len();
+        for (figure, slots) in pending {
+            world.set_figure_actions(figure, &slots);
+        }
+        n
     }
 
     /// Adopt the `Spells.Register` registrations a script made since the last pump
@@ -747,7 +828,11 @@ impl ScriptApi {
         for key in std::mem::take(&mut self.event_scripts) {
             let what = format!("the mod event script {key}");
             let previous = self.sh.borrow_mut().enter_context(what);
-            let ran = run_file(&self.sh, &mut self.st.borrow_mut(), &key);
+            let mut st = self.st.borrow_mut();
+            st.set_step_budget(Some(crate::events::MOD_LOAD_STEP_BUDGET));
+            let ran = run_file(&self.sh, &mut st, &key);
+            st.set_step_budget(None);
+            drop(st);
             self.sh.borrow_mut().leave_context(previous);
             if let Err(e) = ran {
                 self.sh
@@ -755,6 +840,41 @@ impl ScriptApi {
                     .errors
                     .push((key.clone(), format!("{}: {}", e.kind, e.message)));
             }
+        }
+    }
+
+    /// Call a mod's UI handler: the Lua function a mod UI document's element names
+    /// (`"script": "ui.pause"`, `sf_ui::mod_ui`). The function must be a global the mod's own
+    /// script defined; it runs in the same sandboxed state as every mod script and under the
+    /// same instruction budget as an event handler (`EVENTS-01` §4.5). Returns the text the
+    /// handler returns (shown as a notice), or why it did not run.
+    pub fn call_ui_handler(&mut self, name: &str) -> Result<Option<String>, String> {
+        let mut st = self.st.borrow_mut();
+        // `ui.pause` is the field `pause` of the table `ui`, not a global with a dot in it.
+        let mut parts = name.split('.');
+        let first = parts.next().unwrap_or(name);
+        let mut function = st.get_global(first);
+        for part in parts {
+            function = match function {
+                Value::Table(table) => table.borrow().raw_get(&Value::str(part)),
+                _ => Value::Nil,
+            };
+        }
+        if !matches!(function, Value::Function(_)) {
+            return Err(format!(
+                "no Lua function '{name}': the mod's script must define it"
+            ));
+        }
+        st.set_step_budget(Some(crate::events::HANDLER_STEP_BUDGET));
+        let called = call_value(&mut st, &function, Vec::new());
+        st.set_step_budget(None);
+        match called {
+            Ok(values) => Ok(values
+                .first()
+                .and_then(Value::to_bytes)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .filter(|text| !text.is_empty())),
+            Err(e) => Err(format!("{name}: {}", e.message)),
         }
     }
 
@@ -794,7 +914,11 @@ impl ScriptApi {
         for (id, key) in keys {
             let npc = ADDON_NPC_BASE.saturating_add(id);
             let create = !self.has_machine(npc);
+            self.st
+                .borrow_mut()
+                .set_step_budget(Some(crate::events::MOD_LOAD_STEP_BUDGET));
             self.run_definition_with(&key, platform, npc, (0, 0), 1.0, create);
+            self.st.borrow_mut().set_step_budget(None);
         }
     }
 
@@ -955,6 +1079,58 @@ impl ScriptApi {
         self.run_addon_scripts();
         // One load is one moment: repeated failures get their count now, not on a later tick.
         self.sh.borrow_mut().flush_faults(true);
+    }
+
+    /// The animals of a fresh free-game or Coop map get their respawn machines (SCRIPT-01-100,
+    /// 0x008CEA60): `RtsMPAnimalSpawning(NpcId, X, Y, UnitId)` runs once for each. The script's
+    /// machine waits for the animal's death and spawns it again near its place 300 s later.
+    ///
+    /// The engine asks for this step only when it loads the map itself and the platform is 6666
+    /// (0x005B91F0, message 0x1FC8). A savegame brings the machines back with the others, so a
+    /// caller that restored a script state does not call this. Returns how many calls succeeded.
+    pub fn start_animal_spawns(&mut self, animals: &[AnimalSpawn]) -> usize {
+        const NAME: &str = "RtsMPAnimalSpawning";
+        if self.sh.borrow().platform != UNLISTED_MAP_PLATFORM || animals.is_empty() {
+            return 0;
+        }
+        let function = self.st.borrow().get_global(NAME);
+        if matches!(function, Value::Nil) {
+            self.sh
+                .borrow_mut()
+                .errors
+                .push((NAME.to_string(), "the function is missing".to_string()));
+            return 0;
+        }
+        let mut started = 0;
+        for a in animals {
+            let previous = self
+                .sh
+                .borrow_mut()
+                .enter_context(format!("{NAME} for npc {}", a.npc_id));
+            let args = [
+                f64::from(a.npc_id),
+                f64::from(a.x),
+                f64::from(a.y),
+                f64::from(a.unit),
+            ];
+            let ran = call_value(
+                &mut self.st.borrow_mut(),
+                &function,
+                args.into_iter().map(Value::num).collect(),
+            );
+            match ran {
+                Ok(_) => started += 1,
+                // The engine asserts and goes on with the next animal.
+                Err(mut e) => {
+                    let mut sh = self.sh.borrow_mut();
+                    sh.report_fault(&mut e);
+                    sh.errors.push((NAME.to_string(), e.message));
+                }
+            }
+            self.sh.borrow_mut().leave_context(previous);
+        }
+        self.sh.borrow_mut().flush_faults(true);
+        started
     }
 
     /// The patch machines the host holds (`run_patch_script`; none is ever saved).
@@ -1187,6 +1363,26 @@ impl ScriptApi {
         self.run_definition_with(file, platform, npc, pos, kind, true);
     }
 
+    /// Run one event script the game does not ship, from its source: the text is an NPC script like
+    /// any other (`CreateStateMachine` with a `BeginDefinition` .. `EndDefinition` body), and its
+    /// machine joins the running platform's, so its conditions and actions go through the same pump.
+    /// The windowed harness plays a small fixture script this way (`setup script_event`). `name` is
+    /// what the console calls it. An error is the script's own failure.
+    pub fn run_event_script(&mut self, name: &str, source: &[u8]) -> Result<(), String> {
+        let platform = self.sh.borrow().platform;
+        self.ensure_base_definitions();
+        let npc = (EVENT_NPC_BASE..)
+            .find(|&n| !self.has_machine(n))
+            .unwrap_or(EVENT_NPC_BASE);
+        let failed = |api: &Self| api.sh.borrow().errors.len() + api.warnings.len();
+        let before = failed(self);
+        self.define(name, Some(source), platform, npc, (0, 0), 1.0, true);
+        if failed(self) > before || !self.has_machine(npc) {
+            return Err(format!("{name} made no state machine"));
+        }
+        Ok(())
+    }
+
     /// [`ScriptApi::run_definition`] with the `CreateStateMachine` call optional: a restored
     /// platform runs an add-on's file again for its own code but keeps the machine it already
     /// restored (`RESTORE-01-2`, [`ScriptApi::run_addon_scripts`]).
@@ -1199,13 +1395,29 @@ impl ScriptApi {
         kind: f64,
         create: bool,
     ) {
+        self.define(file, None, platform, npc, pos, kind, create);
+    }
+
+    /// The body of [`ScriptApi::run_definition_with`]: the definition is the file's own text, or
+    /// `source` when the caller holds it.
+    #[allow(clippy::too_many_arguments)]
+    fn define(
+        &mut self,
+        file: &str,
+        source: Option<&[u8]>,
+        platform: u32,
+        npc: u32,
+        pos: (u32, u32),
+        kind: f64,
+        create: bool,
+    ) {
         let file = file.to_string();
         {
             let mut sh = self.sh.borrow_mut();
             sh.current_npc = npc;
             sh.current_pos = pos;
         }
-        if !self.sh.borrow().files.exists(&file) {
+        if source.is_none() && !self.sh.borrow().files.exists(&file) {
             return;
         }
         // What the console names when anything in this file, or its `CreateStateMachine`,
@@ -1215,7 +1427,12 @@ impl ScriptApi {
         self.st
             .borrow_mut()
             .set_global("CreateStateMachine", Value::Nil);
-        let ran = run_file(&self.sh, &mut self.st.borrow_mut(), &file);
+        let ran = match source {
+            Some(bytes) => {
+                run_source(&self.sh, &mut self.st.borrow_mut(), &file, bytes).map(|_| ())
+            }
+            None => run_file(&self.sh, &mut self.st.borrow_mut(), &file).map(|_| ()),
+        };
         if let Err(e) = ran {
             self.sh
                 .borrow_mut()
@@ -1388,6 +1605,24 @@ pub fn figures_of(world: &World) -> Vec<FigureScript> {
                 x: u32::from(f.cell.x),
                 y: u32::from(f.cell.y),
             })
+        })
+        .collect()
+}
+
+/// The animals the respawn step names (0x008CEA60): every figure slot in use whose npc id is not 0
+/// and whose race is prey (race flag 4, 0x0066DB10), in slot order, at the cell it stands on.
+pub fn animals_of(world: &World) -> Vec<AnimalSpawn> {
+    let Some(catalog) = world.rts.catalog.as_ref() else {
+        return Vec::new();
+    };
+    (1..FIGURE_SLOTS)
+        .filter_map(|i| world.figure(i))
+        .filter(|f| !f.is_free() && f.npc_id != 0 && catalog.prey_races.contains(&f.race))
+        .map(|f| AnimalSpawn {
+            npc_id: f.npc_id,
+            x: f.cell.x,
+            y: f.cell.y,
+            unit: f.unit_id,
         })
         .collect()
 }

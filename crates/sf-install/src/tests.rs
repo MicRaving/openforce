@@ -747,7 +747,7 @@ fn program_names_follow_the_platform_and_still_accept_windows_spelling() {
     assert!(!is_program_file("openforce-editor.exe", "openforce"));
 }
 
-/// SETUP-01-R26-pack29-1: the Flatpak's and a macOS bundle's program folders are packages; a
+/// SETUP-01-21: the Flatpak's and a macOS bundle's program folders are packages; a
 /// package keeps its settings per user, so separate bundles read one file, and its setup offers the
 /// per-user game folder, never a folder inside the package.
 #[test]

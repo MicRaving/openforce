@@ -1,0 +1,3 @@
+# OpenForce settings (scenario fixture, mapinfo223): the text's language, the versus maps in the single game's list.
+Language.Text = 1
+Mods.restored-content.versus-solo = 1

@@ -139,7 +139,7 @@ impl Family {
 }
 
 /// One record, by family and index in that family's file order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Selection {
     /// Nothing is selected.
     #[default]
@@ -245,6 +245,43 @@ impl Rotation {
         Rotation {
             rotation: family.stores_rotation(),
             size: family.stores_size(),
+        }
+    }
+}
+
+/// One copied placement: its record as it stands and its cell offset from the copy's origin
+/// (the set's smallest cell), so a paste keeps the copied set's relative layout (EDAUD-48).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipRecord {
+    pub family: Family,
+    /// The cell offset from the copy's origin; the paste target plus this is the record's cell.
+    pub dx: i32,
+    pub dy: i32,
+    pub record: ClipData,
+}
+
+/// A placement record of any family, as copied (EDAUD-48). The records are `Copy`, so the
+/// clipboard keeps them whole - every field a paste writes back, not a summary of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipData {
+    Building(crate::terrain::startbuildings::StartBuilding),
+    Unit(Unit),
+    Object(WorldObject),
+    Monument(Monument),
+    Portal(Portal),
+    StartPoint(StartPointRecord),
+}
+
+impl ClipData {
+    /// The record's cell, as its family stores it.
+    fn cell(&self) -> (u16, u16) {
+        match self {
+            ClipData::Building(b) => (b.x, b.y),
+            ClipData::Unit(r) => (r.x, r.y),
+            ClipData::Object(r) => (r.x, r.y),
+            ClipData::Monument(r) => (r.x, r.y),
+            ClipData::Portal(r) => (r.x, r.y),
+            ClipData::StartPoint(r) => (r.word0, r.word2),
         }
     }
 }
@@ -395,6 +432,15 @@ pub struct PlaceState {
     pub(crate) blocking_cache: Option<(u64, blocking::Cells)>,
     /// What a ground click places (`None`: a click selects).
     pub held: Option<Pick>,
+    /// The copied placements (EDAUD-48): Ctrl+C copies the selection with its group, Ctrl+V
+    /// pastes them at the cursor. It survives a map change - a camp copied from one map is
+    /// exactly what a paste into the next one is for.
+    pub clipboard: Vec<ClipRecord>,
+    /// Armed by the campaign's pickers (EDAUD-23): the next click on the map delivers its cell
+    /// ([`PlaceState::take_picked_cell`]) instead of placing or selecting.
+    pub cell_pick: bool,
+    /// The cell a pick delivered; taken once by the shell.
+    pub(crate) picked_cell: Option<(u16, u16)>,
     /// The name typed for the next start point.
     pub new_start_name: String,
     /// Which placement category the right bar has open (one at a time: the shared catalogue's
@@ -423,6 +469,9 @@ pub struct PlaceState {
     race_names: BTreeMap<u8, String>,
     /// A "Focus" click's cell, for the shell to move the camera to (taken by the caller).
     pub focus_request: Option<(u16, u16)>,
+    /// The Story character NPC field takes the keyboard focus on this frame: the Campaign tab's
+    /// link-unit button asked for it (EDAUD-22).
+    pub focus_story: bool,
     /// Cells whose ground height changed since the world objects were last laid on it: the shell
     /// draws the objects near them again when the stroke is over
     /// ([`crate::place::scene::reground`]), so a placed object and its decal follow the ground.
@@ -509,6 +558,9 @@ impl PlaceState {
             show_blocking: false,
             blocking_cache: None,
             held: None,
+            clipboard: Vec::new(),
+            cell_pick: false,
+            picked_cell: None,
             new_start_name: String::new(),
             open_category: Some(Family::Building),
             status: None,
@@ -522,6 +574,7 @@ impl PlaceState {
             text_ids: std::collections::HashMap::new(),
             race_names: BTreeMap::new(),
             focus_request: None,
+            focus_story: false,
             reground_cells: std::collections::BTreeSet::new(),
             hover: None,
             scripted_hover: None,
@@ -676,6 +729,11 @@ impl PlaceState {
             .iter()
             .find(|(f, _)| *f == family)
             .and_then(|(_, store)| store.note.as_deref())
+    }
+
+    /// The cell a picker's click delivered; taken once (EDAUD-23).
+    pub fn take_picked_cell(&mut self) -> Option<(u16, u16)> {
+        self.picked_cell.take()
     }
 
     /// The cell of a record, `None` for no selection or an index past the family. The open map is
@@ -1012,6 +1070,79 @@ impl PlaceState {
             }
         }
         line
+    }
+
+    /// Place a faction's start kit around a map start point (the Faction editor's AI & start
+    /// tab button and the `faction:place-start-kit` step share this): each kit building into
+    /// chunk `0xB` on a ring around `start`, owned by `seat`, the faction's race, level 1 —
+    /// complete and unpaid as the engine places them (RTS-01-41). One undo step for the whole
+    /// kit; returns how many buildings were placed.
+    pub fn place_start_kit(
+        &mut self,
+        map: &mut OpenMap,
+        kit: &[u8],
+        race: u8,
+        seat: u16,
+        start: (u16, u16),
+    ) -> Result<usize, String> {
+        let side = map.side();
+        // The monument is not placed here: a monument kind does not fit the chunk's u8
+        // building type, and the seat's monument is placed by the object placement.
+        let ring: [(i64, i64); 9] = [
+            (0, 0),
+            (4, 0),
+            (-4, 0),
+            (0, 4),
+            (0, -4),
+            (4, 4),
+            (-4, -4),
+            (4, -4),
+            (-4, 4),
+        ];
+        let (sx, sy) = (i64::from(start.0), i64::from(start.1));
+        let mut placed = 0usize;
+        let mut failure: Option<String> = None;
+        let ok = self.edit(map, |_state, map| {
+            for (index, kind) in kit.iter().enumerate() {
+                let Some((dx, dy)) = ring.get(index) else {
+                    break;
+                };
+                let x = (sx + dx).clamp(2, i64::from(side) - 3) as u16;
+                let y = (sy + dy).clamp(2, i64::from(side) - 3) as u16;
+                let building = crate::terrain::startbuildings::StartBuilding {
+                    x,
+                    y,
+                    angle: 0,
+                    owner: seat,
+                    building_type: *kind,
+                    level: 1,
+                    race,
+                };
+                match map.start_buildings_mut().add(building, side) {
+                    Ok(_) => placed += 1,
+                    Err(e) => {
+                        failure = Some(format!("building {} at ({x},{y}): {e}", index + 1));
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        if !ok {
+            return Err(failure.unwrap_or_else(|| "the map refused the placement".to_string()));
+        }
+        self.epoch = self.epoch.saturating_add(1);
+        self.pending.insert(Family::Building);
+        let line = format!(
+            "the start kit: {placed} building{} at ({}, {}), owner {seat}",
+            crate::ui::widgets::plural_suffix(placed),
+            start.0,
+            start.1
+        );
+        self.status = Some(line.clone());
+        self.note_step(line);
+        self.sync(map);
+        Ok(placed)
     }
 
     /// The placement itself, inside [`PlaceState::edit`].
@@ -1358,9 +1489,9 @@ impl PlaceState {
             self.group.clear();
             self.epoch = self.epoch.saturating_add(1);
             self.status = Some(if count > 1 {
-                format!("deleted {count} records")
+                format!("deleted {count} records (Undo brings them back)")
             } else {
-                "deleted".to_string()
+                "deleted (Undo brings it back)".to_string()
             });
             self.note_step(if count > 1 {
                 format!("deleted {count} records")
@@ -1525,6 +1656,200 @@ impl PlaceState {
         let turned = (i32::from(pick.angle) + delta).rem_euclid(360);
         pick.angle = u16::try_from(turned).unwrap_or(0);
         self.status = Some(format!("{} will be placed at {}°", pick.name, pick.angle));
+        true
+    }
+
+    /// Duplicate the selected record one cell along +x (Ctrl+D).
+    /// Copy the selection with its multi-selection group onto the clipboard (EDAUD-48). The
+    /// records keep every field (type, angle, owner, texts); the cells are stored relative to
+    /// the set's smallest cell, so a paste keeps the layout.
+    pub fn copy_selection(&mut self, map: &OpenMap) {
+        let mut picks: Vec<Selection> = vec![self.selection];
+        picks.extend(self.group.iter().copied());
+        picks.retain(|pick| *pick != Selection::None);
+        picks.sort();
+        picks.dedup();
+        let mut records: Vec<ClipRecord> = Vec::new();
+        for pick in picks {
+            let Some(family) = pick.family() else {
+                continue;
+            };
+            let Some(data) = self.clip_data(map, pick) else {
+                continue;
+            };
+            let (x, y) = data.cell();
+            records.push(ClipRecord {
+                family,
+                dx: i32::from(x),
+                dy: i32::from(y),
+                record: data,
+            });
+        }
+        if records.is_empty() {
+            self.status = Some("nothing is selected to copy".to_string());
+            return;
+        }
+        // The origin: the smallest copied cell, so the paste lands the set on the cursor.
+        let ox = records.iter().map(|r| r.dx).min().unwrap_or(0);
+        let oy = records.iter().map(|r| r.dy).min().unwrap_or(0);
+        for record in &mut records {
+            record.dx -= ox;
+            record.dy -= oy;
+        }
+        let count = records.len();
+        self.clipboard = records;
+        self.status = Some(format!(
+            "copied {} to the clipboard: paste with Ctrl+V",
+            crate::ui::widgets::plural(count, "placement", "placements")
+        ));
+    }
+
+    /// One selection's record as a clipboard entry's data.
+    fn clip_data(&self, map: &OpenMap, pick: Selection) -> Option<ClipData> {
+        match pick {
+            Selection::None => None,
+            Selection::Building(i) => map
+                .start_buildings()
+                .records()
+                .get(i)
+                .copied()
+                .map(ClipData::Building),
+            Selection::Unit(i) => self.units.get(i).copied().map(ClipData::Unit),
+            Selection::Object(i) => self.objects.get(i).copied().map(ClipData::Object),
+            Selection::Monument(i) => self.monuments.get(i).copied().map(ClipData::Monument),
+            Selection::Portal(i) => self.portals.get(i).copied().map(ClipData::Portal),
+            Selection::StartPoint(i) => self.start_points.get(i).copied().map(ClipData::StartPoint),
+        }
+    }
+
+    /// Paste the clipboard at `cell` (EDAUD-48): one edit - one undo step - whose records land
+    /// with their stored offsets, each judged by the same placement rule a fresh placement is.
+    /// The pasted set is selected, so a following drag moves it together. The clipboard keeps
+    /// its contents, so one copy can be pasted many times.
+    pub fn paste_clipboard(&mut self, map: &mut OpenMap, cell: (u16, u16)) -> bool {
+        if self.clipboard.is_empty() {
+            self.status = Some("the clipboard is empty: copy something first".to_string());
+            return false;
+        }
+        // Every record is judged before the first one is written, so a refused paste changes
+        // nothing (the same all-or-nothing rule a group move keeps).
+        for record in self.clipboard.clone().iter() {
+            let x = i64::from(cell.0) + i64::from(record.dx);
+            let y = i64::from(cell.1) + i64::from(record.dy);
+            let side = i64::from(map.side());
+            if x < 0 || y < 0 || x >= side || y >= side {
+                self.status = Some("the paste would stand outside the map".to_string());
+                return false;
+            }
+            let (id, angle) = match &record.record {
+                ClipData::Building(b) => (u16::from(b.building_type), b.angle),
+                ClipData::Unit(r) => (r.unit, r.word4),
+                ClipData::Object(r) => (r.object, r.pos),
+                ClipData::Monument(r) => (r.object, r.word6),
+                ClipData::Portal(_) | ClipData::StartPoint(_) => (0, 0),
+            };
+            if let valid::Verdict::Invalid(why) = self.verdict_for(
+                map,
+                record.family,
+                id,
+                angle,
+                (
+                    u16::try_from(x).unwrap_or(u16::MAX),
+                    u16::try_from(y).unwrap_or(u16::MAX),
+                ),
+                &[],
+            ) {
+                self.status = Some(format!("cannot paste there: {why}"));
+                return false;
+            }
+        }
+        let pasted = self.clipboard.len();
+        let done = self.edit(map, |state, map| state.paste_records(map, cell));
+        if done {
+            self.epoch = self.epoch.saturating_add(1);
+            let families: std::collections::BTreeSet<Family> =
+                self.clipboard.iter().map(|r| r.family).collect();
+            self.pending.extend(families);
+            self.status = Some(format!(
+                "pasted {} at {},{}",
+                crate::ui::widgets::plural(pasted, "placement", "placements"),
+                cell.0,
+                cell.1
+            ));
+            self.note_step(format!(
+                "pasted {} from the clipboard",
+                crate::ui::widgets::plural(pasted, "placement", "placements")
+            ));
+            self.sync(map);
+        }
+        done
+    }
+
+    /// Write the clipboard's records in (the [`Self::edit`] closure): each family's add path is
+    /// the one `duplicate_record` uses, at the paste target instead of one cell to the right.
+    fn paste_records(&mut self, map: &mut OpenMap, at: (u16, u16)) -> bool {
+        let side = map.side();
+        let clip = self.clipboard.clone();
+        let mut first: Option<Selection> = None;
+        let mut group: Vec<Selection> = Vec::new();
+        for record in &clip {
+            let x = i64::from(at.0) + i64::from(record.dx);
+            let y = i64::from(at.1) + i64::from(record.dy);
+            let Ok(x) = u16::try_from(x) else {
+                return false;
+            };
+            let Ok(y) = u16::try_from(y) else {
+                return false;
+            };
+            let selection = match &record.record {
+                ClipData::Building(b) => {
+                    let mut b = *b;
+                    b.x = x;
+                    b.y = y;
+                    match map.start_buildings_mut().add(b, side) {
+                        Ok(new) => Selection::Building(new),
+                        Err(_) => return false,
+                    }
+                }
+                ClipData::Unit(mut r) => {
+                    r.x = x;
+                    r.y = y;
+                    self.units.push(r);
+                    Selection::Unit(self.units.len() - 1)
+                }
+                ClipData::Object(mut r) => {
+                    r.x = x;
+                    r.y = y;
+                    self.objects.push(r);
+                    Selection::Object(self.objects.len() - 1)
+                }
+                ClipData::Monument(mut r) => {
+                    r.x = x;
+                    r.y = y;
+                    self.monuments.push(r);
+                    Selection::Monument(self.monuments.len() - 1)
+                }
+                ClipData::Portal(mut r) => {
+                    r.x = x;
+                    r.y = y;
+                    self.portals.push(r);
+                    Selection::Portal(self.portals.len() - 1)
+                }
+                ClipData::StartPoint(mut r) => {
+                    r.word0 = x;
+                    r.word2 = y;
+                    self.start_points.push(r);
+                    Selection::StartPoint(self.start_points.len() - 1)
+                }
+            };
+            if first.is_none() {
+                first = Some(selection);
+            } else {
+                group.push(selection);
+            }
+        }
+        self.selection = first.unwrap_or(Selection::None);
+        self.group = group;
         true
     }
 
@@ -2567,6 +2892,196 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// EDAUD-48: the placement clipboard. Ctrl+C copies the selection with its group (cells
+    /// relative to the set's smallest cell), Ctrl+V pastes it at a cell as one undo step,
+    /// judged by the same placement rule, and the clipboard survives a map change.
+    #[test]
+    fn the_clipboard_copies_and_pastes_a_selection() {
+        let dir = temp_dir("openforce-place-clipboard");
+        let mut map = open_at(&dir, "eight.map", sample_map(&[]));
+        let mut place = PlaceState::new();
+        place.load(&map);
+
+        let building = Pick::new(Family::Building, 5, "Sawmill");
+        assert!(place.place_pick(&mut map, &building, (2, 2)));
+        let unit = Pick::new(Family::Unit, 300, "unit");
+        assert!(place.place_pick(&mut map, &unit, (3, 3)));
+
+        // Select the building, add the unit to the group, copy: two records, relative cells.
+        place.select_at(&map, (2, 2));
+        place.group.push(place.pick(&map, (3, 3), 0));
+        place.copy_selection(&map);
+        assert_eq!(place.clipboard.len(), 2, "both records copied");
+        assert_eq!(
+            (place.clipboard[0].dx, place.clipboard[0].dy),
+            (0, 0),
+            "the origin is the set's smallest cell"
+        );
+
+        // Paste at (5, 5): the building lands there, the unit keeps its offset (6, 6).
+        assert!(place.paste_clipboard(&mut map, (5, 5)));
+        assert_eq!(
+            map.start_buildings().len(),
+            2,
+            "the pasted building is a record"
+        );
+        assert_eq!(place.count(Family::Unit), 2);
+        let buildings = map.start_buildings().records();
+        assert_eq!(
+            buildings.iter().map(|b| (b.x, b.y)).collect::<Vec<_>>(),
+            vec![(2, 2), (5, 5)]
+        );
+        assert_eq!(
+            place.units.iter().map(|u| (u.x, u.y)).collect::<Vec<_>>(),
+            vec![(3, 3), (6, 6)]
+        );
+        // Every field of the pasted records matches the copied ones, except the cell the
+        // paste chose.
+        let expect_pasted =
+            |clipboard: &ClipRecord, cell: (u16, u16), what: &str| match &clipboard.record {
+                ClipData::Building(source) => {
+                    let mut expected = *source;
+                    expected.x = cell.0;
+                    expected.y = cell.1;
+                    let pasted = map
+                        .start_buildings()
+                        .records()
+                        .iter()
+                        .find(|b| (b.x, b.y) == cell)
+                        .unwrap_or_else(|| panic!("the pasted building is there ({what})"));
+                    assert_eq!(pasted, &expected, "{what}");
+                }
+                ClipData::Unit(source) => {
+                    let mut expected = *source;
+                    expected.x = cell.0;
+                    expected.y = cell.1;
+                    let pasted = place
+                        .units
+                        .iter()
+                        .find(|u| (u.x, u.y) == cell)
+                        .unwrap_or_else(|| panic!("the pasted unit is there ({what})"));
+                    assert_eq!(pasted, &expected, "{what}");
+                }
+                other => panic!("unexpected clipboard record ({what}): {other:?}"),
+            };
+        expect_pasted(
+            &place.clipboard[0],
+            (5, 5),
+            "the pasted building keeps every field but its cell",
+        );
+        expect_pasted(
+            &place.clipboard[1],
+            (6, 6),
+            "the pasted unit keeps every field but its cell",
+        );
+        assert_eq!(
+            place.selection,
+            place.pick(&map, (5, 5), 0),
+            "the pasted set is selected"
+        );
+        assert_eq!(
+            place.group.len(),
+            1,
+            "the unit is the group's second record"
+        );
+
+        // The paste was one undo step; undo takes both records back and redo brings them back.
+        assert!(place.undo(&mut map));
+        assert_eq!(map.start_buildings().len(), 1);
+        assert_eq!(place.count(Family::Unit), 1);
+        assert!(place.redo(&mut map));
+        assert_eq!(map.start_buildings().len(), 2);
+        assert_eq!(place.count(Family::Unit), 2);
+
+        // The same placement rule refuses: the copied pair pasted over itself would put the
+        // unit on the pasted unit.
+        let blocked_at = (6, 6);
+        assert!(
+            !place.paste_clipboard(&mut map, blocked_at),
+            "a paste onto an occupied cell is refused whole"
+        );
+        assert_eq!(
+            map.start_buildings().len(),
+            2,
+            "the refused paste wrote nothing"
+        );
+        assert_eq!(place.count(Family::Unit), 2);
+
+        // The clipboard survives a map change: a second map takes the paste.
+        let mut map2 = open_at(&dir, "eight2.map", sample_map(&[]));
+        let mut place2 = PlaceState::new();
+        place2.load(&map2);
+        place2.clipboard = place.clipboard.clone();
+        assert!(place2.paste_clipboard(&mut map2, (1, 1)));
+        assert_eq!(map2.start_buildings().len(), 1);
+        assert_eq!(place2.count(Family::Unit), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-23: an armed cell pick ends on its own terms - a click with the pointer on the
+    /// map delivers the cell, and Esc cancels it even with the pointer off the map, so a
+    /// later click is never swallowed.
+    #[test]
+    fn an_armed_cell_pick_delivers_a_cell_and_esc_cancels_it() {
+        let dir = temp_dir("openforce-place-cell-pick");
+        let mut map = open_at(&dir, "eight.map", sample_map(&[]));
+        let mut place = PlaceState::new();
+        place.load(&map);
+        let ctx = egui::Context::default();
+        let key = |key: egui::Key| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let click_at = |x: f32, y: f32| egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(x, y),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            ..egui::RawInput::default()
+        };
+
+        // Esc cancels with the pointer off the map (no hover): the arm is gone.
+        place.cell_pick = true;
+        place.hover = None;
+        let mut output = ctx.run_ui(key(egui::Key::Escape), |ui| {
+            crate::place::handle_input(ui.ctx(), &mut place, &mut map);
+        });
+        output.textures_delta.clear();
+        assert!(!place.cell_pick, "Esc cancelled the pick off the map");
+        assert!(place.take_picked_cell().is_none(), "no cell delivered");
+
+        // A click on the map delivers the cell and places nothing.
+        place.cell_pick = true;
+        place.hover = Some((7, 3));
+        let mut output = ctx.run_ui(click_at(100.0, 100.0), |ui| {
+            crate::place::handle_input(ui.ctx(), &mut place, &mut map);
+        });
+        output.textures_delta.clear();
+        assert!(!place.cell_pick);
+        assert_eq!(place.take_picked_cell(), Some((7, 3)));
+        assert_eq!(place.count(Family::Unit), 0, "nothing was placed");
+
+        // The delivered pick is spent: a later click selects as usual.
+        place.hover = Some((2, 2));
+        let mut output = ctx.run_ui(click_at(100.0, 100.0), |ui| {
+            crate::place::handle_input(ui.ctx(), &mut place, &mut map);
+        });
+        output.textures_delta.clear();
+        assert!(
+            place.take_picked_cell().is_none(),
+            "nothing left to deliver"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Allow overlap lifts the building-over-building refusal and only that one.
     #[test]
     fn kitbash_allow_overlap_lifts_the_building_overlap_check() {
@@ -2736,6 +3251,94 @@ mod tests {
             place.cell_of(&map, Selection::Object(0)),
             Some((5, 5)),
             "the held button dragged it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-27: while a text field has the keyboard, Esc, Del, Ctrl+D and Tab do not touch the
+    /// placement records or the held type; with no field focused the same keys act.
+    #[test]
+    fn placement_keys_wait_for_a_focused_field() {
+        let dir = temp_dir("openforce-place-typing");
+        let mut map = open_at(&dir, "eight.map", sample_map(&[]));
+        let mut place = PlaceState::new();
+        place.load(&map);
+        assert!(place.place_pick(&mut map, &Pick::new(Family::Object, 5, "Rock"), (2, 2)));
+        place.selection = Selection::Object(0);
+        place.held = Some(Pick::new(Family::Object, 5, "Rock"));
+        place.hover = Some((2, 2));
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("place-typing-field");
+        let mut text = String::new();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let mut first = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                });
+            },
+        );
+        first.textures_delta.clear();
+        crate::ui::shortcuts::record_focus(&ctx);
+        let key = |key: egui::Key, modifiers: egui::Modifiers| egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..egui::RawInput::default()
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::NONE
+        };
+        for (key_code, modifiers) in [
+            (egui::Key::Delete, egui::Modifiers::NONE),
+            (egui::Key::D, ctrl),
+            (egui::Key::Tab, egui::Modifiers::NONE),
+            (egui::Key::Escape, egui::Modifiers::NONE),
+            (egui::Key::ArrowRight, egui::Modifiers::NONE),
+        ] {
+            let mut edited = false;
+            let mut output = ctx.run_pass(key(key_code, modifiers), |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                    edited = crate::place::handle_input(ui.ctx(), &mut place, &mut map);
+                });
+            });
+            output.textures_delta.clear();
+            assert!(!edited, "{key_code:?} must not edit while typing");
+            assert_eq!(
+                place.count(Family::Object),
+                1,
+                "{key_code:?} deleted or copied"
+            );
+            assert_eq!(place.selection, Selection::Object(0), "{key_code:?}");
+            assert!(place.held.is_some(), "{key_code:?} let go of the held type");
+        }
+
+        // Without a focused field, Del deletes the selected record.
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(key(egui::Key::Delete, egui::Modifiers::NONE), |ctx| {
+            ctx.root_ui(|ui| {
+                crate::place::handle_input(ui.ctx(), &mut place, &mut map);
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            place.count(Family::Object),
+            0,
+            "delete works when not typing"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3060,7 +3663,12 @@ mod tests {
             eprintln!("skipped: no corpus map carries placement records");
             return;
         }
-        println!("{maps} map(s): {objects} object angle(s), {units} unit(s)");
+        println!(
+            "{maps} map{}: {objects} object angle{}, {units} unit{}",
+            crate::ui::widgets::plural_suffix(maps),
+            crate::ui::widgets::plural_suffix(objects),
+            crate::ui::widgets::plural_suffix(units)
+        );
     }
 
     /// The corpus's unit records: the `+4` angle is 0 everywhere, and the `+8` u32 has the shape of
@@ -3126,7 +3734,9 @@ mod tests {
             "only {recurring} of the values 1..=7 recur in five maps: {seen:?}"
         );
         println!(
-            "{maps_with_units} map(s), {total} unit(s); values 1..=7 recur in {:?}",
+            "{maps_with_units} map{}, {total} unit{}; values 1..=7 recur in {:?}",
+            crate::ui::widgets::plural_suffix(maps_with_units),
+            crate::ui::widgets::plural_suffix(total),
             (1..=7u32)
                 .map(|value| seen.get(&value).copied().unwrap_or(0))
                 .collect::<Vec<_>>()
@@ -3162,8 +3772,9 @@ mod tests {
         place.load(&map);
         assert!(
             place.count(Family::StartPoint) >= 2,
-            "Greyfell names {} start point(s)",
-            place.count(Family::StartPoint)
+            "Greyfell names {} start point{}",
+            place.count(Family::StartPoint),
+            crate::ui::widgets::plural_suffix(place.count(Family::StartPoint))
         );
         let mut named = 0usize;
         for index in 0..place.count(Family::StartPoint) {
@@ -3181,7 +3792,15 @@ mod tests {
             );
             named += 1;
         }
-        assert!(named >= 2, "only {named} named start point(s) resolved");
-        println!("Greyfell: {} named start point(s)", named);
+        assert!(
+            named >= 2,
+            "only {named} named start point{} resolved",
+            crate::ui::widgets::plural_suffix(named)
+        );
+        println!(
+            "Greyfell: {} named start point{}",
+            named,
+            crate::ui::widgets::plural_suffix(named)
+        );
     }
 }

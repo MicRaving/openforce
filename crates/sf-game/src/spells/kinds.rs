@@ -46,6 +46,8 @@ pub enum Provoke {
     Never,
     /// Before the resist roll.
     First,
+    /// Before the resist roll, and again when the spell runs out (Slowness).
+    EveryRun,
     /// After the change took hold.
     OnHit,
 }
@@ -58,7 +60,8 @@ pub struct Modifier {
     /// A curse lowers the attributes, a blessing raises them.
     pub lower: bool,
     pub duration: Duration,
-    /// The resist roll and the length of the resisted record; `None` = no roll.
+    /// The resist roll and the length of the resisted record (0 = none is shown); `None` = no
+    /// roll.
     pub resist: Option<u32>,
     pub provoke: Provoke,
     /// Whether an older spell of the line on the figure ends first (Refresh 0x00729F90).
@@ -77,8 +80,9 @@ pub struct AreaModifier {
     pub lower: bool,
     /// Curses roll the resist for each figure and provoke it; blessings do neither.
     pub resist: bool,
-    /// Blessings touch only the caster's friends.
-    pub friends_only: bool,
+    /// Only the caster's enemies that carry no spell of this line yet (Darkness Area). Every
+    /// other area takes each living figure in reach, friend or enemy.
+    pub enemies_without: Option<u16>,
     /// The length of each figure's hit record: the duration, or a fixed number of ticks.
     pub hit_fx: Option<u32>,
 }
@@ -103,6 +107,8 @@ pub struct Bolt {
     pub self_damage: Option<u8>,
     /// The caster gains the life taken, at most what the target had (Life Tap).
     pub drain: bool,
+    /// The critical-magic set may double it (the handler reads set byte 8).
+    pub set_roll: bool,
 }
 
 /// A spell that strikes once and then again every interval (Fire Burst, Poison, Fire Ball's
@@ -222,7 +228,7 @@ pub enum Kind {
     Heal(Heal),
     /// Healing Area (38): every friend around the position.
     HealArea,
-    /// Sentinel Healing (39): the most hurt friends around the position, `Params[1..]` each.
+    /// Sentinel Healing (39): the hurt friends around the position, `Params[1..]` each.
     SentinelHealing,
     /// Regenerate (48): a heal every `Params[1]` ms, `Params[2]` times.
     Regenerate,
@@ -232,6 +238,10 @@ pub enum Kind {
     Modifier(Modifier),
     AreaModifier(AreaModifier),
     AreaStrike(AreaStrike),
+    /// Tower Extinct (129): kills every enemy around the caster whose life is at most `Params[0]`.
+    TowerExtinct,
+    /// Fire Resistance (131): `Params[0]` for every figure of the caster's owner on the map.
+    FireWard,
     /// Acid Cloud (64): `Params[3]` damage every `Params[1]` ms, `Params[2]` times, to the
     /// figures inside `Params[0]` that its race table marks.
     AcidCloud,
@@ -474,7 +484,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             duration,
             lower,
             resist: lower,
-            friends_only: !lower,
+            enemies_without: None,
             hit_fx,
         })
     }
@@ -485,6 +495,18 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             provoke_on_resist,
             self_damage: None,
             drain: false,
+            set_roll: true,
+        })
+    }
+    /// A bolt whose handler makes no roll for the critical-magic set.
+    const fn plain_bolt(needs_valid: bool, provoke_on_resist: bool) -> Kind {
+        Kind::Bolt(Bolt {
+            damage: BoltDamage::Param(0),
+            needs_valid,
+            provoke_on_resist,
+            self_damage: None,
+            drain: false,
+            set_roll: false,
         })
     }
     #[allow(clippy::too_many_arguments)]
@@ -513,12 +535,8 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         })
     }
     const P0: Amount = Amount::Param(0);
-    const P1: Amount = Amount::Param(1);
     const P2: Amount = Amount::Param(2);
     const C0: Amount = Amount::Charisma(0);
-    const C1: Amount = Amount::Charisma(1);
-    const C2: Amount = Amount::Charisma(2);
-    const C3: Amount = Amount::Charisma(3);
     const D0: Duration = Duration::Param(0);
     const D1: Duration = Duration::Param(1);
     const KEY: u8 = super::key::STAT_MODIFIER;
@@ -566,7 +584,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         // 0x0073DD50 Ice Burst, 0x0073E620 Ice Burst 2.
         8 | 98 => Kind::IceStrike,
         // 0x00747B80 Slowness: walking speed down by `Params[0]` % for `Params[1]` ms.
-        11 => curse(&[ch!(WalkSpeed, P0, 0)], D1, 10, Provoke::First),
+        11 => curse(&[ch!(WalkSpeed, P0, 0)], D1, 10, Provoke::EveryRun),
         // 0x0073B4B0 Freeze.
         12 => Kind::Freeze,
         // 0x00734150 Decay: armour down by `Params[2]` for `Params[0] * Params[1]` ms; provokes
@@ -594,6 +612,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             provoke_on_resist: true,
             self_damage: None,
             drain: true,
+            set_roll: true,
         }),
         // 0x00734390 Decay 2 (area): armour down by `Params[1]` within `Params[0]` for
         // `Params[2]` ms.
@@ -619,7 +638,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             quiet: false,
         }),
         // 0x0073EF50 Inflexibility: agility.
-        29 => curse(&[ch!(Agility, P0, 0)], D1, 10, Provoke::First),
+        29 => curse(&[ch!(Agility, P0, 0)], D1, 0, Provoke::First),
         // 0x0074AA10 Weaken: strength.
         31 => curse(&[ch!(Strength, P0, 0)], D1, 10, Provoke::First),
         // 0x00733760 Dark Banishing: black resistance; provokes after the hit.
@@ -639,7 +658,8 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         40 => bless(&[ch!(WalkSpeed, C0, KEY)], D1),
         43 => bless(&[ch!(Agility, C0, KEY)], D1),
         45 => bless(&[ch!(Strength, C0, KEY)], D1),
-        // 0x00743400 Quickness Area, 0x0073ABC0 Flexibility Area, 0x00749000 Strength Area.
+        // 0x00743400 Quickness Area, 0x0073ABC0 Flexibility Area, 0x00749000 Strength Area: none
+        // of the three asks whose figure it is, so an enemy inside gains as well.
         41 => area(&[A::WalkSpeed], 1, 0, 2, false, None),
         44 => area(&[A::Agility], 1, 0, 2, false, None),
         46 => area(&[A::Strength], 1, 0, 2, false, None),
@@ -659,7 +679,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         // 0x00743F60 Regenerate.
         48 => Kind::Regenerate,
         // 0x0073A7B0 Fire Shield 2: the shield's answer, `Params[0]`.
-        50 => bolt(BoltDamage::Param(0), false, false),
+        50 => plain_bolt(false, false),
         // 0x00744BB0 Retention, 0x00731190 Brilliance: wisdom up by `Params[0]`.
         56 | 57 => bless(&[ch!(Wisdom, P0, 0)], D1),
         // 0x00746240 Sacrifice Mana, 0x007401A0 Mana Tap, 0x007403D0 Mana Tap Aura,
@@ -691,10 +711,10 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         66 => bolt(BoltDamage::ShockCurve, true, true),
         72 => Kind::Cure(CureMatch::Curse),
         // 0x00749330 Suffocation (stamina), 0x00747980 Slow Fighting, 0x0073ED50 Inability
-        // (dexterity).
-        74 => curse(&[ch!(Stamina, P0, 0)], D1, 10, Provoke::First),
-        75 => curse(&[ch!(FightSpeed, P0, 0)], D1, 10, Provoke::First),
-        76 => curse(&[ch!(Dexterity, P0, 0)], D1, 10, Provoke::First),
+        // (dexterity): a resist shows no record.
+        74 => curse(&[ch!(Stamina, P0, 0)], D1, 0, Provoke::First),
+        75 => curse(&[ch!(FightSpeed, P0, 0)], D1, 0, Provoke::First),
+        76 => curse(&[ch!(Dexterity, P0, 0)], D1, 0, Provoke::First),
         // 0x00749570 Suicide Death: `Params[0]` to the target, `Params[1]` to the caster.
         77 => Kind::Bolt(Bolt {
             damage: BoltDamage::Param(0),
@@ -702,6 +722,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             provoke_on_resist: true,
             self_damage: Some(1),
             drain: false,
+            set_roll: true,
         }),
         // 0x00736E40 Endurance (stamina), 0x00738E90 Fast Fighting, 0x00734F30 Dexterity.
         78 => bless(&[ch!(Stamina, C0, KEY)], D1),
@@ -741,24 +762,17 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             provoke_on_resist: true,
             self_damage: None,
             drain: true,
+            set_roll: false,
         }),
         // 0x00741E90 Tower Pain, 0x00739E00 Fire Bullet.
-        119 => bolt(BoltDamage::Param(0), true, true),
-        128 => bolt(BoltDamage::Param(0), false, true),
+        119 => plain_bolt(true, true),
+        128 => plain_bolt(false, true),
         // 0x00743020 Cloak of Nor (line 164): `Params[0]` ms, no flags.
         121 => hold(0, 0, D1, None, Provoke::Never, true, true, false),
         // 0x0073D7D0 Ice 1, 0x0073DA90 Ice 2.
         126 | 127 => Kind::FrostBolt,
-        // 0x0073A3E0 Fire Resistance: fire resistance up by `Params[0]`.
-        131 => Kind::Modifier(Modifier {
-            changes: &[ch!(ResistFire, P0, 0)],
-            lower: false,
-            duration: D1,
-            resist: None,
-            provoke: Provoke::Never,
-            refresh: false,
-            additive: true,
-        }),
+        // 0x0073A3E0 Fire Resistance.
+        131 => Kind::FireWard,
         // 0x007376F0 / 0x0072E9D0 the elemental almightiness: a missile with `Params[0]`.
         136 | 137 => Kind::Missile { sub_spell: 0 },
         // 0x0073C8C0 Holy Touch.
@@ -766,21 +780,32 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             amount: HealAmount::Full,
             sacrifice: false,
         }),
-        // 0x00738260 Eternity: dexterity, agility, fight and walking speed by the caster's power
-        // (`Params[0..4]`) for `Params[4]` ms.
+        // 0x00738260 Eternity: dexterity, agility, fight and walking speed, each by the caster's
+        // power of `Params[0]` (`Params[1..4]` are never read), for `Params[4]` ms.
         145 => bless(
             &[
                 ch!(Dexterity, C0, KEY),
-                ch!(Agility, C1, super::key::STAT_MODIFIER_2),
-                ch!(FightSpeed, C2, super::key::STAT_MODIFIER_3),
-                ch!(WalkSpeed, C3, super::key::STAT_MODIFIER_4),
+                ch!(Agility, C0, super::key::STAT_MODIFIER_2),
+                ch!(FightSpeed, C0, super::key::STAT_MODIFIER_3),
+                ch!(WalkSpeed, C0, super::key::STAT_MODIFIER_4),
             ],
             Duration::Param(4),
         ),
-        // 0x007339B0 Darkness Area: black resistance down by `Params[1]` within `Params[2]`.
-        148 => area(&[A::ResistBlack], 1, 2, 0, true, None),
+        // 0x007339B0 Darkness Area: black resistance down by `Params[1]` within `Params[2]` for
+        // `Params[0]` ms, on the caster's enemies that carry no spell of line 200 yet.
+        148 => Kind::AreaModifier(AreaModifier {
+            stats: &[A::ResistBlack],
+            amount: 1,
+            radius: 2,
+            duration: 0,
+            lower: true,
+            resist: true,
+            enemies_without: Some(200),
+            hit_fx: None,
+        }),
         // 0x00738670 Extinct, 0x00738A50 Tower Extinct.
-        71 | 129 => Kind::AreaStrike(AreaStrike::Extinct),
+        71 => Kind::AreaStrike(AreaStrike::Extinct),
+        129 => Kind::TowerExtinct,
         // 0x0072FD40 the auras.
         73 => Kind::Aura,
         // 0x00742440 Petrify, 0x0073B740 Freeze Area.
@@ -989,10 +1014,7 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
         140 | 141 => Kind::ElementalEssence,
         157 => Kind::Mutation,
         165 => Kind::FakeHit,
-        _ => {
-            let _ = (P1, C1);
-            return None;
-        }
+        _ => return None,
     })
 }
 

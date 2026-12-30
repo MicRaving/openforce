@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A measurement probe for `sf_convert::normal` (not a gate): generate the ground/building normal
-//! maps of a game folder, one line per stem, with the time it took.
+//! A measurement probe for `sf_convert::normal` (not a gate): generate the ground, building,
+//! equipment and rock normal maps of a game folder, one line per stem, with the time it took.
 //!
 //! `normal_probe <gamedata> [filter] [limit]`. `SPELLFORCE_INSTALL` is not read.
 
@@ -59,13 +59,11 @@ fn main() {
         };
         let (w, h) = (image.width, image.height);
         let t2 = Instant::now();
-        let painted = sf_convert::normal::painted_lighting(&image.pixels, w, h);
-        let flat = !painted && sf_convert::normal::flat_texture(&image.pixels, w, h);
+        let skip = sf_convert::normal::skip_reason(stem, &image.pixels, w, h);
         let analyse = t2.elapsed();
-        if painted || flat {
+        if let Some(why) = skip {
             println!(
-                "{stem}: skipped ({}), {w}x{h}, read {read:?} decode {decoded:?} analyse {analyse:?}",
-                if painted { "painted" } else { "flat" }
+                "{stem}: skipped ({why:?}), {w}x{h}, read {read:?} decode {decoded:?} analyse {analyse:?}"
             );
             continue;
         }

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# netui29_setup (lane netui29, UI-01-R26-netui29, owner 2026-12-02): the reworked free-game screens at
+# netui29_setup (lane netui29, UI-01-327, owner 2026-12-02): the reworked free-game screens at
 # 1280x720. Free Game with a character save (the install's own, `freegame_saves sources`) opens the
 # free-game screen at once: the left column holds the avatar with Change avatar, the enemies'
 # difficulty and the network type; an online type's buttons stand under it. The stage's computer

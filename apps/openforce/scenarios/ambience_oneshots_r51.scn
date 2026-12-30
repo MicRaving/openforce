@@ -2,7 +2,7 @@
 # (SOUND-01-9, the engine's tick since round 25: SOUND-01-26; one block per landscape since round
 # 26: SOUND-01-42). Every 0.1 s each block picks one of the category's rows with the
 # engine's LCG and rolls the row's probability against the block's terrain share; the log prints
-# the category (Liannon is `desert`, 28 rows), how many rows that leaves (the two loops excluded),
+# the category (Liannon is `desert`, 28 rows), how many rows the blocks hold together,
 # the blocks that roll, the category's share in percent and every onset as `[world tick, cue]` -
 # the cadence and the cue names are the evidence. Printed, not asserted, except that the tick
 # must produce onsets at all: a silent one would be the bug.

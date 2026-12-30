@@ -8,6 +8,7 @@
 #   1. Clear: the cirrus, fine streaks;
 #   2. Overcast: the broad `sky_layer3` banks;
 #   3. Storm: the dark `sky_layer2` layer.
+# owner-review: the three weathers' cloud layers: look, scale and drift
 set covers render
 set windowmode borderless
 set autostart on
@@ -24,6 +25,8 @@ setup reveal all
 view 96.6,40,373.8,180,110,420
 weather clear
 wait 35s
+# expect: the cirrus is not the layer shown; source: header state 1
+expect weather contains kind clear
 
 # 1.
 capture clear_a
@@ -33,6 +36,8 @@ capture clear_b
 # 2.
 weather overcast
 wait 35s
+# expect: the overcast layer is not shown; source: header state 2
+expect weather contains kind overcast
 capture overcast_a
 wait 25s
 capture overcast_b
@@ -40,6 +45,8 @@ capture overcast_b
 # 3.
 weather storm
 wait 35s
+# expect: the storm layer is not shown; source: header state 3
+expect weather contains kind storm
 capture storm_a
 wait 25s
 capture storm_b

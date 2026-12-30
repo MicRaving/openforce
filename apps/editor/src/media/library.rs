@@ -258,11 +258,14 @@ impl Library {
             .collect();
         let movies = list_movies(install, mod_dir);
         eprintln!(
-            "editor: media: {} sound(s), {} movie(s) listed in {:.2} s ({} mount(s))",
+            "editor: media: {} sound{}, {} movie{} listed in {:.2} s ({} mount{})",
             sounds.len(),
+            crate::ui::widgets::plural_suffix(sounds.len()),
             movies.len(),
+            crate::ui::widgets::plural_suffix(movies.len()),
             started.elapsed().as_secs_f64(),
-            source.mounts()
+            source.mounts(),
+            crate::ui::widgets::plural_suffix(source.mounts())
         );
         Library {
             source: std::sync::Arc::new(source),

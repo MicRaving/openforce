@@ -4,6 +4,8 @@
 # speaks (the hero's talk3..8 movies, the countershot). Watch the feet: they stay where they are
 # and the torso, arms and head carry the motion. The round-47 root pin swung the legs under a
 # still upper body (RENDER-06-FIGURES, DIALOG-01-22; crates/sf-render/tests/talk_pose.rs).
+# owner-review: speakers' upper body moves over planted feet
+# no check: planted feet and upper-body motion; no probe reads a bone.
 set covers camera
 set windowmode borderless
 set autostart on

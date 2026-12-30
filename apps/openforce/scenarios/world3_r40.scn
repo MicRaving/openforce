@@ -5,7 +5,9 @@
 # J8  the ground under the trees: the lake bank's firs and the dead tree on open ground, once
 #     wide and once low and close (RENDER-05-B4: the engine's own soft point-shadow blob).
 # J12 the fogged south coast from above, the fog of war back on: unexplored land fogged, the
-#     sea clear everywhere, no edge along the shore or the map border (FOG-01).
+#     sea clear everywhere, no edge along the shore or the map border (FOG-01). The j12_coast
+#     capture is pending with a recorded defect (only open sea; no coast visible); the Fog
+#     expects are active.
 set covers render
 set window 1280 720
 set autostart on

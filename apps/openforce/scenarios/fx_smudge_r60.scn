@@ -1,4 +1,5 @@
 set covers render
+set retired suite243, covered elsewhere: plain golden hash identical to fx2_r60 idle.png
 set window 1280 720
 set autostart on
 set speed 1

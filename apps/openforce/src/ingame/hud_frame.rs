@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// A partial repaint that paints this long says box by box where the time went (profile runs).
+const SLOW_REPAINT_MS: f64 = 50.0;
+
 impl GameUi {
     /// Draw the RTS panel over a canvas or window surface.
     pub(super) fn draw_rts(&self, p: &mut sf_ui::Paint) {
@@ -56,10 +59,15 @@ impl GameUi {
 
     /// Draw the HUD (and the dialog window) onto a 1024 x 768 canvas: the HUD at canvas size, the
     /// windows over it. Captures and tests use it.
-    pub fn draw_canvas(&self, canvas: &mut Surface, world: &World, hero: u16) {
-        // During a cutscene the HUD is hidden and the letterbox shows (CUTSCENE-01-03).
-        if let Some(screen) = self.cutscene.as_ref() {
-            screen.draw(canvas, &self.fonts, world.tick);
+    pub fn draw_canvas(&mut self, canvas: &mut Surface, world: &World, hero: u16) {
+        // During a cutscene the HUD is hidden and the letterbox shows (CUTSCENE-01-03), with the
+        // speaker's portrait in its detail view (CUTSCENE-01-05b).
+        if self.cutscene.is_some() {
+            self.ensure_cutscene_pic(UiScale::IDENTITY);
+            let portrait = self.cutscene_portrait_surface();
+            if let Some(screen) = self.cutscene.as_ref() {
+                screen.draw(canvas, &self.fonts, world.tick, portrait);
+            }
             return;
         }
         let state = self.state(world, hero);
@@ -122,6 +130,7 @@ impl GameUi {
         let started = std::time::Instant::now();
         super::hud_cache::count_repaint(|s| s.frames += 1);
         let viewport = (viewport.0.max(1), viewport.1.max(1));
+        self.hud.fit_small_pictures(viewport);
         self.ensure_plan_facts(world);
         self.prewarm_menu_once(viewport);
         let prewarm_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -162,6 +171,8 @@ impl GameUi {
             char_view: char_view.as_ref(),
             loot: &loot,
             tick: world.tick,
+            world: Some(world),
+            hero,
         };
         let key = self.full_key(viewport, &ctx);
         let wkey = self.windows_key(&ctx);
@@ -280,6 +291,10 @@ impl GameUi {
         if zones.notice != before.notice {
             profile_zones.push("notice");
             damage.push(zone.notice);
+        }
+        if zones.info != before.info {
+            profile_zones.push("info text");
+            damage.push(zone.info);
         }
         for (rect, (now, was)) in zone
             .resource
@@ -612,6 +627,13 @@ impl GameUi {
             window_damage.extend(cache.windows_at.iter().copied());
             window_damage.extend(windows_now.iter().copied());
         }
+        // The pointer over the build menu: the boxes it changes (the menu's own change above
+        // covers them all).
+        let build_pointer = self.build_pointer();
+        if wkey == cache.windows && build_pointer != cache.build_pointer {
+            profile_zones.push("build menu pointer");
+            damage.extend(self.build_pointer_damage(cache.build_pointer, build_pointer, scale));
+        }
         // The cursor follows the pointer: its old box and the new one are repainted.
         if cursor_moved {
             pointer_damage.extend(cache.cursor);
@@ -718,6 +740,7 @@ impl GameUi {
             cache.window_hover = window_hover;
             cache.windows = wkey;
             cache.windows_at = windows_now;
+            cache.build_pointer = build_pointer;
             cache.detail_band = band_now;
             cache.tip = tip;
             cache.tip_content = tip_now;
@@ -770,6 +793,8 @@ impl GameUi {
         let scene = self.hud_scene(world, hero);
         let mut painted = PaintOut::default();
         let mut paint_ms = 0.0;
+        // Each box and what it took, for the line a slow repaint prints (profile runs only).
+        let mut rect_ms: Vec<(Rect, f64)> = Vec::new();
         for rect in &damage {
             if hud_minimap::overlaps(*rect, map_rect) {
                 // A replay over the zone changes what the base was taken from: it is taken again.
@@ -783,7 +808,11 @@ impl GameUi {
             surface.clear_rect(*rect);
             let began = std::time::Instant::now();
             painted = self.paint(&mut surface, fonts, scale, &scene, &ctx, PaintMode::PARTIAL);
-            paint_ms += began.elapsed().as_secs_f64() * 1000.0;
+            let ms = began.elapsed().as_secs_f64() * 1000.0;
+            paint_ms += ms;
+            if self.hud_profile {
+                rect_ms.push((*rect, ms));
+            }
         }
         let damage_ms = paint_ms;
         crate::perf_probe::lap("hl_rects");
@@ -843,6 +872,17 @@ impl GameUi {
                 "profile: HUD repaint {ms:.2} ms (prep {prep_ms:.2}, paint {paint_ms:.2}, rects {damage_ms:.2}), {} rect(s), {area} of {whole} texels; zones: {zones}",
                 damage.len()
             );
+            if damage_ms >= SLOW_REPAINT_MS {
+                let boxes: Vec<String> = rect_ms
+                    .iter()
+                    .map(|(r, ms)| format!("{}x{} at {},{} {ms:.1} ms", r.w, r.h, r.x, r.y))
+                    .collect();
+                eprintln!(
+                    "profile: slow HUD repaint {damage_ms:.1} ms, zones: {zones}; build menu {}; boxes: {}",
+                    if self.build_menu.is_some() { "open" } else { "closed" },
+                    boxes.join("; ")
+                );
+            }
         }
         // The painted picture is the kept one; the one from before stays as the spare the next
         // paint brings up to date by copying this frame's rectangles (PERF-01-72, O5-43).
@@ -874,6 +914,7 @@ impl GameUi {
         cache.window_hover = window_hover;
         cache.windows = wkey;
         cache.windows_at = windows_now;
+        cache.build_pointer = build_pointer;
         cache.detail_band = band_now;
         cache.tip = painted.tip;
         cache.tip_content = tip_now;
@@ -917,30 +958,45 @@ impl GameUi {
         day_mask: u16,
         started: std::time::Instant,
     ) -> Option<HudLayer> {
-        let Some((cut_key, boxes)) = self.cutscene_paint(viewport, world.tick) else {
+        let Some((cut_key, pic_key, boxes)) = self.cutscene_paint(viewport, world.tick) else {
             let layer = cache.layer();
             self.cache = Some(cache);
             return Some(layer);
         };
-        // What a change covers: a bar whose height moved (its old and new box), and the
-        // subtitle's box - a new line, or the label moving with the bars.
+        // What a change covers: a bar whose height moved (its old and new box), the subtitle's
+        // box (a new line, or the label moving with the bars) and the portrait's box (a new
+        // speaker, a new line, a resize, an animation step, or moving with the bars).
         let mut damage: Vec<Rect> = Vec::new();
-        if !cache.cutscene.as_ref().is_some_and(|(k, _)| *k == cut_key) {
-            if let Some((_, was)) = cache.cutscene.as_ref() {
+        let same_screen = cache
+            .cutscene
+            .as_ref()
+            .is_some_and(|(k, _, _)| *k == cut_key);
+        let same_pic = cache
+            .cutscene
+            .as_ref()
+            .is_some_and(|(_, k, _)| *k == pic_key);
+        if !same_screen || !same_pic {
+            if let Some((_, _, was)) = cache.cutscene.as_ref() {
                 for i in 0..2usize {
                     if boxes.get(i) != was.get(i) {
                         damage.extend(boxes.get(i).copied());
                         damage.extend(was.get(i).copied());
                     }
                 }
-                damage.extend(was.get(2).copied());
+                if !same_screen {
+                    damage.extend(was.get(2).copied());
+                    damage.extend(boxes.get(2).copied());
+                }
+                damage.extend(was.get(3).copied());
+                damage.extend(boxes.get(3).copied());
+            } else {
+                damage.extend(boxes.iter().copied());
             }
-            damage.extend(boxes.get(2).copied());
         }
         let damage = merge_rects(damage);
         if damage.is_empty() {
             // Nothing on the screen changed: the picture the window holds comes back.
-            cache.cutscene = Some((cut_key, boxes));
+            cache.cutscene = Some((cut_key, pic_key, boxes));
             let layer = cache.layer();
             self.cache = Some(cache);
             if self.hud_verify && day_mask == DAY_STEP_MASK {
@@ -984,7 +1040,7 @@ impl GameUi {
             .changes
             .extend(damage.iter().map(|r| (self.hud_rev, *r)));
         cache.trim_changes();
-        cache.cutscene = Some((cut_key, boxes));
+        cache.cutscene = Some((cut_key, pic_key, boxes));
         let layer = cache.layer();
         self.cache = Some(cache);
         if self.hud_verify && day_mask == DAY_STEP_MASK {
@@ -993,9 +1049,10 @@ impl GameUi {
         Some(layer)
     }
 
-    /// What the cutscene screen shows now: a hash of its key (the bars' height and its line) and
-    /// the boxes it paints (surface pixels). `None` while no cutscene runs.
-    fn cutscene_paint(&mut self, viewport: (u32, u32), tick: u64) -> Option<(u64, Vec<Rect>)> {
+    /// What the cutscene screen shows now: a hash of its key (the bars' height and its line),
+    /// the portrait picture's revision and the boxes it paints (surface pixels). `None` while
+    /// no cutscene runs.
+    fn cutscene_paint(&mut self, viewport: (u32, u32), tick: u64) -> Option<(u64, u64, Vec<Rect>)> {
         self.cutscene.as_ref()?;
         self.ensure_hud_fonts(viewport.1);
         let scale = UiScale::filling(viewport.0, viewport.1);
@@ -1003,6 +1060,7 @@ impl GameUi {
         let screen = self.cutscene.as_ref()?;
         Some((
             hash_of(&screen.key(tick)),
+            self.cutscene_pic_rev,
             screen.boxes(fonts, scale, viewport, tick),
         ))
     }
@@ -1032,6 +1090,7 @@ impl GameUi {
             key,
             windows: self.windows_key(ctx),
             windows_at: self.windows_extent(scale),
+            build_pointer: self.build_pointer(),
             zones,
             pointer: self.pointer,
             window_hover: self.window_hover(),
@@ -1244,6 +1303,7 @@ impl GameUi {
             ("xp".to_string(), zone.xp),
             ("minimap".to_string(), zone.minimap),
             ("notice".to_string(), zone.notice),
+            ("info text".to_string(), zone.info),
             ("detail".to_string(), zone.detail),
             ("avatar".to_string(), zone.avatar),
             ("strip".to_string(), zone.strip),
@@ -1452,7 +1512,7 @@ impl GameUi {
     /// own keys repaint their rectangles, and the selection's zones are painted under them as a
     /// full paint draws them.
     pub(super) fn selection_repaints_all(&self) -> bool {
-        self.cutscene.is_some() || self.rts_view.confirm.is_some()
+        self.cutscene.is_some() || self.confirm.is_some()
     }
 
     /// The selection changed in a way [`GameUi::sel_key`] does not see (its bust was replaced
@@ -1546,7 +1606,7 @@ impl GameUi {
             // a change repaints their rectangles (UI-TREE-17).
             // The Abandon confirm lays its veil over the whole picture (UI-01-118).
             // The pause banner lies over the whole picture too.
-            (self.rts_view.confirm.is_some(), state.paused),
+            (hash_of(&self.confirm), state.paused),
             // The game menu is a zone of its own ([`ZoneKeys::menu`]): its page, hover and
             // values repaint the options window's rectangle, not the whole picture.
             // A cutscene's picture is the letterbox alone: the slide's next step and a new
@@ -1590,7 +1650,6 @@ impl GameUi {
                 self.rts_press.filter(|i| {
                     self.pointer.and_then(|(x, y)| self.rts_view.hit(x, y)) == Some(*i)
                 }),
-                self.build_press,
                 self.portrait_press,
                 self.armed_slot,
             )),
@@ -1647,32 +1706,77 @@ impl GameUi {
         hasher.finish()
     }
 
-    /// What the global build menu button and the open menu show: the view (entries, chosen
-    /// plan, scroll), the entry under the pointer and the one held down, the button's pressed
-    /// face and its place (the occupied worker slot moves it). A change repaints
-    /// [`GameUi::build_extent`] (REGRESS hudreg19: the menu opened with the panel's box only and
-    /// showed a few pieces of itself in the window).
+    /// What the global build menu button and the open menu show, whatever the pointer does: the
+    /// view (entries, chosen plan, scroll, queue), the art, the button and its place (the occupied
+    /// worker slot moves it). A change repaints [`GameUi::build_extent`] (REGRESS hudreg19: the
+    /// menu opened with the panel's box only and showed a few pieces of itself in the window).
+    /// What follows the pointer is [`GameUi::build_pointer`].
     fn build_key(&self) -> u64 {
-        let over_button = self.pointer.is_some_and(|(x, y)| self.hud.build_at(x, y));
-        let menu = self.build_menu.as_ref().map(|m| {
-            (
-                // The view hashes itself: the debug formatting built a string every frame the
-                // menu was open (B2).
-                hash_of(m),
-                self.pointer.and_then(|(x, y)| m.hit(x, y)),
-                self.pointer.and_then(|(x, y)| m.pager_hit(x, y)),
-                self.build_press,
-                self.pointer.and_then(|(x, y)| m.queue_hit(x, y)),
-            )
-        });
         hash_of(&(
-            menu,
+            // The view hashes itself: the debug formatting built a string every frame the menu
+            // was open (B2).
+            self.build_menu.as_ref().map(hash_of),
             self.build_menu_art.is_some(),
             self.hud.build_button_shown(),
             self.hud.build_button_area(),
-            over_button,
-            self.hud.build_down(),
         ))
+    }
+
+    /// The build menu's look that follows the pointer, as [`GameUi::draw_rts`] draws it. The
+    /// pager's arrows have no hover face.
+    fn build_pointer(&self) -> BuildPointer {
+        let menu = self.build_menu.as_ref();
+        let plan = self
+            .pointer
+            .and_then(|(x, y)| menu.and_then(|m| m.hit(x, y)));
+        BuildPointer {
+            plan,
+            pressed: self.build_press.filter(|i| plan == Some(*i)),
+            place: self.queue_slot_under_pointer(),
+            button: (
+                self.pointer.is_some_and(|(x, y)| self.hud.build_at(x, y)),
+                self.hud.build_down(),
+            ),
+        }
+    }
+
+    /// The boxes (surface pixels) that differ between two states of the pointer over the same
+    /// menu.
+    fn build_pointer_damage(
+        &self,
+        was: BuildPointer,
+        now: BuildPointer,
+        scale: UiScale,
+    ) -> Vec<Rect> {
+        let mut areas = Vec::new();
+        if was.button != now.button && self.hud.build_button_shown() {
+            areas.push(self.hud.build_button_area());
+        }
+        if let Some(menu) = self.build_menu.as_ref() {
+            if was.pressed != now.pressed {
+                areas.extend(
+                    [was.pressed, now.pressed]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| menu.entry_area_at(i)),
+                );
+            }
+            if was.place != now.place {
+                areas.extend(
+                    [was.place, now.place]
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|i| menu.queue_slot_area(i)),
+                );
+            }
+            if (was.plan, was.place) != (now.plan, now.place) {
+                areas.push(menu.footer_area());
+            }
+        }
+        areas
+            .into_iter()
+            .map(|a| surface_rect(a, 4, scale))
+            .collect()
     }
 
     /// The boxes (surface pixels) the build menu's button and the open menu cover.
@@ -1683,6 +1787,8 @@ impl GameUi {
         }
         if let Some(menu) = self.build_menu.as_ref() {
             out.push(surface_rect(menu.area(), 4, scale));
+            // A footer line longer than the panel is written past its edge.
+            out.push(surface_rect(menu.footer_area(), 4, scale));
         }
         out
     }
@@ -1784,6 +1890,22 @@ impl GameUi {
         self.hud_fonts.as_ref().and_then(|(_, set)| set.get(index))
     }
 
+    /// The damage numbers' face (`index`) and the outlined one of the names over the world, for a
+    /// window `height` pixels high.
+    pub fn world_faces(
+        &mut self,
+        height: u32,
+        index: u8,
+    ) -> (
+        Option<&sf_render::hud::FontAtlas>,
+        Option<&sf_render::hud::FontAtlas>,
+    ) {
+        self.ensure_hud_fonts(height);
+        self.hud_fonts
+            .as_ref()
+            .map_or((None, None), |(_, set)| (set.get(index), set.label()))
+    }
+
     /// The HUD faces for a window of this height, loaded on the first need.
     pub(super) fn ensure_hud_fonts(&mut self, height: u32) {
         let want = sf_ui::text::face_stem(8, height);
@@ -1837,7 +1959,8 @@ impl GameUi {
         // 1024x768 canvas that is then bilinearly downscaled (which smeared the subtitle at
         // low windows). The screen's own boxes say where it paints; a repaint clips to them.
         if let Some(screen) = self.cutscene.as_ref() {
-            screen.draw_scaled(surface, fonts, scale, ctx.tick);
+            let portrait = self.cutscene_portrait_surface();
+            screen.draw_scaled(surface, fonts, scale, ctx.tick, portrait);
             return PaintOut::default();
         }
         let PaintCtx {
@@ -1883,7 +2006,8 @@ impl GameUi {
             .draw_foreground(surface, fonts, scale, state, scene);
         sp.lap(1);
         if !self.hud.dialog_mode() {
-            let mut paint = sf_ui::Paint::filling(surface, &self.fonts, fonts);
+            let mut paint = sf_ui::Paint::filling(surface, &self.fonts, fonts)
+                .with_small_pictures(self.hud.small_pictures());
             self.draw_rts(&mut paint);
         }
         sp.lap(2);
@@ -1940,6 +2064,10 @@ impl GameUi {
         // The bind-point travel window over the HUD, as the inventory and trade windows are
         // (CAMPAIGN-01-14); the game menu draws above it.
         self.draw_travel_layer(surface, fonts);
+        if let Some(ask) = self.confirm.as_ref() {
+            let mut paint = sf_ui::Paint::filling(surface, &self.fonts, fonts);
+            sf_ui::rtspanel::draw_confirm(&mut paint, ask, self.monument_art.as_ref());
+        }
         self.draw_menu(surface, fonts);
         sp.lap(3);
         let tip = self.draw_tooltip(surface, fonts, scale, ctx);

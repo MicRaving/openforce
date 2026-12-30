@@ -33,11 +33,12 @@ expect bar.mode == none
 expect bar.listed == 0
 capture bar_nothing
 
-# The hero selected: the whole memory.
+# The hero selected: the bottom row shows the whole memory, the quick bar lists by the friend
+# relation to himself (QUICKSPELL-01-09) - Healing only, no Pain or Fire Burst under the portrait.
 setup select_hero
 wait 1s
 expect bar.mode == own
-expect bar.listed == 3
+expect bar.listed == 1
 capture bar_hero
 
 # Pointing at an enemy (the hero stays selected): r60 owner finding - a hover never changes the
@@ -46,7 +47,7 @@ let e = nearest hostile
 move figure $e
 wait 1s
 expect bar.mode == own
-expect bar.listed == 3
+expect bar.listed == 1
 capture bar_point_enemy
 
 # Selecting the enemy: the same list.

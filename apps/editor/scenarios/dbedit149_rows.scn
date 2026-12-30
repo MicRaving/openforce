@@ -1,0 +1,47 @@
+# apps/editor/scenarios/dbedit149_rows.scn - a row the mod added leaves again (EDAUD-11).
+#
+# What a modder does after a mistake in Game data: change one of the game's rows and put it back,
+# duplicate a row, delete the copy, and undo the delete. The captures show the details header in
+# each state (Reset everything on a changed row, Delete row on a row the mod added, both off on
+# the game's own row); the probes show the project History's step for each edit.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only dbedit149_rows --profile dev
+# Reference: golden/dbedit149_rows/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 600s
+
+newproject:Rows,@work/project,blank
+database:@install
+wait 8s
+data:kind=units
+wait 3s
+data:row=21
+wait 3s
+capture row_game
+expect tab == Game data
+
+# A game row that changed can be put back: Reset everything.
+data:set=2024,21,XP,42
+wait 2s
+capture row_changed
+probe history.last
+undo
+wait 2s
+capture row_reset
+probe history.last
+
+# A row the mod added can leave again: Delete row, and the delete undoes.
+data:dup=1
+wait 3s
+capture row_copied
+probe history.last
+data:delete
+wait 2s
+capture row_deleted
+probe history.last
+undo
+wait 2s
+capture row_undeleted
+probe history.last
+probe status

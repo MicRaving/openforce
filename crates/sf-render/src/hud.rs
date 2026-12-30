@@ -207,7 +207,7 @@ pub fn hud_layout_with_step(
 // ---------------------------------------------------------------------------------------------
 
 /// A rectangle on the surface: a position and a size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -1198,11 +1198,27 @@ impl FontAtlas {
         text: &str,
         rgb: [u8; 3],
     ) -> u64 {
-        let mut painted = 0u64;
-        if let Some(outline) = self.outline.as_deref() {
-            painted = painted.saturating_add(self.draw_pass(surface, x, top, text, outline, None));
-        }
-        painted.saturating_add(self.draw_pass(surface, x, top, text, &self.pixels, Some(rgb)))
+        self.draw_outline(surface, x, top, text)
+            .saturating_add(self.draw_ink(surface, x, top, text, rgb))
+    }
+
+    /// The first of [`Self::draw_text_tinted`]'s passes alone: the `_outline` sibling's texels.
+    pub fn draw_outline(&self, surface: &mut Surface, x: i32, top: i32, text: &str) -> u64 {
+        self.outline.as_deref().map_or(0, |outline| {
+            self.draw_pass(surface, x, top, text, outline, None)
+        })
+    }
+
+    /// The second pass alone: the plain sheet's ink in `rgb`.
+    pub fn draw_ink(
+        &self,
+        surface: &mut Surface,
+        x: i32,
+        top: i32,
+        text: &str,
+        rgb: [u8; 3],
+    ) -> u64 {
+        self.draw_pass(surface, x, top, text, &self.pixels, Some(rgb))
     }
 
     /// One draw pass of `text` at `(x, top)` reading the texels of `pixels` (the plain sheet or

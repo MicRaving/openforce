@@ -3,6 +3,7 @@
 # Greyfell. Each shot pins the camera (`view`, renderer space = cell * 1.4) so the ground inside a
 # decal and the ground beside it are both in frame; the luminance pair is measured from the PNGs.
 # Borderless at the monitor's size (a demo, not a golden); every state held to be judged.
+# owner-review: no solid black ground decals at rocks, monoliths and the gate
 set covers render
 set hdtextures on
 set windowmode borderless
@@ -22,6 +23,8 @@ weather clear
 wait 2s
 setup reveal all
 wait 2s
+# expect: the first views are not on Kathai; source: header
+expect map.stem == P209_Kathai
 # The hero's shine-through silhouette (UI-01, ours) tints the ground around him; the views below
 # are far from it, but a hero who walked on would not be.
 print hero
@@ -49,7 +52,7 @@ capture gate
 # Greyfell's meadow: the elf tree with its decal (cell 425,276) and the greenland rock (314,255),
 # the two the owner's captures show bare. (`set map` swaps the world in place: Greyfell's own
 # opening runs its cutscene on its own.)
-set map map/campaign/000_Greyfell.map
+set map map map/campaign/000_Greyfell.map
 wait_until phase == InGame within 300s
 speed 12
 wait_until cutscene == false within 300s

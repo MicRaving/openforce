@@ -8,7 +8,7 @@
 //! routes to the tab that carries its content ([`crate::sections::Section::route`]).
 //!
 //! A control that cannot do anything is drawn disabled and its hover text says why. The rail's
-//! one disabled item (Settings) names the lane that brings its window.
+//! bottom item opens the Settings tab.
 //!
 //! The shell ([`crate::app`]) owns the panels this is drawn in; [`title_bar`] and [`rail`] are
 //! content only.
@@ -111,13 +111,13 @@ pub enum BarAction {
     NewProject,
     OpenProject,
     OpenMap,
+    /// A blank map of a chosen size, ground, height and climate (EDAUD-47).
+    NewMap,
     /// The start page: recent projects, templates and the game folder.
     StartPage,
     SaveAs,
-    /// The Settings window (game folder, interface scale, autosave, recent projects).
+    /// Open the Settings tab (Ctrl+,, the rail's last item, the start page's Change).
     Settings,
-    /// The sound and video window (editav12's media library, which the Assets editor absorbs).
-    MediaLibrary,
     /// Export the mod for the original SpellForce (`crate::original`).
     ExportOriginal,
     /// Close the open project and return to the start page.
@@ -127,18 +127,19 @@ pub enum BarAction {
 
 impl BarAction {
     /// The menu entries, in the order the chip lists them (`None` is a separator).
-    pub const MENU: [Option<BarAction>; 13] = [
+    pub const MENU: [Option<BarAction>; 12] = [
         Some(BarAction::NewProject),
         Some(BarAction::OpenProject),
         Some(BarAction::OpenMap),
+        Some(BarAction::NewMap),
         Some(BarAction::StartPage),
         None,
         Some(BarAction::SaveAs),
         Some(BarAction::ExportOriginal),
         None,
         Some(BarAction::Settings),
-        Some(BarAction::MediaLibrary),
-        None,
+        // The sound and video window is gone (EDAUD-25): the Assets hub's Browse page holds the
+        // sound library, and its inspector plays every file.
         Some(BarAction::CloseProject),
         Some(BarAction::Quit),
     ];
@@ -149,11 +150,11 @@ impl BarAction {
             BarAction::NewProject => "New project",
             BarAction::OpenProject => "Open project…",
             BarAction::OpenMap => "Open map…",
+            BarAction::NewMap => "New map…",
             BarAction::StartPage => "Start page",
             BarAction::SaveAs => "Save as…",
             BarAction::Settings => "Settings…",
             BarAction::ExportOriginal => "Export for the original SpellForce…",
-            BarAction::MediaLibrary => "Sound and video…",
             BarAction::CloseProject => "Close the project",
             BarAction::Quit => "Close the editor",
             BarAction::Undo => "Undo",
@@ -173,15 +174,17 @@ impl BarAction {
             BarAction::NewProject => "Start a mod project with a name, a folder and a template",
             BarAction::OpenProject => "Open a mod project you saved earlier",
             BarAction::OpenMap => "Open a map from the game folder or a map file to edit it",
+            BarAction::NewMap => {
+                "Make a blank map: its size, ground, height and climate from the game's own options"
+            }
             BarAction::StartPage => "Recent projects, templates and the game folder",
             BarAction::SaveAs => "Save the current work under a new name or folder",
             BarAction::Settings => {
-                "The game folder, interface scale, language, autosave and recent projects"
+                "Open the Settings tab: the game folder, interface scale, language, autosave and recent projects"
             }
             BarAction::ExportOriginal => {
                 "Write the mod the way the original SpellForce 1.66 reads it"
             }
-            BarAction::MediaLibrary => "Hear the game's sounds and watch its movies",
             BarAction::CloseProject => "Close the project and go back to the start page",
             BarAction::Quit => "Close the editor",
             _ => "",
@@ -669,6 +672,8 @@ impl RailBadge {
                         Source::Quest => Section::Campaign,
                         Source::Script => Section::Scripts,
                         Source::Faction => Section::Factions,
+                        Source::Effect => Section::Effects,
+                        Source::Asset => Section::Assets,
                         // "Works in the original?" findings concern the whole mod.
                         Source::Original => Section::Project,
                     },
@@ -758,13 +763,10 @@ fn rail_item(ui: &mut egui::Ui, section: Section, active: bool, badges: &[RailBa
         ui.painter()
             .galley(pill.center() - galley.size() * 0.5, galley, colour);
         summary = format!(
-            "{summary}\n{} {} in the Problems dock",
+            "{summary}\n{} {}{} in the Problems dock",
             badge.count,
-            if badge.error {
-                "error(s)"
-            } else {
-                "warning(s)"
-            }
+            if badge.error { "error" } else { "warning" },
+            crate::ui::widgets::plural_suffix(badge.count)
         );
     }
     let response = response.on_hover_text(summary);
@@ -1046,11 +1048,11 @@ mod tests {
                 "New project",
                 "Open project…",
                 "Open map…",
+                "New map…",
                 "Start page",
                 "Save as…",
                 "Export for the original SpellForce…",
                 "Settings…",
-                "Sound and video…",
                 "Close the project",
                 "Close the editor"
             ]
@@ -1085,6 +1087,8 @@ mod tests {
             vec![row(Severity::Warning, Source::Faction)],
         );
         problems.set(Source::Script, vec![row(Severity::Info, Source::Script)]);
+        problems.set(Source::Effect, vec![row(Severity::Error, Source::Effect)]);
+        problems.set(Source::Asset, vec![row(Severity::Warning, Source::Asset)]);
         let badges = RailBadge::of(&problems);
         assert_eq!(
             badges,
@@ -1096,6 +1100,16 @@ mod tests {
                 },
                 RailBadge {
                     section: Section::Factions,
+                    count: 1,
+                    error: false
+                },
+                RailBadge {
+                    section: Section::Effects,
+                    count: 1,
+                    error: true
+                },
+                RailBadge {
+                    section: Section::Assets,
                     count: 1,
                     error: false
                 },

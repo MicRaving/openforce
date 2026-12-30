@@ -221,18 +221,74 @@ fn a_pak_entry_is_read_at_its_offset_and_reports_its_compression() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The 2026-12-12 audit's PAK finding: an entry that declares `u32::MAX` bytes is refused at
+/// index time, so a read never reserves 4 GiB before failing. On the old code the entry was
+/// indexed and the first read allocated the whole declared size; this test's "not indexed"
+/// assert fails before any read could allocate.
 #[test]
-fn a_pak_entry_past_the_end_of_the_file_is_an_error() {
+fn a_pak_entry_of_four_gigabytes_is_refused_before_it_is_allocated() {
+    let dir = scratch("pak-huge");
+    let pak = write_file(&dir, "archive.pak", b"four bytes here");
+    let mut vfs = Vfs::new();
+    let entries = vec![
+        ("real.bin".to_string(), 0u64, 4u32, false),
+        ("huge.bin".to_string(), 0u64, u32::MAX, false),
+    ];
+    vfs.add_pak_index("", &pak, entries).unwrap();
+    assert_eq!(vfs.read_virtual("real.bin").unwrap(), b"four");
+    assert!(
+        vfs.resolve("huge.bin").is_none(),
+        "the span past the archive is not indexed"
+    );
+    assert!(vfs.read_virtual("huge.bin").is_err());
+    assert!(vfs.read_stored("huge.bin").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An entry that claims more than the archive holds is skipped (the entries that fit stay
+/// readable) and reading it is an error. The old code indexed it and let `read_at` reserve the
+/// declared size before the read found the file short.
+#[test]
+fn a_pak_entry_past_the_end_of_the_file_is_not_indexed() {
     let dir = scratch("pak-short");
     let pak = write_file(&dir, "archive.pak", b"short");
     let mut vfs = Vfs::new();
-    vfs.add_pak_index("", &pak, vec![("x.bin".to_string(), 0u64, 4096u32, false)])
+    vfs.add_pak_index(
+        "",
+        &pak,
+        vec![
+            ("ok.bin".to_string(), 0u64, 5u32, false),
+            ("x.bin".to_string(), 3u64, 4096u32, false),
+        ],
+    )
+    .unwrap();
+    assert_eq!(vfs.read_virtual("ok.bin").unwrap(), b"short");
+    assert!(
+        vfs.resolve("x.bin").is_none(),
+        "the oversized entry is skipped"
+    );
+    assert!(vfs.read_virtual("x.bin").is_err());
+    assert!(vfs.read_stored("x.bin").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The index check is a snapshot of the mount: an archive that shrinks afterwards is still
+/// refused at read time, before the declared length is reserved, and the error names the
+/// span and the file's real length. The old code allocated the declared size and reported
+/// only the failed read.
+#[test]
+fn a_span_past_an_archive_that_shrank_after_mounting_is_refused_at_read_time() {
+    let dir = scratch("pak-shrink");
+    let pak = write_file(&dir, "archive.pak", &[7u8; 64]);
+    let mut vfs = Vfs::new();
+    vfs.add_pak_index("", &pak, vec![("big.bin".to_string(), 0u64, 64u32, false)])
         .unwrap();
-    let err = vfs.read_virtual("x.bin").expect_err("must not succeed");
+    std::fs::write(&pak, b"tiny").unwrap();
+    let err = vfs.read_virtual("big.bin").expect_err("must not succeed");
     let text = err.to_string();
     assert!(
-        text.contains("short") && text.contains("4096"),
-        "the error names the file and the claim: {text}"
+        text.contains("past the end") && text.contains("4 bytes"),
+        "the read refuses the span against the file's real length: {text}"
     );
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -3,6 +3,7 @@
 # hidden band takes the side's tint: the player's own green, a neutral's yellow, a goblin's red
 # (the owner's round-47 finding was that only the player's units shone through).
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: checks nothing: no expect, no active golden
 set window 1280 720
 set autostart on
 set speed 3

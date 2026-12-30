@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# versus226_seats8 (UI-01-328, versus226 follow-up): the stage rows at 1280x720 on The_Pit's
+# 8 seats, on the free game page and on the LAN host lobby, with the 7th row's Status list open.
+set covers ui
+set config apps/openforce/scenarios/fixtures/mapinfo223.cfg.txt
+set mods apps/openforce/scenarios/fixtures/mods_restore26c
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_port 25481
+set mp_map The_Pit
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+expect lobby.map == "The_Pit"
+# The single free game's stage: 8 rows, default Human / Closed slots.
+click button Accept
+wait 1s
+expect lobby.stage == true
+capture versus226_free8
+click button Box(Seat(6))
+wait 1s
+expect lobby.open == Some(Seat(6))
+capture versus226_free8_status_open
+click button CloseLists
+wait 500ms
+click button Cancel
+wait 1s
+# The LAN host lobby on the same map: 8 rows with the Status drop-downs.
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Host
+wait_until mp.role == "host" within 30s
+wait 1s
+expect lobby.stage == true
+capture versus226_lan8
+click button Box(Seat(6))
+wait 1s
+expect lobby.open == Some(Seat(6))
+capture versus226_lan8_status_open
+expect errors.total == 0

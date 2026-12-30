@@ -71,18 +71,25 @@ tab's **Load** button.
 
 - The **OpenForce Editor** mark and the **project chip** come first. The chip shows your project's
   name, its version and a dot: green when everything is saved, amber when there are unsaved
-  changes, grey ("not saved yet") for a new project with no file and no edit. Click the name for the project menu: **New project**, **Open project…**, **Open map…**,
+  changes, grey ("not saved yet") for a new project with no file and no edit. Click the name for the project menu: **New project**, **Open project…**, **Open map…**, **New map…**,
   **Start page**, **Save as…**, **Settings…**, **Sound and video…**, **Close the project** and
   **Close the editor**.
 - **Undo** and **Redo** are icon buttons; hover one to hear which edit it would take back and on
   which section.
 - **Save** (Ctrl+S) saves everything: the project, the map, the tables, the quests and
-  dialogs, the cutscenes, the scripts, the effects and the UI layouts. Files an editor changed
-  wait for this one Save; the status line names what is unsaved.
+  dialogs, the cutscenes, the scripts, the effects, the UI layouts, the skins, the factions
+  (their rows and the AI profile they write into `ai/profiles.json`) and the saved game's quest
+  book. Files an editor changed wait for this one Save; the status line names what is unsaved.
+  Undo and redo reach every section that edits (their licence steps and the Project page's
+  name, version and dependencies included). Two corners stay outside: the save game's quest
+  book undoes on its own page only, and the Assets hub's **removals** are not undoable — a
+  removed asset's files wait for the Save, and **Discard** at the save-first question keeps
+  them.
 - **Leaving with unsaved work.** Opening another project, New, **Close the project** and closing
-  the editor (the menu or the window's X) ask first: **Save and continue**, **Discard the
-  changes** or **Cancel**, with the list of what would be lost. Save writes everything and then
-  goes on; Discard throws the edits away and goes on; Cancel stays where you are.
+  the editor (the menu or the window's X) ask first in a modal window that blocks the editor behind
+  it: **Save and continue**, **Discard the changes** or **Cancel**, with the list of what would be
+  lost (the saved game's edited quest book included). Save writes everything and then goes on;
+  Discard throws the edits away and goes on; Cancel stays where you are.
 - **Search anything, or run a command…** (Ctrl+K) opens the command palette; Ctrl+P opens the same
   window on everything instead (see 4.1).
 - At the right edge: **Check mod**, followed by the number of errors and warnings it found, the
@@ -104,8 +111,10 @@ amber when there are only warnings (Maps, Campaign, Scripts, Factions, and Proje
 package check).
 
 The one you are on is amber, with a bar at its left edge. Hover an item for what it holds; the
-status line also names it. **Settings** at the bottom opens the settings window (section 10):
-the game folder, the interface scale, the language, autosave and the recent projects.
+status line also names it. **Settings** at the bottom opens the Settings tab in the main area
+(section 10): the game folder, the interface scale, the language, autosave and the recent
+projects. It is an ordinary tab: it opens beside the sections, remembers its page, switches away
+when you pick another section, and Ctrl+, (Go to Settings) or the command palette opens it too.
 **Factions** opens its own editor (section 5.2); **Spells** opens its own editor (section 5.11);
 Assets opens the Assets section (section 5.9): the browser over your mod's and the game's
 pictures, sounds, models and videos, the import page, and the interface skins and layouts tools.
@@ -130,12 +139,19 @@ marked **overrides the game's**.
 **The dock** under the working area has three tabs:
 
 - **Problems** is one list every check feeds, live: the open map's lint, **Check mod**'s package
-  check, the quest page's book and map flow, the open script's syntax, and the faction completeness
-  rules. Rows read errors first, then warnings, then notes; each names where it is and what it says,
+  check, the quest page's book and map flow, the open script's syntax, the faction completeness
+  rules, the mod's effect scripts and the open effect's save check, and the Assets hub and Import
+  page (a mod file with no licence, a queued import missing its licence, a failed import). A
+  syntax error in the game's read-only script is a note, not an error, and adds no badge count.
+  The dock's **Works in the original?** switch adds the export-for-the-original
+  window's modding-compatibility rules to **Check mod** while it is on; each finding names its
+  row of `docs/MODDING-COMPAT.md`.
+  Rows read errors first, then warnings, then notes; each names where it is and what it says,
   and its **Go** opens that place (the map cell, the table row, the quest, the script line, the map
-  file). A row with a **Fix** repairs it in one click - today the mod manifest (`sfmod.json`), which
-  a **Fix** rewrites from the project and then checks again. Errors and warnings count beside the
-  tab's name and beside **Check mod** in the title bar.
+  file, the Effects editor, the Assets hub or its Import page). A row with a **Fix** repairs it in
+  one click - today the mod manifest (`sfmod.json`), which a **Fix** rewrites from the project and
+  then checks again. Errors and warnings count beside the tab's name and beside **Check mod** in
+  the title bar.
 - **History** is the project's own list of named steps: painting a map stroke, changing a table
   value, renaming a building in the Factions view. The step you are on is marked; the steps above
   it are applied, the dimmed ones below it can be redone. Click a step to jump to it: the editor
@@ -275,32 +291,44 @@ If something does not work, go to section 9.
 | Keys | What it does |
 |---|---|
 | Ctrl+K | **Run a command**: every action of the editor, searchable |
-| Ctrl+P | **Go to anything**: a map, a table, a row, a script or a faction |
+| Ctrl+P | **Go to anything**: a map, a table, a row, a script, a faction, an effect, a cutscene, an asset, an NPC, a text or a spell line |
 | F1 | Show every command and its key, and rebind any of them |
 | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / redo on the tab you are on |
 | Ctrl+S | Save everything: project, map, tables, quests, dialogs, cutscenes, scripts, effects, layouts |
 | Ctrl+O | Load a project or a map |
 | Ctrl+1 … Ctrl+9 | The rail's first nine items: Maps, Campaign, Cutscenes, Game data, Factions, Spells, Effects, Scripts, Assets |
 | Ctrl+Shift+P | Show the Problems dock |
+| F7 | **Check mod**: check the saved project's files, links, scripts and mod conflicts |
 | F5 | Play on the map |
 | V, 1, 2, 3, B, S, P, M (Map tab) | The tool strip's tools: Select, Sculpt, Paint, Water, Place, Start points, Portals, Measure (section 5.1) |
 | Alt+1 … Alt+4 (Map tab) | The sculpt brush: Raise, Lower, Smooth, Flatten (also in the Sculpt inspector, with size and strength). Like the tool keys and T, they do nothing while you type in a field |
 | T (Map tab) | Toggle **Show tiles** |
-| Esc | Let go of the thing you are holding for placing; with nothing held, clear the selection |
+| Esc (Map tab) | Let go of the thing you are holding for placing; with nothing held, clear the selection |
 | Shift+click / drag on empty ground (Map tab) | Add a placed thing to the selection / select everything in a box |
-| Del | Delete the selected placed things |
-| Ctrl+D | Copy the selected placed thing |
+| Del (Map tab) | Delete the selected placed things |
+| Ctrl+D (Map tab) | Copy the selected placed thing |
+| Ctrl+C / Ctrl+V (Map tab) | Copy the selected placed things with their relative layout to the clipboard / paste them at the cursor - one step, judged by the same placement rule; the clipboard survives a map change, so a camp can be copied into another map |
 | Tab (Map tab) | Cycle through the things under the cursor |
 | Ctrl + mouse wheel | Turn the held or selected placed thing in steps of 15° (hold Shift for 1°) |
 | `[` / `]` (Map tab) | Turn the held or selected placed thing by 15° (Shift: 1°) |
 | Arrow keys (Map tab) | Nudge the selected placed things one cell (right = +x, down = +y on the map) |
+| Ctrl+F (in a section) | **Find in this section**: focus its search field (Maps, Game data, Factions, Spells, Effects, Campaign's Texts view, Cutscenes, Scripts, Assets, Settings) |
+| Del (in a section) | **Delete** the selection where the section has that action: a placed thing (Map), the selected quest of the book (Campaign's Quests view), a timeline block (Cutscenes), a chosen import of this mod (Assets, asks again to confirm) |
+| F2 (in a section) | **Rename**: focus the name field of the selected row (Game data), quest (Campaign's Quests view) or effect (Effects) |
+| Ctrl+D (in a section) | **Duplicate** the selection where the section has that action: a placed thing (Map), the selected row (Game data), a faction (Factions opens the Duplicate dialog), a quest (Campaign's Quests view), an effect (Effects), a cutscene (Cutscenes), a spell line (Spells) |
 | Ctrl+F / Ctrl+G (Scripts) | Find / go to line |
 | Ctrl+Space (Scripts) | Offer completions for the game's script functions |
 | W A S D, Q E, arrow keys, Shift (Cinematics, free fly) | Move, change height, turn, go faster |
+| Ctrl+Enter (Cutscenes) | Apply the subtitle or name text you are typing into a timeline action (Enter breaks the line instead) |
+| Arrow keys, Enter, Esc (Ctrl+P window) | Move the selection / open the chosen thing / close the window |
 
 The keys follow the tab you are on: Undo on the Campaign tab undoes the campaign editor's last
 step (the project History), on the Map tab the map's last edit (terrain or placement, whichever
-came last).
+came last). While a text field has the keyboard it keeps Ctrl+Z/Ctrl+Y (its own text undo), the
+section's Find/Delete/Rename/Duplicate keys, the Map tab's Esc/Del/Ctrl+D/Tab/arrows and the
+Cutscenes timeline's Esc/Del and free-fly camera keys. The section commands are in the command
+palette (Ctrl+K) too; on a tab without that action they say why in the status line instead of doing
+nothing.
 
 ### 4.1 Run a command (Ctrl+K) and go to anything (Ctrl+P)
 
@@ -308,9 +336,12 @@ The search box in the title bar (or **Ctrl+K**) opens the command palette: type 
 what you want to do — *save*, *check*, *faction*, *output*, *audio* — and press Enter. Every row
 shows the command, the place it belongs to and its key. **Ctrl+P** opens the same window with
 everything instead of the commands: the rail's sections, the five tables, every named unit,
-building, item, object and spell, the races, the campaign's quests, the maps of the game folder and
-your mod, and the scripts. Typing `orc grunt` finds the unit; Enter opens it in Game data with that
-row selected. A quest's row opens its map and the Quests view.
+building, item, object and spell line, the races, the campaign's quests, the maps of the game folder
+and your mod, the scripts, your mod's effects, the cutscene scripts, the Assets hub's files, the
+NPCs (each platform's `n<NPC>.lua`), the text table's rows and the spell lines. Typing `orc grunt`
+finds the unit; Enter opens it in Game data with that row selected. A quest's row opens its map and
+the Quests view, a spell line opens the Spells editor on that line, a text row opens in Game data,
+an effect in Effects, a cutscene in Cutscenes and an asset in the Assets hub.
 A command that cannot act yet (Play without a map, Check mod without a saved project) says why in
 the status line instead of doing nothing.
 
@@ -318,12 +349,14 @@ the status line instead of doing nothing.
 
 **F1** opens the keyboard overlay: every command, its group, its key, and a **Rebind** button.
 Press **Rebind**, then the key you want; **Reset** gives one command its default back and **Reset
-all keys** gives every one of them back. The same list is in **Settings → Keyboard shortcuts**, with
-**Change** and **Reset** on each row. The keys are saved with the editor's settings
+all keys** gives every one of them back. The same list is in the **Settings** tab's **Editor** page,
+**Keyboard shortcuts** fold, with **Change** and **Reset** on each row. The keys are saved with the editor's settings
 (`editor-settings.json`), so they last between runs. Two rules: one key belongs to one command
 (rebinding a key that another command had takes it away from that command, and the overlay says
-which one lost it), and a key needs Ctrl or Alt unless it is an F-key — otherwise typing in a text
-field would trigger commands.
+which one lost it), and a key needs Ctrl or Alt unless it is an F-key - otherwise typing in a text
+field would trigger commands. A section command (Find, Delete, Rename, Duplicate) may also use a
+named key that types no text, such as Delete or an arrow key; it only fires in a section that
+answers it and never while a text field has the keyboard.
 
 ## 5. The sections
 
@@ -378,6 +411,14 @@ chip (the active tool, the cell and its height, the measure line).
 shows the **lint chip**: "Lint: clean", "Lint: N issue(s)" or "Lint: changed" once the map changed
 after the last run. The lint runs by itself shortly after every edit and its findings are in the
 dock's **Problems** tab; the chip's click runs it again at once.
+
+**New map** (*File → New map…*, also in the command palette) makes a blank map from the game's own
+options: the **size** (256, 512 or 1024 cells a side, the sizes the shipped maps use), the base
+**ground** (the ground table's 31 texture slots, each named by the install's own texture kind and
+shown as a small swatch of the texture — EDNAV-1), a flat **height** and the **climate** (the eight
+shipped weather types). It is written at once under the project's `maps/` folder (or the path you
+type), listed as the project's content and opened in the Map tab. An existing file is refused, never
+overwritten.
 
 **Show tiles**: unticked, the map is drawn as the game draws it; ticked, every cell is a flat colour
 for its tile type.
@@ -451,36 +492,77 @@ tabs in the middle, and watch the **Completeness** column on the right.
   building/unit/creature/item/text pair, the relation cells and the checklist score) — the real
   allocation run on a preview, so Create writes exactly what the review named.
 - **Overview** names what the faction is: its race row (2022), its diplomacy faction, what it was
-  copied from, the AI default and the kit's size.
+  copied from, the AI default and the kit's size. Its **Balance against the six** block compares
+  the kit's 14 measures with the range of the six playable races, measured live from the same
+  tables: buildings, start roots, build-tree depth, roster units, research rows, unit spell rows,
+  goods spent (at least two), cheapest/dearest/average building cost, cheapest/dearest/average
+  unit cost and worker runes, with a badge per row and a balanced count (the `faction.balance`
+  probe prints the same verdict).
 - **Roster** lists the monument board (the units a monument offers) and the race's other units.
-  Select a unit to change its **training cost** (2028: a goods picker and an amount per row) and
-  the **buildings that train it** (2001). The buttons at the bottom open the unit's own row and its
-  equipment, spells and loot in Game data. **Add a unit from the game** under the list copies one of
-  the game's units into this race (its creature, costs, equipment and a monument plan row) as one
-  History step; a double click adds it, and `faction:add=unit` does the same in a script.
+  Select a unit to change its **training cost** (2028: a goods picker and an amount per row), the
+  **buildings it requires** (2001 - the engine reads them as all-of: every listed building must
+  stand complete before the unit can start) or **Remove unit** (its plan item,
+  requirement rows, costs, equipment, spells, loot, engine row and unit row in one History step).
+  The unit's **Spells** (2026) and its creature's spells (2067) are picked here too: the combo
+  lists the game's spell rows by their spell line's name, a click adds one and a row's cross
+  removes one, each set in one History step (the buttons beside them open the raw rows in Game
+  data). **Add a unit from the game**
+  under the list copies one of the game's units into this race (its creature, costs, equipment and
+  a monument plan row) as one History step; a double click adds it, and `faction:add=unit,ID` does
+  the same in a script.
 - **Buildings & tech** is the graph described under Game data below: requirement edges, the node
   inspector, costs, produced units, research and the loop/missing/unreachable marks. **Add a
   building from the game** under the graph copies one building of the game into this race with its
-  costs, ground outline and engine role — as a start root, or (when a node is selected) requiring
-  that node. The copied model and footprint are written by the next Save.
+  costs, ground outline and engine role - as a start root, or (when a node is selected) requiring
+  that node. The copied model and footprint are written by the next Save. The inspector's
+  **Produce a unit** and **Add research** pickers attach a product to the selected building;
+  **Add research** copies a shipped research row (cost, time, icon, texts and the engine family
+  row) onto the building. A research product's own **cost columns** (the seven goods), its
+  **research time** and its **icon mesh** are edited in the inspector itself (the faction-editor
+  gaps: they were Game-data-only), and a copied research row can be **deleted** there (its row
+  and its engine-family row in one step, Ctrl+Z brings it back). The inspector's **Model** picker
+  chooses the building's
+  `script/sql_building.lua` row from the shipped building library (with its mesh names shown):
+  the engine role (2033 `EngineBuilding`) stays, the 2030 footprint follows the chosen model (or,
+  when that model has no footprint, the footprint of the building whose engine role it plays),
+  and the 2029 rotation centre/angle follow the model. A scripted run edits the same fields with
+  `faction:add=upgrade,SOURCE,BUILDING`, `faction:building-model=BUILDING,SOURCE`,
+  `faction:building-cost=ID,GOOD,AMOUNT,...`, `faction:requires=BUILDING,REQUIRES` and
+  `faction:life=BUILDING,N`; `faction:unit-cost=ID,GOOD,COUNT,...` and
+  `faction:unit-at=UNIT,BUILDING` set a unit's costs and its required building (the 2001 row:
+  the building that must exist before the unit can be produced), `faction:remove=unit,ID`
+  removes it, `faction:icon=ITEM,MESH` sets a plan item's icon mesh, and
+  `faction:rename-building/unit/upgrade/item/object=ID,NAME` (or
+  `faction:name=TEXTID,*,WORDS`) rewrites a row's name in every language; renaming a building or
+  unit also renames its own plan items (2003 `BuildingID`/`UnitID` rows of the race). A
+  `faction:place-start-kit[=SEAT]` step places the start kit's buildings (AI & start) into the
+  open map's starting-buildings chunk (0xB) around its first start point, owned by `SEAT` (1 by
+  default) and of the faction's race. A `faction:scroll=N` step scrolls the roster's
+  details or the tech inspector to its section (the scenario captures' way past the fold).
 - **Economy** sets the **small, medium and large headquarters** (the first edit writes the race's
   own extension row) and shows the **worker cap** those raise (20 without one, then 30, 40, 50),
-  the monument object (who raises the worker), the worker rune, the goods the kit spends and the
-  engine's start resources. The cap and the army caps are engine constants: no faction row stores
-  them.
+  the monument object (who raises the worker), the worker rune, the **Worker body** picker (plain
+  and employed figure-part items: the six races' engine pair by default, or the race's own pair
+  in chunk 2038 - the Undead choose Skeleton Normal 453 and Ashbone 499), the goods the kit spends
+  and the engine's start resources. The cap and the army caps are engine constants: no faction
+  row stores them. A scripted step sets the body pair with `faction:worker-body=PLAIN[,EMPLOYED]`.
 - **Relations** is the faction's own row of the diplomacy table: one value per other faction, with
   **Hostile / Neutral / Friendly** presets (the engine compares the sign). The cells other factions
   aim at this one are shown below, read-only, because they belong to their row.
 - **Look & names** is the faction's identity. Pick its **colour** (a palette or a `#rrggbb` field)
   and its **crest** (the editor's own symbols): the mark shows in the list, the header, the wizard
-  and the try dialog. Then every name and description the faction references — its own name, its
-  buildings', units', runes', plans' and upgrades' — with **one field per language** the game data
+  and the try dialog. Then every name and description the faction references - its own name, its
+  buildings', units', runes', plans' and upgrades' and the monument object's - with **one field per language** the game data
   carries; **Fill missing** writes the English words into every language a row lacks, and each edit
-  is one named History step. The bottom of the tab names the plan icons and the units whose portrait
-  has no equipment or head yet, with **Open row** for the Game data row. Colour and crest are the
+  is one named History step. The names check also fails while any name or description still
+  carries the wizard's `(copy)` suffix, and the tab shows a `(copy)` badge with the count. The
+  bottom of the tab names the plan icons (the check fails on a plan with no resolvable 2012
+  picture, such as an empty mesh or the game's `ui_oth_dummy` red-cross placeholder) and the units
+  whose portrait has no equipment or head yet, with **Open row** for the Game data row. Colour and
+  crest are the
   project's presentation (the engine has no per-race colour or crest column): they live in
-  `layout/factions.json` inside the project, and **Save** writes it with the rest
-  (`docs/spec/EDITOR-FACTION-8`).
+  `layout/factions.json` inside the project, and **Save** writes it with the rest. The game does
+  not read them; they are there for projects that want to show them.
 - **AI & start** edits how a computer player of this race plays a free game, then shows the race's
   start buildings and monument type. Every field starts **Automatic** (the difficulty and the
   race's data decide). You can override the **defence** (Light, Choke points, Fortified), shift the
@@ -495,7 +577,10 @@ tabs in the middle, and watch the **Completeness** column on the right.
   project and starts the game on it (`openforce --freegame <stem>`, the project mounted as the mod)
   with the free game's ready-made hero. **Write the map only** does the copy without starting the
   game; the map is then in the mod's own Free Game list.
-- The **Roster** and **Buildings & tech** tabs show how many units and buildings the race has.
+- The **Roster** and **Buildings & tech** tabs show how many units and buildings the race has; the
+  header and Overview spell out the units as e.g. *8 army + 6 engine/summon unit(s)* when the kit
+  also carries the race's engine units (titan, towers, swarm, siege), so they agree with the
+  roster's monument-board count.
 - **Completeness** (with a bar for the share of checks that pass) runs the twelve checks the moment something changes: race row and relations,
   headquarters, worker, monument, building costs, reachability, army costs, start buildings, names,
   icons, relations and the AI default. **Fix** jumps to the tab that owns a failure and selects the
@@ -508,6 +593,27 @@ project, and **Undo** / **Redo** work as everywhere else. Each edit is also one 
 project's **History** (the dock below), so you can see what you changed and jump back to it.
 **New faction…**, **Duplicate faction…** and **Validate the faction** are also in the command
 palette (Ctrl+K), so you can reach them without leaving the keyboard.
+
+**The Undead example** (`apps/editor/examples/undead-faction/`) is a faction built end to end in
+this editor by the scenario `apps/editor/scenarios/undead146_faction.scn`: the Dark Elf kit is
+copied with the wizard, its eight roster units are removed and replaced by eight undead units
+from the game's library (skeletons, spectre, zombie, ghoul, lichking; copied engine meshes by
+name) with their own plan icons, 17 buildings take the game's undead building models
+(148/149/153/210/211: Grave, Bone Tower, Crypt, Great Bone Towers), the race's workers wear
+skeleton body items 453/499 (chunk 2038), every building and unit is priced in Stone and Wood,
+every name and description (including the monument, headquarters, worker runes and plan items) is
+rewritten with no `(copy)` left, an AI profile is saved and the balance block reads **balanced
+14 / 14** with 12 / 12 completeness checks. The example ships as a recipe (`recipe.json`: the
+mod's own keys, the game rows each copy comes from, its own names and texts - no game data);
+the full mod project is built from the recipe against your install at run time
+(`crate::faction::undead_example::build` in the editor crate). **Open the Undead example** and
+look at it: the start page's **Open the Undead example…** button (and the same button on the
+Factions page) asks for an empty folder, builds the complete project from the recipe against
+your install on a background job, and opens it like any project. Without a game folder the
+editor says so: the example builds from your install, so set the game folder first. A folder
+that already holds files is refused - the example never overwrites your own edits. From the
+command line the same entrance is `openforce-editor --undead-example DIR`. The example's story
+and what it covers are described in its README (`apps/editor/examples/undead-faction/README.md`).
 
 ### 5.3 Game data
 
@@ -641,7 +747,9 @@ editor. The four views sit in one segment row at the top of the list:
   opens it (the quest and hero level, or the map's own script). Click a map's portal line (or
   its row in the list) to set what opens that portal: **when a quest is solved** (search it) and/or
   **at hero level** (0 = any). The inspector shows the selected map's doors, what carries over to the
-  next map under **Doors**; **Add map**, **Link unit** and **NPC script** beside it hold the forms. The **Check** names maps no portal reaches,
+  next map under **Doors**; **Add map**, **Link unit** and **NPC script** beside it hold the forms.
+  **Link unit** has no fields: its button shows the Map tab, where the selected unit's NPC id and
+  side are set under **Story character** and saved with the map. The **Check** names maps no portal reaches,
   portals that lead nowhere, gates that wait for an unknown quest and gates that do not close the way
   (the line names the leaking cells; close them in the Map tab).
 - **Quests**: the selected map's quest book. Pick a quest to edit it in the centre; the game's own
@@ -669,8 +777,9 @@ Things that apply to all four views:
    step** there (new quest “The Keeper's Gate”, "text 4711 (English): edited", "npc 3260:
    add a dialog line"), whichever editor made the step before it. A sentence typed in one field is
    one step (changes within a second join). The chain forms (add a map, the first map of a new
-   campaign, link a placed unit, a new NPC script) are one step each too, and their write waits
-   for the Save like every other.
+   campaign, a new NPC script) are one step each too, and their write waits
+   for the Save like every other. **Link unit** writes nothing: it sends you to the Map tab, where
+   the unit's NPC id and side are edited with the map and saved with it.
 4. **Go to anything** (Ctrl+P) searches the campaign's quests by name next to maps, tables, rows,
    scripts and factions; picking one opens its map and the quest in the Quests view.
 5. The old page names still work in scripts and this guide: **Maps and dialogs** is the Maps,
@@ -679,9 +788,9 @@ Things that apply to all four views:
 
 #### The quest editor (the Quests view)
 
-1. Pick the **map** in the Maps view first. Its characters (units that have an NPC id; give a placed
-   unit one with **Link unit** in the Maps inspector), its portals and its start points
-   become the choices of the objectives.
+1. Pick the **map** in the Maps view first. Its characters (units that have an NPC id; select a
+   placed unit in the Map tab and give it one under **Story character** in the inspector), its
+   portals and its start points become the choices of the objectives.
 2. Press **New quest**. Type its **Name** and **Description** (what the quest book shows). Tick **Story
    quest** for a main quest. It starts with **no objective**: add the first one under Objectives.
 3. **Begins**: "when the map starts", or press **+ is solved** and search for the quest that must be done
@@ -714,8 +823,9 @@ Things that apply to all four views:
 **Open a save game…** in the toolbar shows **Edit a saved game's quests** as a fold above the
 editor. It edits a saved game's quest states: choose the saved game file (`.sav`) with
 **Browse...** (or type it) and press **Open**; change a quest's state or counter, give a new file
-name in **Save changes as** and press **Write the edited save**. The save that was read is never
-overwritten.
+name in **Save changes as** and press **Write the edited save** - or press the one **Save**
+(Ctrl+S), which writes it too. The save that was read is never overwritten, and an edited book
+that is not written yet is part of the unsaved work the Close question lists.
 
 ### 5.6 Cutscenes
 
@@ -773,7 +883,9 @@ into your mod folder.
    talk" or "Actor walks to a point".
 4. **Timeline**: drag a block onto a row at the time you want (or click the block, then the row).
    Drag a block to move it in time or to another actor's row; drag the right edge of an effect to
-   make it longer or shorter. Ctrl or Shift + click selects several blocks; **Delete** removes
+   make it longer or shorter. Shift + click adds a block to the selection, Ctrl + click toggles
+   one, and a drag in the empty timeline draws a box around the blocks it touches; **Delete**
+   removes
    them. **Snap** lines blocks up with each other and with whole seconds; **Length (s)** sets the
    scene's length; **Add row** adds an actor row.
 5. **Block settings** (right bar): select a block to see all its settings, for example the actor
@@ -856,9 +968,12 @@ what **Play** starts. Under it stands the project file itself and the package.
   under `maps/`), **Units** (the units placed on those maps and the unit rows your mod changes),
   **Spells** (the spell rows and spell lines you changed), **Scripts** (the `.lua` files under
   `script/`, your own and your overrides), **Quests** (the quests your mod adds to a map's quest
-  book) and **Assets** (pictures, sounds, models and videos your mod ships). Each row's **Open**
-  goes to the editor that owns it. The counts are read when the page opens and after each Save;
-  a file that cannot be read is named under the list instead of being counted.
+  book), **Assets** (pictures, sounds, models and videos your mod ships), **Factions** (the race rows
+  you change), **Effects** (the effects your `object/` scripts save), **Cutscenes** (the cutscene
+  scripts under `script/`), **Dialogs** (the NPC dialog scripts, `n<NPC>.lua`) and **Layouts** (the
+  interface layouts under `ui/layout/`). Each row's **Open** goes to the editor that owns it. The
+  counts are read when the page opens and after each Save; a file that cannot be read is named
+  under the list instead of being counted.
 - **Live check** is the same list as the **Problems** dock: the open map's lint, the export check,
   the open script's syntax, the quest book and the faction rules. **Check the mod now** runs the
   export check (it is the title bar's **Check mod**); every row's **Go** opens the place it names
@@ -867,7 +982,9 @@ what **Play** starts. Under it stands the project file itself and the package.
   Entering the page runs the export check once, so it opens on the project's current state.
 - **Play** is what the **Play** button (F5) starts, kept in the project file:
   - **Start** - **A map** (the usual), **The campaign** or **Free game**. The campaign and the free
-    game start the game at its own menu with your mod loaded; a map starts the live view on it.
+    game start the game at its own menu with your mod loaded; a map starts the full game on it at
+    once (its scripts, HUD and in-game menu, as a campaign or free-game start runs, with the default
+    hero).
   - **Map** - the map Play starts: **The map that is open**, or one the project already saved.
   - **Install** - the SpellForce folder this project is played and read with. Empty means the
     editor's own game folder (Settings). When it names a folder, the editor adopts it as its game
@@ -903,8 +1020,8 @@ still starts empty.
 
 ### 5.9 Assets: your files and the game's
 
-**Assets** (in the **Content** group of the rail) is one section with four pages: **All assets**,
-**Import**, **Interface skins** and **Interface layouts**. The left pane lists the pages and the four
+**Assets** (in the **Content** group of the rail) is one section with five pages: **All assets**,
+**Import**, **Interface skins**, **Interface layouts** and **Packs (.ofpak)**. The left pane lists the pages and the four
 kinds with their counts.
 
 #### Browsing
@@ -985,7 +1102,10 @@ mod folder to write into.
 
 #### Interface layouts
 
-Pick a screen (HUD, Main menu, Custom campaigns); it is drawn with the game's own art on the
+The page has two tools: **Buttons** (the game's own screens, moved) and **Whole UI** (a mod's
+own interface, authored).
+
+**Buttons.** Pick a screen (HUD, Main menu, Custom campaigns); it is drawn with the game's own art on the
 1024 x 768 canvas, with an outline on every button (blue: as in the game, green: changed, yellow:
 picked; the name appears beside the picked or hovered one). Drag a button to move it, or type x, y,
 width and height; for the HUD's Options, Monument, Formation and Inventory buttons choose what the
@@ -995,6 +1115,93 @@ action's picture). The HUD's portrait and command slots are fixed. **Save layout
 ("Staged …; Save writes it"); **Save** (Ctrl+S) writes it into the mod folder, and a screen with
 nothing changed stages the file's removal. **Reset control** and **Reset all** undo. The project
 must be saved first. The format is in `docs/MODS.md` section 10.
+
+**Whole UI.** The second tool authors a whole interface instead of moving existing buttons: a
+document of screens and elements, written to `ui/screens.json` of the mod (see `docs/MODS.md`,
+section 10).
+
+- **Screens.** Pick a screen from the document, or type a name and press **New screen**. The
+  screen's **Base** says what it draws over (the HUD, a menu, or nothing), its **Scale** is `ui`
+  (design units that grow with the window: about 1.5 at 1080p, 2.0 at 1440p/4K, so a wider screen
+  shows more and not a bigger frame) or `fixed` (the old 1024 x 768 canvas), and its title is what
+  the lists show.
+- **Resolution and UI scale.** The canvas previews the screen at 1920x1080, 2560x1440,
+  3840x2160 or 3440x1440; the **UI scale** slider is the player's multiplier (0.5 to 3.0).
+- **Elements.** **Add** puts an element of that kind on the screen: panel, button, label, image,
+  bar, list, minimap, portrait, action grid, dial (the day/night sun-and-moon strip beside a
+  clock) or custom (the name field beside the palette names it;
+  empty, the kind names it). The canvas draws every element where the game would, the topmost
+  under a click is picked, and a drag moves it; the grid is 100 design units.
+- **The element's fields.** Name, kind, anchor (nine places of the screen or of its parent),
+  x, y, width, height, text, font face (4-9), art name (the game's own UI art), colour
+  (`#rrggbb` or `#rrggbbaa`), tooltip, value (a bar's percent), visible, the window widths
+  it shows at (in design units), **Inset** (draw the art as a nine-slice with that corner
+  inset: corners whole, edges stretched along one axis) and **Live source** (the game value
+  the element shows: `resource.0`, `clock`, `selection.life`, `party.0.name`, `quest.0`, … -
+  the text, bar, picture and enabled state come from the game each frame). **Action** binds
+  one of the game's HUD commands, a control-group tab (`group.1` .. `group.6`), **Idle**
+  (`idle-worker`), **Army** (`army`), a quick command of the selection (`mode.move`,
+  `mode.attack`, `mode.patrol`, `mode.hold`, `mode.role`, `stop`), the build menu (`build-menu`,
+  a floating panel of its own) or a main-menu button (`menu.continue`,
+  `menu.campaign-1` .. `-3`, `menu.freegame`, `menu.custom`, `menu.settings`, `menu.credits`,
+  `menu.exit`). A button's **tooltip** is shown in the game: its first line is the title.
+- **Host-drawn elements.** A minimap, portrait, action grid or dial draws the game's own content;
+  its children draw **over** it (a frame art and a level badge on a portrait, a count on a
+  multi-selection cell). An action grid shows one row (the selection's commands) and a second
+  only when the avatar also has quick spells; its colour, border and padding frame only the
+  rows it shows. Useful sources: `portrait.multi.0` .. `11` (with `.count`) and
+  `portrait.multi.any` for the multi-selection (tick **fit** on its panel and the frame ends at
+  the last group shown), `commands.quick` and `mode.attack.on` for a
+  quick-command column, `build` / `build.open`, `quest.update` / `quest.head` / `quest.any` for one quest place, `workers.idle.count`,
+  `feed.any` for a notice feed that disappears when empty. An element whose source is
+  `build.panel` draws nothing itself: it is where the build panel opens (its right edge and top)
+  and how tall the panel may get; a longer board scrolls. A one-line text too wide for its element
+  ends in `...`; switch on wrapping to show all of it.
+- **Frames and text.** **Border** draws a closed frame of that colour inside the element (the
+  width beside it, in design units; the corners always meet), **Padding** keeps the element's
+  text and children that far from its edges, **Bar fill** draws a bar as two plain colours (its
+  colour is the track), **wrap** breaks a label's text onto more lines at its width, and
+  **canvas (fixed)** measures one element on the 1024 x 768 canvas (a menu button laid exactly
+  into the frame the menu picture bakes in). An element with its own colour or border draws no
+  piece of the game's art under it; a transparent colour (`#00000000`) groups children and
+  draws nothing. A label with **Bar fill** and **Border** is a badge (its fill under the text).
+  Children nest four levels deep at most; a deeper one is dropped when the game reads the file.
+- **A replacing main menu.** A `main-menu` screen with `main-menu` in **Replaces** is the whole
+  menu in the game: the original buttons are hidden and the document's `menu.*` buttons run the
+  menu (Continue is disabled without a save, the add-on campaigns hide when not installed).
+- **Replaces.** The screens' header names the game screens the document draws instead of
+  (`hud` by default for a HUD screen): the original screen's picture and hit tests are skipped,
+  not merely covered. An empty field is an overlay.
+- **Lua handlers.** A scripted element names a function of the mod's Lua scripts with
+  **Lua handler**: the list holds every global function found under the project's `script/`
+  folder (the file each comes from is what the picker read), a typed name is accepted, and a name
+  the scripts do not define is marked. In the game the click runs it in the mod's sandbox under
+  the event handler's instruction budget; it may return a line the HUD shows.
+- **Undo and Save.** Every edit is one **Undo** step (**Redo** puts it back). **Save document**
+  stages the file for the one Save (Ctrl+S), which writes it into the mod folder; the exported
+  `.ofpak` carries it with the rest of the mod.
+
+The project must be saved first, so the document has a mod folder. `apps/editor/examples/ui-combined/`
+is a worked example: the combined HUD (compact clusters with the world between them: resources
+top left; day/night dial, clock, build, inventory and menu top right; the square portrait with
+its quick-command column bottom left; the one-row action grid and the multi-selection bottom
+centre; the minimap with the original monument, formation, idle and army buttons bottom right),
+main menu, load/save, settings and Escape screens with their Lua handlers.
+
+#### Packs (.ofpak)
+
+Type a pack's path and press **Open** to browse one `.ofpak` at a time: a folder tree of its
+entries, each with its compression (stored or zstd), sizes and crc32 hash. Pick an entry to see
+its facts and, when it is text, a preview of it; a **picture** entry draws itself and a **sound**
+entry draws its waveform with its length, both decoded from the pack
+without extracting (a large entry still needs **Extract selected** — it writes it under the folder
+you name, keeping its archive name as its path).
+**Stage removal** and **Stage replacement** (from a file you name) and **Stage addition** (a new
+entry name and its file) collect changes; **Save to new pack** writes them to the pack named in
+**Save as** — verified entry by entry and written atomically, so the pack you opened is never
+half-changed — and the page then browses the saved pack. A pack written by current tools also
+opens in 7-Zip as a ZIP archive: stored entries extract there everywhere, zstd entries in 7-Zip
+24.01 or newer.
 
 The old names still work: **Import** opens the Import page, and **UI** (the old names for the two
 tools under Project) opens Interface skins.
@@ -1103,6 +1310,59 @@ Everything for sharing is in **Mod settings → Package and publish**. Save the 
 Players can also install by putting the `.ofpak` into their mods folder and listing it in
 `mods.json`. See [`MODS.md`](MODS.md) for the rules and the load order.
 
+### Publishing to the mod repository
+
+OpenForce has a community mod repository (the signed index the setup's browser reads, see
+[`MODS.md`](MODS.md) section 11). **The editor uploads nothing and makes no network call.** You
+host the `.ofpak` yourself (for example as a GitHub release asset); the editor signs it and writes
+the files the submission form asks for. The steps are in **Mod settings → Package and publish**:
+
+1. **Export .ofpak** as above (the check must pass). Publish signs the exported
+   `<mod id>-<version>.ofpak` in your output folder.
+2. **Originals hash list.** The check compares your mod against the hashes of the original game
+   files. Ask a maintainer for `originals.sha256` (or make one yourself from a clean install:
+   `sfkit command call mods.repo.originals-hashlist --params '{"dir": "<install>"}'` — hashes
+   only, never the files), or put it at `%APPDATA%\OpenForce\originals.sha256` (Linux/macOS:
+   `~/.config/OpenForce/originals.sha256`) and leave the field empty. With a list set, the check
+   **refuses** a file byte-identical to an original game file, a converted output of an original
+   (`textures_hd/*.ktx2`, `models_hd/*.glb`, `audio/*.opus` in `converted.sha256`), a whole
+   `data\GameData.cff` (or a `.cff` holding 32 or more tables) and an edited derivative (a mod
+   file at an original's path or at the path a stock setup converts to from an original - those
+   are refused for now). The repository's CI runs the same check as a hard gate.
+3. **Author key.** Choose a password (at least 8 characters) and press **Create author key**. The
+   editor stores a password-protected Ed25519 minisign key pair in
+   `%APPDATA%\OpenForce\publisher\` (`~/.config/OpenForce/publisher/` on Linux/macOS) as
+   `author.key` (secret) and `author.pub` (public). **Back up both files now and keep them safe**:
+   the first accepted submission pins `author.pub` to your mod id on every player's machine, and
+   only a release signed by that key updates the mod automatically (a lost key needs an
+   index-signed key transfer that players confirm). An existing key is never overwritten.
+4. **Release details.** Fill in the name, summary, description, authors, **licence (an SPDX
+   expression such as `CC-BY-4.0` — required)**, whether the release may be mirrored
+   (`redistributable`; when off, the repository only links your URL and never mirrors or archives
+   the file), kind, tags (from the fixed list), optional homepage, and the **download URLs** where
+   you host the `.ofpak` (one `https://` URL per line, up to 16). `Requires OpenForce` is `*` or
+   `>=X.Y.Z`; the changelog is optional.
+5. Press **Publish release**. The editor verifies the package, hashes it (SHA-256 and mod hash;
+   a package over 2 GiB gets parts of 2 GiB), signs the six-line release statement with your
+   author key and writes two files beside the package:
+   - `<mod id>-<version>.release.json` — your mod's index entry carrying this release (metadata,
+     author key id, size, SHA-256, mod hash, URLs, signature);
+   - `<mod id>-<version>.ofpak.minisig` — the detached minisign signature over the package bytes.
+6. Upload the `.ofpak` to the URL(s) you gave, then press **Open submission form** and paste the
+   contents of the `.release.json`, the single line of `author.pub` and tick the submission terms
+   (they are your licence, your rights, no original game data, no native code). The repository's CI
+   fetches the package, checks its size,
+   SHA-256, mod hash, package verify, your signature and the originals check, and opens a pull
+   request with `mods/<id>.json`. **Open my release page** opens the public page of your mod once
+   the repository is live. The repository's own address is in the fields under the panel's
+   defaults while the community repository is being set up.
+7. Updates: bump the version in the project, export and publish again with the same author key
+   and submit the new record. An update signed by your pinned key merges automatically; a new mod
+   is reviewed by a maintainer first. Never reuse a version for different package bytes.
+8. **What the editor still refuses:** native code (`.asi`, `.dll`, `.exe`), a package whose id or
+   version does not match the manifest, a URL that is not `https://`, a missing or malformed
+   licence, and an empty author key password. No token or account exists in the editor (D13).
+
 ### Export for the original SpellForce
 
 The `.ofpak` package is for OpenForce. To run a mod in the **original** SpellForce 1.66, use
@@ -1143,11 +1403,11 @@ you work.
 - **Autosave** writes a snapshot of the project and its text files into `<mod folder>\.autosave\`
   every two minutes while there are unsaved changes, and keeps the last ten. The snapshot holds what
   you have not saved yet — the dialog, quest, cutscene or script you were editing is in it with the
-  text on screen — so a crash does not cost that work. **Settings → Autosave**
+  text on screen — so a crash does not cost that work. **Settings** tab → **Autosave**
   turns it off, changes the interval and the count, writes one now, and restores one. A snapshot is
   never part of a package. Imported pictures, models, sounds and videos are not copied into a
   snapshot: they are inputs, not edits.
-- **Closing and starting.** Unless you turn it off in **Settings → Startup**, the editor reopens the
+- **Closing and starting.** Unless you turn it off in **Settings** tab → **Startup**, the editor reopens the
   project you had, its map, the camera and the section when it starts. **Start page** in the project
   menu shows the start page again; **Close the project** asks about unsaved work (Save, Discard or
   Cancel) and returns there.
@@ -1159,6 +1419,9 @@ you work.
 - It never changes the original map: it saves an edited copy in the mod.
 - It never overwrites a saved game: the quest book writes to a new file.
 - It does not ship any game data. Everything it shows is read from your own installation.
+- It makes no network call and uploads nothing. Publishing signs the package locally and writes
+  the release record beside it; the **Open my release page** and **Open submission form** buttons
+  only open your own browser.
 
 ## 9. Troubleshooting
 
@@ -1205,7 +1468,7 @@ value back.
 
 **I lost work and did not save.** Leaving with unsaved work (New, Open, Close the project, the
 editor's close) asks first, so this should not happen by accident; **Discard** is the one answer
-that throws the edits away. If it did: open **Settings** (rail, bottom) and look under **Autosave**:
+that throws the edits away. If it did: open the **Settings** tab (rail, bottom), its **Autosave** page, and look under the snapshot list:
 every two minutes a snapshot was written while you worked. Pick the newest one you want and press
 **Restore**: its files replace what is in the mod folder, the project and the map are read again,
 and files you made after the snapshot stay. If no snapshot is listed, autosave was off or the
@@ -1219,9 +1482,15 @@ folder. Each start moves the previous `editor.log` aside as `editor-<date>-<time
 newest ten runs, so an old log of a problem is still there after you restart. The dock's **Output**
 tab holds the same messages of this run.
 
-## 10. The Settings window
+## 10. The Settings tab
 
-**Settings** is the last item of the rail. It is the one place for the editor's own choices:
+**Settings** is the last item of the rail (Ctrl+, or Go to Settings in the command palette opens
+it too). It opens as an ordinary tab in the main area, not a separate window, and it is the one
+place for the editor's own choices. Its pages sit across the top and the page you last looked at
+is remembered between visits and runs; the search field beside the title filters every page at
+once (all of the query's words must match a setting's name, hint or keywords; **Clear** returns
+to the page). Choosing another section switches away from the tab like any other section;
+nothing stays floating over the workspace.
 
 - **Project**: the **Game folder** the editor reads (with **Change**, and whether it reads and
   whether it is a `pak` tree or a packed install), the **Mod folder** of the open project, and
@@ -1239,6 +1508,4 @@ tab holds the same messages of this run.
 - **Recent projects**: the list the start page shows and **Clear the list** (the files stay).
 
 Everything is remembered in `%APPDATA%\OpenForce\editor-settings.json` (`~/.config/OpenForce/` on
-other systems) as soon as it changes.
-
-
+other systems) as soon as it changes, including the Settings page last shown.

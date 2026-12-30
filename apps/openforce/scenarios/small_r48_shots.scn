@@ -13,11 +13,17 @@ speed 12
 wait_until cutscene == false within 240s
 speed 1
 wait 2s
+keep before screenshots.count
 keydown shift
 key f12
 keyup shift
 wait 3s
+# expect: each chord writes one more PNG into the run's screenshots folder; source: header
+# (INPUT-02-KEYS).
+expect screenshots.count > %before
+keep one screenshots.count
 keydown ctrl
 key p
 keyup ctrl
 wait 3s
+expect screenshots.count > %one

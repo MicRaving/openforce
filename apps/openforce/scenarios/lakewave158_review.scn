@@ -1,0 +1,52 @@
+# lakewave158_review (render158; RENDER-01-67): the lake's own surface effect - the `LakeWave`
+# rings a water lake plays at its vertices (0x0088DC60 / 0x0088DAA0 / 0x0088E250, a fifth of the
+# deep vertices, each in its own 10 s window) - for the eye. A restored effect, so it shows at
+# Lighting Extreme only; the second state is the same view at High, where the lake is as before.
+# Borderless at the monitor's resolution, a live clock, each state held 25 s, the window is the
+# owner's at the end. Greyfell's lake south of the village, looking north over the water.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 12
+set timeout 1800
+
+wait_until phase == InGame within 900s
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 331 262
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 3s
+# The run is at Extreme, with sound too (lakewave168: the mixer's start put the settings file's
+# Lighting level over `set lighting extreme`), and the waves are drawn: the frame's effects name
+# `LakeWave`.
+expect settings_game.extreme_lights == true
+print render.effects.named
+expect render.effects.named contains "LakeWave"
+capture extreme_waves
+wait 25s
+
+# Lower and closer, over the water the hero sees: the rings lie on the surface. The waves draw only
+# where the fog is lit (0x0089913F; `setup reveal all` explores, it does not light), so the grey
+# water beyond the hero's sight has none.
+view 461.0,36.0,356.0,461.0,27.0,334.0
+wait 25s
+capture extreme_close
+
+# High: no lake waves (the lower tiers keep their picture).
+expect settings_game.extreme_lights == true
+xlight off
+wait 3s
+print render.effects.named
+expect render.effects.named lacks "LakeWave"
+wait 22s
+capture high_no_waves
+handover

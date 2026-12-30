@@ -1297,21 +1297,26 @@ impl Shared {
 
     fn mark_ended(&self, id: StageId) {
         let (lock, cvar) = &self.ended;
-        if let Ok(mut ended) = lock.lock() {
+        // A poisoned lock (a stage panicked while holding it) still records the end: the
+        // waiter must wake either way (audit 2026-12-12, "A panic in a setup stage hangs the
+        // whole install forever").
+        let mut ended = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !ended.contains(&id) {
             ended.push(id);
         }
+        drop(ended);
         cvar.notify_all();
     }
 
     /// Wait until `id` ended (the caller knows it is queued ahead, so this cannot starve).
+    /// A timed wait re-checks the cancel flag, so Stop releases the wait even if the stage
+    /// it waits for never ends; the caller then sees `cancelled()` and stops.
     fn wait_ended(&self, id: StageId) {
         let (lock, cvar) = &self.ended;
-        let Ok(mut ended) = lock.lock() else {
-            return;
-        };
-        while !ended.contains(&id) {
-            match cvar.wait(ended) {
-                Ok(next) => ended = next,
+        let mut ended = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !ended.contains(&id) && !self.cancelled() {
+            match cvar.wait_timeout(ended, std::time::Duration::from_millis(100)) {
+                Ok((next, _)) => ended = next,
                 Err(_) => return,
             }
         }
@@ -1327,21 +1332,21 @@ impl Shared {
 
     fn mark_install(&self, ok: bool) {
         let (lock, cvar) = &self.install_done;
-        if let Ok(mut done) = lock.lock() {
-            *done = Some(ok);
-        }
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *done = Some(ok);
+        drop(done);
         cvar.notify_all();
     }
 
-    /// Wait for the copy (a stage that converts from it).
+    /// Wait for the copy (a stage that converts from it). A timed wait re-checks the cancel
+    /// flag, so Stop releases the wait even if the copy never ends; `false` then means the
+    /// caller stops (it checks `cancelled()`) or reports the copy incomplete.
     fn wait_install(&self) -> bool {
         let (lock, cvar) = &self.install_done;
-        let Ok(mut done) = lock.lock() else {
-            return false;
-        };
-        while done.is_none() {
-            match cvar.wait(done) {
-                Ok(next) => done = next,
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while done.is_none() && !self.cancelled() {
+            match cvar.wait_timeout(done, std::time::Duration::from_millis(100)) {
+                Ok((next, _)) => done = next,
                 Err(_) => return false,
             }
         }
@@ -1592,6 +1597,14 @@ fn run(
                 "warning: mods: the included mod could not be added: {e}"
             )),
         }
+        // The extra recordings of the varied sounds: the program's own copy, renewed by a run.
+        match crate::audio_extra::place(&gamedata) {
+            Ok(Some(line)) => say(line),
+            Ok(None) => {}
+            Err(e) => say(format!(
+                "warning: the extra recordings were not written: {e}"
+            )),
+        }
     }
     let mut manifest = Manifest::load(&gamedata);
     // The record as this run found it: a stage whose tool and settings still match may trust its
@@ -1681,6 +1694,9 @@ fn run(
     }
     for id in &current {
         Reporter::new(*id, tx).state(StageState::Done, 1.0, "up to date".to_string(), None);
+        // An up-to-date stage has ended: a later stage waiting for it (the faces for the
+        // models) must not wait for a run_stage that will never happen.
+        shared.mark_ended(*id);
     }
     say(format!(
         "stages: {}{} (textures on their own lane, {} CPU worker(s) for the rest)",
@@ -1781,7 +1797,7 @@ fn run(
         // The per-user file of the older layout is copied there once (as the game itself does at
         // its first start) and never written.
         let legacy = sf_install::legacy_config_path();
-        // A packaged game reads the per-user file instead (`SETUP-01-R26-pack29-1`).
+        // A packaged game reads the per-user file instead (`SETUP-01-21`).
         let home = sf_install::exe_dir()
             .filter(|dir| sf_install::is_package_dir(dir))
             .map_or_else(
@@ -1873,7 +1889,27 @@ fn run(
 
 /// Run one stage with its bar's states, its timing and its failure lines.
 fn run_stage(shared: &Arc<Shared>, id: StageId) {
-    run_stage_inner(shared, id);
+    run_stage_guarded(shared, id, || run_stage_inner(shared, id));
+}
+
+/// [`run_stage`]'s guard around the stage body: a panicking stage is a failed stage, not a
+/// dead worker. The panic becomes the stage's Failed state and a failure line (what the
+/// window shows, as for an ordinary error), the copy (if this is the install stage) is
+/// marked incomplete, and the stage always ends (`mark_ended`), so a stage waiting on it
+/// wakes and finds the failure instead of waiting forever, and the worker thread goes on
+/// with the queue (audit 2026-12-12, "A panic in a setup stage hangs the whole install
+/// forever").
+fn run_stage_guarded(shared: &Arc<Shared>, id: StageId, inner: impl FnOnce()) {
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner)).is_err();
+    if panicked {
+        let line = format!("{} stopped on an internal error", id.label());
+        Reporter::new(id, &shared.tx).state(StageState::Failed, 0.0, line.clone(), None);
+        shared.fail(line.clone());
+        shared.say(line);
+        if id == StageId::Install {
+            shared.mark_install(false);
+        }
+    }
     shared.mark_ended(id);
 }
 
@@ -2143,14 +2179,10 @@ fn mods_stage(shared: &Shared, rep: &Reporter) -> R<Ended> {
     let inventory = sf_mod::Inventory::read(&root)
         .map_err(|e| Error::new(ErrorKind::Schema).context(format!("mods: {e}")))?;
     let mut lines: Vec<String> = inventory.notes.clone();
-    let mut wanted = inventory.to_list();
-    // The install's own list writes its mods relative to the install (as the setup's import
-    // does); an absolute path is only kept when it cannot be made relative.
-    for entry in &mut wanted.entries {
-        if let Ok(relative) = Path::new(&entry.path).strip_prefix(&root) {
-            entry.path = relative.to_string_lossy().replace('\\', "/");
-        }
-    }
+    // `to_list(root)` writes each path relative to the install (MODREPO-01-76, sf-mod),
+    // as the setup's import does; an absolute path is only kept when it cannot be made
+    // relative.
+    let wanted = inventory.to_list(&root);
     let on_disk = LoadList::load(&root)
         .map_err(|e| Error::new(ErrorKind::Schema).context(format!("mods: {e}")))?
         .unwrap_or_default();
@@ -3347,6 +3379,10 @@ const FACE_TRACKS_SHARE: f64 = 0.08;
 /// The per-head fit budget (seconds), the handover's number.
 const FACE_HEAD_BUDGET: u64 = 240;
 
+/// The faces stage's settings as its record and pack stamp name them; changing them makes an old
+/// stage record stale (the cut heads, FACE-02-72).
+const FACE_STAGE_SETTINGS: &str = "convert+insert speakers, cut";
+
 /// The parameters of the two library calls: `face.convert` over the whole install (`all`), then
 /// `face.insert` over the speaking set. `install` is what is mounted (the copy: its mods, its
 /// data), `gamedata` where `faces/` goes and where `models_hd/` is read from.
@@ -3364,6 +3400,7 @@ fn face_params(
     let mut insert = json!({
         "gamedata": gamedata, "install": install, "source_install": settings.original.display().to_string(),
         "threads": threads, "speakers": true, "budget_seconds": FACE_HEAD_BUDGET,
+        "cut": true,
     });
     if let Some(limit) = settings.plan.face_limit {
         for params in [&mut convert, &mut insert] {
@@ -3422,12 +3459,12 @@ fn faces_with(shared: &Shared, rep: &Reporter, tools: &FaceTools) -> R<Ended> {
     let trusted = shared.trusted(
         StageId::Faces.key(),
         &sfkit::face_insert::tool_tag(),
-        "convert+insert speakers",
+        FACE_STAGE_SETTINGS,
     );
     let stage_current = shared.stage_current(
         StageId::Faces.key(),
         &sfkit::face_insert::tool_tag(),
-        "convert+insert speakers",
+        FACE_STAGE_SETTINGS,
     );
     for params in [&mut convert, &mut insert] {
         if let Some(map) = params.as_object_mut() {
@@ -3645,7 +3682,7 @@ fn record_faces(shared: &Shared, stopped: bool) {
     shared.record(
         StageId::Faces.key(),
         &sfkit::face_insert::tool_tag(),
-        "convert+insert speakers",
+        FACE_STAGE_SETTINGS,
         "faces/manifest.json (a source hash per clip, mesh and head)",
         outputs,
     );
@@ -5913,6 +5950,7 @@ mod tests {
         // Whole install for the tracks and rigs; the speaking set with the handover's budget.
         assert_eq!(convert["all"], json!(true));
         assert_eq!(insert["speakers"], json!(true));
+        assert_eq!(insert["cut"], json!(true));
         assert_eq!(insert["budget_seconds"], json!(240));
         assert!(insert.get("limit").is_none() && convert.get("limit").is_none());
         for p in [convert, insert] {
@@ -5956,7 +5994,7 @@ mod tests {
             &location,
             "faces",
             &tool,
-            "convert+insert speakers",
+            FACE_STAGE_SETTINGS,
             "faces/manifest.json",
             vec!["faces/heads/only-this-one.glb".to_string()],
         );
@@ -6178,6 +6216,97 @@ mod tests {
         );
         shared.mark_ended(StageId::Models);
         assert!(waiter.join().unwrap());
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_panicking_stage_ends_failed_and_releases_its_waiters() {
+        let (shared, rx, location) = faces_run("panic", Plan::default());
+        let shared = Arc::new(shared);
+        // A dependent stage waiting for the models to end.
+        let waiter = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || shared.wait_ended(StageId::Models))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !waiter.is_finished(),
+            "the dependent must not start before the models end"
+        );
+        // The stage itself panics, on its own thread, bounded by a timeout: it must end the
+        // stage (failed) promptly, never hang the run (audit 2026-12-12).
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let runner = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                run_stage_guarded(&shared, StageId::Models, || panic!("boom"));
+                let _ = done_tx.send(());
+            })
+        };
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a panicking stage ends the job promptly, within a bounded time");
+        runner.join().unwrap();
+        // The waiter was released by the stage ending, not by a cancellation.
+        assert!(!shared.cancelled());
+        waiter.join().unwrap();
+        // The failure is recorded for the outcome and shown on the stage's bar.
+        let failures = shared.outcome.lock().unwrap().failures.clone();
+        assert!(
+            failures.iter().any(|f| f.contains("HD models")),
+            "the panic is a recorded failure: {failures:?}"
+        );
+        let shown = rx.try_iter().any(|m| {
+            matches!(m, Message::Stage(u) if u.id == StageId::Models && u.state == StageState::Failed)
+        });
+        assert!(shown, "the window is told the stage failed");
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_waiter_stops_when_the_run_is_cancelled() {
+        // A shared state whose copy never ends and whose models never end: both waits hang
+        // until the run is cancelled, then stop (Stop must release a waiting stage).
+        let location =
+            std::env::temp_dir().join(format!("openforce-setup-cancelwait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&location);
+        std::fs::create_dir_all(&location).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared::new(
+            Settings {
+                original: PathBuf::from("original"),
+                location: location.clone(),
+                plan: Plan::default(),
+                record_settings: false,
+                dry_run: false,
+                config: None,
+            },
+            tx,
+            Arc::clone(&cancel),
+            Manifest::default(),
+            Manifest::default(),
+        ));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                shared.wait_ended(StageId::Models);
+                let install = shared.wait_install();
+                let _ = done_tx.send(install);
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !waiter.is_finished(),
+            "both waits block while nothing ended"
+        );
+        cancel.store(true, Ordering::Relaxed);
+        let install = done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("cancelling the run releases a waiting stage promptly");
+        assert!(!install, "an unended copy reads as not complete");
+        waiter.join().unwrap();
         let _ = std::fs::remove_dir_all(&location);
     }
 

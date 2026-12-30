@@ -45,6 +45,8 @@ pub struct LevelRow {
     pub mana_factor: u16,
     /// Percent of a weapon's damage range that applies at this level.
     pub weapon_factor: u16,
+    /// `ArmorFactor`: percent of the unit row's armour that applies at this level (0x0066EF00).
+    pub armor_factor: u16,
     /// `BaseStatMax`: the highest a base attribute may be trained to at this level.
     pub stat_max: u8,
 }
@@ -103,6 +105,9 @@ pub struct UnitCatalog {
     /// Race id -> the race row's `Flags` byte (chunk 2022 byte 9). Bit 0 sets the figure's UNDEAD
     /// flag at creation (0x0066D650 read by 0x006F6082 / 0x0070002E, RACE-01-17).
     race_flags: BTreeMap<u8, u8>,
+    /// Mod race -> the shipped race whose engine tables it plays (`EngineRace` of the race
+    /// extension table, FACTION-01). A shipped race has no entry.
+    engine_races: BTreeMap<u8, u8>,
     /// Prices, requirements and sets of the items (ITEM-01).
     rules: crate::items::ItemCatalog,
     /// The units the merchant table (2041) names: the creation routine marks those with
@@ -200,6 +205,7 @@ impl UnitCatalog {
                         health_factor: r.u16("HealthFactor").unwrap_or(0),
                         mana_factor: r.u16("ManaFactor").unwrap_or(0),
                         weapon_factor: r.u16("WeaponFactor").unwrap_or(0),
+                        armor_factor: r.u16("ArmorFactor").unwrap_or(0),
                         stat_max: r.u8("BaseStatMax").unwrap_or(0),
                     },
                 );
@@ -248,6 +254,22 @@ impl UnitCatalog {
             for r in t.iter() {
                 let Some(race) = r.u8("CreoID") else { continue };
                 catalog.race_flags.insert(race, r.u8("Flags").unwrap_or(0));
+            }
+        }
+        // The legacy table first, as `RtsCatalog` reads them: the current table's row wins.
+        for chunk in [
+            crate::rts::catalog::RACE_EXTENSION_LEGACY,
+            crate::rts::catalog::RACE_EXTENSION,
+        ] {
+            let Some(t) = db.table(chunk) else { continue };
+            for r in t.iter() {
+                let Some(race) = r.u8("Race").filter(|n| !(0..=6).contains(n)) else {
+                    continue;
+                };
+                match r.u8("EngineRace").filter(|e| (1..=6).contains(e)) {
+                    Some(engine) => catalog.engine_races.insert(race, engine),
+                    None => catalog.engine_races.remove(&race),
+                };
             }
         }
         let mut creos: BTreeMap<u16, UnitDef> = BTreeMap::new();
@@ -326,6 +348,25 @@ impl UnitCatalog {
         }
     }
 
+    /// FIG-JOB-47: the armour base the place step 0x00700C45 writes through 0x0066EF00 for the
+    /// unit row's `ACBase` of `unit` at `level` for a figure of race `race`: the row's armour
+    /// times the level's `ArmorFactor` percent (truncated) for the races 0..=6; the row's armour
+    /// itself for the others. A mod race counts as the shipped race whose tables it plays
+    /// (FACTION-01), so every creator scales a faction's unit alike. A level without a row gives
+    /// factor 0. `None` when the unit table has no row for `unit`.
+    ///
+    /// The kind-12 test of the place step (0x00679F10, a pet or summoned creature) is always
+    /// false there: the same step has just written the kind 11 (17 for a merchant) through
+    /// 0x006B7110 before it reads the level's factor.
+    pub fn placed_armor_base(&self, unit: u16, level: u8, race: u8) -> Option<u16> {
+        let def = self.units.get(&unit)?;
+        if self.engine_races.get(&race).copied().unwrap_or(race) >= 7 {
+            return Some(def.armor_base);
+        }
+        let share = u32::from(self.level_row(level).armor_factor);
+        Some(u16::try_from(u32::from(def.armor_base) * share / 100).unwrap_or(u16::MAX))
+    }
+
     pub fn unit(&self, unit_id: u16) -> Option<&UnitDef> {
         self.units.get(&unit_id)
     }
@@ -386,6 +427,22 @@ impl UnitCatalog {
         owner: u16,
         npc_id: u32,
     ) -> Option<Figure> {
+        let level = self.units.get(&unit_id)?.level;
+        self.build_figure_at_level(unit_id, level, cell, owner, npc_id)
+    }
+
+    /// [`UnitCatalog::build_figure`] with `level` in place of the creature row's own level. The
+    /// three upgrade summoners put the player's figure's level into their copy of the creature row
+    /// before the figure is made (0x006F6DC9, 0x006F6781, 0x006F7599; RTS-01-37), so life, mana
+    /// and the weapon range come from that level's row. Level 0 has no row: all three are 0.
+    pub fn build_figure_at_level(
+        &self,
+        unit_id: u16,
+        level: u8,
+        cell: Cell,
+        owner: u16,
+        npc_id: u32,
+    ) -> Option<Figure> {
         let def = self.units.get(&unit_id).filter(|d| d.creo_id != 0)?;
         let mut stats = Stats::default();
         for id in AttributeId::ALL {
@@ -393,7 +450,12 @@ impl UnitCatalog {
                 stats.get_mut(id).base = base;
             }
         }
-        stats.armor.base = def.armor_base;
+        // FIG-JOB-47 (0x00700C45 with 0x0066EF00): the row's ACBase times the level's
+        // ArmorFactor percent for the races 0..=6, the row's ACBase for the others. The race
+        // here is the creature row's, the figure's race byte at creation.
+        stats.armor.base = self
+            .placed_armor_base(unit_id, level, def.race)
+            .unwrap_or(def.armor_base);
         // The creature row's Flags byte (chunk 2005 +0x2B): bit 0 is FEMALE, bit 1 UNKILLABLE
         // (creation routine 0x006F6082).
         let mut flags = 0;
@@ -412,10 +474,12 @@ impl UnitCatalog {
             cell,
             destination: cell,
             race: def.race,
-            level: def.level,
+            level,
             owner,
             npc_id,
             unit_id,
+            // The body's creature row (chunk 2005), the creation's +0x208 (0x006B68D0).
+            creature: def.creo_id,
             flags,
             scale: def.scaling,
             head: def.head,
@@ -454,33 +518,94 @@ impl UnitCatalog {
         true
     }
 
-    /// Put `item` into equipment slot `at` and add its stat words to the Equip of the blocks of
-    /// the same name (FIG-STAT-07). A slot outside the table is ignored.
-    pub(crate) fn wear(&self, figure: &mut Figure, at: u8, item: u16) {
-        let Some(held) = figure.equipment.get_mut(usize::from(at)) else {
-            return;
+    /// The worn-set stat bonus of `equipment` (0x0062D250, HERO-01-11): the smallest set id of
+    /// which at least three pieces are worn, with its percent - 25, or 50 when the set's effect
+    /// (chunk 2072) is 1, rune magic. `None` when no set qualifies.
+    fn worn_set_stat_bonus(&self, equipment: &[u16; 16]) -> Option<(u8, i32)> {
+        let mut count: BTreeMap<u8, u8> = BTreeMap::new();
+        for item in equipment.iter().filter(|i| **i != 0) {
+            if let Some(set) = self.rules.row(*item).map(|r| r.set).filter(|s| *s != 0) {
+                *count.entry(set).or_default() += 1;
+            }
+        }
+        let set = count
+            .into_iter()
+            .find(|(_, n)| *n > 2)
+            .map(|(set, _)| set)?;
+        let percent = if self.rules.set_effect(set) == crate::items::set_effect::RUNE_MAGIC {
+            50
+        } else {
+            25
         };
-        *held = item;
+        Some((set, percent))
+    }
+
+    /// Add (or, with a negative percent, remove) the set stat bonus of `set` to the Equip words
+    /// of the worn items of that set (0x0062D250): each word grows by `word * percent / 100`,
+    /// truncating toward zero, on top of the plain word its wear already added.
+    fn apply_set_stat_delta(&self, figure: &mut Figure, set: u8, percent: i32) {
+        for item in figure.equipment.iter().filter(|i| **i != 0) {
+            if self.rules.row(*item).map_or(0, |r| r.set) != set {
+                continue;
+            }
+            let Some(def) = self.items.get(item) else {
+                continue;
+            };
+            for id in AttributeId::ALL {
+                let word = i32::from(def.stats.get(slot(id)).copied().unwrap_or(0));
+                let delta = i16::try_from(word * percent / 100).unwrap_or(i16::MAX);
+                add_equip(figure.stats.get_mut(id), delta);
+            }
+        }
+    }
+
+    /// Put `item` into equipment slot `at` and add its stat words to the Equip of the blocks of
+    /// the same name (FIG-STAT-07). A slot outside the table is ignored. The set stat bonus the
+    /// change makes or breaks is re-applied around the plain word (0x0062D250, HERO-01-11).
+    pub(crate) fn wear(&self, figure: &mut Figure, at: u8, item: u16) {
+        if figure.equipment.get(usize::from(at)).is_none() {
+            return;
+        }
+        if let Some((set, percent)) = self.worn_set_stat_bonus(&figure.equipment) {
+            self.apply_set_stat_delta(figure, set, -percent);
+        }
+        if let Some(held) = figure.equipment.get_mut(usize::from(at)) {
+            *held = item;
+        }
         if let Some(def) = self.items.get(&item) {
             for id in AttributeId::ALL {
                 let word = def.stats.get(slot(id)).copied().unwrap_or(0);
                 add_equip(figure.stats.get_mut(id), word);
             }
         }
+        if let Some((set, percent)) = self.worn_set_stat_bonus(&figure.equipment) {
+            self.apply_set_stat_delta(figure, set, percent);
+        }
     }
 
     /// Take the item off equipment slot `at`: its stat words leave the Equip of the blocks they
-    /// were added to (FIG-STAT-07). Returns the item (0 when the slot was empty).
+    /// were added to (FIG-STAT-07). Returns the item (0 when the slot was empty). The set stat
+    /// bonus the change breaks is taken off first and a still-qualifying one put back
+    /// (0x0062D250, HERO-01-11).
     pub(crate) fn unwear(&self, figure: &mut Figure, at: u8) -> u16 {
-        let Some(held) = figure.equipment.get_mut(usize::from(at)) else {
+        if figure.equipment.get(usize::from(at)).is_none() {
             return 0;
-        };
-        let item = std::mem::take(held);
+        }
+        if let Some((set, percent)) = self.worn_set_stat_bonus(&figure.equipment) {
+            self.apply_set_stat_delta(figure, set, -percent);
+        }
+        let item = figure
+            .equipment
+            .get_mut(usize::from(at))
+            .map_or(0, std::mem::take);
         if let Some(def) = self.items.get(&item) {
             for id in AttributeId::ALL {
                 let word = def.stats.get(slot(id)).copied().unwrap_or(0);
                 add_equip(figure.stats.get_mut(id), word.saturating_neg());
             }
+        }
+        if let Some((set, percent)) = self.worn_set_stat_bonus(&figure.equipment) {
+            self.apply_set_stat_delta(figure, set, percent);
         }
         item
     }
@@ -636,6 +761,22 @@ impl World {
         doc: &sf_map::MapDocument,
         catalog: &UnitCatalog,
     ) -> Vec<Placed> {
+        self.populate_from_map_with_creatures(doc, catalog, true)
+    }
+
+    /// [`World::populate_from_map`] with the map loader's creatures option (0x006FEE78's second
+    /// argument, from `0x006FEE78(..., flag +0x74)`): when `creatures` is false the loader
+    /// creates a placement only when its unit row is unknown or its race carries the prey bit
+    /// (`0x0066DB10`, race Flags bit 2 0x04); every other creature is skipped. In a single free
+    /// game the panel hides the Creatures row and uses the created-hero start that passes all
+    /// creatures (0x005832D0 writes 1 to GameInfo +0x22C -> 0x00678637 stores 0 at +0xC4A0 ->
+    /// flag +0x74 clear); OpenForce builds no Creatures control, so its caller passes true.
+    pub fn populate_from_map_with_creatures(
+        &mut self,
+        doc: &sf_map::MapDocument,
+        catalog: &UnitCatalog,
+        creatures: bool,
+    ) -> Vec<Placed> {
         // The map-object table is a property of the map, not of the unit catalogue, so a world
         // built without one still lets the scripts find its gates and monuments (SCRIPT-02-06).
         if self.map_objects.is_empty() {
@@ -647,8 +788,19 @@ impl World {
             if p.is_loader_skipped() || p.w0 >= size || p.w1 >= size {
                 continue;
             }
+            let unit = p.unit_id();
+            if !creatures
+                && catalog.units.get(&unit).is_some_and(|def| {
+                    catalog
+                        .race_flags
+                        .get(&def.race)
+                        .is_some_and(|f| f & crate::race::flags::PREY == 0)
+                })
+            {
+                continue;
+            }
             let cell = Cell::new(p.w0, p.w1);
-            if let Some(slot) = self.spawn_unit(catalog, p.unit_id(), cell, 0, u32::from(p.w4)) {
+            if let Some(slot) = self.spawn_unit(catalog, unit, cell, 0, u32::from(p.w4)) {
                 let clan = p.owner_clan().unwrap_or(0);
                 // [trace T-001] the clan byte is the record's +509 on all 164 placements.
                 if let Some(f) = self.figure_mut(slot) {
@@ -750,6 +902,103 @@ mod tests {
         assert_eq!(catalog.unequip(&mut figure, 0), 700);
         assert_eq!((figure.equipment[0], figure.stats.armor.equip), (0, 0));
         assert_eq!(catalog.unequip(&mut figure, 0), 0);
+    }
+
+    #[test]
+    fn a_three_piece_set_adds_a_quarter_to_its_items_words() {
+        // 0x0062D250 (HERO-01-11): the items of a worn set of three or more contribute each
+        // word plus a quarter of it; taking a piece off takes the bonus with it.
+        let mut catalog = UnitCatalog::default();
+        for id in [1001u16, 1002, 1003] {
+            let mut def = ItemDef::default();
+            def.stats[AttributeId::Armor as usize] = 4;
+            def.stats[AttributeId::Strength as usize] = 8;
+            catalog.items.insert(id, def);
+            catalog.rules.insert_item(
+                id,
+                crate::items::ItemRow {
+                    set: 5,
+                    ..crate::items::ItemRow::default()
+                },
+            );
+        }
+        catalog
+            .rules
+            .insert_set(5, crate::items::set_effect::REGENERATION);
+        let mut figure = Figure::default();
+        catalog.equip(&mut figure, 0, 1001);
+        assert_eq!(figure.stats.armor.equip, 4);
+        catalog.equip(&mut figure, 2, 1002);
+        assert_eq!(figure.stats.armor.equip, 8);
+        catalog.equip(&mut figure, 5, 1003);
+        // Three pieces: 12 armor plain plus 3, 24 strength plain plus 6.
+        assert_eq!(figure.stats.armor.equip, 15);
+        assert_eq!(figure.stats.strength.equip, 30);
+        catalog.unequip(&mut figure, 5);
+        assert_eq!(figure.stats.armor.equip, 8);
+        assert_eq!(figure.stats.strength.equip, 16);
+        catalog.unequip(&mut figure, 2);
+        catalog.unequip(&mut figure, 0);
+        assert_eq!(
+            (figure.stats.armor.equip, figure.stats.strength.equip),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn the_rune_magic_set_adds_a_half_and_the_smallest_qualifying_set_wins() {
+        // 0x0062D250: effect 1 (rune magic, CDbLocal_vt51 = chunk 2072 `Effect`) doubles the
+        // percent to 50, and the count map's first set past two pieces - the smallest id -
+        // is the one that grows.
+        let mut catalog = UnitCatalog::default();
+        let piece = |catalog: &mut UnitCatalog, id: u16, set: u8, armor: i16| {
+            let mut def = ItemDef::default();
+            def.stats[AttributeId::Armor as usize] = armor;
+            catalog.items.insert(id, def);
+            catalog.rules.insert_item(
+                id,
+                crate::items::ItemRow {
+                    set,
+                    ..crate::items::ItemRow::default()
+                },
+            );
+        };
+        for id in [2001u16, 2002, 2003] {
+            piece(&mut catalog, id, 9, 10);
+        }
+        catalog
+            .rules
+            .insert_set(9, crate::items::set_effect::RUNE_MAGIC);
+        let mut figure = Figure::default();
+        for (at, id) in [(0u8, 2001u16), (2, 2002), (5, 2003)] {
+            catalog.equip(&mut figure, at, id);
+        }
+        assert_eq!(figure.stats.armor.equip, 45);
+        // A smaller qualifying set beside it takes the bonus instead: set 3 (armor 8s) grows
+        // by a quarter, the rune-magic pieces fall back to their plain words.
+        for id in [3001u16, 3002, 3003] {
+            piece(&mut catalog, id, 3, 8);
+        }
+        catalog
+            .rules
+            .insert_set(3, crate::items::set_effect::REGENERATION);
+        catalog.equip(&mut figure, 4, 3001);
+        catalog.equip(&mut figure, 6, 3002);
+        catalog.equip(&mut figure, 7, 3003);
+        assert_eq!(figure.stats.armor.equip, 30 + 30);
+        // A cursed word's quarter truncates toward zero: -7 grows by -1, not -2.
+        let mut cursed = UnitCatalog::default();
+        for id in [4001u16, 4002, 4003] {
+            piece(&mut cursed, id, 4, -7);
+        }
+        cursed
+            .rules
+            .insert_set(4, crate::items::set_effect::REGENERATION);
+        let mut figure = Figure::default();
+        for (at, id) in [(0u8, 4001u16), (2, 4002), (5, 4003)] {
+            cursed.equip(&mut figure, at, id);
+        }
+        assert_eq!(figure.stats.armor.equip, -24);
     }
 
     #[test]
@@ -893,5 +1142,192 @@ mod tests {
         assert_eq!(life_base(356, 100, 10, true), 356);
         assert_eq!(life_base(1467, 100, 31, true), 1436);
         assert_eq!(life_base(1467, 100, 31, false), 1467);
+    }
+
+    /// FIG-JOB-47 (0x00700C45's tail with 0x0066EF00): the races 0..=6 take the row's armour
+    /// times the level's ArmorFactor percent, the others the row's armour; build_figure and
+    /// build_figure_at_level apply it with the creature row's race at the level asked for.
+    #[test]
+    fn the_placed_armour_base_is_the_rows_armour_times_the_levels_share() {
+        let mut catalog = UnitCatalog::default();
+        for (level, armor_factor) in [(1u8, 20u16), (5, 40), (10, 70), (20, 135)] {
+            catalog.levels.insert(
+                level,
+                LevelRow {
+                    armor_factor,
+                    ..LevelRow::default()
+                },
+            );
+        }
+        catalog.units.insert(
+            100,
+            UnitDef {
+                unit_id: 100,
+                creo_id: 5,
+                level: 10,
+                race: 1,
+                armor_base: 100,
+                ..UnitDef::default()
+            },
+        );
+        catalog.units.insert(
+            101,
+            UnitDef {
+                unit_id: 101,
+                creo_id: 6,
+                level: 10,
+                race: 8,
+                armor_base: 100,
+                ..UnitDef::default()
+            },
+        );
+        assert_eq!(catalog.placed_armor_base(100, 1, 1), Some(20));
+        assert_eq!(catalog.placed_armor_base(100, 5, 1), Some(40));
+        assert_eq!(catalog.placed_armor_base(100, 10, 1), Some(70));
+        assert_eq!(catalog.placed_armor_base(100, 20, 1), Some(135));
+        // A level without a row: ArmorFactor 0 (0x0066EF00 answers 0).
+        assert_eq!(catalog.placed_armor_base(100, 2, 1), Some(0));
+        // Race 7 and above: the row's armour itself.
+        assert_eq!(catalog.placed_armor_base(100, 10, 7), Some(100));
+        assert_eq!(catalog.placed_armor_base(101, 10, 8), Some(100));
+        assert_eq!(catalog.placed_armor_base(999, 10, 1), None);
+        // A mod race takes the share of the shipped race whose tables it plays.
+        assert_eq!(catalog.placed_armor_base(100, 10, 200), Some(100));
+        catalog.engine_races.insert(200, 1);
+        assert_eq!(catalog.placed_armor_base(100, 10, 200), Some(70));
+        // build_figure scales by the unit row's creature race at the figure's level.
+        let f = catalog.build_figure(100, Cell::default(), 0, 0).unwrap();
+        assert_eq!((f.level, f.stats.armor.base), (10, 70));
+        let wolf = catalog.build_figure(101, Cell::default(), 0, 0).unwrap();
+        assert_eq!(wolf.stats.armor.base, 100);
+        // Another level (a tower crew at its owner's avatar level) takes that level's share.
+        let f20 = catalog
+            .build_figure_at_level(100, 20, Cell::default(), 0, 0)
+            .unwrap();
+        assert_eq!(f20.stats.armor.base, 135);
+    }
+
+    /// RACE-01-20 with FIG-JOB-47: a rank-up raises level and rank and re-derives Life and
+    /// Mana at the full level; armour and weapon stay at the creation level. Unit 1238 at
+    /// creation level 7 has armour 200 * 55 / 100 = 110; at level 12 (rank 5) it keeps 110
+    /// while Life follows level 12.
+    #[test]
+    fn a_dwarf_rank_up_leaves_armour_and_weapon_at_the_creation_level() {
+        let mut w = World::new(
+            crate::map::MapGrid::flat(16),
+            crate::JobTable::from_millis(&[]),
+        );
+        let mut catalog = UnitCatalog::default();
+        for (level, health_factor, armor_factor) in [(7u8, 300u16, 55u16), (12, 500, 80)] {
+            catalog.levels.insert(
+                level,
+                LevelRow {
+                    health_factor,
+                    armor_factor,
+                    ..LevelRow::default()
+                },
+            );
+        }
+        catalog.units.insert(
+            1238,
+            UnitDef {
+                unit_id: 1238,
+                level: 7,
+                race: 2,
+                armor_base: 200,
+                ..UnitDef::default()
+            },
+        );
+        let armour = catalog.placed_armor_base(1238, 7, 2).unwrap();
+        assert_eq!(armour, 110);
+        w.units = Some(std::sync::Arc::new(catalog));
+        let mut killer = Figure {
+            race: 2,
+            unit_id: 1238,
+            owner: 1,
+            level: 7,
+            cell: Cell::new(4, 4),
+            ..Figure::default()
+        };
+        killer.job.task = 11;
+        killer.stats.get_mut(AttributeId::Stamina).base = 25;
+        killer.stats.get_mut(AttributeId::Wisdom).base = 25;
+        killer.stats.armor.base = armour;
+        killer.melee.max_damage = 7;
+        let victim = Figure {
+            race: 5,
+            unit_id: 200,
+            owner: 0,
+            level: 5,
+            cell: Cell::new(6, 4),
+            ..Figure::default()
+        };
+        w.insert(1, killer);
+        w.insert(2, victim);
+        for _ in 0..5 {
+            w.race_kill_rewards(2, 1);
+        }
+        let f = w.figure(1).unwrap();
+        assert_eq!((f.level, f.dwarf_rank), (12, 5));
+        assert_eq!(f.stats.armor.base, 110, "armour at the creation level");
+        assert_eq!(f.melee.max_damage, 7, "weapon at the creation level");
+        // Life at the full level 12: 500 * (25 + 0) / 100 = 125.
+        assert_eq!(f.stats.life.base, 125);
+    }
+
+    /// The map loader's creatures option (0x006FEE78 flag +0x74): with the flag set only a
+    /// placement whose race carries the prey bit stays (0x0066DB10 = race Flags bit 2, 0x04),
+    /// besides an unknown unit row; with the flag clear every placement is created.
+    #[test]
+    fn creatures_off_keeps_only_prey_races_and_unknown_unit_rows() {
+        let mut catalog = UnitCatalog::default();
+        catalog.race_flags.insert(5, 0);
+        catalog.race_flags.insert(6, crate::race::flags::PREY);
+        for (unit, race) in [(10u16, 5u8), (11, 6)] {
+            catalog.units.insert(
+                unit,
+                UnitDef {
+                    unit_id: unit,
+                    creo_id: u16::from(race),
+                    race,
+                    ..UnitDef::default()
+                },
+            );
+        }
+        let mut doc = sf_map::MapDocument::default();
+        let placement = |x: u16, unit: u16| sf_map::ObjectPlacement {
+            w0: x,
+            w1: 5,
+            w2: 0,
+            w3: unit,
+            w4: 0,
+            w5: 0,
+            tail: vec![0],
+        };
+        doc.views.objects.push(placement(5, 10));
+        doc.views.objects.push(placement(6, 11));
+        doc.views.objects.push(placement(7, 12));
+        let world = || {
+            World::new(
+                crate::map::MapGrid::flat(32),
+                crate::job::JobTable::from_millis(&[]),
+            )
+        };
+        let mut all = world();
+        let placed = all.populate_from_map_with_creatures(&doc, &catalog, true);
+        assert_eq!(
+            placed.len(),
+            2,
+            "the known units are created, the unknown skipped"
+        );
+        let mut filtered = world();
+        let placed = filtered.populate_from_map_with_creatures(&doc, &catalog, false);
+        assert_eq!(
+            placed.len(),
+            1,
+            "only the prey race survives the creatures-off flag"
+        );
+        assert_eq!(placed[0].slot, 1);
+        assert_eq!(filtered.figure(1).unwrap().unit_id, 11);
     }
 }

@@ -145,6 +145,25 @@ pub const TABLE_SPECS: &[TableSpec] = &[
             f("EngineRace", Kind::U8),
         ],
     },
+    // Ours: the race body-extension table (docs/spec/FACTION-01.md). The worker's body
+    // equipment items (plain and employed, chest slot 2) are hard-coded by engine race
+    // (0x006F83D0, 0x006F84C1: workers::worker_body); a mod race names its own pair here so its
+    // workers can wear any shipped `sql_item.lua` body (the undead bodies 453/499/500/2542).
+    // No row = the engine race's six bodies (shipped races and copies). 2038 is a free id of
+    // the shipped data no original loader opens (DATA-01-24).
+    TableSpec {
+        id: 2038,
+        name: "race_body_extension",
+        record_size: 5,
+        alt_sizes: &[],
+        alt_fields: &[],
+        layout: Layout::Fixed,
+        fields: &[
+            f("Race", Kind::U8),
+            f("BodyPlain", Kind::U16),
+            f("BodyEmployed", Kind::U16),
+        ],
+    },
     // The race-extension table's **first** id, read for mods written before round 25 (the
     // migration of DATA-01-15). Chunk 2027 belongs to the original: `CGdResource::LoadUnits`
     // (`0x0066B470`) opens it as 5-byte unit-action rows, so an 8-byte race row there is read by
@@ -1036,8 +1055,8 @@ pub const TABLE_SPECS: &[TableSpec] = &[
 /// (correction 3) name: the gaps. No loader of the original opens one of these as game data
 /// (`docs/spec/DATA-01.md` DATA-01-24), so a parser must not invent a table layout for an id here.
 ///
-/// **Ours among them:** [`OUR_GAP_TABLES`] — 2033, 2034 and 2035 are this project's faction
-/// building-, unit- and upgrade-extension tables (`docs/spec/FACTION-01.md`), read from a *mod's*
+/// **Ours among them:** [`OUR_GAP_TABLES`] - 2033, 2034, 2035 and 2038 are this project's
+/// faction building-, unit-, upgrade- and race-body-extension tables (`docs/spec/FACTION-01.md`), read from a *mod's*
 /// own `GameData.cff` only; the original sees a free id there and reads no table.
 ///
 /// **Not a gap, so not listed:** 2037. It is free in `GameData.cff` — and this project's
@@ -1053,4 +1072,4 @@ pub const GAP_IDS: &[u16] = &[
 /// `docs/spec/FACTION-01.md`). The shipped file has them free and no loader of the original opens
 /// them, so a table written there is ours and the original ignores it. `crates/sf-data/tests/database.rs`
 /// asserts every id here (and every [`GAP_IDS`] id) is absent from the shipped file.
-pub const OUR_GAP_TABLES: &[u16] = &[2033, 2034, 2035];
+pub const OUR_GAP_TABLES: &[u16] = &[2033, 2034, 2035, 2038];

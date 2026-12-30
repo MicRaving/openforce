@@ -460,8 +460,9 @@ impl FxDoc {
         }
         if one.elements.len() != two.elements.len() {
             return Err(format!(
-                "{path}: {} element(s) against {}",
+                "{path}: {} element{} against {}",
                 one.elements.len(),
+                crate::ui::widgets::plural_suffix(one.elements.len()),
                 two.elements.len()
             ));
         }
@@ -501,14 +502,17 @@ impl FxDoc {
         };
         if one.particles != two.particles {
             return Err(format!(
-                "{path}: {} particle(s) against {}",
-                one.particles, two.particles
+                "{path}: {} particle{} against {}",
+                one.particles,
+                crate::ui::widgets::plural_suffix(one.particles),
+                two.particles
             ));
         }
         if one.transforms.len() != two.transforms.len() {
             return Err(format!(
-                "{path}: {} transform track(s) against {}",
+                "{path}: {} transform track{} against {}",
                 one.transforms.len(),
+                crate::ui::widgets::plural_suffix(one.transforms.len()),
                 two.transforms.len()
             ));
         }
@@ -640,8 +644,9 @@ impl FxDoc {
             (TrackKind::Table { points: one }, TrackKind::Table { points: two }) => {
                 if one.len() != two.len() {
                     return Err(format!(
-                        "{path}: {} keyframe(s) against {}",
+                        "{path}: {} keyframe{} against {}",
                         one.len(),
+                        crate::ui::widgets::plural_suffix(one.len()),
                         two.len()
                     ));
                 }

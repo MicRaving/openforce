@@ -51,16 +51,23 @@ impl Game {
         self.hd_models = sf_ui::options_levels::Graphics::of(s).hd_models;
         // Cloth physics (ours, figure-r41): capes and robe skirts swing; off unless asked for.
         sf_render::cloth::set_enabled(sf_ui::options_levels::Graphics::of(s).cloth);
+        // The variety of figures (ours, IMPROVE-C2): shades, sizes, second deaths, the troll's
+        // gestures; off unless asked for.
+        self.set_figure_variety(sf_ui::options_variety::enabled(s));
+        // The cut birds (restored content, BIRDS-01-10): off unless asked for; the sim never
+        // reads it.
+        sf_render::birds::set_enabled(sf_ui::options_birds::enabled(s));
+        // The ground traces (ours, TRACES-01-9): drawing only.
+        sf_render::ground_marks::set_enabled(sf_ui::options_traces::enabled(s));
+        // Varied sounds (ours, SOUND-01-47..-52): what is heard only; the sim never reads it.
+        self.sound_fx.varied = sf_ui::options_sound::enabled(s);
         // The wind's ambient particles (ours, RENDER-04 V-07) have no setting any more (owner
         // 2026-12-09, "it doesn't look good"): the effect is never switched on by the game.
         // The Expert page's rows (ours, `sf_ui::options_expert`): the Extreme light's numbers.
         sf_ui::options_expert::apply(s);
-        // Building collapse (ours, DESTRUCT-01): classic sink or pieces (the default).
-        sf_render::collapse::set_pieces(sf_ui::options_collapse::is_pieces(s.int(
-            "Graphic",
-            "BuildingCollapse",
-            1,
-        )));
+        // Dynamic buildings (ours, DESTRUCT-01): put together in parts and broken into them (the
+        // default), or the engine's rise and sink.
+        sf_render::collapse::set_pieces(sf_ui::options_collapse::enabled(s));
         // The HD textures switch (ours, ASSETS-02-CURATED): the art this game draws from prefers
         // the curated folder's upscaled textures. The art is shared with the scene, so the switch
         // takes effect on the next texture the art loads (the dialog's own art is not this one).
@@ -154,6 +161,12 @@ impl Game {
             .order_stagger_host
             .unwrap_or_else(|| s.int("Game", "OrderStagger", 0) != 0);
         self.queue(sf_game::Command::SetOrderStagger { on: stagger });
+        // "Formations fight on the way" (ours, FORMATION-01-11): off by default; world state, so it
+        // travels as a command, and a session plays the host's value.
+        let fight = self
+            .formation_fight_host
+            .unwrap_or_else(|| s.int("Game", "FormationFight", 0) != 0);
+        self.queue(sf_game::Command::SetFormationFight { on: fight });
         // The remaining Game-page settings are kept in `self.settings` for the HUD and the
         // scenario probes; their consumers are not decoded yet (see docs/spec/UI-01.md).
     }
@@ -204,6 +217,7 @@ impl Game {
             "command_bar_shown": self.ui.as_ref().is_some_and(GameUi::command_bar),
             "extended_status_icons": self.ui.as_ref().is_some_and(GameUi::extended_status),
             "ragdolls": self.ragdolls,
+            "figure_variety": sf_render::figure_look::enabled(),
             // The avatars' and heroes' own behaviour the Game page's two rows steer (ours, owner
             // 2026-11-15, PARITY "Auto-attack"): the world's modes, i.e. what the sim does now,
             // not only what the file holds - a load that skipped `apply_settings` read 0/2 here
@@ -273,6 +287,7 @@ impl Game {
             "ai_knowledge": self.ai_knowledge.name(),
             "allied_auras": self.world.rules.allied_auras,
             "order_stagger": self.world.order_stagger(),
+            "formation_fight": self.world.formation_fight(),
             "menu_paused_ticks": self.menu_paused_ticks,
             "paused": self.paused(),
             // The renderer's point between two ticks: it must stand still while the game is held.
@@ -297,6 +312,12 @@ impl Game {
     /// decides. Set by the install, before [`Game::apply_settings`] runs.
     pub fn keep_order_stagger(&mut self, host: Option<bool>) {
         self.order_stagger_host = host;
+    }
+
+    /// The "Formations fight on the way" value a multiplayer world plays (ours, FORMATION-01-11),
+    /// kept against the peer's own row, like [`Game::keep_order_stagger`].
+    pub fn keep_formation_fight(&mut self, host: Option<bool>) {
+        self.formation_fight_host = host;
     }
 
     /// Whether the game menu or the options dialog is up (the game pauses).

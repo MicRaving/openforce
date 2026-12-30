@@ -2,10 +2,11 @@
 # mp_saveload (brief phase P8, MP-01-21): a host's save of a multiplayer game, loaded as a
 # multiplayer session. The host makes the lobby as mp_play does and starts; both windows play to
 # tick 160; the host presses F7 (the save, with the session's hero cards beside it as
-# `<save>.mp`) and F9 (the load): in a session the load is the host's for everyone - the file goes
-# to the joiner as a checkpoint (offer, chunks, acks), and once the joiner holds all of it both
-# windows load the same bytes at a new epoch and play on to tick 320 with equal hashes (the
-# digests print and must be equal).
+# `<save>.mp`) and loads it through the Load window (F10, ours: F9 quickload is refused in a LAN
+# session by the original's mode check, 0x009EF3A0, UI-01-378). In a session the load is the
+# host's for everyone - the file goes to the joiner as a checkpoint (offer, chunks, acks), and
+# once the joiner holds all of it both windows load the same bytes at a new epoch and play on to
+# tick 320 with equal hashes (the digests print and must be equal).
 set covers ui
 set window 1280 720
 set mp_controls on
@@ -24,16 +25,10 @@ click button Focus(Password)
 text owl
 click button Host
 wait_until mp.role == "host" within 30s
-click button Box(Seat(2))
-click button Pick(Seat(2),1)
-click button Box(Seat(3))
-click button Pick(Seat(3),1)
-click button Box(Team(0))
-click button Pick(Team(0),1)
-click button Box(Team(2))
-click button Pick(Team(2),2)
-click button Box(Team(3))
-click button Pick(Team(3),2)
+click button Box(Seat(4))
+click button Pick(Seat(4),1)
+click button Box(Seat(5))
+click button Pick(Seat(5),1)
 wait_until mp.joined >= 2 within 180s
 wait_until mp.waiting == "" within 90s
 key enter
@@ -45,7 +40,12 @@ wait_until mp.session.tick >= 160 within 600000s
 key f7
 wait 2s
 print mp.session.tick
-key f9
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload row 0
+wait 2f
+click saveload ok
 # The load starts when the joiner holds the whole file; the loading itself is waited for in its
 # own phase (a wait that starts while the game loads keeps a wall-clock budget).
 wait_until phase == Loading within 6000s

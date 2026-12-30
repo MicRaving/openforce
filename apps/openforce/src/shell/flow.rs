@@ -3,9 +3,23 @@
 
 use super::*;
 
+/// What the menu says when the end-of-session save failed (PLAY-01-12): the original's
+/// "Save failed..." dialog's sentence, without its internal error code (that goes to the log).
+pub(super) const SAVE_FAILED_NOTICE: &str = "Save failed: the game could not be saved.";
+
 impl Shell {
     /// Boot -> MainMenu: read the catalogues, the UI text and the expansions.
     pub fn boot(&mut self) -> R<()> {
+        // `--join-lan <addr>` (MODREPO-01-149): open the LAN join screen and connect at boot.
+        if let Some(addr) = self.options.join_lan.clone() {
+            if self.options.mp.join.is_none() {
+                self.options.mp.join = Some(addr);
+            }
+        }
+        // MODREPO-01-88: recover an interrupted mod transaction before anything resolves the
+        // mod set; the recovery notes ride along in `ModSet::notes()`.
+        let boot_install = self.options.install.clone();
+        self.recover_mods_on_boot(&boot_install);
         self.adopt_env_variant();
         self.load_settings();
         // The tuning keys (`docs/MODS.md` 6) before anything builds a camera or a mixer: a run
@@ -125,6 +139,7 @@ impl Shell {
                 &dir,
                 stem,
                 self.options.audio == AudioMode::Device,
+                self.sound.as_ref().map(sf_sound::SoundSystem::mixer_handle),
             ) {
                 Ok(video) => {
                     self.note(format!(
@@ -185,8 +200,12 @@ impl Shell {
     /// Video -> Loading: the intro ended or was skipped.
     pub(super) fn end_intro(&mut self, why: &str) {
         if let Some(intro) = self.intro.take() {
+            // The drift probe (video21): the picture-to-audio offset over the whole movie.
+            let (mean, mean_abs, max_abs, samples) = intro.av_offset_ms();
+            self.last_video_av_offset = Some((mean, mean_abs, max_abs, samples));
             self.note(format!(
-                "the video {why} after {} picture(s)",
+                "the video {why} after {} picture(s); A/V offset (picture - audio) mean {mean:+.1} ms, \
+                 mean |.| {mean_abs:.1} ms, max |.| {max_abs:.1} ms over {samples} frame(s)",
                 intro.shown()
             ));
         }
@@ -210,8 +229,17 @@ impl Shell {
     pub(super) fn end_session(&mut self) {
         if let Err(e) = self.save_with_label("AUTOSAVE") {
             self.note(format!("the end-of-session save failed: {e}"));
+            self.post_save_failed();
         }
         self.leave_game();
+    }
+
+    /// The end-of-session save failed: post the save-failed message the player reads on the
+    /// menu (PLAY-01-12). The original raises its "Save failed..." error dialog with an OK
+    /// button (`0x00599DB0` -> `0x005839B0`); ours is a line over the menu that the next click
+    /// dismisses. The detailed error stays in the log.
+    pub(super) fn post_save_failed(&mut self) {
+        self.menu_notice = Some(SAVE_FAILED_NOTICE.to_string());
     }
 
     /// The campaign end's extro (PLAY-01-12): the slot's own movie (`extro`/`extro2`/`extro3`)
@@ -267,7 +295,50 @@ impl Shell {
                     quickload: true,
                 },
             )?;
-            self.menu = Some(MenuUi::new(tree));
+            // A mod's own main menu (`sf_ui::mod_ui`, screen `main-menu`) draws over the menu
+            // picture; its side card shows the newest save and its folder, the same save the
+            // Quickload button would load.
+            let mut bindings = sf_ui::mod_ui::Bindings::new();
+            match self.newest_save_anywhere() {
+                Some(path) => {
+                    bindings.set_text(
+                        "save.name",
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                    bindings.set_text(
+                        "save.folder",
+                        path.parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                }
+                None => bindings.set_text("save.name", "No saves yet"),
+            }
+            // A replacing menu document's buttons (`UI-MOD-17`): Continue is the Quickload's
+            // target and needs a save; the add-on campaigns exist as the engine's buttons do.
+            let has_save = self.newest_save_anywhere().is_some();
+            bindings.set(
+                "menu.continue",
+                sf_ui::mod_ui::Bound {
+                    enabled: Some(has_save),
+                    ..sf_ui::mod_ui::Bound::default()
+                },
+            );
+            for (source, tag) in [("menu.campaign-2", 1u8), ("menu.campaign-3", 2u8)] {
+                bindings.set(
+                    source,
+                    sf_ui::mod_ui::Bound {
+                        hidden: !main_menu::is_created(tag, boot.addons),
+                        ..sf_ui::mod_ui::Bound::default()
+                    },
+                );
+            }
+            bindings.set_text("menu.version", env!("CARGO_PKG_VERSION"));
+            let mod_ui = ModUiMenu::build(&mut loader, bindings);
+            self.menu = Some(MenuUi::new(tree, mod_ui));
         }
         // The cue table is read even with sound off: the scenario log prints what the hooks ask
         // for, and `--no-audio` scenarios still need the names.
@@ -276,11 +347,23 @@ impl Shell {
             self.sound = self.start_sound();
             // A new sound system holds no speech overlay yet (LANG-01).
             self.lang.speech_applied = None;
-            self.apply_settings();
+            self.apply_sound_settings();
         }
         if let Some(sound) = self.sound.as_mut() {
             sound.set_standard_camera(false);
             sound.set_music_state(MusicState::default());
+        }
+        // The original's hidden greeting (0x00A17D90): the first start menu of a run plays
+        // `ui_cheerio.wav` when the settings hold `UserInterface.Cheerio`, which no option sets.
+        let first = !std::mem::replace(&mut self.menu_greeted, true);
+        if first && self.settings.int("UserInterface", "Cheerio", 0) != 0 {
+            let played = self
+                .sound
+                .as_mut()
+                .map(|s| s.play_ui(sf_sound::UiCue::Cheerio));
+            if let Some(Err(e)) = played {
+                self.note(format!("the menu's greeting: {e}"));
+            }
         }
         // The menu's screen is static: keep its picture across visits (`J6`; clearing it
         // re-rendered the whole window, ~50-75 ms, on the first frame after Back). A window

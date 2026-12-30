@@ -224,10 +224,14 @@ fn goblin_attacks(run: &mut Run, npc: u32) -> u16 {
             let (Some(me), Some(o)) = (run.world.figure(tslot), run.world.figure(*i)) else {
                 return false;
             };
-            run.world
-                .battle
-                .as_ref()
-                .is_some_and(|r| r.hostile(me, o, |m| run.world.master_race(m)))
+            run.world.battle.as_ref().is_some_and(|r| {
+                r.hostile(
+                    me,
+                    o,
+                    |m| run.world.master_race(m),
+                    |o| run.world.clan_of(o),
+                )
+            })
         });
     let template = template.expect("a hostile figure to clone");
     let mut g = run.world.figure(template).unwrap().clone();

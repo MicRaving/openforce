@@ -2,9 +2,11 @@
 # r63 0b3dcf854; SAVE-01-13 chunk 0x15 per player record). The owner's row: goods gathered on one
 # campaign map must not appear on the next, and a map reached again shows its own again.
 #
-# Greyfell carries 250 wood, 40 stone, 12 iron and 130 food into the portal to Liannon: Liannon's
-# own bar is 0 (its scripts give none). Back through Liannon's portal 1048, Greyfell has its own
-# four amounts again, and Liannon has its own when the portal is taken once more.
+# Greyfell holds 250 wood, 40 stone, 12 iron and 130 food before the portal to Liannon: Liannon's
+# own bar is 0 (its scripts give none). Leaving a map resets the player's slot before the map's
+# dump is written (CAMPAIGN-01-24, 0x007270C0): back through Liannon's portal 1048 Greyfell's dump
+# holds that reset slot (0 wood, 0 stone, 0 iron, 0 food each), and Liannon's holds it when the
+# portal is taken once more.
 # No capture: the numbers are the HUD's and the assertions are the state (a capture here would
 # need a golden that changes whenever the amounts do).
 set covers campaign,ui,sim
@@ -70,13 +72,14 @@ wait 2s
 print rts.stock.wood
 expect map.platform == 63
 expect map.stem == "000_Greyfell"
-# The revisit reads Greyfell's own dump: its four amounts are back, Liannon's 7 did not cross.
-expect rts.stock.wood == 250
-expect rts.stock.stone == 40
-expect rts.stock.iron == 12
-expect rts.stock.food == 130
+# The revisit reads Greyfell's own dump (CAMPAIGN-01-24): leaving Greyfell reset its slot, so the
+# dump holds 0 of each; Liannon's 7 wood did not cross either.
+expect rts.stock.wood == 0
+expect rts.stock.stone == 0
+expect rts.stock.iron == 0
+expect rts.stock.food == 0
 
-# Once more to Liannon: the map's own 7 wood comes back with its dump.
+# Once more to Liannon: leaving Liannon reset its slot too, so its dump holds no wood.
 setup hero_at 470 339
 wait 1s
 key space
@@ -88,5 +91,5 @@ wait_until phase == InGame within 600s
 wait 2s
 print rts.stock.wood
 expect map.platform == 1
-expect rts.stock.wood == 7
+expect rts.stock.wood == 0
 expect rts.stock.stone == 0

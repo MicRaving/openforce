@@ -49,6 +49,9 @@ pub struct ModRow {
     /// Other copies of this mod's id that the game does not mount (the folder won): the
     /// browser says they exist and are not used.
     pub shadowed: Vec<String>,
+    /// A folder of the original's layout with no manifest (MOD-02-50): it loads as it is, and
+    /// Convert imports it into a package.
+    pub legacy: bool,
 }
 
 /// The install's mods.
@@ -80,6 +83,7 @@ impl Library {
                 package: e.package,
                 problem: e.problem.clone(),
                 shadowed: e.shadowed.iter().map(|p| relative(root, p)).collect(),
+                legacy: e.legacy,
             })
             .collect();
         Library {
@@ -145,9 +149,14 @@ impl Library {
         }
     }
 
-    /// Write the load order back to `<root>/mods.json`.
+    /// Write the load order back to `<root>/mods.json`, under the one-writer lock the game,
+    /// the setup's transactions, sfkit and the editor share (D15): a list is never written
+    /// while a transaction runs.
     pub fn save(&self) -> Result<(), String> {
-        self.to_list().save(&self.root)
+        let guard = sf_mod::LockGuard::acquire(&self.root).map_err(|e| e.to_string())?;
+        let result = self.to_list().save(&self.root);
+        guard.release();
+        result
     }
 
     /// Dependency and order problems of the list as it is now (the engine's own validation,
@@ -731,6 +740,7 @@ mod tests {
             package: false,
             problem: None,
             shadowed: vec!["mods/../../outside.txt".to_string()],
+            legacy: false,
         };
         let said = remove(&root, &row).unwrap();
         assert!(outside.is_file(), "the file outside mods is kept: {said}");

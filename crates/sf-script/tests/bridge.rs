@@ -111,9 +111,9 @@ fn install_gives_every_declaration_a_home() {
     assert_eq!(report.class_tables, SURFACE_CLASSES);
     assert!(report.methods_accounted_for());
     assert!(report.free_accounted_for());
-    // Two of the 443 class methods are the worked bindings, so 441 got the loud stub.
-    assert_eq!(report.bound, 2);
-    assert_eq!(report.methods, SURFACE_CLASS_METHODS - 2);
+    // Four of the 443 class methods are the worked bindings, so 439 got the loud stub.
+    assert_eq!(report.bound, 4);
+    assert_eq!(report.methods, SURFACE_CLASS_METHODS - 4);
     // One free binding, and the two names the runtime already provides.
     assert_eq!(report.shadowed, vec!["type", "foreach"]);
     assert_eq!(
@@ -199,6 +199,78 @@ fn a_script_calls_a_bound_method_on_a_live_handle() {
 }
 
 #[test]
+fn get_int_and_get_bool_read_a_global_table_and_fall_back() {
+    let (mut st, server, _report) = host_with_demos();
+    with_config(&server, &mut st);
+    // 0x007883C0/0x007885F0: the first name is a global, the second a field of it, the third
+    // the fallback the wrapper 0x007891B0 returns when the lookup fails.
+    run(
+        &mut st,
+        "Settings = { width = 640, tall = 1, zero = 0, text = 'x', num = '12' }",
+    )
+    .unwrap();
+    let int = |st: &mut State, src: &str| run(st, src).unwrap()[0].as_number();
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Settings', 'width', 7)"),
+        Some(640.0)
+    );
+    // A number converts to a C int (truncation toward zero).
+    run(&mut st, "Settings.frac = 2.9").unwrap();
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Settings', 'frac', 7)"),
+        Some(2.0)
+    );
+    // A numeric string counts (Lua 4.0's lua_isnumber).
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Settings', 'num', 7)"),
+        Some(12.0)
+    );
+    // A missing field, a non-numeric field and a missing global all give the fallback.
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Settings', 'absent', 7)"),
+        Some(7.0)
+    );
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Settings', 'text', 7)"),
+        Some(7.0)
+    );
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Nope', 'width', 7)"),
+        Some(7.0)
+    );
+    // The fallback is returned as given (the wrapper returns its third argument).
+    assert_eq!(
+        int(&mut st, "return cfg:GetInt('Nope', 'width', 3.5)"),
+        Some(3.5)
+    );
+
+    let truth = |st: &mut State, src: &str| match run(st, src).unwrap()[0] {
+        Value::Bool(b) => b,
+        _ => panic!("not a bool"),
+    };
+    // This VM runs Lua 4.0 semantics: `true`/`false` are not literals (they read as nil globals),
+    // so the bool fallbacks come from Rust values.
+    st.set_global("yes", Value::Bool(true));
+    st.set_global("no", Value::Bool(false));
+    assert!(truth(&mut st, "return cfg:GetBool('Settings', 'tall', no)"));
+    assert!(!truth(
+        &mut st,
+        "return cfg:GetBool('Settings', 'zero', yes)"
+    ));
+    // The engine's epsilon: a float within +/-1.1920929e-07 is false.
+    run(&mut st, "Settings.tiny = 1e-8").unwrap();
+    assert!(!truth(
+        &mut st,
+        "return cfg:GetBool('Settings', 'tiny', yes)"
+    ));
+    run(&mut st, "Settings.big = -1").unwrap();
+    assert!(truth(&mut st, "return cfg:GetBool('Settings', 'big', no)"));
+    // A failed lookup answers the fallback's truth.
+    assert!(truth(&mut st, "return cfg:GetBool('Nope', 'x', yes)"));
+    assert!(!truth(&mut st, "return cfg:GetBool('Nope', 'x', no)"));
+}
+
+#[test]
 fn a_variadic_bound_free_function_accepts_any_count() {
     let (mut st, _server, _report) = host_with_demos();
     // `Log` is declared `Host { 0, MAX }`, so every count is accepted; the arity refusal is
@@ -235,10 +307,10 @@ fn an_unbound_declaration_says_so_loudly() {
 fn an_unimplemented_method_on_a_handle_says_so_loudly() {
     let (mut st, server, _report) = host_with_demos();
     with_config(&server, &mut st);
-    let err = run(&mut st, "return cfg:GetInt('mode')").unwrap_err();
+    let err = run(&mut st, "return cfg:GetFloat('mode')").unwrap_err();
     assert_eq!(
         err.message,
-        "script API not bound yet: CUtlConfigFile.GetInt (00792250)"
+        "script API not bound yet: CUtlConfigFile.GetFloat (00792120)"
     );
     // Negative control: an implemented method on the same handle does not raise.
     assert!(run(&mut st, "return cfg:GetString('mode')").is_ok());
@@ -403,9 +475,9 @@ fn every_declaration_carries_the_decoded_arity() {
         SURFACE_ENTRIES,
         "every entry is decoded, host-declared, or explicitly unrecovered"
     );
-    assert_eq!(host, 3, "the three worked bindings declare their own count");
+    assert_eq!(host, 5, "the five worked bindings declare their own count");
     assert_eq!(unrecovered, 7, "the Lua core's built-ins stay unrecovered");
-    assert_eq!(known, SURFACE_ENTRIES - 7 - 3);
+    assert_eq!(known, SURFACE_ENTRIES - 7 - 5);
 
     // Two worked examples from the parent's ABI payload, decoded here independently:
     // `ushort GetACBase(CGdFigure*, ushort)` -> one script argument; and

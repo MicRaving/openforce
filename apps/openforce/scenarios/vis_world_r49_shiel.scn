@@ -4,6 +4,8 @@
 # polygons, FOG-01 fog2-r39). Borderless at the monitor's resolution, Einar's opening scene first
 # (its flights cross the map), then the hero at six places, each held 20 s: if a cover still shows,
 # the place's number is the position the spec asks for.
+# owner-review: distorted ground or white covers on the Shiel
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

@@ -3,8 +3,9 @@
 //! worn items in the player database, and the player's hero slots in the players' chunk.
 //!
 //! - DB chunk `0x7E3` v2, slots 1..=7: the board pages `0x11..=0x17` (SAVE-01-T4's page layout,
-//!   11-byte rows `{u32 player, u16 slot, u16 item, u16 count, u8 0}`); slot 0 is the rune page
-//!   `0x10`, which the inventory code (`lootsave`) writes.
+//!   11-byte rows `{u32 player, u16 slot, u16 item, u16 count, u8 0}`), the last three out of
+//!   order ([`BOARD_PAGES`]); slot 0 is the rune page `0x10`, which the inventory code
+//!   (`lootsave`) writes.
 //! - DB chunk `0x7E4` v3: the hero records, `{u32 player, u16 slot}` and 0x95 bytes each
 //!   (loader 0x0064B290, writer 0x00651C00), in key order.
 //! - DB chunk `0x7DA` v2, slot = character (0 the avatar, `k + 1` hero slot `k`): the worn
@@ -20,7 +21,7 @@
 
 use std::collections::BTreeMap;
 
-use sf_game::heroes::{BoardSlot, HeroRecord, RuneBoard, ABILITY_SLOTS, HERO_SLOTS, WORKER_SLOTS};
+use sf_game::heroes::{BoardSlot, HeroRecord, RuneBoard, ABILITY_SLOTS, HERO_SLOTS};
 use sf_game::spellmemory::MEMORY_SLOTS;
 use sf_game::World;
 use sf_save::{ChunkEdit, SaveFile};
@@ -34,6 +35,34 @@ const PLAYER: u16 = sf_game::avatar::HERO_OWNER;
 
 /// The board pages' chunk (slot 1 = page `0x11`, ..., slot 7 = page `0x17`).
 pub const BOARD_CHUNK: u16 = 0x07E3;
+/// The board page of each slot 1..=7 of [`BOARD_CHUNK`] (loader 0x0064A9E0, writer 0x00646B70, the
+/// savegame import 0x0058A140): the dark elf page `0x17` comes before the orcs' `0x15` and the
+/// trolls' `0x16`.
+pub const BOARD_PAGES: [(u16, u8); 7] = [
+    (1, 0x11),
+    (2, 0x12),
+    (3, 0x13),
+    (4, 0x14),
+    (5, 0x17),
+    (6, 0x15),
+    (7, 0x16),
+];
+
+/// The board page (`0x11..=0x17`) of a slot of [`BOARD_CHUNK`].
+pub fn board_page(chunk_slot: u16) -> Option<u8> {
+    BOARD_PAGES
+        .iter()
+        .find(|(slot, _)| *slot == chunk_slot)
+        .map(|(_, page)| *page)
+}
+
+/// The slot of [`BOARD_CHUNK`] that holds the board page `page`.
+pub fn board_chunk_slot(page: u8) -> Option<u16> {
+    BOARD_PAGES
+        .iter()
+        .find(|(_, p)| *p == page)
+        .map(|(slot, _)| *slot)
+}
 /// The hero records' chunk and version.
 pub const RECORD_CHUNK: u16 = 0x07E4;
 pub const RECORD_VERSION: u16 = 3;
@@ -274,11 +303,13 @@ pub fn read(save: &SaveFile, world: &mut World) -> HeroCarry {
     let mut board = RuneBoard::default();
     for (slot, rows) in &carry.board_rows {
         for r in rows.iter().filter(|r| r.player == HUMAN_PLAYER) {
-            if *slot == 1 {
-                if let Some(cell) = board.heroes.get_mut(usize::from(r.slot)) {
-                    *cell = r.item;
-                }
-            } else if let Some(cell) = board.workers.get_mut(usize::from(*slot - 2)) {
+            let place = board_page(*slot).and_then(|page| board_slot(page, r.slot));
+            let cell = match place {
+                Some(BoardSlot::Hero(k)) => board.heroes.get_mut(usize::from(k)),
+                Some(BoardSlot::Worker(k)) => board.workers.get_mut(usize::from(k)),
+                None => None,
+            };
+            if let Some(cell) = cell {
                 *cell = r.item;
             }
         }
@@ -326,6 +357,12 @@ pub fn read(save: &SaveFile, world: &mut World) -> HeroCarry {
     {
         if let Some(points) = decode_bind_points(&c.payload) {
             world.bind_points = points.clone();
+            // The retail list's last entry is its active bind point (CAMPAIGN-01-13); the
+            // extras image overrides this when a re-bind made an earlier point active.
+            world.active_bind_points.remove(&PLAYER);
+            if let Some(last) = points.last().copied() {
+                world.active_bind_points.insert(PLAYER, last);
+            }
             carry.bind_points = Some(points);
         }
     }
@@ -351,23 +388,13 @@ pub fn db_edits(
         .map_err(|e| SaveGameError::Container(e.to_string()))?;
     let board = world.heroes.board(PLAYER);
     if board != carry.board {
+        let now_rows = board_rows(&board);
         for slot in 1..=7u16 {
-            let now: Vec<(u16, u16)> = if slot == 1 {
-                board
-                    .heroes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, i)| **i != 0)
-                    .map(|(s, i)| (s as u16, *i))
-                    .collect()
-            } else {
-                board
-                    .workers
-                    .get(usize::from(slot - 2))
-                    .filter(|i| **i != 0)
-                    .map(|i| vec![(0, *i)])
-                    .unwrap_or_default()
-            };
+            let now: Vec<(u16, u16)> = now_rows
+                .iter()
+                .filter(|(s, _)| *s == slot)
+                .flat_map(|(_, rows)| rows.iter().map(|r| (r.slot, r.item)))
+                .collect();
             let was_rows = carry.board_rows.get(&slot).cloned().unwrap_or_default();
             let was: Vec<(u16, u16)> = was_rows
                 .iter()
@@ -563,13 +590,17 @@ pub fn board_rows(board: &RuneBoard) -> Vec<(u16, Vec<PageRow>)> {
             .map(|(s, i)| row(s as u16, *i))
             .collect::<Vec<_>>(),
     )];
-    for (k, item) in board.workers.iter().enumerate().take(WORKER_SLOTS) {
-        let rows = if *item != 0 {
-            vec![row(0, *item)]
+    for (slot, page) in BOARD_PAGES {
+        let Some(BoardSlot::Worker(k)) = board_slot(page, 0) else {
+            continue;
+        };
+        let item = board.workers.get(usize::from(k)).copied().unwrap_or(0);
+        let rows = if item != 0 {
+            vec![row(0, item)]
         } else {
             Vec::new()
         };
-        out.push((2 + k as u16, rows));
+        out.push((slot, rows));
     }
     out
 }
@@ -602,6 +633,31 @@ pub fn board_slot(page: u8, slot: u16) -> Option<BoardSlot> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// Every worker place goes to its own page's slot and comes back: the dark elves' page `0x17`
+    /// is slot 5, the orcs' and trolls' slots 6 and 7 (0x0064A9E0 / 0x00646B70).
+    #[test]
+    fn the_worker_places_use_the_engines_slots() {
+        let board = RuneBoard {
+            heroes: [1, 2, 3, 4, 5],
+            // Human, dwarf, elf, orc, troll, dark elf.
+            workers: [11, 12, 13, 14, 15, 16],
+        };
+        let rows = board_rows(&board);
+        let workers: Vec<(u16, u16)> = rows
+            .iter()
+            .filter(|(slot, _)| *slot != 1)
+            .map(|(slot, rows)| (*slot, rows[0].item))
+            .collect();
+        assert_eq!(
+            workers,
+            [(2, 11), (3, 12), (4, 13), (5, 16), (6, 14), (7, 15)]
+        );
+        for (slot, page) in BOARD_PAGES {
+            assert_eq!(board_chunk_slot(page), Some(slot));
+            assert_eq!(board_page(slot), Some(page));
+        }
+    }
 
     #[test]
     fn a_record_round_trips() {

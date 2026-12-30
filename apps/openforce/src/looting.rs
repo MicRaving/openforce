@@ -18,9 +18,15 @@ pub const ENEMY_RANGE: u32 = 13;
 /// above its cell, so the ray meets the ground beside it).
 pub const PICK_SLACK: u32 = 2;
 
-/// How close (in cells, either axis) the hero must be to a chest to open it (draft: the
-/// original's object-loot reach, `CUiMouseBehaviourObjectLoot` 0x00A38DB0, is not read).
-pub const CHEST_REACH: u32 = 3;
+/// How close the figure the object-loot test was called for must stand to an object's loot row
+/// to loot it at once: the octile step distance (`0x00699EB0`) is below 8 (`0x006B96F0`'s
+/// `uVar5 < 8`, the same bound as the corpse rule `0x006F98FC`).
+pub const CHEST_REACH: u32 = 8;
+
+/// How long the route from another own live figure to an object's loot row may be for it to
+/// reach the row (`0x006CF558`: `steps < 13`, figures ignored), with the level test of
+/// [`chest_row_reaches`] (LOOT-01-21).
+pub const CHEST_ROUTE: u32 = 13;
 
 /// A map object with a loot table (chunk 2065): a chest. Its items are rolled when the map is built
 /// (LOOT-01-9).
@@ -61,19 +67,13 @@ pub fn chests_in(doc: &sf_map::MapDocument, catalog: Option<&sf_game::LootCatalo
         .collect()
 }
 
-/// The cells of the chests the `LootTreasure` shimmer draws on (LOOT-01-10, the corpses' rule):
-/// a chest glows while the world's own loot store holds something for it, all the time - not
-/// only once its window has copied the items (`Chest::items` stays empty until the chest is
-/// opened, which the first cut filtered on; r63c world).
+/// The cells of the chests the `LootTreasure` shimmer draws on (LOOT-01-10): every chest that
+/// carries the loot mark, from its placement until a take leaves nothing in it. A chest whose
+/// roll gave nothing therefore glows on, as in the original.
 pub fn glowing_chests(chests: &[Chest], world: &World) -> Vec<Cell> {
     chests
         .iter()
-        .filter(|c| {
-            world
-                .loot
-                .chest_items(c.handle)
-                .is_some_and(|items| !items.is_empty())
-        })
+        .filter(|c| world.loot.chest_marked(c.handle))
         .map(|c| c.cell)
         .collect()
 }
@@ -124,7 +124,7 @@ fn alive(f: &Figure) -> bool {
 /// Whether `other` is an enemy of the player whose figure is `hero`.
 fn hostile(world: &World, hero: &Figure, other: &Figure) -> bool {
     match world.battle.as_ref() {
-        Some(rules) => rules.hostile(hero, other, |m| world.master_race(m)),
+        Some(rules) => rules.hostile(hero, other, |m| world.master_race(m), |o| world.clan_of(o)),
         // Without the faction tables: unowned figures that are not story characters (draft).
         None => other.owner == 0 && other.npc_id == 0,
     }
@@ -191,21 +191,68 @@ pub fn enemies_near_cell(world: &World, hero: u16, cell: Cell) -> bool {
     })
 }
 
-/// The figure of the hero's player that opens the chest on `cell` within `reach` steps: the
-/// hero when it is in reach, else the nearest other live own figure (the corpse rule, LOOT-01-17:
-/// the loot is the player's, not the avatar's). `None` when no own figure is that close.
+/// The plain octile rule: the figure of the hero's player that stands within `reach` steps
+/// of `cell`, the hero first, else the nearest other live own figure (the corpse rule,
+/// LOOT-01-17: the loot is the player's, not the avatar's). `None` when no own figure is that
+/// close. The chest's own reach is [`chest_taker`]'s (its route bound); this rule is what the
+/// loot window's looser `CHEST_REACH + 4` stay-open test asks (LOOT-01-18).
 pub fn chest_taker_within(world: &World, hero: u16, cell: Cell, reach: u32) -> Option<u16> {
     let me = world.figure(hero)?;
     world
         .figures()
-        .filter(|(_, f)| alive(f) && f.owner == me.owner && octile(f.cell, cell) <= reach)
+        .filter(|(_, f)| alive(f) && f.owner == me.owner && octile(f.cell, cell) < reach)
         .min_by_key(|(i, f)| (*i != hero, octile(f.cell, cell), *i))
         .map(|(i, _)| i)
 }
 
-/// [`chest_taker_within`] at the chest's own reach, [`CHEST_REACH`].
+/// The figure of the hero's player that opens the chest on `cell`, by the engine's two bounds
+/// (0x006B96F0, LOOT-01-21): the figure the test was called for (the hero) when it stands
+/// within [`CHEST_REACH`] octile steps; another own live figure only when
+/// [`chest_row_reaches`] holds (route under [`CHEST_ROUTE`], the level test). The hero leads
+/// when both qualify; else the nearest by octile, the first on a tie.
 pub fn chest_taker(world: &World, hero: u16, cell: Cell) -> Option<u16> {
-    chest_taker_within(world, hero, cell, CHEST_REACH)
+    let me = world.figure(hero)?;
+    if alive(me) && octile(me.cell, cell) < CHEST_REACH {
+        return Some(hero);
+    }
+    world
+        .figures()
+        .filter(|(i, f)| *i != hero && alive(f) && f.owner == me.owner)
+        // A route is never shorter than the long axis, so a figure farther off needs no search.
+        .filter(|(_, f)| {
+            let long = f.cell.x.abs_diff(cell.x).max(f.cell.y.abs_diff(cell.y));
+            u32::from(long) < CHEST_ROUTE && chest_row_reaches(world, f.cell, cell)
+        })
+        .min_by_key(|(i, f)| (octile(f.cell, cell), *i))
+        .map(|(i, _)| i)
+}
+
+/// Whether a figure standing on `from` reaches an object's loot row on `row` (0x006B96F0,
+/// LOOT-01-21): the eight cells around the row keep the object's walk sector (`+0x1118C`, the
+/// height level; `MapGrid::sector`) and the route is shorter than [`CHEST_ROUTE`] cells
+/// (0x006CF558 with figures ignored).
+fn chest_row_reaches(world: &World, from: Cell, row: Cell) -> bool {
+    let sector = world.grid.sector(row);
+    let size = world.grid.size();
+    for dx in -1..=1i32 {
+        for dy in -1..=1i32 {
+            if (dx, dy) == (0, 0) {
+                continue;
+            }
+            let (Ok(x), Ok(y)) = (
+                u16::try_from(i32::from(row.x) + dx),
+                u16::try_from(i32::from(row.y) + dy),
+            ) else {
+                return false;
+            };
+            if x >= size || y >= size || world.grid.sector(Cell::new(x, y)) != sector {
+                return false;
+            }
+        }
+    }
+    sf_game::path::Search::new(&world.grid, |_| None)
+        .steps(from, row)
+        .is_some_and(|steps| steps < CHEST_ROUTE)
 }
 
 /// Whether the player of `hero` can open the chest on `cell` now: any own live figure is within
@@ -354,6 +401,37 @@ mod tests {
         w
     }
 
+    /// render158 (0x008B7A80 / 0x006C0180): which object types carry the loot-glow mark, the
+    /// chunk-2050 `Flags` bit 0x80: exactly the types with object-loot rows (the chests).
+    #[test]
+    fn the_loot_glow_mark_and_the_chest_types_in_the_shipped_data() {
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL") else {
+            return;
+        };
+        let cff = crate::install::data_dir(std::path::Path::new(&install)).join("GameData.cff");
+        let Ok(db) = sf_data::Database::load(&cff) else {
+            return;
+        };
+        let shapes = sf_game::footprint::FootprintCatalog::from_database(&db);
+        let loot = sf_game::LootCatalog::from_database(&db);
+        let marked: Vec<u16> = shapes
+            .objects
+            .iter()
+            .filter(|(_, s)| s.flags & 0x80 != 0)
+            .map(|(k, _)| *k)
+            .collect();
+        let chests: Vec<u16> = shapes
+            .objects
+            .keys()
+            .copied()
+            .filter(|k| !loot.object_slots(*k).is_empty())
+            .collect();
+        // Every type the glow mark is set for is a chest type and every chest type carries it:
+        // the glow's type gate is the chests' own set (523 types in the shipped data).
+        assert!(!marked.is_empty());
+        assert_eq!(marked, chests);
+    }
+
     /// O5-28: a chest opens for ANY own live figure in reach, the avatar far away or not
     /// selected; a hostile or dead figure never opens it; the avatar leads when it is in reach.
     #[test]
@@ -386,11 +464,46 @@ mod tests {
             &[(1, Cell::new(20, 20))],
         );
         assert_eq!(chest_taker(&w, 1, chest), Some(1));
-        // Edge: 3 steps is in, 4 is out.
-        let w = world_with(Cell::new(23, 20), Cell::new(40, 40), &[]);
+        // Edge: 7 steps is in, 8 is out (0x006B96F0's `uVar5 < 8`).
+        let w = world_with(Cell::new(27, 20), Cell::new(40, 40), &[]);
         assert_eq!(chest_taker(&w, 1, chest), Some(1));
-        let w = world_with(Cell::new(24, 20), Cell::new(40, 40), &[]);
+        let w = world_with(Cell::new(28, 20), Cell::new(40, 40), &[]);
         assert_eq!(chest_taker(&w, 1, chest), None);
+    }
+
+    /// LOOT-01-21: another own live figure reaches a chest's row by its **route** (under 13
+    /// cells, figures ignored) and only while the eight cells around the row keep the object's
+    /// walk sector (the height level); the hero itself keeps the 8-step rule.
+    #[test]
+    fn another_figures_chest_reach_is_the_route_and_the_level() {
+        let chest = Cell::new(20, 20);
+        // Ten cells away: outside the hero's 8-step rule, inside the 13-cell route.
+        let w = world_with(
+            Cell::new(2, 2),
+            Cell::new(40, 40),
+            &[(1, Cell::new(20, 30))],
+        );
+        assert_eq!(chest_taker(&w, 1, chest), Some(10));
+        // Fourteen cells: the route bound refuses it (`steps < 13`).
+        let w = world_with(
+            Cell::new(2, 2),
+            Cell::new(40, 40),
+            &[(1, Cell::new(20, 34))],
+        );
+        assert_eq!(chest_taker(&w, 1, chest), None);
+        // The same ten cells, but one cell beside the row lies on another level: no reach.
+        let mut w = world_with(
+            Cell::new(2, 2),
+            Cell::new(40, 40),
+            &[(1, Cell::new(20, 30))],
+        );
+        let beside = Cell::new(19, 20);
+        let state = *w.grid.cell(beside).unwrap();
+        assert!(w.grid.set_dynamic(beside, state.flags, 7, state.path_bits));
+        assert_eq!(chest_taker(&w, 1, chest), None);
+        // The hero is not held to the route rule: 7 steps in, 8 out (the existing bound).
+        let w = world_with(Cell::new(27, 20), Cell::new(40, 40), &[]);
+        assert_eq!(chest_taker(&w, 1, chest), Some(1));
     }
 
     #[test]

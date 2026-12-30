@@ -1,0 +1,60 @@
+# lan_mods_refused (MODREPO-01-141, -142; owner 2026-12-20): a differing gameplay mod set is a
+# WARNING the player can override, not a hard refusal. `setup lan_mismatch <fixture ModList>`
+# opens the warning screen with the local diff (missing, other version, extra, not available)
+# and the three buttons Fix mods in setup / Join anyway / Back. Join anyway closes the warning
+# and records the choice; Fix mods in setup writes `.repo/handover.json` and starts the setup
+# with `--mods-handover` (recorded by OPENFORCE_SETUP_DRYRUN) before the game quits.
+# env OPENFORCE_MODS_ROOT=../../../target/modrepo/lan_warning_root
+# env OPENFORCE_SETUP_DRYRUN=../../../target/modrepo/lan_dryrun.txt
+# prepare cargo test -p openforce --bin openforce generate_modrepo_l5_fixtures -- --ignored
+set covers ui
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+setup lan_mismatch target/modrepo/lan_mismatch.json
+wait 3f
+expect mods_runtime.lan_warning == true
+expect mods_runtime.lan_title == "The host plays with other mods"
+expect mods_runtime.lan_warning_text == "The game may go out of sync."
+expect mods_runtime.lan_lines contains "Other version"
+expect mods_runtime.lan_lines contains "Extra (will be switched off)"
+expect mods_runtime.lan_lines contains "Missing"
+expect mods_runtime.lan_buttons contains "FixMods"
+expect mods_runtime.lan_buttons contains "JoinAnyway"
+expect mods_runtime.lan_buttons contains "Back"
+capture lan_mods_refused
+# Join anyway: the warning closes and the choice is recorded (the game may go out of sync).
+move button JoinAnyway
+wait 2f
+click button JoinAnyway
+wait 3f
+expect mods_runtime.lan_warning == false
+expect mods_runtime.lan_action == "join-anyway"
+# Open again, then Back.
+setup lan_mismatch target/modrepo/lan_mismatch.json
+wait 3f
+expect mods_runtime.lan_warning == true
+click button Back
+wait 3f
+expect mods_runtime.lan_warning == false
+expect mods_runtime.lan_action == "back"
+# Open again and choose Fix mods in setup: the handover file and the setup launch line are
+# written, then the game quits (MODREPO-01-142).
+setup lan_mismatch target/modrepo/lan_mismatch.json
+wait 3f
+click button FixMods
+wait 3f
+expect mods_runtime.handover.format == "openforce.modhandover.v1"
+expect mods_runtime.handover.reason == "lan-mismatch"
+expect mods_runtime.handover.host_name == "Test Host"
+expect mods_runtime.handover.host_address == "192.168.1.20:4711"
+expect mods_runtime.handover.target_set_hash == "00000000000000aa"
+expect mods_runtime.handover.target_ids contains "demo_campaign"
+expect mods_runtime.handover.target_ids contains "host_only_local"
+expect mods_runtime.handover.return_action == "join"
+expect mods_runtime.handover.return_address == "192.168.1.20:4711"
+expect mods_runtime.setup_dryrun contains "--mods-handover"
+expect mods_runtime.setup_dryrun contains "--wait-pid"
+expect mods_runtime.lan_action == "fix-mods"
+expect mods_runtime.quit_scheduled == true

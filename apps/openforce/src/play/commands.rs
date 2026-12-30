@@ -87,7 +87,7 @@ impl Game {
             cell.y,
             if shift { " (waypoint)" } else { "" }
         );
-        for slot in group {
+        for &slot in &group {
             if self
                 .figure(slot)
                 .is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::FOLLOW))
@@ -97,11 +97,18 @@ impl Game {
                     master: None,
                 });
             }
-            self.queue(Command::Issue {
-                figure: slot,
-                order,
-                mode,
-            });
+        }
+        match order {
+            Order::AttackMove { to } if !shift => self.order_attack_move(group, to),
+            _ => {
+                for slot in group {
+                    self.queue(Command::Issue {
+                        figure: slot,
+                        order,
+                        mode,
+                    });
+                }
+            }
         }
         // Shift keeps the tool for the next waypoint.
         if !shift {

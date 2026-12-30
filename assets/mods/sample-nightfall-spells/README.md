@@ -54,10 +54,10 @@ spell's behaviour.)
 | 245 | 9003 | own | Mass Recall | `[0]` 20 = radius in cells around a monument, `[1]` 8 = at most N warriors |
 | 246 | 9004 | own | Empower Rune | `[0]` 250 = rune power per step, `[1]` 1000 = step in ms, `[2]` 3 = steps |
 | 247 | 9005 | 14 Pain | Orb of Pain | `[0]` 8 = damage (the engine's Pain body reads it) |
-| 247 | 9015 | 14 Pain | Orb of Pain, level 5 | `[0]` 10 = damage (the level-5 row of the same line) |
-| 247 | 9016 | 14 Pain | Orb of Pain, level 10 | `[0]` 12 = damage (the level 10 row) |
+| 247 | 9015 | 14 Pain | Orb of Pain, rank 3 | `[0]` 10 = damage (figures from level 5 on; same line) |
+| 247 | 9016 | 14 Pain | Orb of Pain, rank 5 | `[0]` 12 = damage (figures from level 10 on) |
 | 248 | 9006 | 51 Thorns | Orb of Thorns | `[0]` 6 = power (the engine's Thorns body reads it) |
-| 248 | 9017 | 51 Thorns | Orb of Thorns, level 10 | `[0]` 8 = power |
+| 248 | 9017 | 51 Thorns | Orb of Thorns, rank 5 | `[0]` 8 = power |
 | 249 | 9007 | 14 Pain | Thorn Burst (the sub-spell) | `[0]` 12 = damage |
 
 `Params` is a `Raw(40)` field in the overlay, so it is a 40-byte hex string: ten little-endian
@@ -98,10 +98,12 @@ SFSF.Spells.Register(247, { id = "...", job = SFSF.Spells.GetJob(kGdSpellLinePai
 
 That is what the orbs use. `job = 14` is Pain (a bolt for params[0]) and
 `job = 51` is Thorns; the rows in `data/2002.json` are ours, so the *progression*
-is ours too, and the engine body reads whichever row was cast. Lines 247/248 also ship a level-5
-row (9015) and level 10 rows (9016/9017): `getLeveledSpellID` picks the row whose
-requirement the figure's level meets, exactly as it does for a vanilla line, so one mod line
-grows 1..20 without a row on a shipped line. (The rule is the level a row's requirement names;
+is ours too, and the engine body reads whichever row was cast. Lines 247/248 also ship a rank-3
+row (9015) and rank-5 rows (9016/9017): `getLeveledSpellID` picks the highest row whose
+requirement is within the figure's rank, exactly as it does for a vanilla line, so one mod line
+grows 1..20 without a row on a shipped line. (The rank is the level table's `AbilityMax`: 1 at
+level 1, 3 at level 5, 5 at level 10, 20 at level 48. A row of rank 0 is never picked, so the base
+rows ask for rank 1;
 [`docs/SFSF-PORTING.md`](../../../docs/SFSF-PORTING.md) describes the surface.)
 
 The sample's rows 9005/9006 are ours; the body is the game's. What is left is the *proc*: the
@@ -152,8 +154,8 @@ rows and outlines (visible to the editor and to every lookup), and are not build
   1, Summon 23, Thorns 51 - `docs/SFSF-PORTING.md` 1). Don't type the number: read it with
   `SFSF.Spells.GetJob(kGdSpellLinePain)`. It is the declarative form of SFSF's type
   handler writing `spell_job`, and it takes no `on_type`/`on_tick`/`on_end` of its own. The
-  line's rows then carry the progression; `getLeveledSpellID` picks the row a figure's level
-  meets.
+  line's rows then carry the progression; `getLeveledSpellID` picks the highest row within the
+  figure's rank (its level's `AbilityMax`).
 * A registration with only `enchant_chance`/`on_hit`/`on_damage` claims no job; it adds a before
   handler on the event bus and must pass other events through.
 * `SFSF.Toolbox.DealDamage(src, dst, amount, is_spell, is_ranged, extra)` is the engine's

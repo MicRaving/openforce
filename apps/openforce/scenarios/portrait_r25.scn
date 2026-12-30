@@ -29,9 +29,22 @@ wait 1s
 # No roamer interrupts the checks; the hero's own attack orders still run.
 setup peace
 
-# --- UIG-20, the avatar column's tenth row. Ten memorised spells, Pain (14, hostile) last.
-setup memorise 19 1 19 1 19 1 19 1 19 14
+# --- UIG-20, the avatar column's tenth row. Today's quick bar filters every column by the bars'
+# target (QUICKSPELL-01-09, 0x009E3550 -> 0x00964E83): with the hero selected it lists the friend
+# spells only and hides the hostile ones. A selected hostile-relation object (the Greyfell portal
+# at (470, 340); object mode, QUICKSPELL-01-05, 0x00965071) lists the enemy spells, and a cell
+# click arms the cast tool (no figure target). Ten offensive memorised spells, Pain (14) last.
+setup memorise 1 1 1 1 1 1 1 1 1 14
 setup mana 4000
+setup hero_at 466 340
+key space
+wait 1s
+pan_to cell 470 340
+wait 1s
+click cell 470 340
+wait 10f
+expect rts.object != null
+expect selection.len == 0
 wait 10f
 # Alt+Numpad 0 presses the quick bar's tenth cell: a hostile spell takes the cast tool.
 keydown alt
@@ -46,15 +59,17 @@ expect armed_spell == null
 
 # --- UIG-20, the hero columns 2..6. Two party heroes: place 4 (HUD column 6, numpad row) and
 # place 0 (HUD column 2, digit row) - the farther one is remembered first so `nearest ally`
-# names each spawn once, the heal first, Pain second.
+# names each spawn once. The enemy filter closes the list up (QUICKSPELL-01-09/-11), so hero 5's
+# column lists Pain alone (its second memory slot is the friend heal) and hero 1's lists Fire
+# Burst then Pain.
 setup hero_at 193 299
 setup spawn 1402 196 303 1 1
 let h5 = nearest ally
 setup party 4 figure $h5 14 19
 setup spawn 1402 190 300 1 1
 let h1 = nearest ally
-setup party 0 figure $h1 19 14
-setup select_hero
+setup party 0 figure $h1 1 14
+expect rts.object != null
 wait 10f
 # Ctrl+Alt+2: hero 1's second cell (Pain) arms with that hero as the caster.
 keydown ctrl
@@ -86,7 +101,10 @@ key escape
 expect armed_spell == null
 
 # --- UIG-18, the portrait through a fight (corrected round 29). A weak monster beside the hero;
-# the hero attacks it and the portrait keeps standing in job 1's idle.
+# the hero attacks it and the portrait keeps standing in job 1's idle. The portal was the quick
+# bar's target: select the hero again and take the view back.
+setup select_hero
+wait 10f
 setup spawn 1202 200 300 0 1
 let m = nearest hostile
 setup hero_beside figure $m

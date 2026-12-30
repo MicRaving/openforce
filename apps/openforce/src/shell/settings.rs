@@ -99,7 +99,7 @@ pub fn apply_graphics(g: &sf_ui::options_levels::Graphics) {
     // acts on a scene as it is built, so a change lands on the next map, as the engine
     // regenerates the map's foliage when the row changes.
     sf_render::objects::set_adorn_mode(g.adorn);
-    // The generated normal-map look (ours, RENDER-01-R26-visnorm31-2): a scene drawn after the
+    // The generated normal-map look (ours, RENDER-01-90): a scene drawn after the
     // row changes reads it; the maps are made by `sfkit assets.convert normal_maps`.
     super::normalmaps::apply(g);
     // The "Ground texture sharpness" and "Ground detail distance" rows were removed in round 17
@@ -462,8 +462,25 @@ impl Shell {
         super::hdmodels::switch(s);
     }
 
-    /// Carry the settings into the sound system and the running game.
+    /// Carry the settings into the sound system, the running game, the renderer and the window:
+    /// an Accept, or a re-read of the file.
     pub(super) fn apply_settings(&mut self) {
+        self.apply_sound_settings();
+        // The graphics levels (the original's water, sky and light and the Modern light,
+        // r70/RENDER-08), the ground's sampling and the HD models switch: one function, shared
+        // with the start so a start and an Accept can never disagree. Then the window row.
+        self.apply_render_settings();
+        apply_window(&self.settings);
+    }
+
+    /// The rows a fresh sound system needs, and the running game's: what a mixer's start applies.
+    ///
+    /// Not the renderer's rows nor the window's (lakewave168): the program's start applied those
+    /// already (`shell/options.rs`), and only when the run takes them from its settings file. A
+    /// scripted run does not: the mixer's start once put the file's Lighting level over the
+    /// scenario's `set lighting extreme` and its window row over `set window`, so the same
+    /// scenario drew High with sound and Extreme with `--no-audio`.
+    pub(super) fn apply_sound_settings(&mut self) {
         let s = self.settings.clone();
         super::hdtextures::note(&s);
         // The text and speech languages (ours, LANG-01) first: what rebuilds from the text table
@@ -480,6 +497,8 @@ impl Shell {
             sound.set_sfx_volume(sf_ui::options_levels::volume_of(&s, "VolumeSFX"));
             sound.set_env_volume(sf_ui::options_levels::volume_of(&s, "VolumeEnv"));
             sound.set_speech_volume(sf_ui::options_levels::volume_of(&s, "VolumeSpeech"));
+            // Varied sounds (ours, SOUND-01-48): the pitch change; the rest reads it where it acts.
+            sound.set_varied(sf_ui::options_sound::enabled(&s));
             // The two rows that steered the mixer itself (SOUND-01-14, `0x005BBDD0`): the voice
             // count (Low/Normal/High = 8/16/24, `SOUND-01-34`) sizes the 3-D pool - always the
             // High one now (the quality switch is gone, owner 2026-11-18) - and `SpeakerType` is
@@ -492,11 +511,6 @@ impl Shell {
         if let Some(game) = self.game.as_deref_mut() {
             game.apply_settings(&s, &self.tuning_rules);
         }
-        // The graphics levels (the original's water, sky and light and the Modern light,
-        // r70/RENDER-08), the ground's sampling and the HD models switch: one function, shared
-        // with the start so a start and an Accept can never disagree. Then the window row.
-        self.apply_render_settings();
-        apply_window(&s);
     }
 
     /// An accepted dialog: remember, write, apply.
@@ -665,6 +679,10 @@ impl Shell {
                 self.back_to_menu();
             }
             Some(OptionsEvent::OpenMods) => self.open_mods(),
+            Some(OptionsEvent::GetMoreMods) => {
+                // MODREPO-01-124: the setup's browser starts detached, the game keeps running.
+                self.launch_setup(&["--mods", "--browse"]);
+            }
             Some(_) | None => {}
         }
     }
@@ -676,17 +694,25 @@ impl Shell {
         }
     }
 
+    /// Where the debug screenshot chords write: `screenshots` next to the settings file (read by
+    /// the scenario probe `screenshots`).
+    pub(crate) fn screenshot_dir(&self) -> Option<PathBuf> {
+        let config = self.options.config.clone().or_else(default_config_path)?;
+        Some(
+            config
+                .parent()
+                .map_or_else(|| PathBuf::from("screenshots"), |p| p.join("screenshots")),
+        )
+    }
+
     /// The debug screenshot chords (Shift+F12, Ctrl+P): the next presented window image is written
     /// as a PNG under `screenshots` next to the settings file, through the window's capture path
     /// (`LiveApp::capture_request`), as a scenario's capture is.
     fn request_screenshot(&mut self) {
-        let Some(config) = self.options.config.clone().or_else(default_config_path) else {
+        let Some(dir) = self.screenshot_dir() else {
             self.note("screenshot: no settings folder to write to");
             return;
         };
-        let dir = config
-            .parent()
-            .map_or_else(|| PathBuf::from("screenshots"), |p| p.join("screenshots"));
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.note(format!("screenshot: cannot create {}: {e}", dir.display()));
             return;
@@ -721,30 +747,81 @@ impl Shell {
         }
     }
 
+    /// The session flags the save/load shortcuts test (0x009EF770, 0x009EF1B0, 0x009EF3A0;
+    /// `sf_ui::rtspanel::SaveMode`, UI-01-378): single player = no lockstep session (the engine's
+    /// loopback network mode 1); the free-game/lobby flag (+0x230) = a free-game session (the
+    /// LAN lobby is the free game's); the free-game session flag (+0x234) = a single-player free
+    /// game (the engine sets it only on result code 8).
+    fn save_shortcut_mode(&self) -> sf_ui::rtspanel::SaveMode {
+        let single_player = !self.mp_session_running();
+        let free_game = self.game_type == GameType::FreeGame;
+        sf_ui::rtspanel::SaveMode {
+            single_player,
+            free_game,
+            free_game_session: free_game && single_player,
+        }
+    }
+
+    /// Show the mode refusal box in the running game (`load`: 0x15 text 0x1C7B, else 0x14 text
+    /// 0x1C78). `false` when there is no game UI to show it in.
+    fn show_refusal(&mut self, load: bool) -> bool {
+        let Some(game) = self.game.as_deref_mut() else {
+            return false;
+        };
+        if load {
+            game.ask_load_refused()
+        } else {
+            game.ask_save_refused()
+        }
+    }
+
     /// What the game's menu asked for (the shell owns saving, the sound and the window).
     pub(super) fn game_menu_events(&mut self) {
         // The keyboard's quick save/load and save/load windows (F7, F9, F12, F10; INPUT-02-KEYS):
         // the game only records the request, the shell owns the files.
         match self.game.as_deref_mut().and_then(Game::take_quick_action) {
+            // F7 (0x009EF770): the mode refuses quicksaving in a free game (the free-game session
+            // flag +0x234) or outside the free game when not in a single-player session; the box
+            // carries text 0x1C78 (UI-01-378).
             Some(QuickAction::Save) => {
-                if let Err(e) = self.quicksave() {
+                if self.save_shortcut_mode().refuses_quicksave() && self.show_refusal(false) {
+                    // The mode's refusal box is up; nothing is saved.
+                } else if let Err(e) = self.quicksave() {
                     self.note(format!("quicksave: {e}"));
                 }
             }
+            // F9 (0x009EF3A0): outside a single-player campaign the mode's refusal box 0x15
+            // (text 0x1C7B) opens instead; otherwise it asks first (UI-01-370), with no
+            // quicksave there is nothing to ask and the load itself says so.
             Some(QuickAction::Load) => {
+                if self.save_shortcut_mode().refuses_quickload() && self.show_refusal(true) {
+                    // The mode's refusal box is up; nothing is loaded.
+                } else if self.quicksave_path().is_ok_and(|p| p.is_file())
+                    && self.game.as_deref_mut().is_some_and(Game::ask_quickload)
+                {
+                } else if let Err(e) = self.quickload() {
+                    self.note(format!("quickload: {e}"));
+                }
+            }
+            Some(QuickAction::LoadConfirmed) => {
                 if let Err(e) = self.quickload() {
                     self.note(format!("quickload: {e}"));
                 }
             }
-            Some(QuickAction::OpenSaveMenu) if self.cutscene_blocks_save() => {
-                self.refuse_save_window_in_cutscene();
-            }
+            // F12 (0x009EF1B0): the mode's refusal box 0x14 opens when not in a single-player
+            // session and not in the free game (UI-01-378).
             Some(QuickAction::OpenSaveMenu) => {
-                if let Some(ui) = self.game.as_deref_mut().and_then(Game::ui_mut) {
-                    ui.close_menu();
+                if self.save_shortcut_mode().refuses_save_menu() && self.show_refusal(false) {
+                    // The mode's refusal box is up; the save window stays shut.
+                } else if self.cutscene_blocks_save() {
+                    self.refuse_save_window_in_cutscene();
+                } else {
+                    if let Some(ui) = self.game.as_deref_mut().and_then(Game::ui_mut) {
+                        ui.close_menu();
+                    }
+                    self.saveload_request = Some(SaveLoadMode::Save);
+                    self.saveload_armed = false;
                 }
-                self.saveload_request = Some(SaveLoadMode::Save);
-                self.saveload_armed = false;
             }
             Some(QuickAction::OpenLoadMenu) => {
                 if let Some(ui) = self.game.as_deref_mut().and_then(Game::ui_mut) {
@@ -772,6 +849,9 @@ impl Shell {
                 OptionsEvent::OpenMods => {
                     self.open_mods();
                     return;
+                }
+                OptionsEvent::GetMoreMods => {
+                    self.launch_setup(&["--mods", "--browse"]);
                 }
                 // Close the menu and open the window on the next frame: the frame this event
                 // arrives in still carries the menu, and the save/load window's frozen

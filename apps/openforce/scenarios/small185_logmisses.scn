@@ -1,0 +1,17 @@
+# small185_logmisses (lane small185, LOG-MISSES): one Greyfell save load's model-file lookups.
+# The clip candidates' expected misses are logged no more (the one line a figure owes is the
+# figure without any clip, `clips_of`), absence is answered from the install's name index, and
+# the empty-figure `animation/_normal_*.bob` probes are gone. The probe's `render.art_lookups`
+# reads `(lookups, misses)`; the run log's "is not served" lines are the before/after count.
+set covers save
+set retired suite243, covered elsewhere: checks nothing: no expect, no active golden
+set window 640 360
+set speed 6
+set timeout 900
+set save_fixture target/scenario-saves/loadmenu
+
+wait_until phase == MainMenu within 90s
+load MicRaving~000_Greyfell
+wait_until phase == InGame within 600s
+wait 5s
+print render.effects.art_lookups

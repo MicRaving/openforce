@@ -27,6 +27,9 @@ use sf_net::{Desync, Link, PeerId, Session, UdpLink, HASH_EVERY};
 pub const REJOIN_AFTER_MS: u64 = 3_000;
 /// Silence after which the player is told the game waits for a peer (MP-01-22).
 pub const SLOW_NOTICE_MS: u64 = 3_000;
+/// How many copies of a goodbye go out: the datagram is not acknowledged, and who sends it is gone
+/// before anyone could ask again.
+const LEAVE_COPIES: usize = 3;
 /// Silence after which the peer counts as lost and the notice says how it can come back.
 pub const LOST_NOTICE_MS: u64 = 10_000;
 /// How long the host waits for the shell to hand it the checkpoint's bytes.
@@ -111,6 +114,8 @@ pub struct MpParts {
     /// The targets the host still tells to go (until they speak in the new epoch).
     pub go_pending: BTreeSet<u16>,
     pub rejoins: u32,
+    /// The players that said goodbye and are still in the world (MP-01-34).
+    pub leaving: BTreeSet<u16>,
 }
 
 /// The lobby's host owner (the host takes the first open seat, MP-01-15).
@@ -203,9 +208,15 @@ pub struct MpPlay {
     frozen: bool,
     /// Lines for the player (what the game waits for, who is gone, who is back).
     notices: Vec<String>,
-    /// The peers whose silence reached [`LOST_NOTICE_MS`] (the shell's 0x1B90 "Player has left
-    /// the game" reads them; our session has no separate leave message).
+    /// The peers that said goodbye or whose silence reached [`LOST_NOTICE_MS`], until the shell
+    /// takes them (its 0x1B90 "Player has left the game").
     parted: Vec<u16>,
+    /// The peers that said goodbye. The silence watch has nothing more to tell of them, and their
+    /// seats are not given back: they leave the world a few ticks later (MP-01-34).
+    left: BTreeSet<u16>,
+    /// The players the tick being started is the first one without: the game takes them off the
+    /// world before the tick's commands ([`MpPlay::take_departures`], MP-01-34).
+    departures: Vec<u16>,
     /// How far each peer's silence was told: 1 waiting, 2 lost.
     told: BTreeMap<u16, u8>,
     last_watch_ms: u64,
@@ -242,6 +253,7 @@ impl MpPlay {
                 child_exit: None,
                 go_pending: BTreeSet::new(),
                 rejoins: 0,
+                leaving: BTreeSet::new(),
             },
             0,
             start_tick,
@@ -261,8 +273,22 @@ impl MpPlay {
         let via = (me != HOST_OWNER).then_some(PeerId(HOST_OWNER));
         parts.link.set_relay(PeerId(me), via, me == HOST_OWNER);
         let peers: Vec<PeerId> = parts.players.iter().map(|p| PeerId(*p)).collect();
+        let mut session = Session::resume(PeerId(me), peers, start_tick, epoch);
+        // A goodbye the session before had not finished with (MP-01-34).
+        let left: BTreeSet<u16> = parts
+            .leaving
+            .iter()
+            .copied()
+            .filter(|p| parts.players.contains(p))
+            .collect();
+        if me == HOST_OWNER {
+            for player in &left {
+                session.close(PeerId(*player));
+            }
+        }
+        let told = left.iter().map(|p| (*p, 2)).collect();
         MpPlay {
-            session: Session::resume(PeerId(me), peers, start_tick, epoch),
+            session,
             link: parts.link,
             me,
             players: parts.players,
@@ -285,7 +311,9 @@ impl MpPlay {
             frozen: false,
             notices: Vec::new(),
             parted: Vec::new(),
-            told: BTreeMap::new(),
+            left,
+            departures: Vec::new(),
+            told,
             last_watch_ms: 0,
             go_pending: parts.go_pending,
             go_since: 0,
@@ -311,6 +339,7 @@ impl MpPlay {
             child_exit: self.child_exit,
             go_pending: std::mem::take(&mut self.go_pending),
             rejoins: self.rejoins,
+            leaving: self.left,
         }
     }
 
@@ -414,6 +443,28 @@ impl MpPlay {
         std::mem::take(&mut self.parted)
     }
 
+    /// The peers that said goodbye in this session: they do not come back (MP-01-34).
+    pub fn goodbyes(&self) -> impl Iterator<Item = u16> + '_ {
+        self.left.iter().copied()
+    }
+
+    /// Say goodbye to every peer before the game is dropped (orders26), so a peer posts the
+    /// engine's `0x1B90` at once instead of waiting out the ten-second silence watch (MP-01-22).
+    /// The datagrams go out on the session socket the lobby handed over; a joiner's goodbye to
+    /// another joiner goes through the host (the link's relay), which names its sender.
+    pub fn leave(&mut self) {
+        let Ok(frame) = proto::encode_message(&Message::Leave) else {
+            return;
+        };
+        for _ in 0..LEAVE_COPIES {
+            for player in &self.players {
+                if *player != self.me {
+                    self.link.send(PeerId(*player), &frame);
+                }
+            }
+        }
+    }
+
     /// The transfer's progress in percent, while a checkpoint is sent or received.
     pub fn transfer_percent(&self) -> Option<u32> {
         self.transfer_percent
@@ -444,7 +495,8 @@ impl MpPlay {
             .players
             .iter()
             .copied()
-            .filter(|p| *p != self.me && (*p == owner || !silent.contains(p)))
+            .filter(|p| *p != self.me && !self.left.contains(p))
+            .filter(|p| *p == owner || !silent.contains(p))
             .collect();
         match Checkpoint::new(epoch, tick, blob.clone(), &targets) {
             Ok(cp) => {
@@ -477,6 +529,12 @@ impl MpPlay {
         }
         if !matches!(self.resync, Resync::Idle) {
             return Err("a checkpoint is being sent already".to_string());
+        }
+        if let Some(leaver) = self.session.leaving().first() {
+            return Err(format!(
+                "{} is just leaving; try again in a moment",
+                self.name_of(leaver.0)
+            ));
         }
         let now = self.now_ms();
         let epoch = self.session.epoch().wrapping_add(1);
@@ -762,9 +820,35 @@ impl MpPlay {
                 }
                 // In-game chat (NET-02, MP-01-30).
                 Message::Chat { player, to, text } => self.take_chat(from.0, player, to, &text),
+                // A deliberate leave (orders26): the engine's `0x1B90` is posted at once, not
+                // after the ten-second silence watch.
+                Message::Leave => {
+                    self.tell_goodbye(from.0);
+                    // The others play on without the leaver (0x006284B0; MP-01-34).
+                    if self.me == HOST_OWNER {
+                        self.session.close(from);
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// A player has left on purpose: told once.
+    fn tell_goodbye(&mut self, player: u16) {
+        if !self.left.insert(player) {
+            return;
+        }
+        // A peer the watch had already given up on is not told a second time.
+        if self.told.insert(player, 2) != Some(2) {
+            self.parted.push(player);
+        }
+        let name = self.name_of(player);
+        self.notices.push(if player == HOST_OWNER {
+            format!("The host ({name}) has left. Leave the game from the menu.")
+        } else {
+            format!("{name} has left the game.")
+        });
     }
 
     /// The host: strangers' datagrams while the game runs - `Discover` (the game is listed as
@@ -821,6 +905,7 @@ impl MpPlay {
         let humans: Vec<(u16, String)> = self
             .players
             .iter()
+            .filter(|owner| !self.left.contains(owner))
             .map(|owner| (*owner, self.name_of(*owner)))
             .collect();
         let silent: Vec<u16> = self
@@ -1047,14 +1132,15 @@ impl MpPlay {
             .silent_peers(SLOW_NOTICE_MS)
             .into_iter()
             .map(|(p, ms)| (p.0, ms))
+            .filter(|(p, _)| !self.left.contains(p))
             .collect();
         for (peer, ms) in &silent {
             let level = self.told.get(peer).copied().unwrap_or(0);
             let name = self.name_of(*peer);
             if *ms >= LOST_NOTICE_MS && level < 2 {
                 self.told.insert(*peer, 2);
-                // The shell's 0x1B90 "Player has left the game" (our session has no separate
-                // leave message; the lost transition is its only gone event).
+                // The shell's 0x1B90 "Player has left the game": a peer that is gone without a
+                // goodbye.
                 self.parted.push(*peer);
                 let line = if *peer == HOST_OWNER {
                     format!("The host ({name}) has left. Leave the game from the menu.")
@@ -1074,7 +1160,7 @@ impl MpPlay {
             .told
             .keys()
             .copied()
-            .filter(|p| !silent.contains_key(p))
+            .filter(|p| !silent.contains_key(p) && !self.left.contains(p))
             .collect();
         for peer in back {
             self.told.remove(&peer);
@@ -1098,7 +1184,23 @@ impl MpPlay {
         }
         let plan = std::mem::take(&mut self.outbox);
         self.session.queue_local(tick, plan);
-        self.session.run(tick)
+        let commands = self.session.run(tick)?;
+        for PeerId(player) in self.session.take_departed() {
+            // Its goodbye may have been lost on the way here.
+            self.tell_goodbye(player);
+            self.players.retain(|p| *p != player);
+            // The cards are the roster of a save and of a checkpoint.
+            self.cards.remove(&player);
+            self.departures.push(player);
+        }
+        Some(commands)
+    }
+
+    /// The players that are no longer in the tick just begun, ascending: the caller takes them off
+    /// the world ([`sf_game::World::remove_player`]) before it applies the tick's commands. Every
+    /// peer gets them at the same tick (MP-01-34).
+    pub fn take_departures(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.departures)
     }
 
     /// After the tick ran: every 16th tick the world hash and the beside-the-world digest go
@@ -1237,6 +1339,7 @@ mod tests {
             child_exit: None,
             go_pending: BTreeSet::from([2]),
             rejoins: 1,
+            leaving: BTreeSet::new(),
         };
         let mut host = MpPlay::from_parts(parts, 1, 164);
         let mut goes = 0;
@@ -1275,6 +1378,56 @@ mod tests {
             }
         }
         assert_eq!(after, 0, "the host kept telling a peer that had spoken");
+    }
+
+    /// After a goodbye the players that stay run on, and each learns of the departure at the same
+    /// tick; the leaver is out of the roster and out of the cards a save or a checkpoint carries
+    /// (MP-01-34).
+    #[test]
+    // Three peers, built here: the indices are 0..3.
+    #[allow(clippy::indexing_slicing)]
+    fn the_players_that_stay_play_on_after_a_goodbye() {
+        let (mut a, mut b, mut c) = (link(), link(), link());
+        let (addr_a, addr_b, addr_c) = (a.local_addr(), b.local_addr(), c.local_addr());
+        a.set_peer(PeerId(2), addr_b);
+        a.set_peer(PeerId(3), addr_c);
+        b.set_peer(PeerId(1), addr_a);
+        c.set_peer(PeerId(1), addr_a);
+        let mut peers: Vec<MpPlay> = [(a, 1u16), (b, 2), (c, 3)]
+            .into_iter()
+            .map(|(link, me)| MpPlay::new(link, me, &[1, 2, 3], 0))
+            .collect();
+        let mut ticks = [1u64; 3];
+        let mut left_at = [0u64; 3];
+        let mut run = |peers: &mut Vec<MpPlay>, goal: u64| {
+            let began = std::time::Instant::now();
+            while ticks.iter().take(peers.len()).any(|t| *t <= goal) {
+                for (i, peer) in peers.iter_mut().enumerate() {
+                    if ticks[i] <= goal && peer.begin_tick(ticks[i]).is_some() {
+                        if peer.take_departures() == [3] {
+                            left_at[i] = ticks[i];
+                        }
+                        ticks[i] += 1;
+                    } else {
+                        peer.pump();
+                    }
+                }
+                assert!(
+                    began.elapsed() < std::time::Duration::from_secs(20),
+                    "the game stands still at {ticks:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            left_at
+        };
+        assert_eq!(run(&mut peers, 20), [0; 3], "nobody has left yet");
+        peers[2].leave();
+        peers.truncate(2);
+        let at = run(&mut peers, 80);
+        assert!(at[0] > 20 && at[0] == at[1], "{at:?}");
+        for peer in &peers {
+            assert_eq!(peer.players(), [1, 2]);
+        }
     }
 
     /// NET-02: a chat line said on one session reaches the other (and is kept on both), and the
@@ -1324,6 +1477,80 @@ mod tests {
         let rows = host.roster();
         let names: Vec<(&str, bool)> = rows.iter().map(|(o, n, _)| (n.as_str(), *o == 1)).collect();
         assert_eq!(names, [("host", true), ("joiner", false)]);
+    }
+
+    /// A deliberate leave is heard at once (orders26): `MpPlay::leave` sends one `Leave` per
+    /// peer and the receiver posts the engine's `0x1B90` (its `take_parted`) without waiting out
+    /// the ten-second silence watch (MP-01-22).
+    #[test]
+    fn a_deliberate_leave_is_heard_at_once() {
+        let (mut a, mut b) = (link(), link());
+        let (addr_a, addr_b) = (a.local_addr(), b.local_addr());
+        a.set_peer(PeerId(2), addr_b);
+        b.set_peer(PeerId(1), addr_a);
+        let mut host = MpPlay::new(a, 1, &[1, 2], 0);
+        let mut joiner = MpPlay::new(b, 2, &[1, 2], 0);
+        joiner.leave();
+        let mut parted = Vec::new();
+        for _ in 0..50 {
+            host.pump();
+            joiner.pump();
+            parted.extend(host.take_parted());
+            if !parted.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(parted, [2], "the host heard the joiner's leave at once");
+    }
+
+    /// Three sessions over loopback UDP, set up as the lobby leaves them (a joiner knows only the
+    /// host's address): a joiner's goodbye reaches the host **and** the other joiner, once each
+    /// though three copies go out, and nobody hears that it is back while its last datagrams are
+    /// still fresh. The host's own goodbye reaches the rest and says what it means for them.
+    #[test]
+    // Three peers, built here: the indices are 0..3.
+    #[allow(clippy::indexing_slicing)]
+    fn a_joiners_goodbye_reaches_every_player_once() {
+        let (mut a, mut b, mut c) = (link(), link(), link());
+        let (addr_a, addr_b, addr_c) = (a.local_addr(), b.local_addr(), c.local_addr());
+        a.set_peer(PeerId(2), addr_b);
+        a.set_peer(PeerId(3), addr_c);
+        b.set_peer(PeerId(1), addr_a);
+        c.set_peer(PeerId(1), addr_a);
+        let mut peers: Vec<MpPlay> = [(a, 1u16), (b, 2), (c, 3)]
+            .into_iter()
+            .map(|(link, me)| MpPlay::new(link, me, &[1, 2, 3], 0))
+            .collect();
+        // Longer than the watch's half second, shorter than its first notice.
+        let settle = |peers: &mut Vec<MpPlay>| {
+            for _ in 0..60 {
+                peers.iter_mut().for_each(MpPlay::pump);
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        };
+        settle(&mut peers);
+        // Player 3 closes its window: the goodbye, and then nothing more of it.
+        peers[2].leave();
+        peers.truncate(2);
+        settle(&mut peers);
+        for peer in &mut peers {
+            assert_eq!(peer.take_parted(), [3], "peer {}", peer.me());
+            let lines = peer.take_notices();
+            assert_eq!(lines.len(), 1, "peer {}: {lines:?}", peer.me());
+            assert!(lines[0].ends_with("has left the game."), "{lines:?}");
+        }
+        // The host goes too.
+        peers[0].leave();
+        let mut last = peers.pop().expect("player 2");
+        drop(peers);
+        let mut rest = vec![last];
+        settle(&mut rest);
+        last = rest.pop().expect("player 2");
+        assert_eq!(last.take_parted(), [1]);
+        let lines = last.take_notices();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("The host ("), "{lines:?}");
     }
 
     /// Three sessions over loopback UDP, set up as the lobby leaves them (a joiner knows only the

@@ -3,7 +3,7 @@
 //! claim, the monument's production, the workers' gather, build and work orders, placing a
 //! building from a plan, and the command panel the HUD shows for each.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sf_game::rts::{ProductionItem, Resource};
 use sf_game::{Cell, World};
@@ -79,6 +79,8 @@ pub struct RtsTexts {
     pub units: BTreeMap<u16, String>,
     /// Object names (the monuments, chunk 2050).
     pub objects: BTreeMap<u16, String>,
+    /// Portal names by portal id (chunk 2053 `StringID`, 0x0066D290).
+    pub portals: BTreeMap<u16, String>,
     /// The plan item of each building type and each army unit (chunk 2003 `BuildingID`,
     /// `UnitID`; the first row wins).
     pub building_plan: BTreeMap<u8, u16>,
@@ -91,8 +93,11 @@ pub struct RtsTexts {
     /// The name of each worker creature: the text of the unit item (2003 `ItemType1` 3) that
     /// carries the creature ("Human Worker"); a figure made from a creature has no unit row.
     pub creature_name: BTreeMap<u16, String>,
-    /// The army-level button's tooltip title (text `0x19E0`, 0x00A46AC0).
+    /// The army-level button's tooltip title (UI string `0x19E0` "Increases the unit limit",
+    /// 0x00A46AC0).
     pub upgrade: String,
+    /// The monument window's short hints by UI string id ([`MONUMENT_HINTS`], UI-01-362).
+    pub hints: BTreeMap<u16, String>,
     /// The building upgrades' names by upgrade id (chunk 2036 `StringID`, 0x00A46330).
     pub upgrade_name: BTreeMap<u16, String>,
     /// The Abandon confirm's question by request kind (0x009DE450: 0 `0x11A6` a race monument,
@@ -101,25 +106,207 @@ pub struct RtsTexts {
     /// The destroy-building button's hint (text 4553 "Destroy building", 0x00A49760) and the
     /// confirm's question (text 8218 "Really destroy this building?", RTS-01-98).
     pub destroy_tip: String,
+    /// The rune places' hints on an unclaimed monument (UI strings 0x11CE "Claim Monument",
+    /// 0x11DA "Open Runeboard", 0x1BAD "Enemies are somewhere close.", 0x00A4FBB0).
+    pub claim_tip: String,
+    pub runeboard_tip: String,
+    pub enemies_tip: String,
     pub destroy_ask: String,
+    /// The bindstone window's lines (0x00A4FBB0): short hints for Bind (UI string `0x19B7`,
+    /// extended row `0x17D`) and Travel (`0x19E3`, `0x17C`), and the out-of-reach line from
+    /// extended row `0x114`.
+    pub bindstone: [String; 3],
+    /// The kill key's question (UI string `0x11AF` "Really kill selected Unit(s)?") and the
+    /// quickload key's (`0x1BB8` "Load game?"), UI-01-370.
+    pub kill_ask: String,
+    pub load_ask: String,
+    /// The mode refusals of the save/load shortcuts (UI strings 0x1C78 / 0x1C7B, text rows
+    /// 0x903F / 0x906D): "You are not allowed to save/load in this mode" (UI-01-378).
+    pub save_refused: String,
+    pub load_refused: String,
     /// The confirm's OK and Cancel (`0x11D1`, `0x1139`, the travel window's button strings;
     /// which strings `ConfirmDialog` itself shows is unread).
     pub confirm_ok: String,
     pub confirm_cancel: String,
     /// The install's word for "Level" (UI `0x1149`; UIG-13), shown before a production's level.
     pub level_word: String,
+    /// The words of a building's and a deposit's state lines.
+    pub state: StateWords,
 }
 
+/// The words of the state lines the pointer's box and the building panel show, from the
+/// install's text table (chunk 2016) in the text language. The lines themselves are ours, so
+/// the engine names no string for them; each takes the row that says the same thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateWords {
+    /// Text `0x1137` "Life", the word the character windows and the portrait's hint show.
+    pub life: String,
+    /// Text `0x195B` "under construction", the word behind an unfinished building in the unit
+    /// tooltip's requirement list (0x009DA2B0).
+    pub building: String,
+    /// Text 20117 "Number of Workers". The table has no plain plural "Workers".
+    pub workers: String,
+    /// Text `0x11C5` "Amount". The table has no word for what is left of a deposit.
+    pub amount: String,
+    /// Text 24191 "Upgrade in progress".
+    pub upgrading: String,
+}
+
+impl Default for StateWords {
+    fn default() -> Self {
+        Self::from_texts(&Default::default())
+    }
+}
+
+impl StateWords {
+    /// The rows of a text table by id. A missing row falls back to the shipped English text; a
+    /// word opens its line, so its first letter is a capital in every language.
+    pub fn from_texts(texts: &std::collections::HashMap<u16, String>) -> Self {
+        let word = |id: u16, english: &str| {
+            let text = texts
+                .get(&id)
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(english);
+            let mut rest = text.chars();
+            rest.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(rest).collect()
+            })
+        };
+        Self {
+            life: word(0x1137, "Life"),
+            building: word(0x195B, "under construction"),
+            workers: word(20117, "Number of Workers"),
+            amount: word(0x11C5, "Amount"),
+            upgrading: word(24191, "Upgrade in progress"),
+        }
+    }
+
+    fn life_line(&self, now: u32, max: u32) -> String {
+        format!("{}: {now}/{max}", self.life)
+    }
+
+    fn building_line(&self, percent: u32) -> String {
+        format!("{}: {percent}%", self.building)
+    }
+
+    fn workers_line(&self, now: u32, max: u32) -> String {
+        format!("{}: {now}/{max}", self.workers)
+    }
+
+    fn amount_line(&self, amount: u32) -> String {
+        format!("{}: {amount}", self.amount)
+    }
+
+    fn upgrading_line(&self, upgrade: &str) -> String {
+        format!("{}: {upgrade}", self.upgrading)
+    }
+}
+
+/// The short hints of the monument window, UI string id and the shipped English text a world
+/// without a text table falls back to: too far, claim, release, open the rune board, enemies by
+/// the stone (0x00A4AEE0, 0x00A4E420, 0x00A4FBB0), and the bindstone's bind and travel buttons.
+pub const MONUMENT_HINTS: [(u16, &str); 7] = [
+    (HINT_TOO_FAR, "Your Avatar must get closer to the Monument"),
+    (HINT_CLAIM, "Claim Monument"),
+    (HINT_RELEASE, "Abandon Monument"),
+    (HINT_RUNEBOARD, "Open Runeboard"),
+    (HINT_ENEMIES, "Enemies are somewhere close."),
+    (HINT_BIND, "Activate this Bindstone"),
+    (HINT_TRAVEL, "Travel to Bindstone"),
+];
+pub const HINT_TOO_FAR: u16 = 0x11CB;
+pub const HINT_CLAIM: u16 = 0x11CE;
+pub const HINT_RELEASE: u16 = 0x11CF;
+pub const HINT_RUNEBOARD: u16 = 0x11DA;
+pub const HINT_ENEMIES: u16 = 0x1BAD;
+pub const HINT_BIND: u16 = 0x19B7;
+pub const HINT_TRAVEL: u16 = 0x19E3;
+
 impl RtsTexts {
+    /// A short hint of the monument window ([`MONUMENT_HINTS`]) in the player's language.
+    pub fn hint(&self, id: u16) -> String {
+        self.hints
+            .get(&id)
+            .filter(|t| !t.is_empty())
+            .cloned()
+            .or_else(|| {
+                MONUMENT_HINTS
+                    .iter()
+                    .find(|(k, _)| *k == id)
+                    .map(|(_, english)| (*english).to_string())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Why a claim was refused, in the window's line: the two reasons the original has a sentence
+    /// for are its own; the others are ours.
+    pub fn claim_text(&self, why: sf_game::rts::ClaimError) -> String {
+        use sf_game::rts::ClaimError as E;
+        match why {
+            E::TooFar => self.hint(HINT_TOO_FAR),
+            E::EnemiesNear => self.hint(HINT_ENEMIES),
+            E::Held => "Another player holds the monument".into(),
+            E::NoAvatar | E::NoSuchMonument => "Nobody can claim it".into(),
+        }
+    }
+
     pub fn from_database(db: &sf_data::Database) -> RtsTexts {
-        let texts = db.text_map_now();
+        Self::from_database_in(db, sf_data::language::text_language())
+    }
+
+    fn from_database_in(db: &sf_data::Database, language: u8) -> RtsTexts {
+        let texts = db.text_map(language);
         let name = |id: Option<u16>| id.and_then(|i| texts.get(&i).cloned());
+        // The extended tooltip row's body text (chunk 2059).
+        let ext_body = |id: u16| -> String {
+            db.table(2059)
+                .and_then(|t| {
+                    t.iter().find_map(|r| {
+                        (r.u16("ID") == Some(id)).then(|| {
+                            r.u16("TextStringId")
+                                .and_then(|b| texts.get(&b))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                    })
+                })
+                .unwrap_or_default()
+        };
+        // Chunk 2058 maps a UI string id to its text row; the first row of an id counts.
+        let mut ui: BTreeMap<u16, String> = BTreeMap::new();
+        if let Some(t) = db.table(2058) {
+            let wanted = |id: u16| id == 0x19E0 || MONUMENT_HINTS.iter().any(|(k, _)| *k == id);
+            for r in t.iter() {
+                if let (Some(id), Some(n)) = (
+                    r.u16("ID").filter(|id| wanted(*id)),
+                    name(r.u16("StringID")),
+                ) {
+                    ui.entry(id).or_insert(n);
+                }
+            }
+        }
         let mut out = RtsTexts {
-            upgrade: texts.get(&0x19E0).cloned().unwrap_or_default(),
+            upgrade: ui.remove(&0x19E0).unwrap_or_default(),
+            hints: ui,
             release_ask: [0x11A6, 0x11A7, 0x11A8]
                 .map(|id| texts.get(&id).cloned().unwrap_or_default()),
             destroy_tip: texts.get(&4553).cloned().unwrap_or_default(),
+            claim_tip: texts.get(&4558).cloned().unwrap_or_default(),
+            runeboard_tip: texts.get(&4570).cloned().unwrap_or_default(),
+            enemies_tip: texts.get(&27761).cloned().unwrap_or_default(),
             destroy_ask: texts.get(&8218).cloned().unwrap_or_default(),
+            bindstone: [
+                String::new(),
+                String::new(),
+                ext_body(sf_ui::tipdata::rts::BIND_TOO_FAR),
+            ],
+            // Chunk 2058 maps the UI strings 0x11AF and 0x1BB8 to these rows.
+            kill_ask: texts.get(&4527).cloned().unwrap_or_default(),
+            load_ask: texts.get(&28093).cloned().unwrap_or_default(),
+            // Chunk 2058 maps the UI strings 0x1C78 and 0x1C7B to these rows.
+            save_refused: texts.get(&36927).cloned().unwrap_or_default(),
+            load_refused: texts.get(&36973).cloned().unwrap_or_default(),
             confirm_ok: texts.get(&0x11D1).cloned().unwrap_or_else(|| "OK".into()),
             confirm_cancel: texts
                 .get(&0x1139)
@@ -129,8 +316,11 @@ impl RtsTexts {
                 .get(&sf_ui::text::words::LEVEL)
                 .cloned()
                 .unwrap_or_else(|| "Level".into()),
+            state: StateWords::from_texts(&texts),
             ..RtsTexts::default()
         };
+        out.bindstone[0] = out.hint(HINT_BIND);
+        out.bindstone[1] = out.hint(HINT_TRAVEL);
         if let Some(t) = db.table(2029) {
             for r in t.iter() {
                 if let (Some(id), Some(n)) = (r.u16("BuildingID"), name(r.u16("StringID"))) {
@@ -156,6 +346,13 @@ impl RtsTexts {
             for r in t.iter() {
                 if let (Some(id), Some(n)) = (r.u16("ObjectID"), name(r.u16("StringID"))) {
                     out.objects.entry(id).or_insert(n);
+                }
+            }
+        }
+        if let Some(t) = db.table(2053) {
+            for r in t.iter() {
+                if let (Some(id), Some(n)) = (r.u16("PortalID"), name(r.u16("StringID"))) {
+                    out.portals.entry(id).or_insert(n);
                 }
             }
         }
@@ -310,6 +507,83 @@ const PORTAL_PICK_RADIUS: f32 = 4.0;
 /// (UI-01-R28-monsel-1); every building kind is below.
 const MONUMENT_KIND_MIN: u16 = 0x300;
 
+/// The view counts as standing at a monument within this distance of it, in world units on the
+/// ground (0x009EDA40 compares the squared distance with 100.0; a cell is 1.4 units).
+const AT_MONUMENT: f32 = 10.0;
+
+/// Whether the view's target is at `cell` for the monument button's right click.
+fn view_is_at(target: [f32; 2], cell: Cell) -> bool {
+    let size = sf_render::std_camera::CELL_SIZE;
+    let [x, y] = target;
+    (x - f32::from(cell.x) * size).hypot(y - f32::from(cell.y) * size) <= AT_MONUMENT
+}
+
+/// The monument the button stands at: the remembered one while the player holds it, else the first.
+fn button_monument(own: &[u16], remembered: Option<u16>) -> Option<u16> {
+    remembered
+        .filter(|m| own.contains(m))
+        .or_else(|| own.first().copied())
+}
+
+/// What the button's left click selects (0x009F3200): the button's monument, the next one when that
+/// is `selected`; nothing when that would select the selected one again.
+fn monument_to_select(own: &[u16], remembered: Option<u16>, selected: Option<u16>) -> Option<u16> {
+    let current = button_monument(own, remembered)?;
+    let next = if selected == Some(current) {
+        super::keys::next_monument(own, selected)?
+    } else {
+        current
+    };
+    (selected != Some(next)).then_some(next)
+}
+
+#[cfg(test)]
+mod monument_button_tests {
+    use super::*;
+
+    #[test]
+    fn the_button_selects_its_monument_first_and_the_next_one_after() {
+        let own = [5, 9, 12];
+        assert_eq!(monument_to_select(&own, None, None), Some(5));
+        assert_eq!(monument_to_select(&own, Some(5), Some(5)), Some(9));
+        assert_eq!(monument_to_select(&own, Some(12), Some(12)), Some(5));
+        // Another monument clicked in the world: back to the button's own.
+        assert_eq!(monument_to_select(&own, Some(9), Some(5)), Some(9));
+        // The remembered one was lost.
+        assert_eq!(monument_to_select(&own, Some(77), None), Some(5));
+        assert_eq!(monument_to_select(&[5], Some(5), Some(5)), None);
+        assert_eq!(monument_to_select(&[], Some(5), None), None);
+    }
+
+    #[test]
+    fn the_view_is_at_a_monument_within_ten_units() {
+        let cell = Cell::new(100, 100);
+        assert!(view_is_at([140.0, 150.0], cell));
+        assert!(!view_is_at([140.0, 150.1], cell));
+        assert!(view_is_at([147.0, 147.0], cell));
+        assert!(!view_is_at([147.1, 147.1], cell));
+    }
+}
+
+/// What the in-game confirm box asks (0x009DE450's kinds; `play/confirm.rs`, UI-01-370).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Give a monument up (kinds 0 and 2, UI-01-118); `hero` names the hero monument.
+    Release { object: u16, hero: bool },
+    /// Destroy a building (kind 10, RTS-01-98): the button and the K key.
+    Destroy(u16),
+    /// Kill the selected figures (kind 7): the K key.
+    KillFigures,
+    /// Load the quicksave (kind 11): the F9 key.
+    Quickload,
+    /// Saving is not allowed in this mode (kind 0x14, text 0x1C78): the F7 quicksave and the
+    /// F12 save menu when the session's flags refuse saving (UI-01-378).
+    SaveRefused,
+    /// Loading is not allowed in this mode (kind 0x15, text 0x1C7B): the F9 quickload outside a
+    /// single-player campaign (UI-01-378).
+    LoadRefused,
+}
+
 /// What the RTS part of the game holds besides the world.
 #[derive(Clone, Debug, Default)]
 pub struct RtsUi {
@@ -318,6 +592,10 @@ pub struct RtsUi {
     pub building: Option<u16>,
     /// The selected monument (object id), when one is.
     pub monument: Option<u16>,
+    /// The monument the monument button stands at (the main window's +0x88EC, UI-01-276): its left
+    /// click selects this one, or the next when it is selected; its right click centres the view
+    /// on it. `None`, or one the player lost: the first of the player's.
+    pub button_monument: Option<u16>,
     /// The selected resource object (object id) or portal (index into [`World::portals`]), when
     /// one is: neither has a HUD window, but both take the original's selection ring.
     pub object: Option<SelectedObject>,
@@ -334,6 +612,10 @@ pub struct RtsUi {
     /// away; ctrl+wheel turns it in steps (ours). The mask and the command take whole degrees
     /// ([`Game::placing_angle`]).
     pub placing_turn: f32,
+    /// How many placement previews this window has begun: the start turn takes `rand() % 40`
+    /// (0x00A379B0 through 0x00AB6779), drawn here from the count, view side only - never the
+    /// sim's random numbers (tips213).
+    pub place_rolls: u32,
     /// The global build menu (UI-01-52).
     pub build_menu_open: bool,
     /// The board scrolled up this many pixels in the build menu (the wheel over the panel).
@@ -352,16 +634,19 @@ pub struct RtsUi {
     pub queue_sites: Vec<u16>,
     /// The monument the hero walks to, to claim it on arrival.
     pub pending_claim: Option<u16>,
-    /// The monument whose Abandon confirm is up (UI-01-118).
-    pub release_confirm: Option<u16>,
-    /// The building whose destroy confirm is up (RTS-01-98).
-    pub destroy_confirm: Option<u16>,
+    /// The question the in-game confirm box asks now (0x009DE450).
+    pub asked: Option<Asked>,
     /// The monument a rally point is being set for (INPUT-01-25, command `0xFD4`): the tool is
     /// armed and the next left click chooses the cell its produced figures walk to.
     pub rally: Option<u16>,
     /// The rally clicks whose `RallyFade` still plays (RTS-01-43, 0x00A39A40): the clicked cell
     /// and the sim tick of the click. Dropped once [`sf_render::live::RALLY_FADE_SECONDS`] passed.
     pub rally_fades: Vec<(Cell, u64)>,
+    /// The ground clicks whose `Cursor` dust still plays (EFFECT-02-16, 0x00A3F780 ->
+    /// 0x007A58F0): the clicked cell and the sim tick of the click. Dropped once
+    /// [`sf_render::live::CURSOR_EFFECT_SECONDS`] passed. Render-side only: nothing here is
+    /// queued to the sim, so the world hash never moves.
+    pub click_dusts: Vec<(Cell, u64)>,
     /// The waypoint list each figure walks, as the engine's walk job keeps it (FIG-JOB-16): the
     /// marks already reached stay in it until the chain ends. Our queue drops a mark once its
     /// walk starts, so the list is remembered here ([`waypoint_flags`]).
@@ -492,6 +777,11 @@ impl std::fmt::Debug for Construction {
 
 impl Game {
     /// Give the RTS part its names and plan items.
+    #[cfg(test)]
+    pub(crate) fn rts_texts(&self) -> &RtsTexts {
+        &self.rts.texts
+    }
+
     pub fn set_rts_texts(&mut self, texts: RtsTexts) {
         self.rts.texts = texts;
     }
@@ -670,6 +960,9 @@ impl Game {
             selected: self.rts.placing,
             queued: self.rts.build_queue.len(),
             scroll: self.rts.build_menu_scroll,
+            // A mod UI may give the panel its own place (UI-MOD-23); the draw, the clicks and
+            // the scenario's anchors all read this one view.
+            place: self.ui.as_ref().and_then(|ui| ui.build_panel_place()),
         }
     }
 
@@ -808,9 +1101,10 @@ impl Game {
         self.refresh_rts();
     }
 
-    /// The angle the placement preview and the command use, in whole degrees: the player's turn
-    /// while a plan is chosen, else 0 - the engine's command row places at 0 (RTS-01-15) and the
-    /// middle drag turns the preview (`0x00A35CC0`, -0.015 rad per mouse count; r63, item 15).
+    /// The angle the placement preview and the command use, in whole degrees: the start turn
+    /// (`arm_placement`, the building's `AngleOffset` in it) and what the middle drag adds
+    /// (`0x00A35CC0`, -0.015 rad per mouse count; r63, item 15). The command sends it as it is
+    /// (`0x00A367D0`) and the site stores it: nobody adds `AngleOffset` a second time (UI-01-98).
     pub fn placing_angle(&self) -> u16 {
         let turn = self.rts.placing_turn.round() as i32;
         u16::try_from(turn.rem_euclid(360)).unwrap_or(0)
@@ -827,7 +1121,21 @@ impl Game {
     fn arm_placement(&mut self, kind: u8) {
         self.ensure_preview(kind);
         self.rts.placing = Some(kind);
-        self.rts.placing_turn = 0.0;
+        // The preview starts turned within 20 degrees of the building's own heading: the original
+        // draws (rand() % 40 + 340) mod 360 (0x00A379B0) and adds the building's AngleOffset
+        // (chunk 2029, offset 18, through 0x006683C0). A view-side sequence from the count keeps
+        // captures repeatable; the sim's RNG is never touched.
+        self.rts.place_rolls = self.rts.place_rolls.wrapping_add(1);
+        let roll =
+            (self.rts.place_rolls.wrapping_mul(0x9E37_79B1) ^ 0x5BD1_E995).rotate_left(13) % 40;
+        let own = self
+            .world
+            .rts
+            .catalog
+            .as_ref()
+            .and_then(|c| c.buildings.get(&kind))
+            .map_or(0, |b| b.angle_offset);
+        self.rts.placing_turn = ((roll + 340 + u32::from(own)) % 360) as f32;
         self.rts.note = format!(
             "{}: left click places it, shift click queues it",
             self.rts.texts.building(kind)
@@ -859,6 +1167,89 @@ impl Game {
         // The window opens with the selection, not with the next tick (a click on its buttons may
         // follow in the same frame).
         self.refresh_rts();
+    }
+
+    /// The player's monuments without the bindstones, in object order.
+    fn own_monuments(&self) -> Vec<u16> {
+        let player = self.player();
+        self.world
+            .rts
+            .monuments
+            .values()
+            .filter(|m| m.owner == player && !m.is_bindstone())
+            .map(|m| m.object)
+            .collect()
+    }
+
+    fn monument_cell(&self, object: u16) -> Option<Cell> {
+        self.world
+            .rts
+            .monuments
+            .values()
+            .find(|m| m.object == object)
+            .map(|m| m.cell)
+    }
+
+    /// The monument button's left click and its key (0x009F3200, UI-01-276): select the button's
+    /// monument, or the next one when that is the selection already; the minimap signals its place.
+    /// With one monument that is selected, or with none, nothing happens.
+    pub(super) fn monument_button(&mut self) {
+        let own = self.own_monuments();
+        let Some(next) = monument_to_select(&own, self.rts.button_monument, self.rts.monument)
+        else {
+            return;
+        };
+        self.rts.button_monument = Some(next);
+        self.select_monument(Some(next));
+        if let (Some(cell), Some(ui)) = (self.monument_cell(next), self.ui.as_mut()) {
+            ui.add_map_alert(cell, sf_ui::alert_colour::NOTIFY);
+        }
+    }
+
+    /// The monument button's right click (0x009EDA40, UI-01-276): the view goes to the button's
+    /// monument, or to the next one when it is there already. The selection stays.
+    pub(super) fn centre_on_next_monument(&mut self) {
+        let own = self.own_monuments();
+        let Some(current) = button_monument(&own, self.rts.button_monument) else {
+            return;
+        };
+        let there = self
+            .monument_cell(current)
+            .is_some_and(|c| view_is_at(self.camera.target, c));
+        let next = if there {
+            super::keys::next_monument(&own, Some(current)).unwrap_or(current)
+        } else {
+            current
+        };
+        self.rts.button_monument = Some(next);
+        if let Some(cell) = self.monument_cell(next) {
+            self.centre_camera_on(cell);
+        }
+    }
+
+    /// The right click on the large portrait (0x00A47C80, UI-01-346): the view goes to the one thing
+    /// the detail view shows. `false` when it shows nothing.
+    pub(super) fn centre_on_detail(&mut self) -> bool {
+        let cell = if let Some(b) = self.rts.building {
+            self.world.buildings.get(b).map(|b| b.cell)
+        } else if let Some(m) = self.rts.monument {
+            self.monument_cell(m)
+        } else if let Some(SelectedObject::Portal(p)) = self.rts.object {
+            self.world.portals.get(p).map(|p| p.cell)
+        } else if let [one] = self.selection[..] {
+            if one == self.hero {
+                self.centre_on_hero();
+                return true;
+            }
+            self.figure(one).map(|f| f.cell)
+        } else {
+            None
+        };
+        let Some(cell) = cell else {
+            return false;
+        };
+        self.centre_camera_on(cell);
+        true
     }
 
     /// Select a building.
@@ -1129,7 +1520,7 @@ impl Game {
     fn queue_build(&mut self, kind: u8, cell: Cell) {
         let angle = self.placing_angle();
         if !self.world.site_free(kind, cell, angle) {
-            self.ui_sound(sf_sound::UiCue::Error);
+            self.ui_sound(sf_sound::UiCue::BuildHouseFailed);
             let line = refusal_text(
                 sf_game::rts::PlaceError::Blocked,
                 self.world.site_blocker(kind, cell, angle),
@@ -1139,12 +1530,14 @@ impl Game {
             return;
         }
         if self.overlaps_queued_plan(kind, cell, angle) {
-            self.ui_sound(sf_sound::UiCue::Error);
+            self.ui_sound(sf_sound::UiCue::BuildHouseFailed);
             let line = "A queued plan already stands there";
             self.rts.note = line.into();
             self.notice(line);
             return;
         }
+        // The click is answered here; the plan starts later without a sound of its own.
+        self.ui_sound(sf_sound::UiCue::BuildHouseSuccess);
         self.rts
             .build_queue
             .push_back(QueuedBuild { kind, cell, angle });
@@ -1261,6 +1654,7 @@ impl Game {
                 // (0x00A367D0, SOUND-01-MSG). Only the tool's own ground click is that order; a
                 // queued plan was started by the window's queue.
                 if matches!(intent.what, PlaceWhat::Click { .. }) {
+                    self.ui_sound(sf_sound::UiCue::BuildHouseSuccess);
                     if let Some(speaker) = intent.speaker {
                         self.voice_work_order(&[speaker]);
                     }
@@ -1330,7 +1724,7 @@ impl Game {
                     .world
                     .site_blocker(placed.kind, placed.cell, placed.angle);
                 let why = refusal_text(why, blocker);
-                self.ui_sound(sf_sound::UiCue::Error);
+                self.ui_sound(sf_sound::UiCue::BuildHouseFailed);
                 eprintln!(
                     "spellforce: {name} not placed at ({}, {}): {why}",
                     placed.cell.x, placed.cell.y
@@ -1382,7 +1776,7 @@ impl Game {
     /// the renderer made for it (`object {kind} at x,y`), the same read [`Self::building_height`]
     /// makes for a building; the chunk-2050 `Height` and then a cell and a half when the scene has
     /// no node for it (headless, no art).
-    fn object_model_height(&self, kind: u16, cell: Cell) -> f32 {
+    pub(super) fn object_model_height(&self, kind: u16, cell: Cell) -> f32 {
         let label = sf_render::objects::object_label(kind, cell);
         if let Some(h) = self
             .live
@@ -1744,12 +2138,96 @@ impl Game {
     /// Ctrl + a click on the race button (`0x009F1B60`): the selection is cleared and takes
     /// **every** available (unassigned, idle) worker of `race` (UI-01-311). Uses the
     /// same "available" filter as [`Game::select_next_worker`] (RTS-01-10's idle worker).
+    /// The Army button of a mod UI (ours, `UI-MOD-17`; the original HUD has no such control):
+    /// the selection becomes every live unit of the player - a figure with a unit id - that is
+    /// neither a worker nor a hero nor the avatar. With no such unit nothing changes.
+    pub fn select_army(&mut self) {
+        let player = self.player();
+        let army: Vec<u16> = self
+            .world
+            .figures()
+            .filter(|(i, f)| {
+                f.owner == player
+                    && f.unit_id != 0
+                    && *i != self.hero
+                    && !f.is_free()
+                    && !f.has_flag(sf_game::figure::figure_flags::DEAD)
+                    && f.job.task != sf_game::rts::task::WORKER
+                    && f.job.task != sf_game::heroes::KIND_HERO
+                    && f.job.task != sf_game::figure::KIND_AVATAR
+                    && !self.world.is_worker(*i)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        eprintln!("spellforce: army button: {} units", army.len());
+        if !army.is_empty() {
+            self.select_many(army);
+        }
+    }
+
     pub fn select_all_workers(&mut self, race: u8) {
         let candidates = self.available_workers(race);
         if candidates.is_empty() {
+            // Nothing found at all: UI sample 2 (0x009F1B60's Ctrl arm).
+            self.ui_sound(sf_sound::UiCue::Error);
             return;
         }
         self.select_many(candidates);
+    }
+
+    /// The player's workers of `race` the race button's search may take: the idle ones, or with
+    /// Alt held any worker of the race (`0x0096764F`'s `idle_only` = Alt not held), by slot.
+    fn race_workers(&self, race: u8) -> Vec<u16> {
+        if !self.held.is(sf_render::LiveKey::Alt) {
+            return self.available_workers(race);
+        }
+        let player = self.player();
+        let mut out: Vec<u16> = self
+            .world
+            .figures()
+            .filter(|(i, f)| {
+                f.owner == player
+                    && (f.race == race || self.world.engine_race(f.race) == race)
+                    && f.job.task == sf_game::rts::task::WORKER
+                    && !f.has_flag(sf_game::figure::figure_flags::DEAD)
+                    && self.world.is_worker(*i)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Shift (+ Ctrl) on a race button (`0x009F1B60`'s race arm, UI-01-311 round 2): a selection
+    /// of another owner is refused; Shift **adds** one more worker of the race to whatever the
+    /// selection holds (not a toggle, and the kept selection need not be workers), Ctrl+Shift
+    /// adds them until none is left or the selection holds 100. No worker found, or the selection
+    /// already full, answers with UI sample 2.
+    pub fn add_race_workers(&mut self, race: u8, all: bool) {
+        /// The selection's cap (`0x00A277C0` adds at most 100).
+        const MOST: usize = 100;
+        if !self.selection.is_empty() && !self.selection_is_ours() {
+            self.ui_sound(sf_sound::UiCue::Error);
+            return;
+        }
+        let mut selection = self.selection.clone();
+        let before = selection.len();
+        for worker in self.race_workers(race) {
+            if selection.len() >= MOST {
+                break;
+            }
+            if !selection.contains(&worker) {
+                selection.push(worker);
+                if !all {
+                    break;
+                }
+            }
+        }
+        if selection.len() == before {
+            self.ui_sound(sf_sound::UiCue::Error);
+            return;
+        }
+        self.select_many(selection);
     }
 
     /// Each tick: a pending claim is made once the hero is close enough; the panel follows the
@@ -1767,7 +2245,15 @@ impl Game {
     }
 
     fn rts_tick_inner(&mut self) {
-        if let Some(object) = self.rts.pending_claim {
+        if let Some(object) = self.rts.pending_claim.filter(|o| self.is_bindstone(*o)) {
+            // The walk to a bindstone ends in its Bind, within the button's own reach.
+            if self.bindstone_in_reach(object) {
+                self.bind_to(object);
+            } else if !self.hero_walks_to(self.rts.claim_spot) {
+                self.rts.pending_claim = None;
+                self.rts.claim_spot = None;
+            }
+        } else if let Some(object) = self.rts.pending_claim {
             let player = self.player();
             // The claim is a command; a refusal comes back with the answers (the note and the
             // walk's arrival test are the window's).
@@ -1784,8 +2270,19 @@ impl Game {
         crate::perf_probe::lap("rts_draw_new_buildings");
         self.hide_fallen_buildings();
         crate::perf_probe::lap("rts_hide_fallen");
+        self.cut_wanted_parts(false);
         self.place_construction();
         crate::perf_probe::lap("rts_place_construction");
+        self.sync_rts_view();
+    }
+
+    /// What the RTS panel and the race quick-access row show from the world (PERF-01-R27-perf240-1):
+    /// the working buildings' ages for their animated bodies, the RTS view (a monument's or a
+    /// building's panel), the workers' names, the race slots and their counts, and the building
+    /// portraits that came back to the worker. Pure preparation of the UI's model from the world's
+    /// state; called every tick by [`Game::rts_tick`], and once in the load before the HUD's warm
+    /// paint ([`Game::warm_first_hud`]) so the first tick finds every value unchanged.
+    pub(super) fn sync_rts_view(&mut self) {
         // An animated building body moves only while its own building works (RENDER-01-31,
         // 0x0089D5D0's WORKING bit).
         let tick = self.world.tick;
@@ -1864,6 +2361,36 @@ impl Game {
         // A load's batch of buildings (a save's): their animated bodies are read side by side.
         let kinds: Vec<u8> = fresh.iter().map(|(_, r)| r.kind).collect();
         c.cache.load_anim_models(art, library, &kinds);
+        // A building that changed hands is drawn already: as the map's own from the load on, or
+        // by the construction its last owner had. That drawable goes, or two stand in one place.
+        let taken: BTreeSet<String> = fresh
+            .iter()
+            .map(|(_, r)| format!("building {} at {},{}", r.kind, r.cell.x, r.cell.y))
+            .collect();
+        let stale: Vec<usize> = fresh
+            .iter()
+            .filter_map(|(i, _)| c.nodes.remove(i))
+            .flat_map(|n| [n.body, n.decal, n.frame])
+            .flatten()
+            .chain(
+                self.live
+                    .scene
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| taken.contains(&n.label))
+                    .map(|(i, _)| i),
+            )
+            .collect();
+        for n in stale {
+            if let Some(node) = self.live.scene.nodes.get_mut(n) {
+                node.label = "building gone".into();
+                node.transform = sf_render::hidden_transform();
+            }
+            if let Some(t) = self.live.base_transforms.get_mut(n) {
+                *t = sf_render::hidden_transform();
+            }
+        }
         for (index, r) in &fresh {
             let nodes = sf_render::objects::add_building(
                 &self.world,
@@ -1888,31 +2415,12 @@ impl Game {
         }
         // The engine flattens a placed building's footprint to its mean height when it stamps it
         // (0x006D6FB0); the drawn ground has to follow, or the building stands in a slope.
-        let side = self.world.grid.size();
         for (_, r) in &fresh {
-            let cells: Vec<sf_game::Cell> = self
-                .world
-                .rts
-                .footprints
-                .as_ref()
-                .and_then(|c| c.buildings.get(&r.kind).filter(|s| s.valid))
-                .map(|shape| {
-                    shape
-                        .mask(r.angle)
-                        .cells()
-                        .filter(|(_, _, bits)| bits & 3 != 0)
-                        .filter_map(|(dx, dy, _)| {
-                            let x = i32::from(r.cell.x) + dx;
-                            let y = i32::from(r.cell.y) + dy;
-                            ((0..i32::from(side)).contains(&x) && (0..i32::from(side)).contains(&y))
-                                .then(|| sf_game::Cell::new(x as u16, y as u16))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let cells = self.ground_of_building(r.kind, r.cell, r.angle);
             if !cells.is_empty() {
                 let updates = self.live.patch_terrain(&self.world, &cells);
                 self.terrain_patches.extend(updates);
+                self.traces.ground_moved(&cells);
             }
         }
         crate::perf_probe::lap("dnb_patch_terrain");
@@ -2023,7 +2531,8 @@ impl Game {
 
     /// Each tick: every building placed in play stands as its construction has got: the body
     /// risen by its work done, the scaffold up while work is left (0x0089D5D0, RTS-01-22).
-    fn place_construction(&mut self) {
+    pub(super) fn place_construction(&mut self) {
+        let parts = self.place_parts();
         for (index, nodes) in &self.rts.construction.nodes {
             let Some(r) = self.world.rts.records.get(index) else {
                 continue;
@@ -2052,6 +2561,18 @@ impl Game {
                 self.rts.sunk_before_debris += 1;
             }
             let body = match sink {
+                // Drawn in parts, standing or fallen: the parts' own node stands in for the body.
+                _ if parts.contains(index) => {
+                    let sunk = sf_render::objects::construction_transform(
+                        nodes.base,
+                        nodes.height,
+                        sink.unwrap_or(1.0),
+                    );
+                    self.live
+                        .buildup
+                        .set_transform(&mut self.live.base_transforms, *index, sunk);
+                    sf_render::hidden_transform()
+                }
                 Some(fraction) => {
                     sf_render::objects::construction_transform(nodes.base, nodes.height, fraction)
                 }
@@ -2060,7 +2581,8 @@ impl Game {
                     sf_render::objects::construction_transform(nodes.base, nodes.height, fraction)
                 }
             };
-            let frame = if building && !gone {
+            // The scaffold stands until the last part lies (DESTRUCT-01-BUILDUP).
+            let frame = if (building || parts.contains(index)) && !gone {
                 nodes.base
             } else {
                 sf_render::hidden_transform()
@@ -2084,6 +2606,83 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// The buildings drawn in parts this tick (DESTRUCT-01-BUILDUP): each site of a prototype kind
+    /// gets the parts its work has earned; a site that fell hands what stood of it to the
+    /// collapse, or sinks with it in the classic fall.
+    fn place_parts(&mut self) -> BTreeSet<u16> {
+        let mut drawn = BTreeSet::new();
+        let live = &mut self.live;
+        for (kind, mesh, node) in live.collapse.take_returned() {
+            live.buildup.give_back(&mut live.scene, kind, mesh, node);
+        }
+        let on = sf_render::buildup::parts();
+        let now = sf_render::buildup::sim_seconds(self.world.tick, 0.0);
+        let mut grew = false;
+        let mut alive = BTreeSet::new();
+        for (index, nodes) in &self.rts.construction.nodes {
+            let Some(r) = self.world.rts.records.get(index) else {
+                continue;
+            };
+            if r.health == 0 {
+                if !self.world.rts.falling.contains_key(index) {
+                    continue;
+                }
+                if sf_render::collapse::pieces() {
+                    if let Some(fallen) = live.buildup.take_fallen(*index) {
+                        live.collapse
+                            .take_over(&live.scene, &self.world, *index, fallen);
+                    }
+                }
+                if live.buildup.draws(*index) || live.collapse.drawn(*index) {
+                    alive.insert(*index);
+                    drawn.insert(*index);
+                }
+                continue;
+            }
+            let Some(body) = nodes.body.filter(|_| on) else {
+                continue;
+            };
+            alive.insert(*index);
+            let (shown, added) = live.buildup.site(
+                &mut live.scene,
+                &mut live.base_transforms,
+                &sf_render::buildup::SiteState {
+                    id: *index,
+                    kind: r.kind,
+                    base: nodes.base,
+                    body,
+                    progress: sf_render::buildup::progress(r.build_up, r.build_max),
+                },
+                now,
+            );
+            grew |= added;
+            if shown {
+                drawn.insert(*index);
+            }
+        }
+        live.buildup
+            .retain(&mut live.scene, &mut live.base_transforms, |id| {
+                alive.contains(&id)
+            });
+        if grew {
+            self.scene_changed = Some(self.sim_tick());
+        }
+        drawn
+    }
+
+    /// Where a building placed in play stands (renderer axes; a scenario's close view aims at it).
+    pub fn construction_at(&self, index: u16) -> Option<[f32; 3]> {
+        let t = self.rts.construction.nodes.get(&index)?.base.0[3];
+        Some([t[0], t[1], t[2]])
+    }
+
+    /// The sites drawn in parts: `(building, parts that have come, parts in all, parts on their
+    /// way)` (scenario probe).
+    pub fn parts_state(&self) -> Vec<(u16, usize, usize, usize)> {
+        let now = sf_render::buildup::sim_seconds(self.world.tick, 0.0);
+        self.live.buildup.states(now)
     }
 
     /// Frames a fallen building sank before its debris showed (scenario probe).
@@ -2159,6 +2758,16 @@ impl Game {
         }
     }
 
+    /// A ground move order went to `cell`: play the move tool's `Cursor` dust there
+    /// (EFFECT-02-16, 0x00A3F780 -> 0x007A58F0). A second click on the same cell restarts its
+    /// puff. Render-side only (the app's own list, played by the effects pass at Lighting
+    /// Extreme); the sim is not touched.
+    pub(super) fn note_click_dust(&mut self, cell: Cell) {
+        let tick = self.sim_tick();
+        self.rts.click_dusts.retain(|(c, _)| *c != cell);
+        self.rts.click_dusts.push((cell, tick));
+    }
+
     /// A left click in the world: while a plan is chosen it places the building (a shift click
     /// queues the placement); else a click on a monument or a building selects it. `true` when
     /// the click was used.
@@ -2203,7 +2812,7 @@ impl Game {
                 // (`Game::absorb_placed`), on this click in a single game.
                 Ok(()) => {}
                 Err(why) => {
-                    self.ui_sound(sf_sound::UiCue::Error);
+                    self.ui_sound(sf_sound::UiCue::BuildHouseFailed);
                     eprintln!(
                         "spellforce: {} not placed at ({}, {}): {why}",
                         self.rts.texts.building(kind),
@@ -2240,6 +2849,10 @@ impl Game {
         };
         if let Some(b) = building {
             let menu_open = self.rts.build_menu_open;
+            // The select tool's sound for a building newly picked (0x00A3D1A0, SOUND-01-56).
+            if self.rts.building != Some(b) {
+                self.ui_sound(sf_sound::UiCue::SelectBuilding);
+            }
             self.select_building(Some(b));
             // A click outside the menu that only selects something leaves the menu up (bqueue21).
             self.keep_build_menu_open(menu_open);
@@ -2254,7 +2867,7 @@ impl Game {
         // A resource deposit is **no selectable entity**: its hover ring and cursor are the
         // gathering behaviours' (`0x00A3B3A0`: CutTree, CrushStone and CollectIron accept only
         // their own resource ranges, and only while the selection holds a worker - the cursor
-        // that rings it, UI-01-R26-rings29-1), and no selection list of the select tool holds a
+        // that rings it, UI-01-331), and no selection list of the select tool holds a
         // map object. A left click on a tree, a stone or any other deposit reads as the ground
         // under it; the right click keeps harvest and loot as before (INPUT-01-07). Owner
         // 2026-12-06: "Several resources (trees, stones) are still selectable entities (via left
@@ -2303,7 +2916,12 @@ impl Game {
         }
         let workers = self.selected_workers();
         if !workers.is_empty() {
-            if let Some(object) = self.resource_at(cell) {
+            // A sapling takes no gather order (0x006F8AFF): the click goes on as on open ground.
+            let grown = |id: &u16| {
+                let o = self.world.rts.objects.resources.get(id);
+                o.is_some_and(sf_game::rts::objects::ResourceObject::takes_gather_order)
+            };
+            if let Some(object) = self.resource_at(cell).filter(grown) {
                 let kind = self
                     .world
                     .rts
@@ -2346,7 +2964,9 @@ impl Game {
             {
                 let rec = self.world.rts.records.get(&b).cloned();
                 if let Some(r) = rec.filter(|r| r.owner == self.player()) {
-                    if r.is_complete() {
+                    // A damaged building is repaired before anybody works in it, a full crew
+                    // or none (RTS-01-36).
+                    if r.is_complete() && !self.world.needs_repair(b) {
                         for w in &workers {
                             self.queue(sf_game::Command::Employ {
                                 figure: *w,
@@ -2359,6 +2979,9 @@ impl Game {
                             building: b,
                         });
                     }
+                    // The behaviour's pair here is the walk's, not the StartWorkAtBuilding one
+                    // (0x00A3C350, SOUND-01-55).
+                    self.ui_sound(sf_sound::UiCue::GotoSuccess);
                     // Work at a building / help to build (103, 0x00A39E10).
                     self.voice_work_order(&workers);
                     return true;
@@ -2378,6 +3001,14 @@ impl Game {
                     .copied()
                     .filter(|s| self.figure(*s).is_some_and(|f| f.owner == self.player()))
                     .collect();
+                // With nobody the validator lets through (0x00A393E0: armed, power in the stone, a
+                // free slot) the behaviour is not taken and the click is the group's walk.
+                let may = fighters
+                    .iter()
+                    .any(|f| self.world.monument_attack_order_valid(*f, m, false));
+                if !fighters.is_empty() && !may {
+                    return false;
+                }
                 if !fighters.is_empty() {
                     for f in fighters {
                         self.queue(sf_game::Command::AttackMonument {
@@ -2386,6 +3017,7 @@ impl Game {
                             all: false,
                         });
                     }
+                    self.ui_sound(sf_sound::UiCue::AttackBuildingSuccess);
                     self.rts.note = "Attack the stone".into();
                     return true;
                 }
@@ -2397,7 +3029,13 @@ impl Game {
             // RTS-01-34); a click on one out of reach is an ordinary walk order, so walking past a
             // free stone no longer takes it - before, the right click armed a walk-and-claim and
             // every stone the player walked to was taken without a click (pt-tut2 U2/U2b/U6/U13).
-            if !mine && self.world.claim_in_range(self.player(), m) {
+            // A bindstone is bound to instead, whoever holds it (CAMPAIGN-01-13).
+            if self.is_bindstone(m) {
+                if !mine && self.bindstone_in_reach(m) {
+                    self.bind_to(m);
+                    return true;
+                }
+            } else if !mine && self.world.claim_in_range(self.player(), m) {
                 self.claim_now(m);
                 return true;
             }
@@ -2455,8 +3093,58 @@ impl Game {
             // No standing place to walk to: the command is one instant try (0xFC9 has no
             // channel and no pending state, RTS-01-34), never an armed claim that fires
             // whenever the hero happens by.
-            self.claim_now(object);
+            if !self.is_bindstone(object) {
+                self.claim_now(object);
+            } else if self.bindstone_in_reach(object) {
+                self.bind_to(object);
+            } else {
+                self.rts.pending_claim = None;
+            }
         }
+    }
+
+    /// Whether the Bind button of `object` is open to the player ([`Game::bind_possible`]).
+    fn bindstone_in_reach(&self, object: u16) -> bool {
+        let (w, player) = (&self.world, self.player());
+        w.rts
+            .monuments
+            .get(&object)
+            .is_some_and(|m| self.bind_possible(w, player, m))
+    }
+
+    /// The Bind button's test (0x00A4FBB0): the player's living avatar stands within 10 cells of
+    /// the stone.
+    fn bind_possible(&self, w: &World, player: u16, m: &sf_game::rts::Monument) -> bool {
+        use sf_game::figure::figure_flags::{DEAD, RESERVED_ONLY};
+        w.avatar_of(player)
+            .and_then(|a| w.figure(a))
+            .is_some_and(|f| {
+                !f.has_flag(DEAD | RESERVED_ONLY)
+                    && sf_game::buildings::engine_distance(f.cell, m.cell)
+                        <= sf_game::rts::monument::CLAIM_RANGE
+            })
+    }
+
+    fn is_bindstone(&self, object: u16) -> bool {
+        self.world
+            .rts
+            .monuments
+            .get(&object)
+            .is_some_and(|m| m.is_bindstone())
+    }
+
+    /// The Bind button of a bindstone (0x00A4E9D0 -> 0x006A0940, command `0x1F95` with the stone's
+    /// cell, cue `kUiSoundPlayerBind`; CAMPAIGN-01-13). The claim `0xFC9` is no part of it: the
+    /// original's window sends that for the monument types 0 to 6 only (0x00A4EDD0).
+    fn bind_to(&mut self, object: u16) {
+        self.rts.pending_claim = None;
+        self.rts.claim_spot = None;
+        let Some(cell) = self.world.rts.monuments.get(&object).map(|m| m.cell) else {
+            return;
+        };
+        let player = self.player();
+        self.ui_sound(sf_sound::UiCue::PlayerBind);
+        self.queue(sf_game::Command::BindStone { player, cell });
     }
 
     /// The claim command at once (RTS-01-34): the validator answers on the spot, a refusal is
@@ -2550,7 +3238,14 @@ impl Game {
                 self.choose_build(kind);
                 self.rts.placing_via_worker = self.rts.placing == Some(kind);
             }
+            RtsAction::BindStone => {
+                if let Some(object) = self.rts.monument {
+                    self.bind_to(object);
+                }
+            }
             RtsAction::BindPoints => {
+                // `<Ctrl>btnTravel` (0x00A4F1E0) opens the travel window; the Bind command is the
+                // Bind button's own (CAMPAIGN-01-14/15).
                 self.open_bind_travel();
             }
             RtsAction::OpenRuneboard => {
@@ -2567,27 +3262,24 @@ impl Game {
             RtsAction::ReleaseMonument => {
                 // The Abandon button's click (CUiMonument 0x00A4EA60, UI-01-118) asks the
                 // confirm (0x009EC9B0 -> 0x009DE450); nothing is sent yet.
-                self.rts.release_confirm = self.rts.monument;
+                let question = self.rts.monument.and_then(|object| {
+                    let w = &self.world;
+                    let m = w.rts.monuments.get(&object)?;
+                    // 0x00A4EA60's request kind: 2 the hero monument, 0 a race monument.
+                    let hero = w.monument_slot_race(m).is_none() && !m.is_bindstone();
+                    Some(Asked::Release { object, hero })
+                });
+                if let Some(question) = question {
+                    self.ask(question);
+                }
             }
             RtsAction::DestroyBuilding => {
                 // The button's click asks the confirm (text 8218); nothing is sent yet.
-                self.rts.destroy_confirm = self.rts.building;
-            }
-            RtsAction::ConfirmRelease(ok) => {
-                // The destroy confirm's OK sends `0xFAD` with the building (RTS-01-98).
-                if let Some(building) = self.rts.destroy_confirm.take() {
-                    if ok {
-                        self.queue(sf_game::Command::DestroyBuilding { player, building });
-                    }
-                }
-                // The confirm's OK sends `0xFCA` with the monument (0x009F03A0 -> 0x00A4E700 ->
-                // 0x0069FE00); the sim gives it up (0x00756530 -> 0x006BB190 -> 0x006BB6E0).
-                if let Some(object) = self.rts.release_confirm.take() {
-                    if ok {
-                        self.queue(sf_game::Command::ReleaseMonument { player, object });
-                    }
+                if let Some(building) = self.rts.building {
+                    self.ask(Asked::Destroy(building));
                 }
             }
+            RtsAction::Confirm(ok) => self.answer_confirm(ok),
             RtsAction::Gap => {}
         }
     }
@@ -2618,6 +3310,15 @@ impl Game {
     /// The cells the rally flags stand at (RTS-01-43, the scenario probe).
     pub fn rts_rally_flags(&self) -> Vec<[u16; 2]> {
         self.live.rally.cells().iter().map(|c| [c.x, c.y]).collect()
+    }
+
+    /// The cells the ground click's `Cursor` dust still plays at (EFFECT-02-16, the probe).
+    pub fn rts_click_dusts(&self) -> Vec<[u16; 2]> {
+        self.rts
+            .click_dusts
+            .iter()
+            .map(|(c, _)| [c.x, c.y])
+            .collect()
     }
 
     /// The cells the rally click's `RallyFade` flags still fade at (RTS-01-43, the probe).
@@ -2828,21 +3529,18 @@ impl Game {
         );
     }
 
+    /// Take the building and monument portraits that finished on the portrait thread
+    /// (PERF-01-R27-perf240-1: the load may take them before its first frame).
+    pub fn poll_portraits(&mut self) {
+        self.poll_building_portrait();
+    }
+
     /// Take the finished pictures of the portrait worker; true when a picture arrived.
     fn poll_building_portrait(&mut self) -> bool {
         let mut got = false;
         for done in self.building_portrait_worker.poll() {
             if (Self::TAG_BUILDING..Self::TAG_BUILDING + 256).contains(&done.tag) {
                 let kind = u8::try_from(done.meta.0).unwrap_or(0);
-                if let (true, Some(at)) = (
-                    crate::perf_probe::profiling(),
-                    self.building_portrait_asked.get(&kind),
-                ) {
-                    eprintln!(
-                        "profile: building portrait kind {kind}: picture back after {:.1} ms",
-                        at.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
                 self.building_portraits
                     .insert(kind, std::sync::Arc::new(done.pic));
                 self.building_portrait_rev += 1;
@@ -2916,72 +3614,133 @@ impl Game {
     /// The tooltip of the figure, building or monument the 3D view has under the pointer
     /// (UI-01-44): the figure's name, level and numbers; a building's name with the description
     /// of its type and its state; a monument's name.
-    pub fn world_tip(&self, viewport: (u32, u32)) -> Option<sf_ui::Tip> {
+    ///
+    /// The owner's choice (12-23, UI-01-343): while the name stands over the same thing
+    /// (UI-01-339) the box leaves its title out, a figure's level stays as a line, and a box
+    /// left without a line is not shown. The box keeps off the name.
+    pub fn world_tip(&mut self, viewport: (u32, u32)) -> Option<sf_ui::Tip> {
+        // A pinned view draws no name (`marks_overlay`).
+        let label = self
+            .hover_label(viewport)
+            .filter(|_| crate::scenario::view().is_none());
+        let (entity, mut tip) = self.world_box(viewport, label.as_ref().map(|l| l.entity))?;
+        let Some(label) = label else {
+            return Some(tip);
+        };
+        if label.entity == entity {
+            tip.title.clear();
+            if let Some(f) = self.hover.and_then(|slot| self.world.figure(slot)) {
+                tip.body = format!("{} {}\n{}", self.rts.texts.level_word, f.level, tip.body);
+            }
+            if tip.is_empty() {
+                return None;
+            }
+        }
+        tip.keep_clear = self.label_box(&label, viewport);
+        Some(tip)
+    }
+
+    /// Whether the extra hints are on (ours, HINTS-01; `Game.ExtraHints`, default on).
+    pub(crate) fn extra_hints(&self) -> bool {
+        self.settings.int("Game", "ExtraHints", 1) != 0
+    }
+
+    /// An own gatherer's delivery place and how far it is (ours, HINTS-01).
+    fn delivery_line(&self, slot: u16) -> Option<String> {
+        use sf_game::rts::hints::DeliveryPlace;
+        if !self.extra_hints() {
+            return None;
+        }
+        let (place, cells) = self.world.delivery_of(self.player(), slot)?;
+        let name = match place {
+            DeliveryPlace::Building(kind) => self.rts.texts.building(kind),
+            DeliveryPlace::Monument(kind) => self.rts.texts.objects.get(&kind)?.clone(),
+        };
+        Some(
+            sf_ui::own_text::tr(sf_ui::extra_hints::CARRIES)
+                .replacen("{}", &name, 1)
+                .replacen("{}", &cells.to_string(), 1),
+        )
+    }
+
+    /// The wait the worker command's tooltip tells (ours, HINTS-01).
+    pub(crate) fn worker_wait_hint(&self) -> Option<sf_game::rts::hints::WorkerWait> {
+        let object = self.rts.monument.filter(|_| self.extra_hints())?;
+        self.world.worker_wait(self.player(), object)
+    }
+
+    /// The box beside the pointer with its title, and what it is about. `named`: what has its
+    /// name drawn over it; a building's description then comes without its own heading.
+    fn world_box(
+        &self,
+        viewport: (u32, u32),
+        named: Option<(u8, u32)>,
+    ) -> Option<((u8, u32), sf_ui::Tip)> {
+        use super::marks::{NAME_BUILDING, NAME_DEPOSIT, NAME_FIGURE, NAME_MONUMENT};
         let ui = self.ui.as_ref()?;
         if ui.pointer_over_ui() || self.right.is_some() || self.middle_down || self.in_cutscene() {
             return None;
         }
         if let Some(slot) = self.hover {
-            return ui.figure_tip(&self.world, slot, self.hero);
+            let mut tip = ui.figure_tip(&self.world, slot, self.hero)?;
+            if let Some(line) = self.delivery_line(slot) {
+                tip.body.push('\n');
+                tip.body.push_str(&line);
+            }
+            return Some(((NAME_FIGURE, slot.into()), tip));
         }
         let cell = self.cell_under(self.cursor?, viewport)?;
         // Buildings, monuments and deposits are named only where the fog lets the player see
         // them (FOG-01, the same rule the drawing and the picks use).
-        if let Some((_, r)) = self
+        if let Some((b, r)) = self
             .building_at(cell)
             .and_then(|b| self.world.rts.records.get(&b).map(|r| (b, r)))
             .filter(|(_, r)| self.cloak_shows_building(r.cell))
         {
+            let words = &self.rts.texts.state;
             let mut lines = Vec::new();
             if let Some((head, text)) =
                 sf_ui::tipdata::building_ext(u16::from(r.kind)).and_then(|id| ui.ext_text(id))
             {
-                if !head.is_empty() {
+                if !head.is_empty() && named != Some((NAME_BUILDING, b.into())) {
                     lines.push(head);
                 }
                 lines.push(text);
             }
             if r.is_complete() {
-                lines.push(format!(
-                    "Life {}/{}",
-                    r.health.saturating_sub(1),
-                    r.life_max
-                ));
+                lines.push(words.life_line(r.health.saturating_sub(1).into(), r.life_max.into()));
             } else {
-                lines.push(format!("Under construction: {}%", r.progress()));
+                lines.push(words.building_line(r.progress().into()));
             }
             if r.max_workers > 0 {
-                lines.push(format!("Workers {}/{}", r.workers, r.max_workers));
+                lines.push(words.workers_line(r.workers.into(), r.max_workers.into()));
             }
-            return Some(sf_ui::Tip::new(
-                self.rts.texts.building(r.kind),
-                lines.join(
-                    "
-",
-                ),
-            ));
+            let tip = sf_ui::Tip::new(self.rts.texts.building(r.kind), lines.join("\n"));
+            return Some(((NAME_BUILDING, b.into()), tip));
         }
-        if let Some(monument) = self
+        if let Some((m, monument)) = self
             .world
             .rts
             .monuments
-            .values()
-            .find(|m| sf_game::path::heuristic(m.cell, cell) <= 2)
-            .filter(|m| self.cloak_shows_object(m.cell))
+            .iter()
+            .find(|(_, m)| sf_game::path::heuristic(m.cell, cell) <= 2)
+            .filter(|(_, m)| self.cloak_shows_object(m.cell))
         {
             let name = self.rts.texts.objects.get(&monument.kind)?.clone();
-            return Some(sf_ui::Tip::new(name, ""));
+            return Some(((NAME_MONUMENT, (*m).into()), sf_ui::Tip::new(name, "")));
         }
         // A deposit (tree, stone): its object's name (draft: the original's tip is not read).
         if !self.cloak_shows_object(cell) {
             return None;
         }
-        let id = self.resource_at(cell)?;
-        let object = self.world.rts.objects.resources.get(&id)?;
+        let deposit = self.resource_at(cell)?;
+        let object = self.world.rts.objects.resources.get(&deposit)?;
         let name = self.rts.texts.objects.get(&object.kind)?.clone();
-        // The amount left: the owner's request (the original shows a deposit's amount only in its
-        // debug overlay, 0x0088053F, and draws the mesh step; RTS-01-16) - ours, on hover.
-        Some(sf_ui::Tip::new(name, format!("Left: {}", object.amount)))
+        // The amount left in this one: the owner's request, ours. The original's name over the
+        // deposit carries what its whole cluster holds (`Game::hover_label`, UI-01-339).
+        let amount = self.rts.texts.state.amount_line(object.amount.into());
+        let tip = sf_ui::Tip::new(name, amount);
+        Some(((NAME_DEPOSIT, deposit.into()), tip))
     }
 
     /// What the panel shows now.
@@ -3006,34 +3765,19 @@ impl Game {
             };
         }
         if let Some(m) = self.rts.monument.and_then(|m| w.rts.monuments.get(&m)) {
-            let mut view = self.monument_view(w, player, m);
-            // The Abandon confirm while it waits for this monument (UI-01-118; 0x00A4EA60's
-            // request kind: 2 the hero monument, 0 a race monument).
-            if self.rts.release_confirm == Some(m.object) {
-                let kind = usize::from(w.monument_slot_race(m).is_none() && !m.is_bindstone()) * 2;
-                let t = &self.rts.texts;
-                view.confirm = Some(sf_ui::rtspanel::ReleaseConfirm {
-                    text: t.release_ask.get(kind).cloned().unwrap_or_default(),
-                    ok: t.confirm_ok.clone(),
-                    cancel: t.confirm_cancel.clone(),
-                });
-            }
-            return view;
+            return self.monument_view(w, player, m);
         }
         if let Some((index, r)) = self
             .rts
             .building
             .and_then(|b| w.rts.records.get(&b).map(|r| (b, r)))
         {
+            let words = &self.rts.texts.state;
             let mut lines = Vec::new();
             if r.is_complete() {
-                lines.push(format!(
-                    "Life {}/{}",
-                    r.health.saturating_sub(1),
-                    r.life_max
-                ));
+                lines.push(words.life_line(r.health.saturating_sub(1).into(), r.life_max.into()));
             } else {
-                lines.push(format!("Under construction: {}%", r.progress()));
+                lines.push(words.building_line(r.progress().into()));
             }
             // (The workers are the slot row's pictures, not a line.)
             // An own finished building offers its upgrades (0x00A46330) and shows the running
@@ -3041,14 +3785,15 @@ impl Game {
             let own = r.owner == player && r.is_complete() && r.health > 0;
             let running = own.then(|| self.upgrade_progress(index)).flatten();
             if let Some((upgrade, _)) = running {
-                lines.push(format!(
-                    "Upgrading: {}",
-                    self.rts
-                        .texts
-                        .upgrade_name
-                        .get(&upgrade)
-                        .map_or("", String::as_str)
-                ));
+                lines.push(
+                    words.upgrading_line(
+                        self.rts
+                            .texts
+                            .upgrade_name
+                            .get(&upgrade)
+                            .map_or("", String::as_str),
+                    ),
+                );
             }
             // The destroy button (0x00A49760: the row's place 9, `ui_btn_bottom_delete_building`,
             // hint 4553) is the player's own building's; its click asks the confirm (RTS-01-98).
@@ -3061,16 +3806,7 @@ impl Game {
             if owned_standing {
                 sf_ui::rtspanel::place_release(&mut buttons, destroy_button(&self.rts.texts));
             }
-            let confirm = (self.rts.destroy_confirm == Some(index)).then(|| {
-                let t = &self.rts.texts;
-                sf_ui::rtspanel::ReleaseConfirm {
-                    text: t.destroy_ask.clone(),
-                    ok: t.confirm_ok.clone(),
-                    cancel: t.confirm_cancel.clone(),
-                }
-            });
             return RtsView {
-                confirm,
                 title: self.rts.texts.building(r.kind),
                 lines,
                 picture: self.building_icon(r.kind),
@@ -3150,63 +3886,109 @@ impl Game {
         }
     }
 
-    /// The claim test's answer for the window's claim button (0x006B8D60 as 0x00A4FBB0 runs it
-    /// for the button): the avatar within reach and no guard near (UI-01-113).
-    fn claim_possible(&self, w: &World, player: u16, m: &sf_game::rts::Monument) -> bool {
-        w.avatar_of(player)
-            .and_then(|a| w.figure(a))
-            .is_some_and(|f| {
-                sf_game::buildings::engine_distance(f.cell, m.cell)
-                    <= sf_game::rts::monument::CLAIM_RANGE
-            })
+    /// The claim test's answer for the window's buttons (0x006B8D60, which 0x00A4FBB0 runs whole
+    /// on every update and keeps as the window's state byte), in the validator's order: the reach
+    /// first, then the enemies by the stone (UI-01-113).
+    fn claim_test(&self, w: &World, player: u16, m: &sf_game::rts::Monument) -> ClaimTest {
+        let avatar = w.avatar_of(player).and_then(|a| w.figure(a)).filter(|f| {
+            sf_game::buildings::engine_distance(f.cell, m.cell)
+                <= sf_game::rts::monument::CLAIM_RANGE
+        });
+        match avatar {
+            None => ClaimTest::TooFar,
+            Some(f) if w.monument_guard(f, m.object).is_some() => ClaimTest::EnemiesNear,
+            Some(_) => ClaimTest::Passed,
+        }
     }
 
-    /// Why the claim would be refused with the avatar in reach: the validator's other test, the
-    /// enemies by the stone (0x006B8D60's enemy scan, 12 cells and a route under 13). The
-    /// engine's window button is enabled by the distance test alone (0x00A4FBB0 greys the claim
-    /// at `0x0096A209 >= 0xb`), the refusal comes from the command and shows in the window's
-    /// line; we name it on the button too, as every other command-row button does.
-    fn claim_alerts(&self, w: &World, player: u16, m: &sf_game::rts::Monument) -> Vec<String> {
-        w.avatar_of(player)
-            .and_then(|a| w.figure(a))
-            .filter(|f| w.monument_guard(f, m.object).is_some())
-            .map(|_| vec!["Enemies are near the monument".to_string()])
-            .unwrap_or_default()
+    /// Why a free monument is not claimed, for the window's own line (ours): the enemies by the
+    /// stone while they block the claim, or the last command's answer that nobody can claim it.
+    /// Any other note is one from before the stone was freed.
+    fn claim_refusal(&self, test: ClaimTest) -> Option<String> {
+        use sf_game::rts::ClaimError;
+        let nobody = self.rts.texts.claim_text(ClaimError::NoAvatar);
+        if test == ClaimTest::EnemiesNear {
+            Some(self.rts.texts.claim_text(ClaimError::EnemiesNear))
+        } else {
+            (self.rts.note == nobody).then_some(nobody)
+        }
+    }
+
+    /// The hint of an unclaimed monument's rune place (0x00A4FBB0): an empty place opens the rune
+    /// board in every state, a filled one claims, and names the enemies while they block it.
+    fn rune_place_tip(&self, rune: bool, test: ClaimTest) -> String {
+        let t = &self.rts.texts;
+        match (rune, test) {
+            (false, _) => t.runeboard_tip.clone(),
+            (true, ClaimTest::EnemiesNear) => t.enemies_tip.clone(),
+            (true, _) => t.claim_tip.clone(),
+        }
     }
 
     /// The monument window's claim button (0x00A4FBB0's place button, its click 0x00A4EDD0 sends
-    /// the claim `0xFC9` through 0x0069F7B0): the bindstone's claim art, the race's rune place
-    /// while the board holds a rune of the race, else the bottom bar's monument art. The test is
-    /// the claim's own (0x006B8D60), so the button greys exactly when the command would refuse.
+    /// the claim `0xFC9` through 0x0069F7B0): the race's rune place while the board holds a rune
+    /// of the race, else the bottom bar's monument art. A rune place's test is the claim's own
+    /// (0x006B8D60), so it dims exactly when the command would refuse. A bindstone has no claim
+    /// button ([`Game::bindstone_view`]).
+    /// - The board holds a rune of the race: `ui_btn_rune_slot_<race>_default`, hint 0x11CE
+    ///   "Claim Monument"; the click claims (code nibble 2, 0x00A4EDD0) while the claim test
+    ///   (0x006B8D60) passes, else the place is refused (alpha 0.7, no code), with hint 0x1BAD
+    ///   "Enemies are somewhere close." when they are the reason.
+    /// - No rune of the race: `ui_btn_rune_slot_<race>_empty`, hint 0x11DA "Open Runeboard" and
+    ///   the click opens the rune board (code nibble 1), in a passed state (alpha 1.0) and a
+    ///   refused one (alpha 0.7) alike (0x00A4FBB0 states 1, 2 and 5).
     fn claim_button(
         &self,
         w: &World,
         player: u16,
         m: &sf_game::rts::Monument,
-        possible: bool,
+        test: ClaimTest,
     ) -> RtsButton {
-        let rune_icon = (!m.is_bindstone())
+        let possible = test == ClaimTest::Passed;
+        let race = (!m.is_bindstone())
             .then(|| w.monument_slot_race(m))
-            .flatten()
-            .map(|race| ActionIcon::ClaimRune {
-                // The art is the engine race's (a faction wears its source's, FACTION-01).
-                race: w.engine_race(race),
-                rune: w.worker_item(player, race).is_some(),
-            });
+            .flatten();
+        let held = race.is_some_and(|race| w.worker_item(player, race).is_some());
+        let rune_icon = race.map(|race| ActionIcon::ClaimRune {
+            // The art is the engine race's (a faction wears its source's, FACTION-01).
+            race: w.engine_race(race),
+            rune: held,
+            possible,
+        });
+        if let Some(icon) = rune_icon {
+            return RtsButton {
+                portrait: None,
+                icon: None,
+                action_icon: Some(icon),
+                caption: "Claim".into(),
+                tip: self.rune_place_tip(held, test),
+                enabled: !held || possible,
+                alerts: Vec::new(),
+                ext: Some(sf_ui::tipdata::rts::CLAIM),
+                count: None,
+                action: if held {
+                    RtsAction::Claim
+                } else {
+                    RtsAction::OpenRuneboard
+                },
+            };
+        }
         RtsButton {
             portrait: None,
             icon: None,
-            // The bindstone keeps its bind art (`ui_btn_bottom_bindmonument`); a monument
-            // without a race falls back to the bottom bar's monument art.
-            action_icon: Some(if m.is_bindstone() {
-                ActionIcon::ClaimBindstone
-            } else {
-                rune_icon.unwrap_or(ActionIcon::ClaimMonument)
-            }),
+            // A monument without a race falls back to the bottom bar's monument art.
+            action_icon: Some(ActionIcon::ClaimMonument),
             caption: "Claim".into(),
             tip: "Claim the monument".into(),
-            enabled: possible,
-            alerts: self.claim_alerts(w, player, m),
+            enabled: test != ClaimTest::TooFar,
+            alerts: if test == ClaimTest::EnemiesNear {
+                vec![self
+                    .rts
+                    .texts
+                    .claim_text(sf_game::rts::ClaimError::EnemiesNear)]
+            } else {
+                Vec::new()
+            },
             ext: Some(sf_ui::tipdata::rts::CLAIM),
             count: None,
             action: RtsAction::Claim,
@@ -3221,19 +4003,29 @@ impl Game {
             .get(&m.kind)
             .cloned()
             .unwrap_or_else(|| "Monument".into());
+        // A bindstone has the same two buttons whoever holds it (0x00A4FBB0, window type 7).
+        if m.is_bindstone() {
+            return self.bindstone_view(w, player, title, m);
+        }
         if m.owner == 0 {
-            let in_reach = self.claim_possible(w, player, m);
+            let test = self.claim_test(w, player, m);
+            let possible = test == ClaimTest::Passed;
             // The hint is ours (the engine's view only names the object), so it is kept in
             // lines the 166-wide detail window holds.
             let lines = if self.rts.pending_claim == Some(m.object) {
                 vec!["The hero walks".into(), "to the monument".into()]
+            } else if let Some(why) = self.claim_refusal(test) {
+                let mut lines = vec!["Not claimed:".to_string()];
+                lines.extend(sf_ui::freegame::wrap(&why, REFUSAL_CHARS));
+                lines
             } else {
                 vec!["Not claimed:".into(), "right click with the hero".into()]
             };
             // The hero monument (type 6) shows one button per hero place of the rune board
             // (0x00A4FBB0): the place's rune art, alpha by the claim test; a place holding a
             // rune is enabled while the test passes and its click claims (0x00A4EDD0, the
-            // click's high nibble 2 sends the claim), an empty place is never enabled.
+            // click's high nibble 2 sends the claim), an empty place opens the rune board
+            // (code nibble 1, hint 0x11DA).
             if m.kind == HERO_MONUMENT {
                 let board = w.heroes.board(player);
                 let buttons = (0..sf_game::heroes::HERO_SLOTS)
@@ -3242,27 +4034,22 @@ impl Game {
                         RtsButton {
                             portrait: None,
                             icon: None,
-                            action_icon: Some(ActionIcon::ClaimHeroRune {
-                                rune,
-                                possible: in_reach,
-                            }),
+                            action_icon: Some(ActionIcon::ClaimHeroRune { rune, possible }),
                             caption: "Claim".into(),
-                            // The hints 0x11CE "Claim Monument" / 0x11DA "Open Runeboard".
-                            tip: if rune {
-                                "Claim Monument".into()
-                            } else {
-                                "Open Runeboard".into()
-                            },
-                            enabled: in_reach && rune,
+                            tip: self.rune_place_tip(rune, test),
+                            enabled: !rune || possible,
                             alerts: Vec::new(),
                             ext: Some(sf_ui::tipdata::rts::CLAIM),
                             count: None,
-                            action: RtsAction::Claim,
+                            action: if rune {
+                                RtsAction::Claim
+                            } else {
+                                RtsAction::OpenRuneboard
+                            },
                         }
                     })
                     .collect();
                 return RtsView {
-                    confirm: None,
                     worker_row: None,
                     building: None,
                     // The stone's own model fills the detail view (0x00A31E20's monument draw;
@@ -3281,7 +4068,6 @@ impl Game {
             // A race monument shows the race's rune place, filled while the board holds a rune
             // of the race (0x00A4FBB0).
             return RtsView {
-                confirm: None,
                 worker_row: None,
                 building: None,
                 building_kind: Some(self.world.engine_monument(m.kind)),
@@ -3292,29 +4078,27 @@ impl Game {
                 lines,
                 progress: None,
                 monument: None,
-                buttons: vec![self.claim_button(w, player, m, in_reach)],
+                buttons: vec![self.claim_button(w, player, m, test)],
             };
         }
         if m.owner != player {
-            // A stone another player holds is **claimed**, not only attacked: the window's place
-            // button sends the claim `0xFC9` whatever the owner (0x00A4EDD0's nibble-2 path ->
-            // 0x0069F7B0) and the claim's validator never tests the owner (0x006B8D60; its
-            // same-race refusal runs only for a free slot, `0x00755060(...) == 0`) - RTS-01-50.
-            // The window also shows the slot's power pair, the value an attack takes off
-            // (0x00A4F7D0 reads 0x00755030/0x00755040).
-            let in_reach = self.claim_possible(w, player, m);
+            // A held stone: the original's window shows the holder and the slot's power pair
+            // (0x00A4F7D0 reads 0x00755030/0x00755040) but offers no claim - its claim test
+            // 0x006B8D60 answers 0 for an owned slot and the place button's state stays 0
+            // (0x00A4FBB0 sets 5 only on a pass; 0x00A4EDD0 sends the claim from the enabled
+            // state alone). The stone is emptied by blows (RTS-01-48) and then claimed.
             let mut lines = vec![
                 "Held by another player".into(),
                 format!("Power {}/{}", m.power, m.power_max),
             ];
-            // The window's own line carries the last answer (the engine's info area): a refused
-            // claim names its reason there ("Enemies are near the monument", 0x006B8D60's enemy
-            // scan), so a click on a stone with guards near is not silent (pt-free4 F4-8).
+            // The window's own line carries the last answer (the engine's info area), so a
+            // refused command is not silent.
             if !self.rts.note.is_empty() {
                 lines.push(self.rts.note.clone());
             }
+            let mut button = self.claim_button(w, player, m, ClaimTest::TooFar);
+            button.enabled = false;
             return RtsView {
-                confirm: None,
                 worker_row: None,
                 building: None,
                 building_kind: Some(self.world.engine_monument(m.kind)),
@@ -3325,11 +4109,8 @@ impl Game {
                 lines,
                 progress: None,
                 monument: None,
-                buttons: vec![self.claim_button(w, player, m, in_reach)],
+                buttons: vec![button],
             };
-        }
-        if m.is_bindstone() {
-            return self.bindstone_view(title, m);
         }
         let (power, max) = w.rts.power_of(player);
         if m.kind == HERO_MONUMENT {
@@ -3401,7 +4182,10 @@ impl Game {
         }
         // The Abandon button (0x00A4F380 shows it on a race monument too) at the row's place 9,
         // when the worker and unit buttons leave that place free (`place_release`).
-        sf_ui::rtspanel::place_release(&mut buttons, release_button(m.owner == player));
+        sf_ui::rtspanel::place_release(
+            &mut buttons,
+            release_button(&self.rts.texts, m.owner == player),
+        );
         // No rally button (owner decision, r60): the rally point is set by a right click on the
         // ground with the building selected (CUiMouseBehaviourSetRallyPoint, command 0xFD4).
         // The monument window (0x00A4AEE0): the race's workers and the side's army against
@@ -3439,6 +4223,13 @@ impl Game {
                         portrait: None,
                         cue: Some(w.engine_race(worker_race)),
                     },
+                    ProductionItem::Avatar(_) => sf_ui::rtspanel::QueueEntry {
+                        icon: None,
+                        name: w.player_name.clone(),
+                        level: w.figure(p.figure).map_or(1, |f| f.level),
+                        portrait: self.production_portrait(p.figure, 47),
+                        cue: None,
+                    },
                     ProductionItem::Hero(slot) => sf_ui::rtspanel::QueueEntry {
                         icon: w
                             .heroes
@@ -3470,7 +4261,6 @@ impl Game {
         let done = m.duration.saturating_sub(m.progress);
         let pct = (u32::from(done) * 100 / u32::from(m.duration.max(1))) as u8;
         RtsView {
-            confirm: None,
             worker_row: None,
             building: None,
             building_kind: None,
@@ -3488,6 +4278,9 @@ impl Game {
             monument: Some(sf_ui::rtspanel::MonumentPanel {
                 kind: title,
                 race: Some(art_race),
+                // The game race the production commands run with (RTS-01-05): the tooltips read
+                // the worker rune from it, not from the art race above.
+                monument_race: Some(race),
                 civilians: Some((
                     w.worker_count(player, worker_race),
                     w.worker_cap_of(player, worker_race),
@@ -3573,7 +4366,7 @@ impl Game {
                 }
                 alerts
             }
-            ProductionItem::Hero(_) => Vec::new(),
+            ProductionItem::Hero(_) | ProductionItem::Avatar(_) => Vec::new(),
         }
     }
 }
@@ -3583,20 +4376,21 @@ const HERO_MONUMENT: u16 = 0x309;
 
 /// The monument's Abandon button (`<Ctrl>btnRelease`, UI-01-118): enabled only while the player
 /// owns the monument (0x00A4FBB0).
-fn release_button(owned: bool) -> RtsButton {
+fn release_button(texts: &RtsTexts, owned: bool) -> RtsButton {
     RtsButton {
         portrait: None,
         icon: None,
         action_icon: Some(ActionIcon::ReleaseMonument),
         caption: "Abandon".into(),
-        tip: "Abandon the monument".into(),
+        tip: texts.hint(HINT_RELEASE),
         enabled: owned,
         alerts: if owned {
             Vec::new()
         } else {
             vec!["The monument is not yours".into()]
         },
-        ext: None,
+        // The warning that the last monument takes its units with it.
+        ext: Some(sf_ui::tipdata::rts::RELEASE),
         count: None,
         action: RtsAction::ReleaseMonument,
     }
@@ -3620,13 +4414,50 @@ fn destroy_button(texts: &RtsTexts) -> RtsButton {
 }
 
 impl Game {
-    /// A claimed bindstone (0x00A4AEE0's bindstone branch): the detail view names it and the first
-    /// command button is the bind-point button (`<Ctrl>btnBindpoint`, art
-    /// `ui_btn_bottom_bindmonument`; CAMPAIGN-01-14). The engine's second button (`btnTravel`)
-    /// only repeats the selected row's command; our row click sends it (CAMPAIGN-01-14, ours).
-    fn bindstone_view(&self, title: String, m: &sf_game::rts::Monument) -> RtsView {
+    /// A bindstone's window (0x00A4AEE0's bindstone branch, updated by 0x00A4FBB0): the Bind button
+    /// (`<Ctrl>btnBindpoint`, art `ui_btn_bottom_bindmonument`) and the Travel button
+    /// (`<Ctrl>btnTravel`, art `ui_btn_bottom_travelmonument`). Both want the living avatar within
+    /// 10 cells of the stone; Travel also wants the stone to be the player's, Bind asks for no
+    /// owner (CAMPAIGN-01-13/-14).
+    fn bindstone_view(
+        &self,
+        w: &World,
+        player: u16,
+        title: String,
+        m: &sf_game::rts::Monument,
+    ) -> RtsView {
+        let near = self.bind_possible(w, player, m);
+        let [bind_tip, travel_tip, too_far] = &self.rts.texts.bindstone;
+        let word = |text: &String, fallback: &str| {
+            if text.is_empty() {
+                fallback.to_string()
+            } else {
+                text.clone()
+            }
+        };
+        let button = |icon, caption: &str, tip: String, ext: u16, enabled, action| RtsButton {
+            portrait: None,
+            icon: None,
+            action_icon: Some(icon),
+            caption: caption.into(),
+            tip,
+            enabled,
+            alerts: if near {
+                Vec::new()
+            } else {
+                vec![word(too_far, "The hero is too far from the bindstone")]
+            },
+            // The button carries the original's extended tooltip; out of reach both
+            // buttons name that (`BIND_TOO_FAR`, 0x114; UI-01-363).
+            ext: Some(if near {
+                ext
+            } else {
+                sf_ui::tipdata::rts::BIND_TOO_FAR
+            }),
+            count: None,
+            action,
+        };
         RtsView {
-            confirm: None,
             worker_row: None,
             building: None,
             // The bindstone's own model fills the detail view (0x00A31E20's monument draw;
@@ -3639,18 +4470,24 @@ impl Game {
             title,
             lines: vec!["The Order's bindstones".into()],
             progress: None,
-            buttons: vec![RtsButton {
-                portrait: None,
-                icon: None,
-                action_icon: Some(ActionIcon::BindPoint),
-                caption: "Bind points".into(),
-                tip: "Travel to a bind point".into(),
-                enabled: !self.world.bind_points.is_empty(),
-                alerts: Vec::new(),
-                ext: None,
-                count: None,
-                action: RtsAction::BindPoints,
-            }],
+            buttons: vec![
+                button(
+                    ActionIcon::BindPoint,
+                    "Bind",
+                    word(bind_tip, "Bind the hero to this stone"),
+                    sf_ui::tipdata::rts::BIND,
+                    near,
+                    RtsAction::BindStone,
+                ),
+                button(
+                    ActionIcon::Travel,
+                    "Travel",
+                    word(travel_tip, "Travel to a bind point"),
+                    sf_ui::tipdata::rts::TRAVEL,
+                    near && m.owner == player,
+                    RtsAction::BindPoints,
+                ),
+            ],
             monument: None,
         }
     }
@@ -3694,7 +4531,7 @@ impl Game {
                     icon: (item != 0 && portrait.is_none()).then_some(item),
                     caption: if item == 0 { "-".into() } else { "Hero".into() },
                     tip: record.map_or_else(
-                        || "Open Runeboard".into(),
+                        || self.rts.texts.runeboard_tip.clone(),
                         |r| format!("{} (level {})", r.name, r.level),
                     ),
                     // 0x00A4FBB0 enables a place that holds a rune only while its hero is not
@@ -3716,7 +4553,10 @@ impl Game {
         // The Abandon button (`<Ctrl>btnRelease`, UI-01-118): 0x00A4F380 shows it on the hero
         // monument (and on a race monument), 0x00A4FBB0 enables it only while the player owns the
         // monument. It stands at its own place, the row's last (x 647, 0x00A4AEE0).
-        sf_ui::rtspanel::place_release(&mut buttons, release_button(m.owner == player));
+        sf_ui::rtspanel::place_release(
+            &mut buttons,
+            release_button(&self.rts.texts, m.owner == player),
+        );
         let queue = m
             .queue
             .iter()
@@ -3758,7 +4598,6 @@ impl Game {
         let done = m.duration.saturating_sub(m.progress);
         let pct = (u32::from(done) * 100 / u32::from(m.duration.max(1))) as u8;
         RtsView {
-            confirm: None,
             worker_row: None,
             building: None,
             building_kind: None,
@@ -3776,6 +4615,7 @@ impl Game {
             monument: Some(sf_ui::rtspanel::MonumentPanel {
                 kind: title,
                 race: w.monument_slot_race(m).map(|r| w.engine_race(r)),
+                monument_race: w.monument_slot_race(m),
                 civilians: None,
                 army: None,
                 power: power * 100 / max.max(1),
@@ -3806,13 +4646,17 @@ pub(super) fn rally_text(why: sf_game::rts::RallyError) -> &'static str {
     }
 }
 
-pub(super) fn claim_text(why: sf_game::rts::ClaimError) -> &'static str {
-    use sf_game::rts::ClaimError as E;
-    match why {
-        E::TooFar => "The hero is too far from the monument",
-        E::EnemiesNear => "Enemies are near the monument",
-        E::NoAvatar | E::NoSuchMonument => "Nobody can claim it",
-    }
+/// The characters one line of the monument's 166-wide detail window holds (its own hint "right
+/// click with the hero" is the longest that fits; the window does not wrap).
+const REFUSAL_CHARS: usize = 25;
+
+/// The answer of the claim test the monument window draws (0x006B8D60; the original's states 1, 2
+/// and 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClaimTest {
+    TooFar,
+    EnemiesNear,
+    Passed,
 }
 
 pub(super) fn queue_text(why: sf_game::rts::QueueError) -> &'static str {
@@ -3871,6 +4715,120 @@ fn refusal_text(why: sf_game::rts::PlaceError, blocker: Option<&str>) -> String 
 /// free for the next placement, which must be drawn as a new building.
 fn prune_drawn(drawn: &mut Vec<u16>, records: &BTreeMap<u16, sf_game::rts::BuildingRecord>) {
     drawn.retain(|i| records.get(i).is_some_and(|r| r.owner != 0));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod word_tests {
+    use super::StateWords;
+
+    /// The rows as the shipped table has them, German (language 0).
+    #[test]
+    fn the_state_lines_speak_the_text_language() {
+        let german = [
+            (0x1137, "Lebenspunkte"),
+            (0x195B, "Im Aufbau"),
+            (20117, "Anzahl Arbeiter"),
+            (0x11C5, "Menge"),
+            (24191, "Aufwertung im Gang"),
+        ]
+        .map(|(id, t)| (id, t.to_string()))
+        .into();
+        let w = StateWords::from_texts(&german);
+        assert_eq!(w.life_line(120, 400), "Lebenspunkte: 120/400");
+        assert_eq!(w.building_line(35), "Im Aufbau: 35%");
+        assert_eq!(w.workers_line(1, 3), "Anzahl Arbeiter: 1/3");
+        assert_eq!(w.amount_line(50), "Menge: 50");
+        assert_eq!(w.upgrading_line("Titan"), "Aufwertung im Gang: Titan");
+        assert_eq!(
+            StateWords::default().building_line(1),
+            "Under construction: 1%"
+        );
+    }
+
+    /// The install's own table carries every row, in English and in German.
+    #[test]
+    fn the_install_has_the_state_words() {
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skip: SPELLFORCE_INSTALL is not set");
+            return;
+        };
+        let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+        let english = StateWords::from_texts(&db.text_map(1));
+        assert_eq!(english, StateWords::default());
+        let german = StateWords::from_texts(&db.text_map(0));
+        assert_eq!(german.life, "Lebenspunkte");
+        assert_eq!(german.building, "Im Aufbau");
+        assert_eq!(german.workers, "Anzahl Arbeiter");
+        assert_eq!(german.amount, "Menge");
+        assert_eq!(german.upgrading, "Aufwertung im Gang");
+    }
+
+    /// The bindstone window's three lines come from the extended tooltip rows and the UI hint
+    /// rows, never from the plain text rows whose ids collide with `0x17D`, `0x17C` and `0x114`.
+    #[test]
+    fn the_bindstone_hints_come_from_their_own_rows() {
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skip: SPELLFORCE_INSTALL is not set");
+            return;
+        };
+        let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+        for language in [1u8, 0u8] {
+            let texts = super::RtsTexts::from_database_in(&db, language);
+            let [bind_text, travel_text, too_far_text] = &texts.bindstone;
+            let plain = db.text_map(language);
+            // The short bind and travel hints come from chunk 2058 (UI string -> StringID ->
+            // text row); the too-far line comes from the chunk-2059 extended row 0x114.
+            let ui_row = |id: u16| -> String {
+                let table = db.table(2058).unwrap();
+                table
+                    .iter()
+                    .find_map(|r| {
+                        (r.u16("ID") == Some(id)).then(|| {
+                            r.u16("StringID")
+                                .and_then(|s| plain.get(&s))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap()
+            };
+            let extended_row = |id: u16| -> String {
+                let table = db.table(2059).unwrap();
+                table
+                    .iter()
+                    .find_map(|r| {
+                        (r.u16("ID") == Some(id)).then(|| {
+                            r.u16("TextStringId")
+                                .and_then(|s| plain.get(&s))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                    })
+                    .unwrap()
+            };
+            let expected_bind = ui_row(super::HINT_BIND);
+            let expected_travel = ui_row(super::HINT_TRAVEL);
+            let expected_too_far = extended_row(sf_ui::tipdata::rts::BIND_TOO_FAR);
+            eprintln!(
+                "language {language}: Bind {bind_text:?}, Travel {travel_text:?}, too far {too_far_text:?}"
+            );
+            let plain_bind = plain.get(&0x17d).cloned().unwrap_or_default();
+            let plain_travel = plain.get(&0x17c).cloned().unwrap_or_default();
+            let plain_too_far = plain.get(&0x114).cloned().unwrap_or_default();
+            assert_eq!(bind_text, &expected_bind);
+            assert_eq!(travel_text, &expected_travel);
+            assert_eq!(too_far_text, &expected_too_far);
+            assert_ne!(bind_text, &plain_bind, "not the plain 0x17D row");
+            assert_ne!(travel_text, &plain_travel, "not the plain 0x17C row");
+            assert_ne!(too_far_text, &plain_too_far, "not the plain 0x114 row");
+            assert!(plain.contains_key(&0x17d));
+            assert!(plain.contains_key(&0x17c));
+            assert!(plain.contains_key(&0x114));
+        }
+    }
 }
 
 #[cfg(test)]

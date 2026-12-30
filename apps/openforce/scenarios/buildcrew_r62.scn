@@ -1,10 +1,11 @@
 set covers rts
 # buildcrew_r62 (game-r62, WP-r62 owner row "Global build menu"): a placement from the global
-# build menu takes the maximum crew the building's MaxWorkers allows, not one worker, and a
-# placement made while every worker is busy goes into the busy builders' per-worker queue
-# (RTS-01-37). Eight workers are produced at the claimed monument; then three huts (kind 4,
-# MaxWorkers 5): the first must take 5, the second the remaining 3 idle, the third is placed with
-# nobody idle and must succeed, queued behind the second hut's crew, which walks on when it can.
+# build menu fills the site with the player's idle workers up to the site's builder places, its
+# footprint's entry cells (RTS-01-37 O5-21, rtsfix13-final fe5711719/3b9611a5e; this supersedes
+# r63/r65/r66's MaxWorkers caps). Eight workers are produced at the claimed monument; the hut
+# (kind 4) has 16 entry cells, so the first hut takes all 8 idle workers. Two more huts are
+# placed with nobody idle and must succeed, queued behind the busy builders' per-worker queue,
+# which walks on when it can.
 set window 1280 720
 set autostart on
 set speed 6
@@ -46,7 +47,7 @@ click rts QueueWorker
 wait_until rts.workers >= 8 within 300s
 capture eight_workers
 
-# Hut 1: a plain click takes the building's maximum crew (5), not one worker.
+# Hut 1: a plain click takes every idle worker (8), well inside the hut's 16 entry cells.
 click hud BuildMenu
 wait 1s
 click buildmenu 4
@@ -56,10 +57,10 @@ wait 1s
 expect rts.placing == null
 # reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
 expect rts.placed.4 >= 1
-expect rts.crews.4 >= 5
+expect rts.crews.4 == 8
 capture hut_max_crew
 
-# Hut 2: the three workers still idle walk (the pool is empty afterwards).
+# Hut 2 with nobody idle: the placement succeeds; the busy builders queue it (RTS-01-37).
 click hud BuildMenu
 wait 1s
 click buildmenu 4
@@ -76,8 +77,8 @@ speed 20
 wait_until rts.complete.4 >= 1 within 600s
 capture hut_one_done
 
-# Hut 3 with nobody idle: the placement must not be refused - the busy builders of hut 2 get
-# the site queued behind it (the per-worker queue) and walk on when hut 2 is done.
+# Hut 3 with nobody idle: the placement must not be refused - the busy builders get the site
+# queued behind their current site (the per-worker queue) and walk on when it is done.
 speed 6
 click hud BuildMenu
 wait 1s

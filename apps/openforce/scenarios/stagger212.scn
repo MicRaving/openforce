@@ -1,0 +1,74 @@
+# stagger212 (Part A of parity212, SPELL-01-35): every damage can stagger its target, and an archer
+# or a mage that is hit hard loses its shot or its spell.
+#
+# deal_damage (0x006F4A57) draws one rand(100) for every damage of a blade, an arrow, a spell or a
+# tick of a lasting spell. Above 10 percent of the target's maximum life the hit always staggers,
+# from 6 percent it is 25..100 percent, from 2 percent 0..25, below that never (0x00717E70).
+# `fx.stagger.<kind>.rolls` counts the words, `.thrown` the hits that stagger and `.expected` what
+# the formula gives for exactly these hits. `aims` and `casts` count the archers and mages thrown
+# out of their shot and out of their spell, `others` everything else.
+#
+# The fixture: archers (1402), swordsmen (1403), mages with Pain (143) and orcs with Fireburst (388,
+# whose fire goes on burning) of owner 1 and owner 2 on the Greyfell lawn.
+set covers rts,ai
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 500
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+wait 2s
+# The avatar out of the way: a VIP is left alone and joins no fight.
+setup hero_at 200 305
+setup vip
+wait 1s
+setup reveal 0
+view 268.8,60.0,373.8,268.8,20.0,415.8
+
+setup spawn 1402 198 297 2 8
+setup spawn 143 198 299 2 4
+setup spawn 1403 194 297 2 4
+setup spawn 388 198 295 2 3
+setup spawn 1402 186 297 1 8
+setup spawn 143 186 299 1 4
+setup spawn 1403 190 297 1 4
+setup spawn 388 186 295 1 3
+speed 1
+wait_until fx.stagger.others >= 1 within 60s
+capture stagger_fight
+wait_until fx.stagger.aims >= 1 within 90s
+capture stagger_archer
+wait_until fx.stagger.casts >= 1 within 90s
+capture stagger_mage
+
+# More groups, so that the counts are more than a handful.
+speed 3
+setup spawn 1402 198 297 2 8
+setup spawn 1403 194 297 2 6
+setup spawn 388 198 295 2 3
+setup spawn 1402 186 297 1 8
+setup spawn 1403 190 297 1 6
+setup spawn 388 186 295 1 3
+wait 60s
+print fx.stagger.blade.rolls
+print fx.stagger.blade.thrown
+print fx.stagger.blade.expected
+print fx.stagger.arrow.rolls
+print fx.stagger.arrow.thrown
+print fx.stagger.arrow.expected
+print fx.stagger.spell.rolls
+print fx.stagger.spell.thrown
+print fx.stagger.spell.expected
+print fx.stagger.lasting.rolls
+print fx.stagger.lasting.thrown
+print fx.stagger.lasting.expected
+print fx.stagger.aims
+print fx.stagger.casts
+expect fx.stagger.blade.rolls >= 20
+expect fx.stagger.arrow.rolls >= 10
+expect fx.stagger.spell.rolls >= 10
+expect fx.stagger.lasting.rolls >= 10
+capture stagger_end

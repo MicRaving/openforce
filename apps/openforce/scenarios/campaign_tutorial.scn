@@ -17,7 +17,7 @@
 #   step 2  CGdsIsNpcSelected(Avatar)          the map start selects the avatar (owner 11-06)
 #   step 3  (the map's own bindstone trigger)  a walk within ten cells of the soul stone
 #   step 4  CGdsIsMonumentSelected(183,443,1)  a click on the soul stone
-#   step 5  IsMonumentInUse(183,442,1)         the claim (the right click on it)
+#   step 5  IsMonumentInUse(183,442,1)         the Bind button of the selected stone (0x1F95 -> 0x00627BF0)
 #   step 6  (the map's third-person trigger)   a walk within ten cells of (205,419)
 #   step 7  Negated(CGdsIsIsoView)             the wheel into the follower view
 #   step 8  (the map's end trigger)            within ten cells of (270,423), walked in the follower view
@@ -102,7 +102,7 @@ capture 05_at_the_soul_stone
 expect objects.157_426 == 2162
 
 # Step 4: select the stone (IsMonumentSelected(183,443,1)).
-key space
+key enter
 wait 1s
 pan_to cell 183 443
 click cell 183 443
@@ -110,9 +110,11 @@ wait_until script.states._NPC_3358 contains "Tutorial\u00234" within 60s
 wait 1s
 capture 06_stone_selected
 
-# Step 5: claim it with the hero's right click (IsMonumentInUse(183,442,1)).
-rclick cell 183 443
-wait_until rts.claimed >= 1 within 120s
+# Step 5: bind it with the selected stone's Bind button (IsMonumentInUse(183,442,1);
+# 0x00A4E9D0 -> 0x1F95 -> 0x00627BF0, CAMPAIGN-01-15; a bindstone is never claimed, RTS-01-04).
+click rts BindStone
+wait_until rts.bindstones >= 2 within 30s
+expect bind.last == [183, 443]
 wait_until script.states._NPC_3358 contains "Tutorial\u00235" within 60s
 wait 1s
 capture 07_stone_claimed
@@ -120,7 +122,7 @@ capture 07_stone_claimed
 # Step 6: walk east through the second opened gate (OpenDoor3277) to the third-person stretch's
 # start (205,419) within ten cells. The stone click cleared the selection, so the player selects
 # the avatar again (a click), as the original's own selection does.
-key space
+key enter
 wait 1s
 click hero
 pan_to cell 205 419
@@ -132,7 +134,11 @@ capture 08_third_person_area
 expect objects.193_424 == 2162
 
 # Step 7: the wheel into the follower view (Negated(IsIsoView)).
-key space
+key enter
+wait 1s
+# The pan stops within a band of the screen, so centre on the avatar first: the hand-over to
+# third person needs the hero within HANDOVER_RANGE of the view target (CAM-01-11).
+setup centre_camera
 wait 1s
 wheel 1
 wheel 1
@@ -147,8 +153,12 @@ capture 09_third_person
 # controls are the isometric ones here too (TutInfo030: "identisch mit der isometrischen
 # Ansicht"), so the player clicks the ground; the avatar walks. No placement.
 pan_to cell 270 423
-rclick cell 262 423
+# The close-up view steers the avatar with the walk keys (W/A/S/D or the arrow keys, the
+# tutorial's TutInfo029): a ground walk click leaves the avatar out of the order group
+# (INPUT-01-18b, 0x00A27C70, 9767b5b93). Hold W east along the path until the end-area gate fires.
+keydown w
 wait_until script.flags.gfPlayerInRange3rdPersonEndArea == 1 within 240s
+keyup w
 wait_until script.states._NPC_3358 contains "Tutorial\u00238" within 60s
 wait 1s
 capture 10_third_person_end

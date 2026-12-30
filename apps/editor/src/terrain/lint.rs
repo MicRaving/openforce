@@ -301,7 +301,10 @@ pub fn lint_grid(pass: &PassabilityGrid, heights: &[u16], placements: &Placement
                         &mut counts,
                         (x, y),
                         LintKind::UnreachableRegion,
-                        format!("{size} passable cell(s) no start point can reach"),
+                        format!(
+                            "{size} passable cell{} no start point can reach",
+                            crate::ui::widgets::plural_suffix(size)
+                        ),
                     );
                 }
             }
@@ -315,8 +318,9 @@ pub fn lint_grid(pass: &PassabilityGrid, heights: &[u16], placements: &Placement
                 cell: slot.first_dropped,
                 kind: LintKind::Truncated,
                 message: format!(
-                    "{} more {kind:?} issue(s) not listed (cap {MAX_PER_KIND})",
-                    slot.dropped
+                    "{} more {kind:?} issue{} not listed (cap {MAX_PER_KIND})",
+                    slot.dropped,
+                    crate::ui::widgets::plural_suffix(slot.dropped)
                 ),
             });
         }
@@ -428,10 +432,9 @@ pub fn problems(report: &LintReport) -> Vec<crate::ui::problems::Problem> {
                 Severity::Warning,
                 crate::ui::problems::Source::Map,
                 "Maps",
-                format!(
-                    "{} region(s) of passable ground no start point reaches (the first at ({x}, {y}))",
+                format!("{} region{} of passable ground no start point reaches (the first at ({x}, {y}))", 
                     islands + more_islands
-                ),
+                , crate::ui::widgets::plural_suffix(islands + more_islands)),
             )
             .going_to(Jump::Cell { x, y }),
         );
@@ -600,7 +603,11 @@ mod tests {
             report.lines()
         );
         assert_eq!(report.count(LintKind::HeightOutOfRange), 0);
-        eprintln!("Greyfell lint: {} issue(s)", report.issues.len());
+        eprintln!(
+            "Greyfell lint: {} issue{}",
+            report.issues.len(),
+            crate::ui::widgets::plural_suffix(report.issues.len())
+        );
     }
 
     #[test]
@@ -633,7 +640,7 @@ mod tests {
             .collect();
         assert_eq!(islands.len(), 1, "the islands are one row: {rows:?}");
         assert!(
-            islands[0].message.starts_with("1 region(s)"),
+            islands[0].message.starts_with("1 region"),
             "one region, its size in the map's own row: {:?}",
             islands[0].message
         );

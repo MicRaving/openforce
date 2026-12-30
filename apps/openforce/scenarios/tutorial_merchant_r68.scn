@@ -22,22 +22,24 @@ speed 12
 wait_until cutscene == false within 480s
 speed 6
 wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
-key space
-wait 1s
+repeat 16 key enter
+# Real player's Enter through the white tips (UI-01-361, 0x009EFEC0): the yellow task stays.
+repeat 12 key enter
 setup tutorial_state 40
 wait 5s
 print route.254.283.230.268
-key space
+key enter
 wait 1s
 # The walk to state 40 would have explored the road here; the jump did not walk it.
 setup script_reveal 245 278 20
 wait 2s
 setup select_hero
-key space
+key enter
 wait 2s
 print hero.cell
 print script.states._NPC_3358
 wait_until script.states._NPC_3358 contains "Tutorial\u002340" within 10s
+repeat 16 key enter
 # States 41..48 (r68 script-r68), real input only - n3358.lua after the undead-tor timer:
 #   #41 PlayerInRangeCloseToMerchant  n0.lua: the avatar within 8 of (230,268) (door 3305 is open)
 #   #42 PlayerInRangeMerchant         n0.lua: FigureInRangeNpc{Avatar, 3444, TutorialDefaultRange}
@@ -58,23 +60,26 @@ rclick cell 230 268
 wait 8s
 print hero.cell
 wait_until script.states._NPC_3358 contains "Tutorial\u002341" within 120s
-key space
-wait 1s
+repeat 16 key enter
+wait_until ui.info_tag == "TutInfo085" within 15s
+expect ui.info_closes == false
 capture 38_close_to_merchant
 # The merchant (npc 3444) stands beyond the party's sight (script_reveal marks cells explored; it
-# draws no figure), so the player's right click at him is the walk order to his cell (state 42);
-# beside him the right click on the drawn figure opens his window (state 43).
+# draws no figure), so the player's right click at the ground beside him is the walk order near
+# him (state 42); beside him the right click on the drawn figure opens his window (state 43).
 let mm = nearest npc 3444
 print figure.$mm.cell
-pan_to cell 198 250
+print route.230.268.198.252
+pan_to cell 198 252
 wait 2s
-rclick cell 198 250
+rclick cell 198 252
 wait_until script.states._NPC_3358 contains "Tutorial\u002342" within 120s
-# State 42's two texts; then, in reach, the right click on him opens his window.
-key space
-wait 1s
-key space
-wait 1s
+repeat 16 key enter
+# State 42's yellow task comes up after its white tip has been sent off by Enter; then in reach
+# the right click on him opens his window (ITEM-01-8: the merchant click needs the hero closer
+# than 8 steps).
+wait_until ui.info_tag == "TutInfo087" within 15s
+expect ui.info_closes == false
 print figure.$mm.cell
 print hero.cell
 pan_to figure $mm
@@ -82,6 +87,7 @@ wait 1s
 rclick figure $mm
 wait_until trade.open == true within 60s
 wait_until script.states._NPC_3358 contains "Tutorial\u002343" within 120s
+repeat 16 key enter
 capture 39_trade_open
 # State 44: the gem on the backpack's "loot" tab (tab 4), offered and sold.
 click trade tab sell 4
@@ -92,6 +98,7 @@ click trade button
 wait_until trade.deals == 1 within 10s
 print hero.copper
 wait_until script.states._NPC_3358 contains "Tutorial\u002344" within 120s
+repeat 16 key enter
 capture 40_gem_sold
 # State 45: the human worker rune 783 on the goods' rune tab (tab 2), bought.
 click trade tab buy 2
@@ -101,12 +108,14 @@ wait 1s
 click trade button
 wait_until trade.deals == 2 within 10s
 wait_until script.states._NPC_3358 contains "Tutorial\u002345" within 120s
+repeat 16 key enter
 capture 41_rune_bought
 # State 46: Escape ends the trade.
 key escape
 wait 1s
 expect trade.open == false
 wait_until script.states._NPC_3358 contains "Tutorial\u002346" within 120s
+repeat 16 key enter
 # State 47: the inventory's rune board; the rune (the only item on the rune page's bag) onto the
 # human worker place (`rune worker 0`; its tooltip names the human worker rune).
 click hud Inventory
@@ -138,13 +147,15 @@ drag charwin bag 19 to charwin rune worker 0
 wait 1s
 capture 42_rune_placed
 wait_until script.states._NPC_3358 contains "Tutorial\u002347" within 120s
+repeat 16 key enter
 # State 48: the inventory closed (door 3307 opens; the road to the second bindstone is next).
 key escape
 wait 1s
 expect ui.inventory == false
 wait_until script.states._NPC_3358 contains "Tutorial\u002348" within 120s
-key space
-wait 1s
+repeat 16 key enter
+wait_until ui.info_tag == "TutInfo097" within 15s
+expect ui.info_closes == false
 capture 43_inventory_closed
 
 

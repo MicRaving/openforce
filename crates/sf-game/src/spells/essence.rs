@@ -7,6 +7,11 @@ use crate::effects::kind as fx;
 use crate::stats::AttributeId;
 use crate::world::World;
 
+/// The job of the almightiness's mental part (0x0072F050) and of its burn (0x0072ECA0); the
+/// essences' are 138 and 140.
+const MENTAL_ALMIGHTINESS: u16 = 139;
+const ELEMENTAL_ALMIGHTINESS: u16 = 141;
+
 /// The four keys Mutation keeps its factors under (0x0A, 0x27, 0x2B, 0x2C).
 const MUTATION_KEYS: [u8; 4] = [
     key::STAT_MODIFIER,
@@ -52,7 +57,7 @@ fn mutation_delta(base: u16, factor: u32) -> i32 {
 impl World {
     /// Black essence / almightiness (0x00737450, 0x0072E730): the first run provokes and rolls;
     /// a hit lasts another `Params[4]` ms (a hit record as long), deals `Params[0]`, heals the
-    /// caster `Params[1]` % of it and lowers agility by `Params[2]` and fight speed by `Params[3]`;
+    /// caster `Params[1]` % of what it dealt and lowers agility by `Params[2]` and fight speed by `Params[3]`;
     /// a resist ends the spell without a record. The second run restores the two.
     pub(super) fn leech(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
@@ -76,7 +81,7 @@ impl World {
         self.add_key(index, key::AUX_TICKS, 1);
         let damage = row.param16(0);
         self.push_resolved(caster, target, slot.spell, false, damage);
-        self.deal_cast_damage(caster, target, damage);
+        let damage = self.deal_cast_damage(index, caster, target, damage);
         let gain = (u32::from(damage) * row.param(1) / 100) as u16;
         if self.figure(caster).is_some_and(alive) {
             self.heal(caster, caster, gain);
@@ -142,7 +147,7 @@ impl World {
     /// record, deals the Shock-like curve of the target's intelligence (`Params[0]` below
     /// `Params[2]`, `Params[1]` above `Params[3]`, linear between), moves the caster's power of
     /// `Params[4]` mana (at most the target's) to the caster, and a target below level
-    /// `Params[5]` that is not UNKILLABLE forgets the caster.
+    /// `Params[5]` (the almightiness `Params[0]`) that is not UNKILLABLE forgets the caster.
     pub(super) fn mind_essence(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -170,15 +175,21 @@ impl World {
         };
         let damage = (damage & 0xFFFF) as u16;
         self.push_resolved(caster, target, slot.spell, false, damage);
-        self.deal_cast_damage(caster, target, damage);
+        self.deal_cast_damage(index, caster, target, damage);
         let drained = (self.power(caster, &row, 4)).min(self.mana_now(target));
         self.change_mana_used(target, i32::from(drained));
         if caster != 0 && self.figure(caster).is_some_and(alive) {
             self.change_mana_used(caster, -i32::from(drained));
         }
-        let forgets = self.figure(target).is_some_and(|t| {
-            u32::from(t.level) < row.param(5) && t.flags & super::mind::UNKILLABLE == 0
+        // The almightiness (0x0072F050) reads the level out of the parameter of the low damage.
+        let below = row.param(if slot.job == MENTAL_ALMIGHTINESS {
+            0
+        } else {
+            5
         });
+        let forgets = self
+            .figure(target)
+            .is_some_and(|t| u32::from(t.level) < below && t.flags & super::mind::UNKILLABLE == 0);
         if forgets {
             self.drop_hate(target, caster);
         }
@@ -189,7 +200,7 @@ impl World {
     /// a hit lasts another `Params[6]` ms (shown as long) and deals `Params[2] + Params[0]` plus the
     /// caster's physical damage of `Params[4]` (0x007177D0); then every `Params[6]` ms
     /// `Params[3] + Params[1]` while the count is below `Params[5]` (the last one ends it). A
-    /// resist shows for 10 ticks.
+    /// resist shows for 10 ticks, and so does each later burn of the almightiness.
     pub(super) fn elemental_essence(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -222,9 +233,10 @@ impl World {
                 ),
                 _ => 0,
             };
-            let damage = base.wrapping_add(physical);
+            // The set's roll doubles the magic alone; the physical part comes on top.
+            let damage = self.cast_double(index, caster, base).wrapping_add(physical);
             self.push_resolved(caster, target, slot.spell, false, damage);
-            self.deal_cast_damage(caster, target, damage);
+            self.deal_spell_damage(caster, target, damage, false);
             return;
         }
         let mut damage = (row.param(3).wrapping_add(row.param(1)) & 0xFFFF) as u16;
@@ -234,6 +246,9 @@ impl World {
         let last = n >= row.param(5);
         if !last {
             self.set_to_do(index, every, false);
+        }
+        if slot.job == ELEMENTAL_ALMIGHTINESS {
+            self.spell_effect(fx::SPELL_DOT_HIT_TARGET, &slot, target, 10);
         }
         self.deal_spell_damage(caster, target, damage, true);
         if last {

@@ -5,6 +5,8 @@
 #   2. the cobble path below the start monument, zoomed in,
 #   3. closer still,
 #   4. the cliff east of the start.
+# owner-review: ground texture alignment against the original screenshots
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

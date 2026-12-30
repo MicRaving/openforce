@@ -1,0 +1,47 @@
+# mapinfo223: the free game page's map info as the original writes it (UI-01-66, 0x009D5020 and
+# 0x009D4BA0) and the page's words, English at 1920x1080: a versus map (name, most players, most
+# teams), a free game map (name, race and level area), the stage, the avatar's name, the
+# LAN setup page and the browser.
+# Run: cargo xtask scenarios --only mapinfo223 --profile dev
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers ui
+set window 1920 1080
+set config apps/openforce/scenarios/fixtures/mapinfo223.cfg.txt
+set mp_controls on
+set mp_map The_Pit
+set scripts off
+set timeout 600
+
+wait_until phase == MainMenu within 240s
+click button FreeGame
+wait_until phase == FreeGame within 90s
+wait 1s
+expect lobby.map == "The_Pit"
+capture info_versus
+
+# A free game map from the top of the list.
+repeat 45 click button ScrollUp
+wait 500ms
+click button SelectMap(1)
+wait 1s
+expect lobby.map contains "Coop"
+capture info_free
+
+# The stage with our summary and the avatar's name.
+click button Accept
+wait 1s
+capture stage
+click button Cancel
+wait 1s
+
+# The LAN setup page and the browser: our own captions.
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+wait 1s
+capture lan_setup
+click button Browse
+wait 1s
+capture lan_browser
+
+expect errors.total == 0

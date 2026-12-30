@@ -19,6 +19,14 @@
 //!          chooses; the records say where each payload is)
 //! ```
 //!
+//! Every writer also writes the pack's ZIP side (`crate::polyglot`, `docs/FORMATS.md` §7A): a
+//! ZIP local header stands immediately before each payload (the record's payload offset names
+//! the data behind it, and the header's `payload_offset` field above names the payload area —
+//! the first local header), and a ZIP central directory with the end record follows the last
+//! payload. An OFPACK reader never looks at either; a ZIP reader extracts the entries by
+//! their local headers. Packs written before the ZIP side existed have neither and read the
+//! same.
+//!
 //! One entry record (56 bytes):
 //!
 //! ```text
@@ -99,6 +107,8 @@ pub struct Header {
     pub entry_count: u64,
     pub index_offset: u64,
     pub index_length: u64,
+    /// Where the payload area starts: the first entry's ZIP local header when the pack carries
+    /// one (`crate::polyglot`), else its first payload byte.
     pub payload_offset: u64,
     pub name_pool_offset: u64,
     pub name_pool_length: u64,

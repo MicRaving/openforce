@@ -1,0 +1,20 @@
+# ui227_cutscene_worst_demon: capture the cutscene portrait of the worst head-cut speaker (p23 npc 3737 figure_boss_demon)
+set covers render,ui
+set window 1920 1080
+set autostart on
+set map map/campaign/019_the_rift.map
+set speed 4
+set timeout 900
+set hud_verify on
+wait_until phase == InGame within 240s
+setup flag Q310TaliaStartDuel on
+wait_until cutscene == true within 180s
+speed 6
+wait_until ui.cutscene.npc == 3737 within 300s
+wait 5f
+expect ui.cutscene.line == true
+expect ui.cutscene.portrait == true
+expect ui.cutscene.slot != null
+capture demon
+print hud.mismatches
+expect hud.mismatches == 0

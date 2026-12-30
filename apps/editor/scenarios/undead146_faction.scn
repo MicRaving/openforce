@@ -1,0 +1,330 @@
+# apps/editor/scenarios/undead146_faction.scn - an Undead faction built in the Factions editor.
+#
+# The lane undead146 proof: the wizard copies the Dark Elf kit (the game has no playable undead
+# race but four undead creature races with skeletons, zombies, ghouls, spectres/wraiths and a
+# lichking), the copied roster is replaced by eight undead units from the game's library, every
+# building and unit is priced in two goods (Stone and Wood), every name is rewritten in the
+# faction's own words, the Undead use the game's own undead building models (148/149/153/210/211)
+# and skeleton worker bodies (453/499 via chunk 2038), plan icons are set from the library, the AI
+# profile is set, and the editor's balance check compares the kit with the six playable races. The
+# one Save writes the mod project (overlays, Lua model rows, footprints, ai/profiles.json,
+# layout/factions.json) under @work/project.
+#
+# Run: cargo xtask editor-scenarios --only undead146_faction --profile dev --no-golden
+# Captures (PENDING; the lead approves): wizard_template, wizard_identity, wizard_kit, wizard_review,
+# wizard_created, roster_added, roster_unit, overview_balanced, roster_page, buildings_bone_yard,
+# economy, relations, look_names, ai_profile, saved.
+
+set window 1440 1000
+set timeout 3000s
+
+newproject:Undead,@work/project,blank
+faction:load=@install
+wait 2s
+# The wizard: copy the Dark Elf kit (race 6) with all three copy toggles on.
+faction:wizard=6:Undead
+wait 1s
+capture wizard_template
+expect faction.wizard == Template
+probe faction.plan
+
+faction:wizard-step=Identity
+faction:wizard-name=Undead
+faction:wizard-look=#5b3d8f
+faction:wizard-crest=crown
+wait 1s
+capture wizard_identity
+expect faction.wizard == Identity
+
+faction:wizard-step=Kit
+wait 1s
+capture wizard_kit
+expect faction.wizard == Kit
+expect faction.kit contains units yes
+
+faction:wizard-step=Review
+wait 2s
+capture wizard_review
+expect faction.wizard == Review
+probe faction.plan
+
+faction:wizard-create
+wait 5s
+capture wizard_created
+expect faction.wizard == closed
+expect faction.race == 7
+# The copied kit passes every check except the '(copy)' names the wizard still carries.
+expect faction.score == 11 / 12
+
+# The faction's own name in every language, and its look.
+faction:rename=*,Undead
+faction:look=#5b3d8f
+faction:crest=crown
+wait 1s
+
+# The 22 copied buildings: undead names, priced in Stone (2) and Wood (1).
+faction:rename-building=50,Necropolis Core
+faction:building-cost=50,2,120
+faction:rename-building=54,Necropolis Spire
+faction:building-cost=54,2,200,1,80
+faction:rename-building=97,Necropolis Citadel
+faction:building-cost=97,2,350,1,150
+faction:rename-building=101,Bone Quarry
+faction:building-cost=101,2,40
+faction:rename-building=105,Cursed Pit
+faction:building-cost=105,2,60,1,30
+faction:rename-building=214,Bone Mason
+faction:building-cost=214,2,80
+faction:rename-building=215,Charnel Store
+faction:building-cost=215,2,80,1,30
+faction:rename-building=216,Grave Farm
+faction:building-cost=216,2,60,1,20
+faction:rename-building=217,Ghoul Pens
+faction:building-cost=217,2,90
+faction:rename-building=218,Bone Kiln
+faction:building-cost=218,2,90,1,20
+faction:rename-building=219,Crypt Mine
+faction:building-cost=219,2,60
+faction:rename-building=220,Bone Yard
+faction:building-cost=220,2,60
+faction:rename-building=221,Necrotic Arcanum
+faction:building-cost=221,2,180,1,90
+faction:rename-building=222,Reliquary
+faction:building-cost=222,2,80
+faction:rename-building=223,Tower of the Lich
+faction:building-cost=223,2,90,1,50
+faction:rename-building=224,Tower of Death
+faction:building-cost=224,2,100,1,40
+faction:rename-building=225,Soulbreaker
+faction:building-cost=225,2,110,1,40
+faction:rename-building=226,Academy of the Dead
+faction:building-cost=226,2,140,1,60
+faction:rename-building=227,Boneforge
+faction:building-cost=227,2,220,1,100
+faction:rename-building=228,Wraith Spire
+faction:building-cost=228,2,100,1,30
+faction:rename-building=229,Dread Citadel
+faction:building-cost=229,2,200,1,70
+faction:rename-building=35,Bone Armory
+faction:building-cost=35,2,200,1,80
+
+# The nine copied research rows get undead names.
+faction:rename-upgrade=55,Undead Titan
+faction:rename-upgrade=56,Dance of the Dead
+faction:rename-upgrade=57,Grave Blessings
+faction:rename-upgrade=58,Call of the Grave
+faction:rename-upgrade=59,Bone Bond
+faction:rename-upgrade=60,Dark Resurrection
+faction:rename-upgrade=61,Gravewing Swarm
+faction:rename-upgrade=62,Undead Ascension
+faction:rename-upgrade=63,Harbinger of Ruin
+
+# The copied Dark Elf roster (units 1..8) leaves the roster; the copied engine units
+# (titan, towers, swarm, siege) stay and are renamed.
+faction:remove=unit,1
+faction:remove=unit,2
+faction:remove=unit,3
+faction:remove=unit,4
+faction:remove=unit,5
+faction:remove=unit,6
+faction:remove=unit,7
+faction:remove=unit,8
+faction:rename-unit=9,Undead Titan
+faction:rename-unit=10,Tower of the Mind
+faction:rename-unit=11,Tower of Shadows
+faction:rename-unit=12,Gravewing Swarm
+faction:rename-unit=13,Harbinger of Ruin
+faction:rename-unit=14,Might of the Titan
+
+# Eight undead units from the game's own library (skeleton, spectre, zombie, ghoul, lichking).
+faction:add=unit,609
+expect faction.added == 1
+faction:add=unit,605
+faction:add=unit,617
+faction:add=unit,153
+faction:add=unit,143
+faction:add=unit,2457
+faction:add=unit,2187
+faction:add=unit,2068
+wait 1s
+capture roster_added
+expect faction.added == 8
+faction:rename-unit=1,Bone Thrall
+faction:rename-unit=2,Bone Warrior
+faction:rename-unit=3,Bone Archer
+faction:rename-unit=4,Wraith
+faction:rename-unit=5,Bone Sorcerer
+faction:rename-unit=6,Walking Corpse
+faction:rename-unit=7,Grave Reaper
+faction:rename-unit=8,Lich Ascendant
+faction:rename-runes=Rune of the Bone Thrall
+# The monument object's own name (no '(copy)') and the one copied description text left.
+faction:rename-object=4096,Undead Monument
+faction:name=48365,*,Dread Citadel
+faction:name=48366,*,Fields the Harbinger of Ruin and the siege beasts of the Undead.
+# Text rows left behind by the removed source units (unreferenced; no '(copy)' stays in 2016).
+faction:name=48376,*,Bone Thrall
+faction:name=48377,*,Bone Warrior
+faction:name=48378,*,Bone Archer
+faction:name=48379,*,Wraith
+faction:name=48380,*,Bone Sorcerer
+faction:name=48381,*,Walking Corpse
+faction:name=48382,*,Grave Reaper
+faction:name=48383,*,Lich Ascendant
+faction:name=48431,*,Bone Thrall
+faction:name=48432,*,Bone Warrior
+faction:name=48433,*,Bone Archer
+faction:name=48434,*,Wraith
+faction:name=48435,*,Bone Sorcerer
+faction:name=48436,*,Walking Corpse
+faction:name=48437,*,Grave Reaper
+faction:name=48438,*,Lich Ascendant
+
+# The eight unit plan icons from the game's own UI library (no human template icon left).
+faction:icon=140,ui_btn_unit_npc_skeleton
+faction:icon=141,ui_btn_unit_darkelf_deathknight
+faction:icon=142,ui_btn_unit_darkelf_assassin
+faction:icon=143,ui_btn_unit_darkelf_necromancer
+faction:icon=144,ui_btn_unit_darkelf_sorcerer
+faction:icon=145,ui_btn_unit_demon_lesser
+faction:icon=146,ui_btn_unit_darkelf_darkblade
+faction:icon=147,ui_btn_unit_darkelf_warlock
+
+# Training costs (Stone and Wood) and the building each unit trains at.
+faction:unit-cost=1,2,30,1,10
+faction:unit-cost=2,2,40,1,20
+faction:unit-cost=3,2,30,1,40
+faction:unit-cost=4,2,15,1,55
+faction:unit-cost=5,2,15,1,60
+faction:unit-cost=6,2,70,1,20
+faction:unit-cost=7,2,45,1,65
+faction:unit-cost=8,2,60,1,100
+faction:unit-at=1,0
+faction:unit-at=2,0
+faction:unit-at=3,220
+faction:unit-at=4,223
+faction:unit-at=5,226
+faction:unit-at=6,227
+faction:unit-at=7,229
+faction:unit-at=8,221
+wait 1s
+capture roster_unit
+
+# The race's own look: the game's undead building models (148 Grave, 149 Bone Tower, 153 Crypt,
+# 210/211 Great Bone Tower) replace the Dark Elf art on the citadel, towers, crypts and production
+# buildings; each takes the source's 2030 footprint (or its engine role's when the source has none).
+faction:building-model=50,153
+faction:building-model=54,149
+faction:building-model=97,148
+faction:building-model=101,153
+faction:building-model=105,153
+faction:building-model=216,148
+faction:building-model=219,153
+faction:building-model=220,148
+faction:building-model=221,148
+faction:building-model=222,153
+faction:building-model=223,149
+faction:building-model=224,210
+faction:building-model=225,211
+faction:building-model=226,148
+faction:building-model=227,148
+faction:building-model=228,149
+faction:building-model=229,148
+
+# Skeleton workers: item 453 (Skeleton Normal, plain) and 499 (Ashbone, employed) in chunk 2038.
+faction:worker-body=453,499
+wait 1s
+
+# The AI profile: an Undead opening and weighted army, saved as ai/profiles.json.
+faction:ai=defence,choke
+faction:ai=margin,0.1
+faction:ai=delay,-3000
+faction:ai=crew,-1
+faction:ai=add-building,101
+faction:ai=add-building,222
+faction:ai=add-building,220
+faction:ai=add-building,223
+faction:ai=add-building,217
+faction:ai=add-building,226
+faction:ai=add-building,227
+faction:ai=add-building,229
+faction:ai=add-building,221
+faction:ai=add-unit,1,4
+faction:ai=add-unit,2,4
+faction:ai=add-unit,3,5
+faction:ai=add-unit,4,4
+faction:ai=add-unit,5,5
+faction:ai=add-unit,6,4
+faction:ai=add-unit,7,4
+faction:ai=add-unit,8,5
+wait 2s
+
+# Each page captured, with the balance check on the Overview.
+faction:tab=overview
+wait 2s
+capture overview_balanced
+expect faction.score == 12 / 12
+probe faction.names
+probe faction.balance
+expect faction.balance contains balanced
+probe faction.worker_body
+expect faction.worker_body contains 453
+probe faction.models
+expect faction.models contains 220=148
+
+faction:tab=roster
+faction:race=7
+wait 1s
+capture roster_page
+
+faction:tab=buildings
+faction:select=220
+wait 2s
+capture buildings_bone_yard
+
+faction:tab=economy
+wait 2s
+capture economy
+
+faction:tab=relations
+wait 2s
+capture relations
+
+faction:tab=look
+wait 2s
+capture look_names
+
+faction:tab=ai
+wait 2s
+capture ai_profile
+expect faction.ai contains defence choke
+expect faction.ai contains build order
+expect faction.ai.unsaved == yes
+
+# The one Save writes the project and its mod files.
+saveproject
+wait 4s
+capture saved
+expect project.dirty == no
+expect faction.ai.unsaved == no
+expect faction.ai.file == yes
+file work/project/undead.sfedit exists
+file work/project/sfmod.json exists
+file work/project/data/2022.json exists
+file work/project/data/2029.json exists
+file work/project/data/2036.json exists
+file work/project/data/2024.json exists
+file work/project/data/2016.json exists
+file work/project/data/2031.json exists
+file work/project/data/2028.json exists
+file work/project/data/2001.json exists
+file work/project/data/2033.json exists
+file work/project/data/2034.json exists
+file work/project/data/2035.json exists
+file work/project/data/2037.json exists
+file work/project/data/2038.json exists
+file work/project/data/2030.json exists
+file work/project/ai/profiles.json exists
+file work/project/script/sql_building.lua exists
+file work/project/layout/factions.json exists
+probe status

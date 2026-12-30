@@ -5,6 +5,7 @@
 # 2. The resource slots' homogeneous fill (item 2) and the avatar button's flush bars (item 6).
 # 3. The "back to the main menu?" confirm with its transparent surroundings (item 4).
 # 4. The inventory opening without a stall, the portrait arriving off-thread (item 11).
+# owner-review: portrait animation, resource fills, confirm transparency, inventory opening
 set covers ui
 set windowmode borderless
 set autostart on
@@ -26,6 +27,8 @@ setup spawn 1403 186 304 1 8
 wait 2s
 setup select_own
 wait 20s
+# expect: there is no multi-selection to hold its portraits; source: header item 1
+expect selection.len > 1
 setup select_hero
 wait 2s
 
@@ -46,5 +49,7 @@ wait 1s
 # 4: the inventory opens (the pictures arrive off the frame thread).
 click hud Inventory
 wait 20s
+# expect: the inventory does not open; source: header item 4
+expect ui.inventory == true
 key i
 wait 5s

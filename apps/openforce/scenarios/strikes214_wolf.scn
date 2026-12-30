@@ -1,0 +1,69 @@
+# strikes214_wolf: wolf, bear and boar bite with their own clips (FIG-JOB-T4). Their libraries register one
+# strike row, `kGdJobStrike` (149/0), of two clips each: the wolf's `attackspecial1` and `attackspecial2`. Before
+# strikes214 the drawing asked for the weapon clips of a human and they stood in their idle while they fought.
+# The second clip comes up too: a blow draws its own.
+set covers render
+set window 1280 720
+set speed 3
+set timeout 900s
+set wallclock off
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+# The bear (344) for one owner, then the wolf (349) for another, nearer to the hero so that it can be named.
+setup spawn 344 190 287 6
+wait 1f
+let b = nearest hostile
+setup spawn 349 189 289 5
+wait 1f
+let w = nearest hostile
+expect figure.$b.unit == 344
+expect figure.$w.unit == 349
+setup spar 349 344
+wait_until figure.$w.job == 40 within 30s
+wait_until figure.$w.clip == Movie(149/0) within 10s
+expect figure.$w.clip_loops == false
+expect blows.idle == 0
+speed 1
+# The blow lands on the sim's tick: in the log the bear's life drops the same number of ticks after a blow
+# began for the first clip and for the second (`clip_time` starts again with every blow).
+watch 200 figure.$w.job figure.$w.clip figure.$w.clip_variant figure.$w.clip_time figure.$b.life
+wait_until figure.$w.clip_variant == 1 within 60s
+capture wolf_bites_second
+wait_until figure.$w.clip_variant == 0 within 60s
+wait_until figure.$w.clip == Movie(149/0) within 30s
+wait 10f
+capture wolf_bites_first
+wait 1s
+expect blows.idle == 0
+print figure.$w
+print blows
+speed 3
+setup clear hero
+wait 1s
+
+# The boar (348) against the bear.
+setup spawn 348 188 288 5
+wait 1f
+let p = nearest hostile
+setup spawn 344 190 288 6
+setup spar 348 344
+wait_until figure.$p.clip == Movie(149/0) within 40s
+speed 1
+wait 10f
+capture boar_bites
+expect blows.idle == 0
+print blows

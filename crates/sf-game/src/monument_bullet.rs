@@ -247,20 +247,6 @@ impl World {
         out
     }
 
-    /// The hostility test of a special object (0x0069B5E0's kind-3 arm): when the figure has an
-    /// owner and the object's slot owner is in another clan (0x00678D30 differs) it is hostile;
-    /// otherwise the figure's relation race against race 0 (0x0069B230) decides - below 0 is
-    /// hostile. The object must carry a slot record (0x00755060), which [`crate::rts::RtsState::
-    /// monuments`] holds.
-    fn monument_hostile(&self, figure: &Figure, monument: &Monument) -> bool {
-        if figure.owner != 0 && self.clan_of(monument.owner) != self.clan_of(figure.owner) {
-            return true;
-        }
-        self.battle
-            .as_ref()
-            .is_some_and(|rules| rules.relation(self.relation_race_of(figure), 0) < 0)
-    }
-
     /// The bindstone's slot cell nearest the figure, in the figure's sector and free (0x006BBC60:
     /// the same query the claim's enemy test runs), skipping a cell two zero words stand for
     /// (0x006FED60). `None` when the special has no such slot.
@@ -299,9 +285,10 @@ impl World {
             if !alive_now(self) {
                 continue;
             }
-            if shot.life != 0 {
-                self.deal_damage_as(0, shot.target, shot.life, false, Blow::Ranged);
-            }
+            // The engine lands the bullet with its life amount as it is, 0 included (0x006DCBA0's
+            // direct arm calls deal_damage unguarded at 0x6DD404): a shot faded to nothing still
+            // wakes the figure and posts the miss event on it.
+            self.deal_damage_as(0, shot.target, shot.life, false, Blow::Ranged);
             self.add_visual_effect(
                 crate::effects::kind::MONUMENT_HIT_FIGURE,
                 0,

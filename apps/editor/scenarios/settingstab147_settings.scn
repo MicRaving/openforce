@@ -1,0 +1,76 @@
+# apps/editor/scenarios/settingstab147_settings.scn - Settings is an ordinary tab (round 26).
+#
+# Settings used to be a separate window (Route::SettingsWindow). This scenario proves it is now a
+# tab in the main area: the rail item and the palette open it, its pages remember the page across
+# leaves, the search filters every page, the keyboard shortcuts fold and the snapshot list stay in
+# it, Ctrl+, opens it, and choosing another tab closes it.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only settingstab147_settings --profile dev
+# Reference: golden/settingstab147_settings/ (captures pending for the lead's approval).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Settings Tab,@work/project,blank
+wait 1s
+
+# The rail item opens the Settings tab in the main area, on its Project page.
+tab:Settings
+wait 1s
+capture settings_project
+expect tab == Settings
+expect settings.page == project
+probe status
+
+# The Editor page: interface scale and language.
+settings:page=editor
+wait 1s
+capture settings_editor
+expect settings.page == editor
+
+# The keyboard shortcuts fold inside the Editor page.
+settings:keys
+wait 1s
+capture settings_keys
+expect settings.page == editor
+
+# The search filters every page: "language" finds the Editor row with one query.
+settings:search=language
+wait 1s
+capture settings_search
+expect settings.search == language
+expect settings.page == editor
+
+# The Autosave page with a snapshot made now and its list open.
+settings:page=autosave,search=
+wait 1s
+saveproject
+wait 1s
+autosave
+settings:snapshots
+wait 1s
+capture settings_snapshots
+expect settings.page == autosave
+
+# The Startup page; then leaving the tab and Ctrl+, opens Settings again on the same page.
+settings:page=startup
+wait 1s
+capture settings_startup
+expect settings.page == startup
+tab:Maps
+wait 1s
+expect tab == Maps
+press:Ctrl+,
+wait 1s
+capture settings_reopened
+expect tab == Settings
+expect settings.page == startup
+
+# The command palette reaches Settings too.
+tab:Maps
+wait 1s
+palette:type=Settings
+wait 500ms
+palette:pick=0
+wait 1s
+expect tab == Settings

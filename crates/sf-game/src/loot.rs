@@ -17,13 +17,14 @@
 //!   stacks of up to 50) and, once the corpse is empty, sends it to job 105 at once.
 //! - LOOT-01-7: the death job chain 41 -> 124 or 137 -> 105 -> free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sf_data::Database;
 
 use crate::figure::{figure_flags, Cell, Figure};
 use crate::handlers::chebyshev;
 use crate::job::{JobId, JobRecord, JobTarget};
+use crate::map::cell_flags;
 use crate::rng::GameRng;
 use crate::world::World;
 
@@ -41,6 +42,9 @@ pub const SCROLL_PLACEHOLDER_KIND: u8 = 11;
 
 /// The job flag that keeps a corpse while it holds quest or important loot (job flags +525 & 8).
 pub const KEEP_CORPSE: u16 = 0x0008;
+/// How many rings of the offset table the corpse's cell search walks (0x006E87C0: `0x3C0 < i`
+/// ends it; the table is the standing-place one of 15 rings, `4 * r * (r + 1) + 1` = 961 cells).
+const CORPSE_RINGS: usize = 15;
 /// The corpse jobs (FIG-JOB-03).
 pub const CORPSE_ROT: JobId = JobId(124);
 pub const CORPSE_ROT_WITH_LOOT: JobId = JobId(137);
@@ -583,6 +587,10 @@ pub struct LootState {
     /// The items each chest (map object handle) still holds. A chest is rolled once: a handle
     /// present here has been rolled, with an empty list once it is emptied (LOOT-01-9).
     chests: BTreeMap<u16, Vec<u16>>,
+    /// The chests that carry the loot mark (LOOT-01-10): the object row's flag bit 4, set when
+    /// the chest is placed whatever its roll gave, and taken off by the take that empties it. It
+    /// is what the `LootTreasure` shimmer draws on, so a chest that rolled nothing keeps glowing.
+    marked_chests: BTreeSet<u16>,
     purses: BTreeMap<u16, u32>,
     inventories: BTreeMap<u16, Inventory>,
     /// Loot orders: looter figure -> corpse.
@@ -602,6 +610,7 @@ impl Default for LootState {
             pending: Vec::new(),
             corpses: BTreeMap::new(),
             chests: BTreeMap::new(),
+            marked_chests: BTreeSet::new(),
             purses: BTreeMap::new(),
             inventories: BTreeMap::new(),
             orders: BTreeMap::new(),
@@ -627,6 +636,7 @@ impl crate::sync::SyncHash for LootState {
             pending,
             corpses,
             chests,
+            marked_chests,
             purses,
             inventories,
             orders,
@@ -642,6 +652,7 @@ impl crate::sync::SyncHash for LootState {
         h.debug(pending);
         h.debug(corpses);
         h.debug(chests);
+        h.debug(marked_chests);
         h.debug(purses);
         h.debug(inventories);
         h.debug(orders);
@@ -731,8 +742,64 @@ impl LootState {
 
     /// Set what a chest holds, marking it rolled (also an empty list, for an emptied chest).
     /// Used when its drop is rolled, when the loot window takes items, and when loading a save.
+    /// A chest that holds something carries the loot mark; an empty list leaves the mark as it
+    /// is ([`LootState::empty_chest`] is the take that ends it).
     pub fn set_chest_items(&mut self, chest: u16, items: Vec<u16>) {
+        if !items.is_empty() {
+            self.marked_chests.insert(chest);
+        }
         self.chests.insert(chest, items);
+    }
+
+    /// The take that leaves nothing in a chest: its store is empty and its loot mark is gone
+    /// (LOOT-01-10, the command the original's loot window sends once the last item is out).
+    pub fn empty_chest(&mut self, chest: u16) {
+        self.chests.insert(chest, Vec::new());
+        self.marked_chests.remove(&chest);
+    }
+
+    /// Whether a chest carries the loot mark, so that it glows (LOOT-01-10).
+    pub fn chest_marked(&self, chest: u16) -> bool {
+        self.marked_chests.contains(&chest)
+    }
+
+    /// Drop the chest stores and loot marks of a freshly built map before a platform dump's own
+    /// chest state is restored over it (LOOT-01-10). The map's placement roll marks every chest
+    /// and fills its store, while a dumped chest may have been looted (row mark off, store empty);
+    /// [`LootState::set_chest_items`] never removes a mark and [`LootState::restore_chest_mark`]
+    /// keeps a mark while the store holds anything, so a leftover roll would relight a looted
+    /// chest.
+    pub fn clear_chests(&mut self) {
+        self.chests.clear();
+        self.marked_chests.clear();
+    }
+
+    /// Put the loot mark a save's object row holds on a chest (SAVE-01-T9). A chest whose store
+    /// still holds something keeps its mark.
+    pub fn restore_chest_mark(&mut self, chest: u16, marked: bool) {
+        if marked {
+            self.marked_chests.insert(chest);
+        } else if self.chests.get(&chest).is_none_or(Vec::is_empty) {
+            self.marked_chests.remove(&chest);
+        }
+    }
+
+    /// Repair the loot marks of a save written before the mark was recorded in its object rows
+    /// (world extras image before version 26, LOOT-01-10): a marked chest whose store entry is
+    /// present and empty loses its mark; one that holds items keeps it; one the store does not
+    /// hold (never rolled or never opened) keeps what the object row gave it. The old save cannot
+    /// tell a chest emptied by a take from one whose roll gave nothing (both hold an empty entry
+    /// and the row's bit was the source's), so an empty entry is treated as looted.
+    pub fn repair_loot_marks_before_26(&mut self) {
+        let empty: Vec<u16> = self
+            .chests
+            .iter()
+            .filter(|(_, items)| items.is_empty())
+            .map(|(chest, _)| *chest)
+            .collect();
+        for chest in empty {
+            self.marked_chests.remove(&chest);
+        }
     }
 
     /// Roll the drop of every chest that holds none yet, on the loot stream (LOOT-01-9). `chests`
@@ -755,6 +822,8 @@ impl LootState {
             );
             items.truncate(max_items);
             self.chests.insert(handle, items);
+            // Placed is marked, also when the roll gave nothing.
+            self.marked_chests.insert(handle);
         }
     }
 
@@ -807,12 +876,25 @@ pub enum LootError {
 /// mech-units): the last player-owned hate entry when player-owned hate is more than 10 % of all
 /// hate. The engine's routine sums the ten hate entries, keeps the last entry whose figure has an
 /// owner, and raises the credit flag only when `total * 100 / 10 < player_hate * 100`; with no
-/// player-owned hate the event carries owner 0 and neither coins nor experience are paid. Ours
-/// adds a fallback the engine does not have (the killer, when the table is empty): a monster
+/// player-owned hate the event carries owner 0 and neither coins nor experience are paid.
+///
+/// Two gates of `deal_damage`'s death tail 0x006F4A57 stand before the broadcast, which this
+/// function states:
+/// - **a prey race** (race `Flags` bit 2, 0x0066DB10: the hunters' game, deer and moose included)
+///   never raises the event 0xD at all: no coins, no experience and no drop roll (RACE-01-10,
+///   LOOT-01-3, FIG-STAT-T6 rule 1);
+/// - the credited figure may be **any** owned figure of the player - avatar, rune hero, worker,
+///   follower or tower: 0x006F7E04 never tests its kind, it hands the owner to the handler
+///   0x00625CA0, which pays the owner's group (FIG-STAT-T6 rule 2).
+///
+/// Ours adds a fallback the engine does not have (the killer, when the table is empty): a monster
 /// killed by something that never built hate would go unpaid in the original, ours pays its
 /// killer — a known deviation, kept because every damaging blow builds hate and the case is
 /// unreachable in play.
 pub(crate) fn credited_figure(world: &World, dead: &Figure, killer: u16) -> Option<u16> {
+    if world.handlers.spells.race_flags(dead.race) & crate::race::flags::PREY != 0 {
+        return None;
+    }
     let owner_of = |i: u16| world.figure(i).map_or(0, |f| f.owner);
     let total: u32 = dead.hate.iter().map(|e| u32::from(e.hate)).sum();
     let mut player_hate = 0u32;
@@ -938,9 +1020,22 @@ impl World {
         f.job.target = JobTarget::default();
         f.path_code = crate::direction::PathCode::default();
         self.enter_corpse_job(index, JobId::DIE, die);
-        self.award_kill_xp(index, killer);
-        self.roll_loot(index, killer);
+        // The reward broadcast 0x006F7E04 runs only for an unowned figure; the prey-race rule
+        // (0x0066DB10, race Flags bit 2) is kept once, in credited_figure: the spell catalog's
+        // race flags carry the chunk-2022 Flags (and runtime overrides) and return no credit at
+        // all, so no coins, no experience and no drop roll follow. What lies outside the
+        // broadcast - the statistics and race rewards above and below - stays for every death.
+        let rewarded = self.figure(index).is_some_and(|f| f.owner == 0);
+        if rewarded {
+            self.award_kill_xp(index, killer);
+            self.roll_loot(index, killer);
+        }
         self.race_kill_rewards(index, killer);
+        // The learned units' death effects (0x006F4A57's tail, UPGRADE-DEATH/WORLD-01-5): the
+        // upgraded necromancer (0x50F) joins his owner's midnight list, the upgraded warlock
+        // (0x512) leaves a Death Spider (0x503) at his cell. The engine runs both before
+        // Eng_Figure_Combat, the dying unit's own death ring.
+        self.death_upgrade_effect(index);
         // The unit's own death ring, the combat cleanup deal_damage runs after a death
         // (0x006F4A57 -> 0x006FA035, SPELL-01-24): unit 0x50E damages the enemies around it.
         self.unit_death_ring(index);
@@ -955,6 +1050,12 @@ impl World {
         }
         let unit = dead.unit_id;
         let credited = credited_owner(self, dead, killer);
+        // No credited player, no event 0xD: the handler 0x00625CA0 does not run at all, so
+        // neither the coins nor the drop roll happens (a prey race, or no player-owned hate
+        // over 10 %, 0x006F4A57 -> 0x006F7E04).
+        if credited == 0 {
+            return;
+        }
         let tick = self.tick;
         let max_items = self.rules.max_drop_items;
         let loot_flag_delay = self.rules.loot_flag_delay;
@@ -963,17 +1064,15 @@ impl World {
             return;
         };
         // Coins first, then the items, on the one database stream (0x00625CA0).
-        if credited != 0 {
-            if let Some(coins) = catalog.coins(unit) {
-                let copper = roll_coins(coins, &mut loot.rng);
-                if copper > 0 {
-                    let purse = loot.purses.entry(credited).or_default();
-                    *purse = purse.saturating_add(copper);
-                    loot.events.push(LootEvent::Coins {
-                        owner: credited,
-                        copper,
-                    });
-                }
+        if let Some(coins) = catalog.coins(unit) {
+            let copper = roll_coins(coins, &mut loot.rng);
+            if copper > 0 {
+                let purse = loot.purses.entry(credited).or_default();
+                *purse = purse.saturating_add(copper);
+                loot.events.push(LootEvent::Coins {
+                    owner: credited,
+                    copper,
+                });
             }
         }
         let slots = catalog.unit_slots(unit);
@@ -1129,7 +1228,11 @@ impl World {
             return Err(LootError::NoLoot);
         }
         let (received, rest) = self.give_loot(owner, None, &items);
-        self.loot.set_chest_items(chest, rest);
+        if rest.is_empty() {
+            self.loot.empty_chest(chest);
+        } else {
+            self.loot.set_chest_items(chest, rest);
+        }
         Ok(received)
     }
 
@@ -1304,9 +1407,51 @@ impl World {
         }
     }
 
-    /// Die (41) ends: the corpse rots, with loot (137) or without (124) (0x006E87C0), and the
-    /// rest pose starts to settle from here (FIG-JOB-14).
+    /// Where a corpse comes to lie when Die ends (0x006E87C0): the first cell of the offset table
+    /// within [`CORPSE_RINGS`], its own first, that is walkable, without a work mark, in the
+    /// sector it fell in and under no other dead figure. `None` leaves it where it is.
+    pub(crate) fn corpse_cell(&self, index: u16) -> Option<Cell> {
+        let at = self.figure(index)?.cell;
+        let sector = self.grid.sector(at);
+        let lain: std::collections::BTreeSet<Cell> = self
+            .figures()
+            .filter(|(i, f)| *i != index && !f.is_free() && f.has_flag(figure_flags::DEAD))
+            .map(|(_, f)| f.cell)
+            .collect();
+        let last = 4 * CORPSE_RINGS * (CORPSE_RINGS + 1);
+        crate::spells::spiral()
+            .iter()
+            .take(last + 1)
+            .filter_map(|&(dx, dy)| {
+                let x = at.x.checked_add_signed(dx)?;
+                let y = at.y.checked_add_signed(dy)?;
+                Some(Cell::new(x, y))
+            })
+            .find(|c| {
+                self.grid.cell(*c).is_some_and(|g| {
+                    g.path_bits != 0 && g.flags & cell_flags::WORK == 0 && g.sector == sector
+                }) && !lain.contains(c)
+            })
+            // The body keeps a cell at (0, 0) as the "none found" value (0x006E87C0 tests the
+            // chosen pair against 0 before it moves the figure).
+            .filter(|c| c.x != 0 || c.y != 0)
+    }
+
+    /// Die (41) ends: the corpse moves to its resting cell ([`World::corpse_cell`]) and rots, with
+    /// loot (137) or without (124) (0x006E87C0); the rest pose starts to settle from here
+    /// (FIG-JOB-14). Looting, resurrection and the corpse collector read the cell it has then.
     pub(crate) fn die_done(&mut self, index: u16) {
+        if let Some(cell) = self.corpse_cell(index) {
+            if let Some(f) = self.figure_mut(index).filter(|f| f.cell != cell) {
+                f.cell = cell;
+                // The blow's throw is kept when the cell moves: the rendering glides the base
+                // from the old cell to the new one (Stance::Dead, 1.5 cells/s), so dropping or
+                // zeroing push here would snap the body back by the throw's length.
+                if let Some(pose) = f.corpse.as_mut() {
+                    pose.rest_cell = cell;
+                }
+            }
+        }
         let has_loot = self
             .figure(index)
             .is_some_and(|f| f.has_flag(figure_flags::HAS_LOOT));
@@ -1483,12 +1628,17 @@ impl World {
     }
 
     /// Destroy the entry at `index` of the player's backpack (the window's destroy button).
-    pub fn destroy_inventory_item(&mut self, owner: u16, index: usize) {
+    /// Returns whether there was such an entry.
+    pub fn destroy_inventory_item(&mut self, owner: u16, index: usize) -> bool {
         let Some(mut inv) = self.loot.inventory(owner).cloned() else {
-            return;
+            return false;
         };
+        if index >= inv.entries.len() {
+            return false;
+        }
         inv.remove_at(index);
         self.loot.set_inventory(owner, inv);
+        true
     }
 }
 
@@ -1626,6 +1776,82 @@ mod tests {
     /// The chest-open command (LOOT-01-9, CAMPAIGN-WALK's headless gap): the opener must stand
     /// within `loot_reach` of the chest's anchor, the items go into its owner's inventory, and an
     /// emptied chest stays an empty store.
+    #[test]
+    fn a_chest_that_rolled_nothing_keeps_its_loot_mark_and_a_looted_one_loses_it() {
+        let mut loot = LootState {
+            catalog: Some(LootCatalog::default()),
+            ..LootState::default()
+        };
+        // No slots in the tables: the roll gives nothing, the mark is on all the same.
+        loot.roll_chests(&[(3, 0x300)], 6);
+        assert_eq!(loot.chest_items(3), Some(&[][..]));
+        assert!(loot.chest_marked(3));
+        // What is taken bit by bit is marked until the last item is out.
+        loot.set_chest_items(4, vec![5, 6]);
+        loot.set_chest_items(4, vec![6]);
+        assert!(loot.chest_marked(4));
+        loot.empty_chest(4);
+        assert!(!loot.chest_marked(4));
+        // A save's row decides, but a chest that holds something is marked.
+        loot.restore_chest_mark(4, true);
+        assert!(loot.chest_marked(4));
+        loot.restore_chest_mark(4, false);
+        assert!(!loot.chest_marked(4));
+        loot.set_chest_items(5, vec![5]);
+        loot.restore_chest_mark(5, false);
+        assert!(loot.chest_marked(5));
+    }
+
+    /// LOOT-01-10 (rules174): a save from before the mark was written into the object rows has
+    /// the source bit on every chest. The repair clears only the mark of a chest whose store
+    /// entry is present and empty; a chest with items and a chest with no store entry keep it.
+    #[test]
+    fn repairing_an_older_saves_marks_keeps_the_items_and_the_never_opened() {
+        let mut loot = LootState::default();
+        // 1: holds items; 2: emptied by a take; 3: rolled nothing (empty entry); 4: no entry.
+        loot.set_chest_items(1, vec![5]);
+        loot.empty_chest(2);
+        loot.set_chest_items(3, Vec::new());
+        for chest in [1u16, 2, 3, 4] {
+            loot.restore_chest_mark(chest, true);
+        }
+        loot.repair_loot_marks_before_26();
+        assert!(
+            loot.chest_marked(1),
+            "a chest that holds items keeps its mark"
+        );
+        assert!(!loot.chest_marked(2), "a looted chest loses the old mark");
+        assert!(
+            !loot.chest_marked(3),
+            "an empty store entry is treated as looted (the old data cannot tell)"
+        );
+        assert!(
+            loot.chest_marked(4),
+            "a chest with no store entry was never opened and keeps its mark"
+        );
+    }
+
+    /// LOOT-01-10: a map dump replaces the fresh map's roll; a chest the dump marks looted stays
+    /// dark even when the fresh roll happened to hold items.
+    #[test]
+    fn a_dump_restore_clears_the_fresh_maps_chest_marks_and_store() {
+        let mut loot = LootState {
+            catalog: Some(LootCatalog::default()),
+            ..LootState::default()
+        };
+        loot.roll_chests(&[(3, 0x300), (4, 0x300)], 6);
+        loot.set_chest_items(3, vec![5]);
+        assert!(loot.chest_marked(3) && loot.chest_marked(4));
+        loot.clear_chests();
+        // Rows: 3 was looted (mark off, empty), 4 rolled nothing and keeps its placed mark.
+        loot.restore_chest_mark(3, false);
+        loot.restore_chest_mark(4, true);
+        loot.set_chest_items(3, Vec::new());
+        loot.set_chest_items(4, Vec::new());
+        assert!(!loot.chest_marked(3), "the dump's looted chest stays dark");
+        assert!(loot.chest_marked(4), "the dump's placed empty chest glows");
+    }
+
     #[test]
     fn opening_a_chest_needs_the_reach_and_takes_its_items() {
         use crate::figure::Figure;
@@ -1875,6 +2101,27 @@ mod tests {
         assert!(!w.figure(17).unwrap().has_flag(figure_flags::HAS_LOOT));
     }
 
+    /// COMBAT-01-06 step 11: the reward broadcast 0x006F7E04 runs only for an unowned figure
+    /// whose race is no prey race (0x0066DB10, race Flags bit 2). An animal leaves no purse
+    /// and no drop; the same beetle of a hunter's race still pays (the other tests here). The
+    /// rule is the spell catalog's race Flags, the one copy that also serves runtime overrides.
+    #[test]
+    fn an_animal_of_a_prey_race_pays_no_coins_and_drops_nothing() {
+        let mut w = world_with_beetle(&[slot((3197, 100), (0, 0), 0)]);
+        w.handlers
+            .spells
+            .set_race_flags(125, crate::race::flags::PREY);
+        w.figure_mut(17).unwrap().race = 125;
+        w.deal_damage(167, 17, 10);
+        assert!(w.figure(17).unwrap().has_flag(figure_flags::DEAD));
+        assert_eq!(w.loot.copper(1), 0);
+        assert!(w.loot.pending.is_empty());
+        let delay = w.rules.loot_flag_delay as u32 + 2;
+        step(&mut w, delay);
+        assert!(!w.figure(17).unwrap().has_flag(figure_flags::HAS_LOOT));
+        assert_eq!(w.loot.corpse_items(17), &[] as &[u16]);
+    }
+
     fn world_with_beetle(slots: &[LootSlot]) -> World {
         let mut catalog = LootCatalog::default();
         for id in [3197u16, 9] {
@@ -2078,5 +2325,58 @@ mod tests {
     #[test]
     fn the_stream_is_seeded_with_offsets_of_1000() {
         assert_eq!(loot_stream(5).words(), (5, 1005, 2005));
+    }
+
+    /// Die's end moves a corpse to the first free cell of the standing-place ring (0x006E87C0):
+    /// its own when nobody lies there, else the next free one, and the rest pose follows.
+    #[test]
+    fn a_corpse_lies_on_the_first_free_cell_of_its_ring() {
+        let mut w = world_with_beetle(&[]);
+        let mut other = w.figure(17).cloned().unwrap();
+        other.flags |= figure_flags::DEAD;
+        other.job.id = CORPSE_ROT;
+        other.countdown = 60_000;
+        w.insert(18, other);
+        w.deal_damage(167, 17, 10);
+        step(&mut w, 20);
+        let corpse = w.figure(17).unwrap();
+        assert_ne!(corpse.cell, Cell::new(10, 10), "the cell was taken");
+        let pose = corpse.corpse.unwrap();
+        assert_eq!(pose.rest_cell, corpse.cell);
+        assert_ne!(
+            pose.push,
+            (0, 0),
+            "the throw stays with the pose while the base glides to the new cell"
+        );
+        let mut w = world_with_beetle(&[]);
+        w.deal_damage(167, 17, 10);
+        step(&mut w, 20);
+        assert_eq!(
+            w.figure(17).unwrap().cell,
+            Cell::new(10, 10),
+            "its own cell is free"
+        );
+    }
+
+    /// FIG-STAT-T6 rule 1 / LOOT-01-3 / RACE-01-10: a victim of a prey race (race Flags bit 2,
+    /// 0x0066DB10) never sends the credit event 0xD (0x006F4A57 skips 0x006F7E04): no coins and
+    /// no drop roll, though the killer is the hero and the row has coins and a chance-100 item.
+    #[test]
+    fn a_prey_animals_death_pays_no_coins_and_rolls_no_loot() {
+        let mut w = world_with_beetle(&[slot((3197, 100), (0, 0), 0)]);
+        w.handlers
+            .spells
+            .set_race_flags(131, crate::race::flags::PREY);
+        w.figure_mut(17).unwrap().race = 131;
+        w.deal_damage(167, 17, 10);
+        assert!(w.figure(17).unwrap().has_flag(figure_flags::DEAD));
+        assert_eq!(w.loot.copper(1), 0, "no coins for a prey race");
+        assert!(w.loot.pending.is_empty(), "no drop roll for a prey race");
+        let delay = w.rules.loot_flag_delay as u32 + 2;
+        step(&mut w, delay);
+        assert!(
+            !w.figure(17).unwrap().has_flag(figure_flags::HAS_LOOT),
+            "the corpse carries no loot"
+        );
     }
 }

@@ -50,7 +50,22 @@ use crate::pack::{self, PackOptions};
 /// 21: the fit reads the head region at the source mesh's PN density, not at the figure
 /// quality's (3 or 4 segments), so a head is fitted and gated the same either way
 /// (`host::Host::fit`, FACE-02-40).
-pub const FITTER_VERSION: u32 = 21;
+/// 22: the eyeballs' iris and sclera follow the painted eye's own colour where the white-beside
+/// search finds no distinct iris (`eyepaint`, FACE-02-49).
+/// 23: the red ponytail's mouth seal and the lower lid lift (FACE-02-51).
+/// 24: the lower lip's top takes the painted lower lip, not the inner lip's tone (FACE-02-52).
+/// 25: the iris read over the samples' brightness band with their saturation, and the drawn
+/// iris lifted by its pattern's mean (FACE-02-52).
+/// 26: both painted eyes found together, whole lip lines, solid black and glowing eyes, lash
+/// lines, the lip seal and the jaw give way where they push skin through skin (FACE-02-53 to -56).
+/// 27: the lower lash line is thinner and the elf heads' eyes follow their painted slant
+/// (FACE-02-64); both changed the heads while the number stayed 26. A head whose wall-time budget
+/// ran out on a loaded machine is waited for again at the drain (FACE-02-REST). A pack stamped
+/// 26 still plays: the game reads no fitter version, only the setup compares it.
+/// 28: the head is cut out of its own model (version 3, FACE-02-72) with the cut gate's mouth
+/// check and the lead's approval table; `Skin::open` strict lip-line corners, inner parts and the
+/// pocket clamped behind the face, lids lifted over painted eye white (FACE-02-72).
+pub const FITTER_VERSION: u32 = 28;
 
 /// The manifest's tool tag of a face insert.
 pub fn tool_tag() -> String {
@@ -155,10 +170,13 @@ pub struct SourceHashes {
     pub overrides: u64,
     pub template: u64,
     pub fitter: String,
+    /// How the head is cut out of its own model ([`crate::cut::lines_hash`]); 0: it is not.
+    pub cut: u64,
 }
 
 impl SourceHashes {
-    pub fn of(src: &HeadSources, template: u64) -> SourceHashes {
+    /// `cut` as in [`Settings::cut`].
+    pub fn of(src: &HeadSources, template: u64, cut: bool) -> SourceHashes {
         let builtin = format!(
             "{:?}",
             sf_face::overrides::built_in(&src.stem).ok().flatten()
@@ -177,6 +195,11 @@ impl SourceHashes {
             // FACE-02-27: an orc's template is the variant (its own version).
             template: crate::orc::template_hash(&src.stem, template),
             fitter: tool_tag(),
+            cut: if cut {
+                crate::cut::lines_hash(&src.stem)
+            } else {
+                0
+            },
         }
     }
 
@@ -187,10 +210,15 @@ impl SourceHashes {
 
     /// The hashes as one line (the manifest's note).
     pub fn describe(&self) -> String {
-        format!(
+        let mut line = format!(
             "msb {:016x} hd {:016x} tex {:016x} rig {:016x} ovr {:016x} tpl {:016x} {}",
             self.msb, self.hd, self.texture, self.rig, self.overrides, self.template, self.fitter
-        )
+        );
+        // Only where it applies: the heads made the other way stay current.
+        if self.cut != 0 {
+            line.push_str(&format!(" cut {:016x}", self.cut));
+        }
+        line
     }
 }
 
@@ -303,7 +331,46 @@ impl Gate {
             pose.weights.insert("mouthClose".into(), 0.0);
             let sights = ins.skin_crossings_seen(host, &pose, &cams);
             jaw_total += sights.len();
+            if std::env::var_os("OPENFORCE_FACE_DEBUG").is_some() {
+                for s in sights.iter().filter(|c| c.counts()) {
+                    let d = v3::sub(s.point, host.rig.landmarks.mouth_centre.pos);
+                    let hw = host.rig.head_width;
+                    eprintln!(
+                        "jaw crossing at {w}: {:?} aside {:.3} up {:.3} ahead {:.3} of the mouth",
+                        s.triangles,
+                        v3::dot(d, side) / hw,
+                        v3::dot(d, v3::normalize(host.rig.frame.up)) / hw,
+                        v3::dot(d, v3::normalize(f)) / hw
+                    );
+                }
+            }
             jaw_crossings += sights.iter().filter(|c| c.counts()).count();
+        }
+        if std::env::var_os("OPENFORCE_FACE_DEBUG").is_some() {
+            // FACE-02-32 B: the skin's crossings at rest and in a smile, and how many are seen.
+            let of = |pose: &FacePose| {
+                let c = ins.skin_crossings_seen(host, pose, &cams);
+                (c.len(), c.iter().filter(|c| c.seen).count())
+            };
+            let mut where_: std::collections::BTreeMap<(i32, i32), (usize, usize)> =
+                std::collections::BTreeMap::new();
+            for s in ins.skin_crossings_seen(host, &FacePose::default(), &cams) {
+                let d = v3::sub(s.point, host.rig.landmarks.mouth_centre.pos);
+                let at =
+                    |a: [f32; 3]| (v3::dot(d, a) / host.rig.head_width / 0.05).round() as i32 * 5;
+                let e = where_
+                    .entry((at(v3::normalize(host.rig.frame.up)), at(side)))
+                    .or_default();
+                e.0 += 1;
+                e.1 += usize::from(s.seen);
+            }
+            eprintln!("rest crossings by (up, aside) in 0.01 head widths: {where_:?}");
+            eprintln!(
+                "crossings (all, seen): rest {:?}, mouthSmile_L {:?}, mouthPress_L {:?}",
+                of(&FacePose::default()),
+                of(&FacePose::one("mouthSmile_L", 1.0)),
+                of(&FacePose::one("mouthPress_L", 1.0))
+            );
         }
         let poke = s.poke.iter().map(|p| p.1.max(p.2)).fold(0.0f32, f32::max);
         let eye_cover = {
@@ -354,6 +421,9 @@ pub struct Settings {
     pub keep_failed: bool,
     /// Make the read-back picture (neutral, jawOpen, blink; front and three-quarter).
     pub picture: bool,
+    /// Cut the head out of its own model where lines say how ([`crate::cut`], FACE-02-72), instead
+    /// of writing the fitted face. Off until the heads made here are judged.
+    pub cut: bool,
 }
 
 impl Default for Settings {
@@ -363,6 +433,7 @@ impl Default for Settings {
             pack: Some(PackOptions::default()),
             keep_failed: false,
             picture: false,
+            cut: false,
         }
     }
 }
@@ -513,7 +584,8 @@ pub fn start_rms(
 }
 
 /// Ours: the time one head may take in a batch (the slowest passing head took 50 s on 4
-/// threads); a head over it is recorded as failed with the reason `timeout`.
+/// threads); a head over it is waited for once more at the batch's drain
+/// ([`run_head`], [`HeadOutcome::Deferred`]; FACE-02-REST) and failed only then.
 pub const HEAD_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Run `work` on its own thread and wait at most `budget` for it. `None` when it did not
@@ -543,14 +615,130 @@ pub fn run_with_budget(
     settings: Settings,
     budget: std::time::Duration,
 ) -> HeadResult {
+    match run_head(template, src, settings, budget) {
+        HeadOutcome::Ready(r) => r,
+        HeadOutcome::Deferred(d) => d.wait(),
+    }
+}
+
+/// What [`run_head`] did with one head.
+pub enum HeadOutcome {
+    /// The head finished within the budget.
+    Ready(HeadResult),
+    /// The head's wall-time budget ran out. Its thread keeps running (Rust cannot stop a
+    /// thread); the caller collects it with [`DeferredHead::wait`] when the rest of the batch
+    /// is done, instead of dropping it (FACE-02-REST: the budget exists so one runaway head -
+    /// hours on a degenerate host before the pre-fit check - never hangs the run; it must not
+    /// drop a head that only ran slow because the machine was loaded. Normal play shows a head
+    /// when its fit arrives, and so does the drain).
+    Deferred(DeferredHead),
+}
+
+/// A head still fitting on its own thread.
+pub struct DeferredHead {
+    stem: String,
+    budget: std::time::Duration,
+    receive: std::sync::mpsc::Receiver<HeadResult>,
+}
+
+impl DeferredHead {
+    /// The head's stem.
+    pub fn stem(&self) -> &str {
+        &self.stem
+    }
+
+    /// Waits once more, the budget again: the head has already had `budget` of wall time while
+    /// the batch went on, so on a machine merely loaded the second window is generous; a head
+    /// that is genuinely runaway (the budget's real purpose) is failed here, twice over.
+    pub fn wait(self) -> HeadResult {
+        self.receive
+            .recv_timeout(self.budget)
+            .unwrap_or_else(|_| HeadResult {
+                stem: self.stem.clone(),
+                error: Some(format!(
+                    "over the time budget of {} s twice (the drain waited in vain)",
+                    self.budget.as_secs()
+                )),
+                seconds: self.budget.as_secs_f32() * 2.0,
+                timed_out: true,
+                ..HeadResult::default()
+            })
+    }
+}
+
+/// Spawns `run` for the head on its own thread and waits `budget` of wall time. A head still
+/// running comes back as [`HeadOutcome::Deferred`], never as a dropped `timeout` result.
+pub fn run_head(
+    template: std::sync::Arc<Template>,
+    src: HeadSources,
+    settings: Settings,
+    budget: std::time::Duration,
+) -> HeadOutcome {
     let stem = src.stem.clone();
-    with_budget(budget, move || run(&template, &src, &settings)).unwrap_or_else(|| HeadResult {
-        stem,
-        error: Some(format!("over the time budget of {} s", budget.as_secs())),
-        seconds: budget.as_secs_f32(),
-        timed_out: true,
-        ..HeadResult::default()
-    })
+    let (send, receive) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("face-head".into())
+        .spawn(move || {
+            let _ = send.send(run(&template, &src, &settings));
+        });
+    if spawned.is_err() {
+        return HeadOutcome::Ready(HeadResult {
+            error: Some("the head thread could not be spawned".into()),
+            ..HeadResult::default()
+        });
+    }
+    match receive.recv_timeout(budget) {
+        Ok(r) => HeadOutcome::Ready(r),
+        Err(_) => HeadOutcome::Deferred(DeferredHead {
+            stem,
+            budget,
+            receive,
+        }),
+    }
+}
+
+/// The host a head is fitted to, as [`run`] makes it from the sources; `notes` gets what was
+/// changed on the way.
+pub fn host_of(src: &HeadSources, notes: &mut String) -> R<Host> {
+    let mut host = Host::from_bytes(
+        &src.stem,
+        &src.msb,
+        &src.bsi,
+        &src.bor,
+        src.texture.as_ref().map(|(_, bytes)| bytes.as_slice()),
+        None,
+    )?;
+    host.set_layer_textures(&|name| {
+        src.layers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| b.clone())
+    });
+    // FACE-02-22: the player's override is applied (it was only hashed before).
+    if let Some(text) = &src.user_override {
+        if let Err(e) = host.set_user_override(text) {
+            notes.push_str(&format!("player override not applied ({e})\n"));
+        }
+    }
+    if let Some(hd) = &src.hd {
+        if let Err(e) = host.use_hd(hd, &format!("{}.glb", src.stem)) {
+            notes.push_str(&format!("no HD host ({e}); the shipped mesh\n"));
+        }
+    }
+    // FACE-02-55: the mouth goes onto the painted lip line where the finder missed it.
+    if let Some((moved, off)) = crate::lipline::placed(&host) {
+        host = moved;
+        notes.push_str(&format!(
+            "mouth moved {off:+.3} head widths onto the painted lip line (FACE-02-55)\n"
+        ));
+    }
+    // FACE-02-38: a painted row of bared teeth off the rig's lips is the mouth; the gate
+    // measures the host the insert was built on.
+    if let Some(moved) = crate::orc::bare_painted_mouth(&host) {
+        host = moved;
+        notes.push_str("mouth moved onto the painted row of bared teeth (FACE-02-38)\n");
+    }
+    Ok(host)
 }
 
 fn run_into(
@@ -569,40 +757,7 @@ fn run_into(
             );
         }
     };
-    let mut host = Host::from_bytes(
-        &src.stem,
-        &src.msb,
-        &src.bsi,
-        &src.bor,
-        src.texture.as_ref().map(|(_, bytes)| bytes.as_slice()),
-        None,
-    )?;
-    host.set_layer_textures(&|name| {
-        src.layers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, b)| b.clone())
-    });
-    // FACE-02-22: the player's override is applied (it was only hashed before).
-    if let Some(text) = &src.user_override {
-        if let Err(e) = host.set_user_override(text) {
-            out.notes
-                .push_str(&format!("player override not applied ({e})\n"));
-        }
-    }
-    if let Some(hd) = &src.hd {
-        if let Err(e) = host.use_hd(hd, &format!("{}.glb", src.stem)) {
-            out.notes
-                .push_str(&format!("no HD host ({e}); the shipped mesh\n"));
-        }
-    }
-    // FACE-02-38: a painted row of bared teeth off the rig's lips is the mouth; the gate
-    // measures the host the insert was built on.
-    if let Some(moved) = crate::orc::bare_painted_mouth(&host) {
-        host = moved;
-        out.notes
-            .push_str("mouth moved onto the painted row of bared teeth (FACE-02-38)\n");
-    }
+    let host = host_of(src, &mut out.notes)?;
     trace(&format!(
         "host loaded (head width {}, {} fitted triangles, rig repair failed {})",
         host.rig.head_width,
@@ -638,11 +793,15 @@ fn run_into(
         "fitted (landmark rms {})",
         ins.stats.fit.landmark_rms
     ));
-    let gate = if Gate::is_degenerate(&ins) {
+    if let (true, Some(spec)) = (settings.cut, crate::cut::spec(&src.stem)) {
+        return cut_into(spec, src, &host, &ins, settings, out);
+    }
+    let mut gate = if Gate::is_degenerate(&ins) {
         Gate::degenerate(&host, &ins)
     } else {
         Gate::measure(&host, &ins)
     };
+    filter_approved(&src.stem, &mut gate, &mut out.notes);
     trace("gate measured");
     let passed = gate.passed();
     out.gate = Some(gate);
@@ -681,6 +840,156 @@ fn run_into(
         out.picture = Some(export::readback_picture(&back, &game, &host, &poses, 420).to_png()?);
     }
     out.glb = Some(bytes);
+    Ok(())
+}
+
+/// What one cut head may cost (lead's ruling 2026-12-27; FACE-02-72): morph entries, bytes of its
+/// file, and bytes of its morph buffer on the GPU (32 an entry, 8 a morphed corner). A head above
+/// them is written and listed, never dropped silently or made worse.
+pub const MAX_CUT_ENTRIES: usize = 450_000;
+pub const MAX_CUT_FILE: usize = 5_000_000;
+pub const MAX_CUT_MORPH: usize = 15 << 20;
+
+/// Which of the limits a cut head breaks.
+fn cut_gate(entries: usize, file: usize, morph: usize) -> Gate {
+    let checks = [
+        ("cut-entries", entries > MAX_CUT_ENTRIES),
+        ("cut-file-size", file > MAX_CUT_FILE),
+        ("cut-morph-buffer", morph > MAX_CUT_MORPH),
+    ];
+    Gate {
+        fails: checks.iter().filter(|c| c.1).map(|c| c.0).collect(),
+        ..Gate::default()
+    }
+}
+
+/// Clear the gate failures the lead approved for this head only, naming them in the notes
+/// (FACE-02-72: the approval table in `sf_face::approvals`; no limit is widened).
+fn filter_approved(stem: &str, gate: &mut Gate, notes: &mut String) {
+    let approved: Vec<&'static str> = gate
+        .fails
+        .iter()
+        .copied()
+        .filter(|f| sf_face::approvals::approved(stem, f))
+        .collect();
+    if approved.is_empty() {
+        return;
+    }
+    gate.fails
+        .retain(|f| !sf_face::approvals::approved(stem, f));
+    for f in approved {
+        if let Some(reason) = sf_face::approvals::reason(stem, f) {
+            notes.push_str(&format!("approved {f}: {reason}\n"));
+        }
+    }
+}
+
+/// The head cut out of its own model (FACE-02-72). The fitted face only lends it its motion, so the
+/// gate, which asks how well that face sits in the host, does not judge it: the lines were read
+/// and every head looked at, one by one.
+fn cut_into(
+    spec: &crate::cut::Spec,
+    src: &HeadSources,
+    host: &Host,
+    ins: &Insert,
+    settings: &Settings,
+    out: &mut HeadResult,
+) -> R<()> {
+    let hd = src.hd.as_deref();
+    let hd = hd.ok_or_else(|| fail("no converted model: the shipped head stays"))?;
+    if Gate::is_degenerate(ins) {
+        out.gate = Some(Gate::degenerate(host, ins));
+        return Ok(());
+    }
+    let mesh = sf_assets::gltf::read_glb(hd)?;
+    let game = GameHost::new(host, Some(hd), &src.bor)?;
+    let fit = export::export(host, ins, &game, &src.stem, false);
+    let face_name = src.texture.as_ref().map(|t| t.0.as_str());
+    let pictures: Vec<Option<crate::cut::Picture<'_>>> = mesh
+        .submeshes
+        .iter()
+        .map(|s| {
+            let name = texture_stem(s.texture.as_deref()?).to_ascii_lowercase();
+            if Some(name.as_str()) == face_name {
+                return Some(crate::cut::Picture {
+                    image: host.texture.as_ref()?,
+                    cuts_out: host.face_alpha_tested,
+                });
+            }
+            let named = |l: &&crate::host::Layer| l.texture_name.as_ref() == Some(&name);
+            let layer = host.layers.iter().find(named)?;
+            Some(crate::cut::Picture {
+                image: layer.texture.as_ref()?,
+                cuts_out: layer.blend <= 2,
+            })
+        })
+        .collect();
+    let asset = crate::cut::make_with(
+        &src.stem,
+        spec,
+        &mesh,
+        &pictures,
+        &fit,
+        crate::cut::CutOptions::final_cuts(),
+    )?;
+    let reference = crate::cut::make_with(
+        &src.stem,
+        spec,
+        &mesh,
+        &pictures,
+        &fit,
+        crate::cut::CutOptions::before_cuts(),
+    )?;
+    out.full_vertices = asset.vertex_count();
+    let bytes = sf_face::head_asset::write_glb_packed(&asset)?;
+    let back = export::check_readback(&bytes, &game)?;
+    out.vertices = back.vertex_count();
+    out.gpu_bytes = pack::gpu_bytes(&back);
+    let texels = |t: &sf_face::head_asset::HeadTexture| t.width as usize * t.height as usize;
+    out.texture_bytes = back.textures.iter().map(texels).sum::<usize>() * 4;
+    let entries: usize = back.all_targets().map(|t| t.deltas.len()).sum();
+    out.notes.push_str(&format!(
+        "cut out of its own model (FACE-02-72): {} corners, {} triangles, {entries} morph entries\n",
+        back.vertex_count(),
+        back.triangle_count()
+    ));
+    let morph = pack::morph_bytes(&back);
+    out.notes.push_str(&format!(
+        "file {:.2} MB, morph buffer {:.2} MB\n",
+        bytes.len() as f64 / 1e6,
+        morph as f64 / 1e6
+    ));
+    let mut gate = cut_gate(entries, bytes.len(), morph);
+    let mouth = crate::cut::gate::mouth_check(&asset, &mesh, &reference);
+    gate.fails.extend(mouth.fails.iter().copied());
+    filter_approved(&src.stem, &mut gate, &mut out.notes);
+    out.notes.push_str(&format!(
+        "mouth check a {}: jaw 0.51 bad {:>3} (ref {:>3}), jaw 1.00 bad {:>3} (ref {:>3}); max area diff {:.1}%, outline {:.1}%\n",
+        if mouth.fails.is_empty() { "OK" } else { "FAIL" },
+        mouth.now.iter().filter(|v| v.jaw < 0.8).map(|v| v.bad()).max().unwrap_or(0),
+        mouth.reference.iter().filter(|v| v.jaw < 0.8).map(|v| v.bad()).max().unwrap_or(0),
+        mouth.now.iter().filter(|v| v.jaw > 0.8).map(|v| v.bad()).max().unwrap_or(0),
+        mouth.reference.iter().filter(|v| v.jaw > 0.8).map(|v| v.bad()).max().unwrap_or(0),
+        100.0 * mouth.now.iter().zip(&mouth.reference).map(|(a, b)| {
+            (a.mouth_area() as f64 - b.mouth_area() as f64).abs() / b.mouth_area().max(1) as f64
+        }).fold(0.0f64, f64::max),
+        100.0 * mouth.now.iter().zip(&mouth.reference).map(|(a, b)| {
+            (a.covered_px as f64 - b.covered_px as f64).abs() / b.covered_px.max(1) as f64
+        }).fold(0.0f64, f64::max),
+    ));
+    let passed = gate.passed();
+    // A head over the size limits is written and listed (its verdict names the limit), not
+    // dropped silently; only a real gate failure (check a) keeps it out.
+    let hard_failed = gate.fails.iter().any(|f| !f.starts_with("cut-"));
+    out.gate = Some(gate);
+    if settings.picture {
+        let shown = crate::cut::as_primitives(&back, &mesh, &pictures);
+        let poses: [&[&str]; 3] = [&[], &["jawOpen"], &["eyeBlink_L", "eyeBlink_R"]];
+        out.picture = Some(export::readback_picture(&shown, &game, host, &poses, 420).to_png()?);
+    }
+    if passed || settings.keep_failed || !hard_failed {
+        out.glb = Some(bytes);
+    }
     Ok(())
 }
 
@@ -733,5 +1042,45 @@ mod tests {
         };
         assert!(!g.passed());
         assert_eq!(g.verdict(), "fail: degenerate");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod cut_tests {
+    use super::*;
+
+    #[test]
+    fn a_head_is_made_again_when_its_lines_or_the_way_change() {
+        let src = |stem: &str| HeadSources {
+            stem: stem.into(),
+            ..HeadSources::default()
+        };
+        let head = src("figure_hero_male_head_bald");
+        let (off, on) = (
+            SourceHashes::of(&head, 1, false),
+            SourceHashes::of(&head, 1, true),
+        );
+        assert_eq!(off.cut, 0);
+        assert!(!off.describe().contains(" cut "), "{}", off.describe());
+        assert_ne!(off.combined(), on.combined());
+        let other = SourceHashes::of(&src("figure_hero_male_head_stern_grey"), 1, true);
+        assert_ne!(on.cut, other.cut, "lines of its own");
+        // A figure without lines is made as before.
+        let none = src("figure_animal_wolf");
+        assert_eq!(
+            SourceHashes::of(&none, 1, true),
+            SourceHashes::of(&none, 1, false)
+        );
+    }
+
+    #[test]
+    fn a_head_above_a_limit_fails_by_name() {
+        assert!(cut_gate(MAX_CUT_ENTRIES, MAX_CUT_FILE, MAX_CUT_MORPH).passed());
+        let all = cut_gate(MAX_CUT_ENTRIES + 1, MAX_CUT_FILE + 1, MAX_CUT_MORPH + 1);
+        assert_eq!(
+            all.verdict(),
+            "fail: cut-entries,cut-file-size,cut-morph-buffer"
+        );
     }
 }

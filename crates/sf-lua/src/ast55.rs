@@ -102,7 +102,9 @@ pub enum Stat {
     Return(Vec<Expr>),
     Break,
     Goto(String),
-    Label(String),
+    /// `::name::`, with the number of locals active there: a `goto` that lands on it
+    /// restores the scope it names ([`crate::interp55`]).
+    Label(String, usize),
     /// `global a, b = ...` (no initialisers: a pure declaration, which binds nothing).
     GlobalDecl(Vec<String>, Vec<Expr>),
 }

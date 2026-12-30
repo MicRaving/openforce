@@ -40,11 +40,11 @@ pub const FOREST_SPIRIT_RADIUS: u16 = 15;
 /// At this many trees the elf carries `FOREST_SPIRIT` (`0x0070116A`: set when the count is `>= 10`,
 /// cleared below).
 pub const FOREST_SPIRIT_TREES: u32 = 10;
-/// The units the Ghost of the Forest damage reduction covers (`0x006E7170`: the unit ids
-/// `0x222/0x223/0x224/0x4D7/0x4D8/0x59B` — the elf heroes Druide 546, Heilerin 547/1239,
-/// Eismagierin 548/1435).
+/// The units whose spells cost less under `FOREST_SPIRIT` (`0x006E7170`, the cast: the unit ids
+/// `0x222/0x223/0x224/0x4D7/0x4D8/0x59B` - Druide 546, Heilerin 547/1239, Eismagierin 548/1435;
+/// `spells::mana_cost`). They have no part in the damage.
 pub const FOREST_SPIRIT_UNITS: [u16; 6] = [546, 547, 548, 1239, 1240, 1435];
-/// The share of a blow a covered unit under `FOREST_SPIRIT` takes (`0x006E7170`: `* 0x4B / 100`).
+/// The share of any damage a figure under `FOREST_SPIRIT` takes (`0x006F4A57`: `* 0x4B / 100`).
 pub const FOREST_SPIRIT_DAMAGE: u16 = 75;
 
 /// The race `Flags` bits (chunk 2022 byte 9) the engine reads as predicates (RACE-01-10).
@@ -217,12 +217,11 @@ impl World {
         }
     }
 
-    /// The Ghost of the Forest reduction (`0x006E7170`): a covered unit (an elf hero) under
-    /// `FOREST_SPIRIT` takes [`FOREST_SPIRIT_DAMAGE`] percent of the blow (RACE-01-19).
+    /// The Ghost of the Forest reduction (deal_damage `0x006F4A57`): a figure under
+    /// `FOREST_SPIRIT`, whatever its unit, takes [`FOREST_SPIRIT_DAMAGE`] percent of every damage,
+    /// a spell's included (RACE-01-19).
     pub fn forest_spirit_damage(&self, target: &Figure, damage: u16) -> u16 {
-        if target.has_flag(crate::figure::figure_flags::FOREST_SPIRIT)
-            && FOREST_SPIRIT_UNITS.contains(&target.unit_id)
-        {
+        if target.has_flag(crate::figure::figure_flags::FOREST_SPIRIT) {
             u16::try_from(u32::from(damage) * u32::from(FOREST_SPIRIT_DAMAGE) / 100)
                 .unwrap_or(damage)
         } else {

@@ -676,7 +676,11 @@ impl EffectLibrary {
     }
 }
 
-fn run_script(st: &mut State, read: &dyn Fn(&str) -> Option<Vec<u8>>, name: &str) -> R<()> {
+pub(crate) fn run_script(
+    st: &mut State,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    name: &str,
+) -> R<()> {
     let path = format!("object/{name}.lua");
     let bytes = read(&path).ok_or_else(|| LuaError::runtime(format!("{path} not found")))?;
     if bytes.starts_with(b"\x1bLua") {
@@ -687,7 +691,7 @@ fn run_script(st: &mut State, read: &dyn Fn(&str) -> Option<Vec<u8>>, name: &str
     Ok(())
 }
 
-fn lua_string(v: &Value) -> Option<String> {
+pub(crate) fn lua_string(v: &Value) -> Option<String> {
     v.to_bytes()
         .map(|b| b.iter().map(|&c| char::from(c)).collect())
 }
@@ -837,7 +841,10 @@ impl LuaFn for Native {
     }
 }
 
-fn native(name: &str, body: impl Fn(&mut State, &[Value]) -> R<Vec<Value>> + 'static) -> Value {
+pub(crate) fn native(
+    name: &str,
+    body: impl Fn(&mut State, &[Value]) -> R<Vec<Value>> + 'static,
+) -> Value {
     Value::Function(Rc::new(Native {
         name: name.to_string(),
         body: Box::new(body),
@@ -863,7 +870,7 @@ fn numf(args: &[Value], i: usize, default: f32) -> f32 {
     num(args, i).map_or(default, |n| n as f32)
 }
 
-fn table_of(entries: Vec<(&str, Value)>) -> R<Value> {
+pub(crate) fn table_of(entries: Vec<(&str, Value)>) -> R<Value> {
     let t = Table::shared();
     for (k, v) in entries {
         t.borrow_mut().raw_set(Value::str(k), v)?;

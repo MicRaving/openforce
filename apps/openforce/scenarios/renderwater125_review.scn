@@ -1,0 +1,52 @@
+# renderwater125_review (round 26, lane renderwater125): the lake shore and the classic
+# lake's moving bump windows, for the owner's eye before the merge.
+#
+# 0x008BD400 (RENDER-06-D44) is not a figure's walk step: it is the PS11 lake's
+# bump-window re-seed (the 0x0088DAA0 pair), so the moving water to judge here is the
+# lake's per-part bump animation inside its 10 s windows (RENDER-01-67) and the shore
+# line the depth alpha leaves (RENDER-01-42). Each state holds 22 s, still camera.
+# owner-review: the shore line and the moving bump windows, Modern against classic water
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set hour 12
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+setup building 2 332 262 complete
+setup hero_at 331 262
+wait 3s
+
+# The lake from the south bank, Modern water: the shore line and the surface.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+print render.water
+wait 22s
+capture review_modern_shore
+# expect: Modern water draws the classic second pass; source: RENDER-01-67
+expect render.water.second == 0
+
+# The same view in the original's water: the bump frames advance inside the part's
+# window and hold in the pause - hold long enough to see both.
+classic water
+wait 22s
+capture review_classic_shore
+# expect: classic water lacks its second lake pass; source: RENDER-01-67
+expect render.water.second > 0
+
+# Low over the water at the shore, classic on: the depth alpha's edge and the moving
+# bump frames close up.
+view 460.6,33.0,352.0,461.0,26.5,330.0
+wait 22s
+capture review_classic_low
+
+view off
+pan_to cell 333 246
+handover

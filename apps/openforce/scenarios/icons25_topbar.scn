@@ -1,6 +1,7 @@
 # icons25 (owner 11-29): the top bar's seven resource icons are cut-outs over the bar's own art,
 # never black boxes. Greyfell's RTS part with the bar visible.
 set covers ui
+set retired suite243, covered elsewhere: no expects; single capture subject
 set window 1280 720
 set autostart on
 set speed 6

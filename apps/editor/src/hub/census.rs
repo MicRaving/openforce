@@ -3,9 +3,11 @@
 //!
 //! The hub answers "what does my mod contain?" with numbers a modder can check against the
 //! folder: the maps it ships, the units it changes and places, the spell rows it edits, its
-//! scripts, its quests and its pictures, sounds and models. Nothing here decides a rule: the
-//! counts are the files' own, read through the same readers the editors use ([`sf_map`] for a
-//! map, [`sf_mod::TextOverlay`] for a `data/<chunk>.json` overlay).
+//! scripts, its quests, its pictures, sounds and models, its race rows, its effects, its
+//! cutscenes and dialogs and its interface layouts. Nothing here decides a rule: the counts are
+//! the files' own, read through the same readers the editors use ([`sf_map`] for a map,
+//! [`sf_mod::TextOverlay`] for a `data/<chunk>.json` overlay, the effect patch scanner for an
+//! `object/*.lua` effect, the script list's own naming rules for a cutscene and an NPC dialog).
 //!
 //! # Bounds
 //!
@@ -33,7 +35,10 @@ pub const MAX_MAP_BYTES: u64 = 64 * 1024 * 1024;
 const SPELLS: u16 = crate::catalog::kinds::SPELLS;
 const SPELL_LINES: u16 = crate::catalog::kinds::SPELL_LINES;
 const UNITS: u16 = crate::catalog::kinds::UNITS;
+const RACES: u16 = crate::catalog::kinds::RACES;
 const QUESTS: u16 = 2061;
+/// The largest `object/*.lua` effect script the census reads, in bytes.
+const MAX_EFFECT_SCRIPT: u64 = 4 * 1024 * 1024;
 
 /// One area of the overview: its word, its count and where its editor lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +69,16 @@ pub struct Census {
     pub quests: usize,
     /// Pictures, sounds, models and videos under the mod's asset folders.
     pub assets: usize,
+    /// Race rows in `data/2022.json` (the Factions editor's races).
+    pub factions: usize,
+    /// Effects the mod's `object/*.lua` files save (`EffectSave("name")`), each once.
+    pub effects: usize,
+    /// Cutscene scripts under the mod's `script/` (the game's naming, `n0_Cutscene<Name>.lua`).
+    pub cutscenes: usize,
+    /// NPC dialog scripts under the mod's `script/` (`n<NPC>.lua`, one per NPC).
+    pub dialogs: usize,
+    /// Interface layouts under the mod's `ui/layout/` (`<screen>.json`).
+    pub layouts: usize,
     /// Every file the walk visited.
     pub files: usize,
     /// Files that could not be read or parsed, in the walk's order (bounded by [`MAX_FILES`]).
@@ -76,8 +91,8 @@ impl Census {
         self.files == 0
     }
 
-    /// The overview's six rows, in the order the hub draws them.
-    pub fn areas(&self) -> [Area; 6] {
+    /// The overview's rows, in the order the hub draws them.
+    pub fn areas(&self) -> [Area; 11] {
         [
             Area {
                 key: "maps",
@@ -127,6 +142,46 @@ impl Census {
                 icon: Icon::Image,
                 hint: "Pictures, sounds, models and videos this mod ships",
             },
+            Area {
+                key: "factions",
+                label: "Factions",
+                count: self.factions,
+                tab: Tab::Factions,
+                icon: Icon::Faction,
+                hint: "Race rows this mod changes, in the Factions editor",
+            },
+            Area {
+                key: "effects",
+                label: "Effects",
+                count: self.effects,
+                tab: Tab::Particles,
+                icon: Icon::Sparkles,
+                hint: "Effects the mod's object scripts define or change",
+            },
+            Area {
+                key: "cutscenes",
+                label: "Cutscenes",
+                count: self.cutscenes,
+                tab: Tab::Cinematics,
+                icon: Icon::Cutscene,
+                hint: "Cutscene scripts under script/, one file per scene",
+            },
+            Area {
+                key: "dialogs",
+                label: "Dialogs",
+                count: self.dialogs,
+                tab: Tab::Campaign,
+                icon: Icon::Users,
+                hint: "NPC dialog scripts under script/, one per NPC",
+            },
+            Area {
+                key: "layouts",
+                label: "Layouts",
+                count: self.layouts,
+                tab: Tab::Assets,
+                icon: Icon::Grid,
+                hint: "Interface layouts under ui/layout/, one file per screen",
+            },
         ]
     }
 }
@@ -168,16 +223,52 @@ pub fn read(dir: Option<&Path>) -> Census {
             Err(e) => census.notes.push(format!("{}: {e}", file_name(map))),
         }
     }
+    let mut dialog_npcs: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     walk(&dir.join("script"), 0, &mut visited, &mut |_path, name| {
-        if has_extension(name, "lua") {
-            census.scripts = census.scripts.saturating_add(1);
+        if !has_extension(name, "lua") {
+            return;
+        }
+        census.scripts = census.scripts.saturating_add(1);
+        // The game names a cutscene script `n0_Cutscene<Name>.lua` and an NPC's dialog tree
+        // `n<NPC>.lua` (`cinematic::parse::cutscene_named`, `campaign::scripts::npc_of_file`).
+        if crate::cinematic::parse::cutscene_named(name) {
+            census.cutscenes = census.cutscenes.saturating_add(1);
+        }
+        if let Some(npc) = crate::campaign::scripts::npc_of_file(name) {
+            dialog_npcs.insert(npc);
         }
     });
+    census.dialogs = dialog_npcs.len();
     for root in ["texture", "sound", "mesh", "skinning", "videos"] {
         walk(&dir.join(root), 0, &mut visited, &mut |_path, _name| {
             census.assets = census.assets.saturating_add(1);
         });
     }
+    // The effects: every `object/*.lua` script's saved effect names, each once (`EffectSave`).
+    let mut effect_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    walk(&dir.join("object"), 0, &mut visited, &mut |path, name| {
+        if !has_extension(name, "lua") {
+            return;
+        }
+        match read_bounded(path, MAX_EFFECT_SCRIPT)
+            .and_then(|bytes| crate::particles::mod_effects::saved_names(&bytes))
+        {
+            Ok(names) => effect_names.extend(names),
+            Err(e) => census.notes.push(format!("{}: {e}", file_name(path))),
+        }
+    });
+    census.effects = effect_names.len();
+    // The interface layouts the layout tool writes: `ui/layout/<screen>.json`.
+    walk(
+        &dir.join("ui").join("layout"),
+        0,
+        &mut visited,
+        &mut |_path, name| {
+            if has_extension(name, "json") {
+                census.layouts = census.layouts.saturating_add(1);
+            }
+        },
+    );
     // The overlays count as visited files too (their rows are read below).
     walk(&dir.join("data"), 0, &mut visited, &mut |_path, _name| {});
 
@@ -192,6 +283,7 @@ pub fn read(dir: Option<&Path>) -> Census {
         .units
         .saturating_add(overlay_rows(&data, UNITS, &mut census.notes));
     census.quests = quest_rows(&data, &mut census.notes);
+    census.factions = overlay_rows(&data, RACES, &mut census.notes);
     census.files = visited;
     census
 }
@@ -380,11 +472,82 @@ mod tests {
         let rows = census.areas();
         assert_eq!(
             rows.iter().map(|row| row.key).collect::<Vec<_>>(),
-            ["maps", "units", "spells", "scripts", "quests", "assets"]
+            [
+                "maps",
+                "units",
+                "spells",
+                "scripts",
+                "quests",
+                "assets",
+                "factions",
+                "effects",
+                "cutscenes",
+                "dialogs",
+                "layouts"
+            ]
         );
         assert_eq!(rows[0].count, 1);
         assert_eq!(rows[1].count, 4);
         assert_eq!(rows[2].count, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rows the overview gained (EDAUD-26): a mod whose work is a faction, an effect, a
+    /// cutscene, a dialog or a layout is counted on its own page instead of reading empty.
+    #[test]
+    fn factions_effects_cutscenes_dialogs_and_layouts_are_counted() {
+        let dir = scratch("areas");
+        std::fs::create_dir_all(dir.join("data")).expect("data");
+        std::fs::create_dir_all(dir.join("object")).expect("object");
+        std::fs::create_dir_all(dir.join("script/p1")).expect("script");
+        std::fs::create_dir_all(dir.join("ui/layout")).expect("layout");
+        std::fs::write(
+            dir.join("data/2022.json"),
+            r#"{"rows":[{"key":7,"fields":{"HearRange":10}},{"key":8,"fields":{"Morale":3}}]}"#,
+        )
+        .expect("races");
+        // Two effects in one script, one shared with the second script: three names in all.
+        std::fs::write(
+            dir.join("object/Effects.lua"),
+            b"-- mod effects\nEffectSave(\"Alpha\");\nEffectSave(\"Beta\")\n",
+        )
+        .expect("effects");
+        std::fs::write(
+            dir.join("object/More.lua"),
+            b"EffectSave(\"Beta\")\nEffectSave(\"Gamma\")\n",
+        )
+        .expect("effects");
+        std::fs::write(dir.join("script/p1/n0_CutsceneIntro.lua"), b"-- scene\n")
+            .expect("cutscene");
+        std::fs::write(dir.join("script/p1/n3260.lua"), b"-- npc dialog\n").expect("dialog");
+        // The same NPC's file under another platform is one dialog, not two.
+        std::fs::create_dir_all(dir.join("script/p2")).expect("script p2");
+        std::fs::write(dir.join("script/p2/n3260.lua"), b"-- npc dialog\n").expect("dialog");
+        std::fs::write(dir.join("script/p1/Quest.lua"), b"-- not a dialog\n").expect("script");
+        std::fs::write(dir.join("ui/layout/hud.json"), b"{}").expect("layout");
+        std::fs::write(dir.join("ui/layout/main-menu.json"), b"{}").expect("layout");
+
+        let census = read(Some(&dir));
+        assert_eq!(census.factions, 2, "the mod's race rows");
+        assert_eq!(census.effects, 3, "Alpha, Beta, Gamma, each once");
+        assert_eq!(census.cutscenes, 1);
+        assert_eq!(census.dialogs, 1, "n3260 under two platforms is one NPC");
+        assert_eq!(census.layouts, 2);
+        assert_eq!(census.scripts, 4);
+        let areas = census.areas();
+        let count = |key: &str| {
+            areas
+                .iter()
+                .find(|area| area.key == key)
+                .map(|area| area.count)
+        };
+        assert_eq!(count("factions"), Some(2));
+        assert_eq!(count("effects"), Some(3));
+        assert_eq!(count("cutscenes"), Some(1));
+        assert_eq!(count("dialogs"), Some(1));
+        assert_eq!(count("layouts"), Some(2));
+        // Each row has its editor to open.
+        assert!(areas.iter().all(|area| area.hint.len() > 3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

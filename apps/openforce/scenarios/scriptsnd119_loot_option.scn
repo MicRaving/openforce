@@ -1,0 +1,33 @@
+# scriptsnd119_loot_option (scriptsnd119): the loot shimmer follows the ShowLoot option.
+# The same view as chest_shimmer_r65 (Greyfell's chest at (166,224) holding items), but the run
+# starts from a settings file with Graphic.ShowLoot = 0: 0x008B7A80 (and 0x008AAF50 for a
+# corpse) test the option byte at settings +0x375 before adding the effect, so the
+# `render.effects.named` line loses LootTreasure against the default run.
+set covers render
+set config apps/openforce/scenarios/fixtures/loot_off.cfg.txt
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 168 229
+wait 2s
+pan_to cell 166 224
+wheel 2
+wait 2s
+print render.effects.named
+# expect: the chest is there with items and ShowLoot = 0 leaves it without the shimmer;
+# source: this header (0x008B7A80 tests the option byte +0x375), view as chest_shimmer_r65.
+expect chest.166.224.glow == true
+expect render.effects.named lacks LootTreasure
+capture no_loot_option

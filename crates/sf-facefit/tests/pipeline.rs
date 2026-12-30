@@ -36,10 +36,10 @@ fn rohen_goes_through_the_chain_packed() {
     // The packed file is version 2.
     assert!(glb.windows(11).any(|w| w == b"\"quantized\""));
     // The hashes follow the sources.
-    let h = SourceHashes::of(&src, 1);
+    let h = SourceHashes::of(&src, 1, false);
     let mut other = src.clone();
     other.user_override = Some("{}".into());
-    assert_ne!(h.combined(), SourceHashes::of(&other, 1).combined());
-    assert_ne!(h.combined(), SourceHashes::of(&src, 2).combined());
-    assert_eq!(h.combined(), SourceHashes::of(&src, 1).combined());
+    assert_ne!(h.combined(), SourceHashes::of(&other, 1, false).combined());
+    assert_ne!(h.combined(), SourceHashes::of(&src, 2, false).combined());
+    assert_eq!(h.combined(), SourceHashes::of(&src, 1, false).combined());
 }

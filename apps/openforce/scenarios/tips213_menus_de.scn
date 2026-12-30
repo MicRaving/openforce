@@ -1,0 +1,92 @@
+# tips213_menus_de (UI-01-367: the hint bar of the menu pages) at 1920x1080, with German texts.
+# Every tooltip is asked for by its chunk-2059 id, so the same steps hold in every language.
+# Run: cargo xtask scenarios --only tips213_menus_de --profile dev
+set covers ui
+set retired suite243, covered elsewhere: same steps/expects as tips213_menus lines 19-88, only German config/capture names; no golden; cannot fail independently
+set window 1920 1080
+set config apps/openforce/scenarios/fixtures/german.cfg.txt
+set mp_controls off
+set freegame_saves sources
+set scripts off
+set timeout 600
+
+# The character screen of a campaign: the hint bar at the bottom.
+wait_until phase == MainMenu within 240s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+wait 1s
+move button NewCharacter
+wait 500ms
+expect hint.ids contains "[0xc4]"
+capture char_new_de
+move button PredefinedCharacter
+wait 500ms
+expect hint.ids contains "[0xc5]"
+capture char_predefined_de
+move button DeleteCharacter
+wait 500ms
+expect hint.ids contains "[0xc6]"
+move button Back
+wait 500ms
+expect hint.ids contains "[0xc0]"
+click button Back
+wait_until phase == MainMenu within 30s
+
+# The add-on's character screen: its first button imports an avatar (0x222, 0x009FAE50).
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 30s
+wait 1s
+move button ImportCharacter
+wait 500ms
+expect hint.ids contains "[0x222]"
+capture char_import_de
+click button Back
+wait_until phase == MainMenu within 30s
+
+# The options window.
+click button Options
+wait_until phase == Options within 10s
+wait 1s
+move options back
+wait 700ms
+expect hint.ids contains "[0xc0]"
+capture options_back_de
+move options accept
+wait 700ms
+expect hint.ids contains "[0x179]"
+click options back
+wait_until phase == MainMenu within 30s
+
+# The free game and LAN page.
+click button FreeGame
+wait_until phase == FreeGame within 90s
+wait 1s
+move button Back
+wait 500ms
+expect hint.ids contains "[0xc0]"
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+wait 1s
+move button Join
+wait 500ms
+expect hint.ids contains "[0xd3]"
+capture lan_join_de
+move button Host
+wait 500ms
+expect hint.ids contains "[0xd4]"
+move button Focus(Password)
+wait 500ms
+expect hint.ids contains "[0xd5]"
+# Refresh is on the LAN browser page (cntLANClient, opened with Browse; UI-01-292), with its
+# own page buttons btJoin_LANClientPage and btRefresh_LANClientPage (0x00981070).
+click button Browse
+wait 1s
+move button Refresh
+wait 500ms
+expect hint.ids contains "[0x175]"
+move button Join
+wait 500ms
+expect hint.ids contains "[0xd3]"
+
+expect errors.total == 0

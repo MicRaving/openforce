@@ -366,6 +366,7 @@ mod tests {
         let (mut w, chest) = chest_world(Cell::new(11, 10));
         take_from_chest(&mut w, 7, chest, None);
         assert_eq!(w.loot.chest_items(chest), Some([].as_slice()));
+        assert!(!w.loot.chest_marked(chest), "the glow ends with the loot");
         assert_eq!(
             w.loot.inventory(1).map(|i| i.count(5) + i.count(6)),
             Some(3)

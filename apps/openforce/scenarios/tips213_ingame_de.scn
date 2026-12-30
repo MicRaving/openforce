@@ -1,0 +1,368 @@
+# tips213_ingame_de (UI-01-44, UI-01-362..365, QUICKSPELL-01-10: the tooltips of the game) at 1920x1080, with German texts.
+# Every tooltip is asked for by its chunk-2059 id, so the same steps hold in every language.
+# Run: cargo xtask scenarios --only tips213_ingame_de --profile dev
+set covers ui,rts
+set retired suite243, covered elsewhere: same steps/expects as tips213_ingame lines 24-366, only German config/capture names; no golden; cannot fail independently
+set window 1920 1080
+set config apps/openforce/scenarios/fixtures/german.cfg.txt
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+setup vip
+setup peace
+
+# The top bar.
+move hud Options
+wait 700ms
+expect tip.ids contains "[0x174]"
+capture menu_button_de
+move canvas 30 11
+wait 700ms
+expect tip.ids contains "[0x8d]"
+move canvas 138 11
+wait 700ms
+expect tip.ids contains "[0x8f]"
+move canvas 245 11
+wait 700ms
+expect tip.ids contains "[0x8e]"
+move canvas 354 11
+wait 700ms
+expect tip.ids contains "[0x90]"
+move canvas 462 11
+wait 700ms
+expect tip.ids contains "[0x91]"
+move canvas 570 11
+wait 700ms
+expect tip.ids contains "[0x92]"
+move canvas 677 11
+wait 700ms
+expect tip.ids contains "[0x93]"
+move canvas 848 12
+wait 700ms
+expect tip.ids contains "[0x94]"
+
+# The quick-select row and the panels at the bottom.
+move hud Avatar
+wait 700ms
+expect tip.ids contains "[0x96]"
+move canvas 38 35
+wait 700ms
+expect tip.ids contains "[0x6a]"
+move canvas 86 754
+wait 700ms
+expect tip.ids contains "[0x86]"
+move canvas 937 684
+wait 700ms
+expect tip.ids contains "[0x1]"
+move hud Inventory
+wait 700ms
+expect tip.ids contains "[0xb6]"
+move hud Monument
+wait 700ms
+expect tip.ids contains "[0x117]"
+move hud Formation
+wait 700ms
+expect tip.ids contains "[0xa2]"
+
+# An effect on the hero: a helpful icon (Invulnerability) on the portrait.
+setup spell 24 hero
+wait 1s
+expect ui.buffs >= 1
+move canvas 151 621
+wait 700ms
+expect tip.ids contains "[0xaa]"
+capture effect_icon_de
+
+# The windows: gear, a two-handed weapon's closed hand, the character sheet.
+setup give 4410 1
+setup give 2019 1
+setup give 2020 1
+setup rune 776
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+move charwin page equipment
+wait 700ms
+expect tip.ids contains "[0x2]"
+move charwin page questbook
+wait 700ms
+expect tip.ids contains "[0x3]"
+move charwin page spellbook
+wait 700ms
+expect tip.ids contains "[0x4]"
+move charwin page runeboard
+wait 700ms
+expect tip.ids contains "[0x5]"
+move charwin page plans
+wait 700ms
+expect tip.ids contains "[0x6]"
+move charwin page charinfo
+wait 700ms
+expect tip.ids contains "[0x7]"
+click charwin page equipment
+wait 1s
+move charwin char 0
+wait 700ms
+expect tip.ids contains "[0x14]"
+move charwin bag 19
+wait 700ms
+expect tip.ids contains "[0xa]"
+move charwin bag 0
+wait 700ms
+print tip
+capture bag_item_de
+move charwin doll 0
+wait 700ms
+expect tip.ids contains "[0xd]"
+click charwin page spellbook
+wait 1s
+move charwin bag 0
+wait 700ms
+expect tip.ids contains "[0x1e]"
+capture scroll_de
+move charwin bag 19
+wait 700ms
+expect tip.ids contains "[0x1f]"
+move charwin memory 9
+wait 700ms
+expect tip.ids contains "[0x18]"
+move charwin book 23
+wait 700ms
+expect tip.ids contains "[0x1c]"
+move charwin book 0
+wait 700ms
+print tip
+capture book_spell_de
+click charwin page runeboard
+wait 1s
+move charwin bag 0
+wait 700ms
+print tip
+move charwin bag 19
+wait 700ms
+expect tip.ids contains "[0x22]"
+move charwin rune hero 0
+wait 700ms
+expect tip.ids contains "[0x25]"
+move charwin rune hero 4
+wait 700ms
+expect tip.ids contains "[0x161]"
+capture rune_shaft_de
+click right charwin bag 0
+wait 1s
+expect heroes.board.0 == 836
+move charwin rune hero 0
+wait 700ms
+expect tip.ids contains "[0x23]"
+capture rune_placed_de
+move charwin rune worker 0
+wait 700ms
+expect tip.ids contains "[0x24]"
+click charwin page plans
+wait 1s
+move charwin bag 19
+wait 700ms
+expect tip.ids contains "[0x30]"
+move charwin board building 7
+wait 700ms
+expect tip.ids contains "[0x3a]"
+move charwin board unit 7
+wait 700ms
+expect tip.ids contains "[0x3b]"
+click charwin page questbook
+wait 1s
+move charwin tab active
+wait 700ms
+expect tip.ids contains "[0x40]"
+move charwin tab solved
+wait 700ms
+expect tip.ids contains "[0x41]"
+click charwin page charinfo
+wait 1s
+move charwin char 0
+wait 700ms
+expect tip.ids contains "[0x8b]"
+# The headings (window at 34, 91; the rows 13 apart).
+move canvas 200 194
+wait 700ms
+expect tip.ids contains "[0x7d]"
+move canvas 540 194
+wait 700ms
+expect tip.ids contains "[0x7f]"
+move canvas 630 194
+wait 700ms
+expect tip.ids contains "[0x80]"
+move canvas 400 207
+wait 700ms
+expect tip.ids contains "[0x7a]"
+move canvas 400 324
+wait 700ms
+expect tip.ids contains "[0x7b]"
+move canvas 400 401
+wait 700ms
+expect tip.ids contains "[0x7c]"
+move canvas 400 220
+wait 700ms
+expect tip.ids contains "[0x6c]"
+move canvas 400 233
+wait 700ms
+expect tip.ids contains "[0x6d]"
+move canvas 400 246
+wait 700ms
+expect tip.ids contains "[0x6e]"
+move canvas 400 259
+wait 700ms
+expect tip.ids contains "[0x6f]"
+move canvas 400 272
+wait 700ms
+expect tip.ids contains "[0x70]"
+move canvas 400 285
+wait 700ms
+expect tip.ids contains "[0x71]"
+move canvas 400 298
+wait 700ms
+expect tip.ids contains "[0x72]"
+capture sheet_de
+click hud Inventory
+wait 1s
+expect ui.inventory == false
+
+# The bindstone at (187, 293): out of the avatar's reach both buttons say so; beside it the free
+# stone offers the bind, and the travel stands next to it.
+setup clear cell 187 293
+setup hero_at 190 293
+key space
+wait 1s
+pan_to cell 187 293
+click cell 187 293
+wait 1s
+expect rts.monument != null
+move rts BindStone
+wait 700ms
+print tip
+expect tip.ids contains "[0x17d]"
+capture bindstone_de
+move rts BindPoints
+wait 700ms
+print tip
+expect tip.ids contains "[0x17c]"
+move canvas 60 700
+wait 700ms
+expect tip.ids contains "[0x116]"
+setup hero_at 215 297
+wait 1s
+expect rts.monument != null
+move rts BindStone
+wait 700ms
+print tip
+expect tip.ids contains "[0x114]"
+capture bindstone_far_de
+move rts BindPoints
+wait 700ms
+print tip
+expect tip.ids contains "[0x114]"
+
+# The human monument at (194, 293): the free stone's claim, then its window with a worker in the
+# making.
+setup select_hero
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+click cell 194 293
+wait 1s
+move rts Claim
+wait 700ms
+print tip
+expect tip.ids contains "[0x172]"
+capture monument_claim_de
+setup select_hero
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+wait 1s
+expect rts.monument != null
+move rts ReleaseMonument
+wait 700ms
+expect tip.ids contains "[0x173]"
+move canvas 20 648
+wait 700ms
+expect tip.ids contains "[0x170]"
+move canvas 20 671
+wait 700ms
+expect tip.ids contains "[0x171]"
+move canvas 145 649
+wait 700ms
+expect tip.ids contains "[0x164]"
+click rts QueueWorker
+click rts QueueWorker
+# The waiting place answers while both are queued; once the first worker is out the head is the
+# second entry and no waiting place is left (0x00A4AEE0's queue: head and six waiting places).
+move rts Queue(1)
+wait 100ms
+expect tip.ids contains "[0xa0]"
+move rts Queue(0)
+wait 100ms
+expect tip.ids contains "[0x9f]"
+capture monument_queue_de
+move canvas 110 726
+wait 400ms
+expect tip.ids contains "[0xa1]"
+wait_until rts.workers >= 1 within 240s
+wait 2s
+# The human worker's quick-access button sits in slot 5: the race row fills from the right
+# (0x009DF550, UI-01-51; human race 1 at x = 967), slot 0 is the dark elves'.
+move group 5
+wait 700ms
+expect tip.ids contains "[0x9e]"
+capture worker_symbol_de
+
+# Several figures selected: a cell of the panel, the same cell highlighted, the group tabs.
+setup spawn 1402 186 300 1 3
+wait 1s
+setup select_own
+wait 1s
+move hud portrait0
+wait 700ms
+print tip
+capture selection_cell_de
+click hud portrait0
+wait 700ms
+move hud Options
+wait 300ms
+move hud portrait0
+wait 700ms
+expect tip.ids contains "[0xa6]"
+capture selection_cell_highlighted_de
+move hud groupdefine1
+wait 700ms
+expect tip.ids contains "[0x99]"
+click hud groupdefine1
+wait 1s
+move hud groupdefine1
+wait 700ms
+expect tip.ids contains "[0x9a]"
+move hud groupselect1
+wait 700ms
+expect tip.ids contains "[0x9d]"
+
+# One hostile figure selected: the attack cell stands under the quick bar's spells.
+setup spawn 1002 193 299 0 1
+wait 500ms
+let e = nearest hostile
+click figure $e
+wait 1s
+expect bar.mode == enemy
+expect bar.attack >= 0
+capture attack_cell_de
+
+expect errors.total == 0

@@ -10,6 +10,7 @@
 #      straight cut (the r42 "hard edge on large water");
 #   5. the start's ground close up: the edge cells' ragged dapple from the decoded overlay
 #      pick (MAP-01-T2), lone cells not squares.
+# owner-review: lake mirror, shore strip, sea horizon, cliff reflection and ground edges
 set covers render
 set windowmode borderless
 set autostart on
@@ -30,6 +31,8 @@ wait 1s
 view 460.6,36.0,352.0,461.0,27.0,302.0
 clock 47
 wait 25s
+# expect: no lake water is drawn in the mirror view; source: header, RENDER-01-67
+expect render.water.first >= 1
 capture review_lake_mirror
 
 # State 2 - the south bank close up: the water fades into the shore, the reflected bank strip.

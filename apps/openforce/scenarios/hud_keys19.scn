@@ -84,12 +84,12 @@ wait_until ui.inventory == true within 30s
 click charwin page questbook
 wait 1s
 expect ui.quest_page == "Questbook"
-click charwin quest 1
+click charwin quest 2
 wait 1s
 move charwin step 0
 wait 1s
 expect hud.mismatches == 0
-move charwin step 1
+move charwin step 2
 wait 1s
 expect hud.mismatches == 0
 move canvas 900 200

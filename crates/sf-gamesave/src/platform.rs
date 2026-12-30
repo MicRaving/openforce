@@ -175,6 +175,38 @@ impl PlatformDump {
         })
     }
 
+    /// The effects the scripts had started on a map the original wrote (SAVE-01-T60), for the
+    /// script host to go on with. Empty for a dump of ours: its host state holds them.
+    pub fn script_effects(&self, world: &World) -> Vec<crate::ScriptEffect> {
+        if self.chunk(crate::extras::DUMP_CHUNK, 0).is_some() {
+            return Vec::new();
+        }
+        crate::retailstate::script_effects(&self.engine_dump(), world)
+    }
+
+    /// What the player had selected on a map the original wrote (SAVE-01-T61): chunk `0x1388` v2
+    /// of the map's engine file. `None` for a dump of ours (it carries our extras) and one
+    /// without the chunk.
+    pub fn picked_selection(&self, world: &World, player: u16) -> Option<crate::Selected> {
+        if self.chunk(crate::extras::DUMP_CHUNK, 0).is_some() {
+            return None;
+        }
+        crate::retailselect::selection(&self.engine_dump(), world, player)
+    }
+
+    /// The six control groups of a map the original wrote (SAVE-01-T61), chunk `0x1389` v1 slots
+    /// 2..=7; `None` for a dump of ours.
+    pub fn picked_groups(&self, world: &World, player: u16) -> Option<Vec<Vec<u16>>> {
+        if self.chunk(crate::extras::DUMP_CHUNK, 0).is_some() {
+            return None;
+        }
+        Some(crate::retailselect::groups(
+            &self.engine_dump(),
+            world,
+            player,
+        ))
+    }
+
     /// The dump as the engine's [`Dump`] view, for the modules that read chunks (`rtssave`, the
     /// AI). Only the fields those readers use are filled in.
     fn engine_dump(&self) -> Dump {
@@ -437,33 +469,11 @@ fn read_lists(r: &mut Reader<'_>) -> Result<Vec<(u16, Vec<u16>)>, SaveGameError>
 /// Capture a map's dynamic state (CAMPAIGN-01-08): the dump chunks `fresh::dump_chunks` builds
 /// from the live world, with the live buildings and the RTS queues, the figures without the
 /// avatar, and the parts OpenForce owns.
+///
+/// For a map being left the caller has run `World::leave_map` first: whatever does not stay on the
+/// map is out of the world by then, and a figure the pass handed to owner 0 is in the dump although
+/// the scripts marked it `NotPersistant` (CAMPAIGN-01-24).
 pub fn capture(input: Capture<'_>) -> Result<PlatformDump, SaveGameError> {
-    capture_leaving(input, &[])
-}
-
-/// The slots among `leaving` (figure slot, the unit it was made as) that still hold that figure:
-/// a slot whose figure is gone or is another unit now (the slot was reused) is not one of them.
-pub fn not_kept_slots(world: &World, leaving: &[(u16, u16)]) -> Vec<u16> {
-    leaving
-        .iter()
-        .filter(|(slot, unit)| {
-            world
-                .figure(*slot)
-                .is_some_and(|f| !f.is_free() && f.unit_id == *unit)
-        })
-        .map(|(slot, _)| *slot)
-        .collect()
-}
-
-/// [`capture`] for a map being left: `leaving` names the figures the scripts spawned with
-/// `NotPersistant = TRUE` (figure slot and the unit it was made as; the engine's "KillOnExit",
-/// SAVE-01-R10). They are not part of the dump. A slot whose figure is gone or is another unit
-/// now (the slot was reused) is not one of them.
-pub fn capture_leaving(
-    input: Capture<'_>,
-    leaving: &[(u16, u16)],
-) -> Result<PlatformDump, SaveGameError> {
-    let not_kept = not_kept_slots(input.world, leaving);
     let stem = map_stem(input.map_path);
     if stem.is_empty() {
         return Err(image("the map path names no file"));
@@ -510,13 +520,8 @@ pub fn capture_leaving(
     }
     // The production queues of the monuments (fresh writes them empty).
     set_chunk(&mut chunks, 0x21, 0, 2, rtssave::write_queues(input.world));
-    // The avatar is the player database, never part of the map's dump (CAMPAIGN-01-12); the
-    // figures that do not stay on a map being left are not in it either (SAVE-01-R10).
-    let left: Vec<u16> = input
-        .avatar
-        .into_iter()
-        .chain(not_kept.iter().copied())
-        .collect();
+    // The avatar is the player database, never part of the map's dump (CAMPAIGN-01-12).
+    let left: Vec<u16> = input.avatar.into_iter().collect();
     if !left.is_empty() {
         if let Some(c) = chunks.iter_mut().find(|c| c.id == 0x10 && c.slot == 0) {
             if let Ok(mut stream) = FigureStream::parse(&c.payload) {
@@ -530,8 +535,8 @@ pub fn capture_leaving(
             }
         }
     }
-    // The formation chunk names members, so a figure the dump leaves out leaves the chunk too
-    // (SAVE-01-R10); the respawn requests and order queues follow (r42; an empty image is no chunk).
+    // The formation chunk names members, so a figure the dump leaves out leaves the chunk too; the
+    // respawn requests and order queues follow (r42; an empty image is no chunk).
     filter_formations(&mut chunks, &left);
     let image = crate::extras::capture_dump_without(input.world, &left);
     if !image.is_empty() {
@@ -553,7 +558,6 @@ pub fn capture_leaving(
         .world
         .loot
         .corpses()
-        .filter(|(handle, _)| !not_kept.contains(handle))
         .map(|(handle, items)| (handle, items.to_vec()))
         .collect();
     Ok(PlatformDump {
@@ -567,6 +571,24 @@ pub fn capture_leaving(
         chests,
         corpses,
     })
+}
+
+/// The slots among `leaving` (figure slot, the unit it was made as) that still hold that figure,
+/// living: a slot whose figure is gone or is another unit now (the slot was reused) is not one of
+/// them. A dead one stays on the map with its corpse: the engine's loop takes the flag's figures
+/// only while `flags & 10` is 0 (0x007270C0, CAMPAIGN-01-24).
+pub fn not_kept_slots(world: &World, leaving: &[(u16, u16)]) -> Vec<u16> {
+    leaving
+        .iter()
+        .filter(|(slot, unit)| {
+            world.figure(*slot).is_some_and(|f| {
+                let down = sf_game::figure::figure_flags::DEAD
+                    | sf_game::figure::figure_flags::RESERVED_ONLY;
+                !f.is_free() && f.unit_id == *unit && f.flags & down == 0
+            })
+        })
+        .map(|(slot, _)| *slot)
+        .collect()
 }
 
 /// The building table (`0x0A`, version 11) of the trailer's dump of the save's own current map,
@@ -707,6 +729,14 @@ pub fn apply(world: &mut World, dump: &PlatformDump) -> Result<Vec<String>, Save
     let stream = FigureStream::parse(&need(0x10, 0, 27)?.payload)
         .map_err(|e| image(&format!("figures: {e}")))?;
     savegame::apply_figures(world, stream).map_err(|e| image(&format!("figures: {e}")))?;
+    // The delayed-event queue (chunk 0x27 v1, loader 0x006EF990): the records resume
+    // their countdowns where the dump took them, as in a save load.
+    if let Some(c) = dump
+        .chunk(crate::CHUNK_DELAYED, 0)
+        .filter(|c| c.version == 1)
+    {
+        world.set_delayed_events(savegame::read_delayed(&c.payload));
+    }
     // The script conditions read the building table (SCRIPT-01-T3); the RTS records below are
     // the full ones.
     if let Some(c) = dump.chunk(0x0A, 0).filter(|c| c.version == 11) {
@@ -714,12 +744,23 @@ pub fn apply(world: &mut World, dump: &PlatformDump) -> Result<Vec<String>, Save
             .map_err(|e| image(&format!("buildings: {e}")))?;
     }
     let view = dump.engine_dump();
+    // The dump's chest rows and store are the state (LOOT-01-10): the world's fresh roll from
+    // the map gave every chest its mark and some items, and `set_chest_items` never removes a
+    // mark, so clear them before the object table restores the dumped marks and the chest store
+    // below restores the dumped contents (a looted chest stays dark, a placed empty one glows).
+    world.loot.clear_chests();
     // The RTS records are independent of the rest of the dump (figures, machines' world, chests,
     // corpses, extras): one the reader refuses is reported and the rest is still restored,
     // never the whole map dropped silently (r67: a short player table did exactly that).
     // Each part the RTS reader refuses is named and the parts after it still restore (the
     // objects and gates, deposits, fields, workers, REVISIT-006); the caller shows the list.
     let mut problems = rtssave::apply_collecting(&view, world);
+    // A map the original wrote says what was running in its own chunks; a dump of ours says it in
+    // its extras chunk (SAVE-01-T60).
+    let from_the_original = dump.chunk(crate::extras::DUMP_CHUNK, 0).is_none();
+    if from_the_original {
+        problems.extend(crate::retailstate::restore(&view, world));
+    }
     // The formations (chunk 0x0E, 0x0070FB25), after the figures they name. The engine's loader
     // takes versions 4 and 3 and ignores other ones.
     if let Some(c) = dump

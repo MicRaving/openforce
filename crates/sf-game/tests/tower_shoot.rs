@@ -121,6 +121,51 @@ fn a_built_tower_shoots_an_enemy_in_reach_without_a_cast_cue() {
     );
 }
 
+/// The shot takes the rank of the crew figure's own level (0x00700C45 -> 0x006F7C2B ->
+/// 0x0066DE20, `best_spell_of_line`), not the row spell: the human tower's crew (unit 833) has
+/// the arrow of level 10 (1524, 14 damage) when it is made, and of 20, 30 and 40 once the figure
+/// stands at those levels (the arrow of 1520 with its 3 damage is the row's, not the level's).
+#[test]
+fn a_tower_crews_arrow_has_the_rank_of_its_level() {
+    let Some(Scene { mut world, .. }) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    // The real world loads the level table (play/world.rs); the scene's fixture does not.
+    let db = sf_data::Database::load(&install_root().unwrap().join("data").join("GameData.cff"))
+        .unwrap();
+    world.xp.catalog = Some(Arc::new(sf_game::experience::XpCatalog::from_database(&db)));
+    let stock = world.rts.stocks.get_mut(1);
+    for g in 0..8u8 {
+        stock.add(sf_game::rts::goods::side_of_race(1), g, 100_000);
+    }
+    let tower = world
+        .place_building(1, 13, Cell::new(180, 286), 0, &[])
+        .unwrap();
+    world.complete_building(tower);
+    let shooter = world
+        .tower_crew(tower)
+        .expect("the completed tower has its crew");
+    assert_eq!(world.figure(shooter).unwrap().unit_id, 833);
+    let damage = |w: &World| {
+        let book = &w.handlers.spellbooks[&shooter];
+        let row = w.handlers.spells.row(book[0]).unwrap();
+        (book[0], row.param(0))
+    };
+    assert_eq!(
+        world.figure(shooter).unwrap().level,
+        10,
+        "the human tower's shooter stands at its row level here"
+    );
+    assert_eq!(damage(&world), (1524, 14), "level 10");
+    // armour221's level, set before the creation pass: the same book at 20, 30 and 40.
+    for (level, want) in [(20u8, 40u32), (30, 70), (40, 138)] {
+        world.figure_mut(shooter).unwrap().level = level;
+        world.give_unit_spells(shooter);
+        assert_eq!(damage(&world).1, want, "level {level}");
+    }
+}
+
 #[test]
 fn a_map_tower_has_its_crew_from_the_first_tick() {
     let Some(Scene { mut world, doc, .. }) = greyfell() else {

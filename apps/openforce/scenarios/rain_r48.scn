@@ -18,6 +18,7 @@
 #   STOPPED    - `weather clear`: the drops stop, everything still wet, the puddles mirror the sky.
 #   DRYING     - the game runs 4x: the puddles shrink, the sheen and the darkening fade.
 #   DRY AGAIN  - back to the dry look.
+# owner-review: the look of rain, puddles, wet sheen and drying
 set covers render
 set windowmode borderless
 set daylight on
@@ -60,6 +61,8 @@ capture dry_d_rts
 weather rain
 view 455.0,31.0,312.0,448.0,27.0,288.0
 wait 8s
+# expect: the rain weather is not in force; source: header (ONSET)
+expect weather contains kind rain
 capture onset_a_figures
 view 461.0,31.0,322.0,457.0,27.5,304.0
 wait 8s
@@ -81,6 +84,9 @@ view 455.0,31.0,312.0,448.0,27.0,288.0
 wait 8s
 print weather
 capture storm_a_figures
+# expect: the storm draws no drops; source: header (STORM)
+expect weather contains kind storm
+expect render.rain.slots > 0
 view 461.0,31.0,322.0,457.0,27.5,304.0
 wait 8s
 capture storm_b_water
@@ -117,6 +123,8 @@ view 452.0,52.0,322.0,462.0,27.0,285.0
 wait 8s
 print weather
 capture drying_c_ground
+# expect: drops still fall while the ground dries; source: header (the drops stop)
+expect render.rain.slots == 0
 view 455.0,31.0,312.0,448.0,27.0,288.0
 wait 8s
 capture drying_a_figures

@@ -31,8 +31,8 @@ pub struct LineRow {
 impl LineRow {
     fn matches(&self, needle: &str) -> bool {
         needle.is_empty()
-            || self.name.to_lowercase().contains(needle)
-            || self.id.to_string() == needle
+            || crate::ui::widgets::search_matches(needle, &self.name)
+            || self.id.to_string() == needle.trim()
     }
 }
 
@@ -81,19 +81,13 @@ pub(super) fn window(ctx: &egui::Context, state: &mut ParticlesState) {
     let Some(mut dialog) = state.assign.take() else {
         return;
     };
-    let mut open = true;
     let mut close = false;
-    egui::Window::new("Assign an effect to a spell")
-        .id(egui::Id::unique("effects-assign"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.set_width(560.0);
-            close = body(ui, state, &mut dialog);
-        });
-    if open && !close {
+    // A modal (EDAUD-51): the editor behind it takes no clicks while it is up.
+    let modal = egui::Modal::new(egui::Id::unique("effects-assign")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        close = body(ui, state, &mut dialog);
+    });
+    if !close && !modal.should_close() {
         state.assign = Some(dialog);
     }
 }
@@ -205,11 +199,7 @@ fn field_words(field: &str) -> String {
 
 fn line_list(ui: &mut egui::Ui, state: &mut ParticlesState, dialog: &mut AssignDialog) {
     widgets::pane_header(ui, Some(Icon::Spell), "Spell line", None);
-    ui.add(
-        crate::ui::widgets::line_edit(&mut dialog.line_search)
-            .desired_width(f32::INFINITY)
-            .hint_text("find by name or line id"),
-    );
+    crate::ui::widgets::search_field(ui, &mut dialog.line_search, "Find by name or line id");
     let needle = dialog.line_search.trim().to_lowercase();
     let mut chosen = None;
     egui::ScrollArea::vertical()
@@ -250,11 +240,7 @@ fn line_list(ui: &mut egui::Ui, state: &mut ParticlesState, dialog: &mut AssignD
 
 fn effect_list(ui: &mut egui::Ui, state: &mut ParticlesState, dialog: &mut AssignDialog) {
     widgets::pane_header(ui, Some(Icon::Sparkles), "Effect", None);
-    ui.add(
-        crate::ui::widgets::line_edit(&mut dialog.effect_search)
-            .desired_width(f32::INFINITY)
-            .hint_text("find an effect"),
-    );
+    crate::ui::widgets::search_field(ui, &mut dialog.effect_search, "Find an effect");
     let needle = dialog.effect_search.trim().to_lowercase();
     let chosen_now = state.chosen_effect();
     let mut chosen = None;

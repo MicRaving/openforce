@@ -49,6 +49,12 @@ const LID_FLOOR: f32 = 0.7;
 /// ... but no brighter than this share of the painted socket around it (the upper ring's skin,
 /// FACE-02-16, ours: the male hero's closed lid was lifted to 0.51 inside a 0.34 socket).
 const LID_SOCKET_MATCH: f32 = 1.1;
+/// The lower lid's margin is lifted to no more than this share of the skin below the lid (the
+/// lower ring's, FACE-02-63, ours: red_ponytail's margin needs the cheek's brightness beside a
+/// socket shadow, a hooded face has no such light).
+const LID_BELOW_MATCH: f32 = 1.25;
+/// The drawn iris's fibre pattern's mean (`0.88 + 0.12 * sin * sin`, ours, heroface81).
+const IRIS_FIBRE_MEAN: f32 = 0.88;
 /// The nostrils' insides (FACE-02-16, ours): within `NOSTRIL_REGION` x the nostrils' reach of
 /// the nose base, skin whose normal faces up (`NOSTRIL_UP`: dot with up, from / whole), that
 /// lies above the nose base (`NOSTRIL_ABOVE`, head widths) and, FACE-02-30, within
@@ -59,7 +65,11 @@ const NOSTRIL_UP: (f32, f32) = (0.1, 0.5);
 const NOSTRIL_ABOVE: (f32, f32) = (-0.004, 0.006);
 const NOSTRIL_SIDE: (f32, f32) = (0.45, 0.6);
 const NOSTRIL_COVER: f32 = 0.1;
-const NOSTRIL_SHADE: f32 = 0.1;
+/// ... darkens to this share of its colour at the cavity's centre. 0.4 (facepolish79): at
+/// 0.1 the cavity core took the harmonic fill of its dark neighbours times 0.1 - two pure
+/// black slots in Rohen's bake (`figure_boss_rohen`), where the shipped paint's nostril dots
+/// are a dark brown at about a third of the nose skin's brightness.
+const NOSTRIL_SHADE: f32 = 0.4;
 /// A painted nostril (FACE-02-30, ours): paint darker than this share of the nose's skin,
 /// above this share of the way from the nose's base down to the mouth.
 const NOSTRIL_PAINT_DARK: f32 = 0.75;
@@ -534,6 +544,10 @@ const PLACED_FIND_REACH: f32 = 0.2;
 /// find nearest the placed position (within [`PLACED_FIND_REACH`]) takes that position, or
 /// the position is added. Returns each placed eye's name and how far its find was, head widths.
 pub fn place_overridden_eyes(host: &Host, eyes: &mut Vec<features::Eye>) -> Vec<(String, f32)> {
+    // FACE-02-53: a sure pair beat the override in the fit already.
+    if eyes.iter().any(|e| e.paired) {
+        return Vec::new();
+    }
     let l = &host.rig.landmarks;
     let placed: Vec<(&str, V3)> = [("eye_left", l.eye_left.pos), ("eye_right", l.eye_right.pos)]
         .into_iter()
@@ -567,6 +581,7 @@ fn place_eyes(eyes: &mut Vec<features::Eye>, placed: &[(&str, V3)], hw: f32) -> 
                     position: pos,
                     shift: 0.0,
                     confidence: f32::INFINITY,
+                    paired: false,
                 });
             }
         }
@@ -612,7 +627,16 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         let forward = v3::normalize(f.forward);
         let up = v3::normalize(f.up);
         let side = v3::normalize(v3::cross(up, forward));
-        let align = lids::rigid_eye_regions(template, &mut fit, &mut carried, forward, up, side);
+        let slant = crate::slant::opening(host, &fit, [forward, up, side]);
+        let align = lids::rigid_eye_regions(
+            template,
+            &mut fit,
+            &mut carried,
+            forward,
+            up,
+            side,
+            slant.as_ref(),
+        );
         let edits = [host.overrides.eyeball(0), host.overrides.eyeball(1)];
         let balls = lids::rigid_eyeballs(template, &mut fit, forward, up, side, edits);
         let mouth = crate::mouth::place(
@@ -1018,6 +1042,20 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
     // lid's edge that travels with it.
     // FACE-02-13: the lidness of a vertex is its largest motion under the eye's own shapes, in
     // eye-opening widths (`lidpaint`).
+    let eye_axes: [(V3, V3); 2] = [0, 1].map(|k| {
+        // FACE-02-64: along and across each eye's slit.
+        let tilt = eye_regions[k].slant[0];
+        if tilt == 0.0 {
+            return (side, up);
+        }
+        let out = v3::sub(eye_centres[k], eye_centres[1 - k]);
+        let out = v3::scale(side, if v3::dot(out, side) < 0.0 { -1.0 } else { 1.0 });
+        let (s, c) = tilt.sin_cos();
+        (
+            v3::add(v3::scale(out, c), v3::scale(up, s)),
+            v3::sub(v3::scale(up, c), v3::scale(out, s)),
+        )
+    });
     let opening = eye_regions
         .iter()
         .map(|r| r.width * hw)
@@ -1055,9 +1093,9 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
             .enumerate()
             .map(|(v, p)| {
                 let mut down = 0.0f32;
-                for name in ["eyeBlink_L", "eyeBlink_R"] {
+                for (k, name) in ["eyeBlink_L", "eyeBlink_R"].into_iter().enumerate() {
                     if let Some(d) = shapes.get(name).and_then(|d| d.get(v)) {
-                        let u = v3::dot(*d, up);
+                        let u = v3::dot(*d, eye_axes[k].1);
                         if u.abs() > down.abs() {
                             down = u;
                         }
@@ -1066,7 +1104,8 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                 let by_motion = 1.0 - v3::smoothstep(-0.01 * opening, 0.01 * opening, down);
                 let above = eye_centres
                     .iter()
-                    .map(|c| v3::dot(v3::sub(*p, *c), up))
+                    .zip(&eye_axes)
+                    .map(|(c, axes)| v3::dot(v3::sub(*p, *c), axes.1))
                     .min_by(|a, b| a.abs().total_cmp(&b.abs()))
                     .unwrap_or(0.0);
                 let by_height = v3::smoothstep(-0.05 * opening, 0.05 * opening, above);
@@ -1297,6 +1336,54 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         )
         .unwrap_or(lid_colour)
     });
+    // The painted eyes' colours (FACE-02-30): per eyeball, its painted eye, sampled on a dense
+    // grid and sorted into skin, white, dark and iris; both eyes read as a pair (FACE-02-34).
+    let eye_reads: [(eyepaint::EyeSamples, [f32; 3]); 2] = [0, 1].map(|k| {
+        let pc = painted_eyes.get(k).copied().unwrap_or(eye_centres[k]);
+        // FACE-02-12's colour, for the record: the middle of a square's paint by brightness.
+        let legacy = {
+            let mut list = patch(pc, 0.025);
+            list.sort_by(|a, b| lum(*a).total_cmp(&lum(*b)));
+            let n = list.len();
+            list.get(n / 10..(n * 2) / 3)
+                .and_then(|s| {
+                    let m = s
+                        .iter()
+                        .fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+                    (!s.is_empty()).then(|| m.map(|x| x / s.len() as f32))
+                })
+                .map_or([0.30, 0.22, 0.15], |m| {
+                    eyepaint::hold_lum(m, eyepaint::LEGACY_IRIS_LUM)
+                })
+        };
+        let samples = eyepaint::EyeSamples::sample(|x, y| {
+            paint_at(v3::add(
+                pc,
+                v3::add(
+                    v3::scale(side, x * eye_radius),
+                    v3::scale(up, y * eye_radius),
+                ),
+            ))
+        });
+        (samples, legacy)
+    });
+    let [(samples_l, legacy_l), (samples_r, legacy_r)] = eye_reads;
+    let eye_paint: [eyepaint::EyePaint; 2] = eyepaint::read_pair(
+        [samples_l, samples_r],
+        [cheeks[0], cheeks[1]],
+        [legacy_l, legacy_r],
+    );
+    if std::env::var_os("OPENFORCE_FACE_DEBUG").is_some() {
+        for (k, e) in eye_paint.iter().enumerate() {
+            eprintln!(
+                "bake eye{k}: white {:?} iris {:?} whites {} disc {} between {} pupil {:?} lashes {:?} thick {:.2} (radius {:.3} widths) black flanks {:.2} bright middle {:.2} solid {:?}",
+                e.white, e.iris_raw, e.whites, e.disc, e.between, e.pupil, e.lashes, e.lash_thick, eye_radius / opening, eyepaint::black_flanks(e, cheeks[k]), eyepaint::bright_middle(e).0, e.solid
+            );
+        }
+    }
+    // Eyes that glow all over (the undead Rohan's): the paint round them is their glow, no skin,
+    // and stays on the lids (FACE-02-63, lane face166).
+    let glows = (0..2).all(|k| eye_paint[k].solid.is_some_and(|c| lum(c) > lum(cheeks[k])));
     // --- the lid skin (FACE-02-14) ----------------------------------------------------------
     // Made per welded template vertex, so it is continuous across the UV seams (`lidblend`).
     let blend = {
@@ -1401,10 +1488,11 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         let painted_ellipse = |p: V3| -> f32 {
             painted_eyes
                 .iter()
-                .map(|pc| {
+                .zip(&eye_axes)
+                .map(|(pc, (along, across))| {
                     let d = v3::sub(p, *pc);
-                    let x = v3::dot(d, side) / (1.15 * eye_radius);
-                    let y = v3::dot(d, up) / (0.55 * eye_radius);
+                    let x = v3::dot(d, *along) / (1.15 * eye_radius);
+                    let y = v3::dot(d, *across) / (0.55 * eye_radius);
                     1.0 - v3::smoothstep(1.0, 1.6, (x * x + y * y).sqrt())
                 })
                 .fold(0.0f32, f32::max)
@@ -1426,11 +1514,25 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                 list.get(i).copied().unwrap_or(cheeks[k])
             })
         });
+        if std::env::var_os("OPENFORCE_FACE_DEBUG").is_some() {
+            for k in 0..2 {
+                eprintln!(
+                    "lower lid {k}: cheek {:.3}, skin below the lid {:.3}, ratio {:.2}",
+                    lum(cheeks[k]),
+                    lum(skin_ref[k][0]),
+                    lum(cheeks[k]) / lum(skin_ref[k][0]).max(1e-3)
+                );
+            }
+        }
         let skin_at = |k: usize, upper: f32| lidblend::mix(skin_ref[k][0], skin_ref[k][1], upper);
         let trust: Vec<f32> = (0..n_w)
             .map(|s| {
                 if !sampled[s] {
                     return 0.0;
+                }
+                let shown = v3::smoothstep(0.15, 0.55, v3::dot(wnormal[s], forward));
+                if glows {
+                    return (1.0 - painted_ellipse(wpos[s])) * shown;
                 }
                 let cheek = cheeks[eye_of[s]];
                 let lower = 1.0 - wlid[s].2.clamp(0.0, 1.0);
@@ -1438,7 +1540,7 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                     * lower_margin_trust(g[s], lower)
                     * (1.0 - painted_ellipse(wpos[s]))
                     * (1.0 - lidpaint::white_amount(data[s], cheek))
-                    * v3::smoothstep(0.15, 0.55, v3::dot(wnormal[s], forward))
+                    * shown
             })
             .collect();
         let free: Vec<bool> = (0..n_w).map(|s| sampled[s] && g[s] < BLEND_FREE).collect();
@@ -1462,6 +1564,29 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
             if have < floor {
                 colour[s] = colour[s].map(|x| (x * floor / have).min(1.0));
             }
+            // Avatarface80: the lower lid's margin band, visible at rest under the
+            // eyeball, takes the same lift toward the cheek's brightness (by its
+            // share of the lower lid, inside the mask's whole-to-gone geodesic).
+            // Its fill otherwise comes from the trusted paint around the painted
+            // eye - the painted socket shadow - and the band sits in the modelled
+            // socket's trough, whose normals turn away from the light: measured
+            // bake 0.34-0.44 of the cheek's on red_ponytail (its modelled opening
+            // is smaller than its painted eye), reading as a dark grey crescent
+            // under the eye. The floor is therefore past the cheek's own
+            // brightness - the margin shade and the trough's lighting bring the
+            // rendered band back to about the cheek's - while the painted shadow
+            // below the margin, outside the mask, is unaffected.
+            let lower_share = (1.0 - u)
+                * (1.0 - v3::smoothstep(0.12, 0.5, g[s]))
+                * if u < 0.5 { 1.0 } else { 0.0 };
+            // Lane face166 (FACE-02-63): but not far past the skin below the lid. Under a hood
+            // the cheek is lit and the eyes' surroundings are painted black: the margins of
+            // `human_mentalist_warm` glowed orange there.
+            let floor_lo = lum(cheeks[k]).min(LID_BELOW_MATCH * lum(skin_ref[k][0])) * lower_share;
+            let have_lo = lum(colour[s]).max(1e-3);
+            if have_lo < floor_lo {
+                colour[s] = colour[s].map(|x| (x * floor_lo / have_lo).min(1.0));
+            }
         }
         // The painted darkness under the eye (the open eye's painted lower lid): the host's
         // brightness against the fill's, held to 70-100 %, as its own membrane - a painted
@@ -1480,7 +1605,16 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
             let keep: Vec<f32> = (0..n_w)
                 .map(|s| {
                     if sampled[s] {
-                        1.0 - lidpaint::white_amount(data[s], cheeks[eye_of[s]])
+                        // Avatarface80: off the painted eye, as trust is. Inside the
+                        // painted eye's ellipse the host paint is iris and lash, not
+                        // socket shading; where the modelled opening is smaller than
+                        // the painted eye (red_ponytail), the lower lid there took the
+                        // iris's darkness as a grey crescent under the eye. The
+                        // membrane fills it from the skin around instead; the painted
+                        // socket shadow *below* the painted eye (outside the ellipse)
+                        // still stays.
+                        (1.0 - lidpaint::white_amount(data[s], cheeks[eye_of[s]]))
+                            * (1.0 - painted_ellipse(wpos[s]))
                     } else {
                         0.0
                     }
@@ -1582,10 +1716,11 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
     let painted_ellipse_at = |p: V3| -> f32 {
         painted_eyes
             .iter()
-            .map(|pc| {
+            .zip(&eye_axes)
+            .map(|(pc, (along, across))| {
                 let d = v3::sub(p, *pc);
-                let x = v3::dot(d, side) / (1.15 * eye_radius);
-                let y = v3::dot(d, up) / (0.55 * eye_radius);
+                let x = v3::dot(d, *along) / (1.15 * eye_radius);
+                let y = v3::dot(d, *across) / (0.55 * eye_radius);
                 1.0 - v3::smoothstep(1.0, 1.6, (x * x + y * y).sqrt())
             })
             .fold(0.0f32, f32::max)
@@ -1598,50 +1733,6 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         let k = (l.clamp(0.62, 0.82)) / l;
         c.map(|x| (x * k).min(0.92))
     };
-    let sclera_colour = {
-        let mut list = Vec::new();
-        for c in eye_centres {
-            list.extend(patch(c, 0.5 * eye_radius / hw));
-        }
-        median(list, 0.92).map_or([0.86, 0.82, 0.76], sclera_tint)
-    };
-    // The painted eyes' colours (FACE-02-30): per eyeball, its painted eye, sampled on a dense
-    // grid and sorted into skin, white, dark and iris; both eyes read as a pair (FACE-02-34).
-    let eye_reads: [(eyepaint::EyeSamples, [f32; 3]); 2] = [0, 1].map(|k| {
-        let pc = painted_eyes.get(k).copied().unwrap_or(eye_centres[k]);
-        // FACE-02-12's colour, for the record: the middle of a square's paint by brightness.
-        let legacy = {
-            let mut list = patch(pc, 0.025);
-            list.sort_by(|a, b| lum(*a).total_cmp(&lum(*b)));
-            let n = list.len();
-            list.get(n / 10..(n * 2) / 3)
-                .and_then(|s| {
-                    let m = s
-                        .iter()
-                        .fold([0.0f32; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
-                    (!s.is_empty()).then(|| m.map(|x| x / s.len() as f32))
-                })
-                .map_or([0.30, 0.22, 0.15], |m| {
-                    eyepaint::hold_lum(m, eyepaint::LEGACY_IRIS_LUM)
-                })
-        };
-        let samples = eyepaint::EyeSamples::sample(|x, y| {
-            paint_at(v3::add(
-                pc,
-                v3::add(
-                    v3::scale(side, x * eye_radius),
-                    v3::scale(up, y * eye_radius),
-                ),
-            ))
-        });
-        (samples, legacy)
-    });
-    let [(samples_l, legacy_l), (samples_r, legacy_r)] = eye_reads;
-    let eye_paint: [eyepaint::EyePaint; 2] = eyepaint::read_pair(
-        [samples_l, samples_r],
-        [cheeks[0], cheeks[1]],
-        [legacy_l, legacy_r],
-    );
     // The nose's base (the five nostril landmarks) and how far its nostrils reach (ours: 60 %
     // of the base's width around its middle); the skin there, for the nostrils' shadow.
     let nose_base = mean_pos(&[
@@ -1774,7 +1865,7 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                 let in_white_zone =
                     (x / (2.0 * eye_radius)).powi(2) + (y / (0.6 * eye_radius)).powi(2) < 1.0;
                 let white = match raw {
-                    Some(r) if in_white_zone => lidpaint::white_amount(r, cheeks[k]),
+                    Some(r) if in_white_zone && !glows => lidpaint::white_amount(r, cheeks[k]),
                     _ => 0.0,
                 };
                 if alpha > 0.0 || white > 0.0 {
@@ -1787,6 +1878,9 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                         details[k].at(x / (DETAIL_PATCH * hw), y / (DETAIL_PATCH * hw));
                     // How far the host's texel is skin (`lidblend::trust`), off the painted eye.
                     let raw_trust = raw.map_or(0.0, |r| {
+                        if glows {
+                            return 1.0 - painted_ellipse_at(t.point);
+                        }
                         lidblend::trust(
                             r,
                             lidblend::mix(blend.7[k][0], blend.7[k][1], upper),
@@ -1796,6 +1890,8 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                             * (1.0 - white)
                     });
                     let detail = match raw {
+                        // The cheek's wrinkles are not the glow's.
+                        _ if glows => 1.0,
                         Some(r) => {
                             let own = (lidblend::lum(r) / smooth_lum.max(1e-3)).clamp(0.8, 1.25);
                             cheek_detail + (own - cheek_detail) * raw_trust
@@ -1804,14 +1900,28 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                     };
                     let w = upper.clamp(0.0, 1.0);
                     let lash = blend.4[k][0] + (blend.4[k][1] - blend.4[k][0]) * w;
-                    let shade = lidblend::margin_shade(g, lash, upper, crease);
+                    let shade = lidblend::crease_shade(upper, crease);
+                    let line = lidblend::lash_line(
+                        g,
+                        lash,
+                        upper,
+                        eye_paint[k].lash_thick * eye_radius / opening,
+                    );
                     // Under the eye the painted lower lid's darkness stays, in the skin's hue (so
                     // the open eye keeps its painted shading, and a painted lash stroke is no
-                    // streak).
-                    let colour = colour.map(|c| c * (1.0 + (dark - 1.0) * (1.0 - w)));
+                    // streak) - outside the lid mask, on the cheek below the painted eye.
+                    // Inside the mask (the lid margin band under the eyeball) it is
+                    // suppressed (avatarface80): there the darkness read as a grey
+                    // crescent on the lid skin itself (red_ponytail), and the lift
+                    // above already sets that band's brightness.
+                    let colour =
+                        colour.map(|c| c * (1.0 + (dark - 1.0) * (1.0 - w) * (1.0 - alpha)));
                     let fill = colour.map(|c| {
                         (c * shade * (1.0 + (detail - 1.0) * DETAIL_STRENGTH)).clamp(0.0, 1.0)
                     });
+                    // FACE-02-54: the lids end in the painted lash lines.
+                    let painted = eye_paint[k].lashes.map(|[lo, hi]| lidblend::mix(lo, hi, w));
+                    let fill = lidblend::mix(fill, lidblend::lash_colour(fill, painted, w), line);
                     // The host's paint stays where it is skin; its painted lower lid, lash and
                     // iris strokes (blue-grey, purple) and the grey rim of a painted white take
                     // the membrane's colour over the whole mask, softly by their trust. Above
@@ -1935,9 +2045,22 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                 let d = v3::sub(t.point, mouth);
                 let dy = (v3::dot(d, up) / mouth_half).abs();
                 let dx = v3::dot(d, side).abs() / mouth_half;
+                // Heroface81: not the lower lip's top. Below the lip line a surface turned
+                // up is seen from the front and from any camera above the mouth - the lower
+                // lip's own top, not the inward-turned underside the inner tone is for. In
+                // the inner lip's darker tone it read as the inside of a parted mouth at rest
+                // (the default female avatar, whose modelled lower lip shows its top as a band
+                // 1-2 mm tall from the front): it takes the lip map's paint (the painted
+                // lower lip) instead.
+                let lower_top = if v3::dot(d, up) < 0.0 {
+                    v3::smoothstep(0.1, 0.35, v3::dot(t.normal, up))
+                } else {
+                    0.0
+                };
                 let band = (1.0 - v3::smoothstep(LIP_BAND.0, LIP_BAND.1, dy))
                     * (1.0 - v3::smoothstep(1.0, 1.2, dx))
-                    * (1.0 - v3::smoothstep(LIP_TURN.0, LIP_TURN.1, ahead));
+                    * (1.0 - v3::smoothstep(LIP_TURN.0, LIP_TURN.1, ahead))
+                    * (1.0 - lower_top);
                 // FACE-02-31: on and round the lips, the paint the lip map gives, laid over the
                 // projection's by the map's weight.
                 let mapped = lip_paint(t.point);
@@ -1966,7 +2089,7 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
                             LIP_LIGHT.0 + 0.1,
                             lum(c) / lum(lip).max(1e-3),
                         );
-                        let k = (band * over_inner).max(front);
+                        let k = (band * over_inner).max(front * (1.0 - lower_top));
                         if k <= 0.0 {
                             return match mapped {
                                 Some(_) => tag(Decision::Moved(c), [0.6, 0.0, 0.6]),
@@ -2126,13 +2249,41 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         };
         let pupil = limbus / 3.0;
         // The painted iris's colour (FACE-02-30).
-        let iris_colour = eye_paint[usize::from(part == Part::EyeballR)].iris;
+        let eye = &eye_paint[usize::from(part == Part::EyeballR)];
+        // Heroface81: the drawn iris's pattern (the limbus ring, the lighter middle, the
+        // fibres) darkens it on average (to 0.79 of its colour); the colour it is drawn with is
+        // lifted by that mean so the drawn iris band's mean is the painted iris's (the default
+        // female's baked iris band averaged (67, 70, 44) under a read of (82, 87, 54)).
+        let iris_colour = {
+            let (mut sum, mut area) = (0.0f32, 0.0f32);
+            let from = pupil / limbus;
+            for i in 0..64 {
+                let r = from + (1.0 - from) * (i as f32 + 0.5) / 64.0;
+                let ring = 1.0 - 0.55 * v3::smoothstep(0.8, 1.0, r);
+                let inner = 1.0 + 0.25 * (1.0 - v3::smoothstep(0.33, 0.6, r));
+                let edge = v3::smoothstep(from, from + 0.06, r);
+                sum += r * ring * inner * edge * IRIS_FIBRE_MEAN;
+                area += r;
+            }
+            let mean = if area > 0.0 { sum / area } else { 1.0 };
+            let peak = eye.iris.iter().copied().fold(1e-3f32, f32::max);
+            let lift = (1.0 / mean.max(0.3)).min(1.0 / peak);
+            eye.iris.map(|c| (c * lift).min(1.0))
+        };
         // The white: this eye's painted white where one was found (FACE-02-30), under the
-        // same tint rule as before.
-        let sclera_colour = eye_paint[usize::from(part == Part::EyeballR)]
-            .white
-            .map_or(sclera_colour, sclera_tint);
+        // same tint rule as before; where the paint has no white (a solid black eye, a
+        // glowing one) the sclera follows the eye's own colour (irispaint71), so a black eye
+        // is black instead of a grey-white ball round a black iris.
+        let sclera_colour = eye.white.map_or_else(
+            || eyepaint::hold_lum(eye.iris_raw, (0.05, 0.9)),
+            sclera_tint,
+        );
+        // FACE-02-54: an eye painted in one colour, black or glowing, is that colour all over.
+        let sclera_colour = eye.solid.unwrap_or(sclera_colour);
         let eye_colour = |q: V3| -> [f32; 3] {
+            if let Some(c) = eye.solid {
+                return c;
+            }
             let d = v3::normalize(v3::sub(q, centre));
             let theta = v3::dot(d, axis).clamp(-1.0, 1.0).acos();
             // Fibres: a fixed pattern around the axis (deterministic).
@@ -2247,6 +2398,9 @@ pub fn build(template: &Template, host: &Host, options: &FitOptions, paint: Pain
         .filter(|p| matches!(p.part, Part::Teeth | Part::GumsTongue))
         .flat_map(|p| p.triangles.iter().copied())
         .collect();
+    if let Some(jaw) = shapes.get_mut("jawOpen") {
+        crate::mouth::ease_jaw(&positions, jaw, skin_tris, &source);
+    }
     let same = |v: u32| source.get(v as usize).copied().unwrap_or(v);
     stats.neutral_crossings = crossings(&positions, skin_tris, None, &same);
     let template_positions: Vec<V3> = source
@@ -3074,11 +3228,14 @@ impl Insert {
                 .unwrap_or([0.0; 3])
         };
         // The same landmarks on the rest pose: an orc's upper lip parts there over its painted
-        // fangs (FACE-02-35), so the opening is where the lips are at rest.
+        // fangs (FACE-02-35), so the opening is where the lips are at rest. The rest pose has the
+        // insert's own vertices, which `source` leads back to the template's (lane face166: read
+        // by the template's numbers it was anywhere on the face).
         let at_rest = |k: usize| {
             LANDMARK_68
                 .get(k)
-                .and_then(|v| rest.get(*v as usize))
+                .and_then(|v| self.source.iter().position(|s| s == v))
+                .and_then(|v| rest.get(v))
                 .copied()
                 .unwrap_or([0.0; 3])
         };
@@ -3500,6 +3657,7 @@ mod tests {
             position: p,
             shift: 0.0,
             confidence: 5.0,
+            paired: false,
         };
         // Finds 0.15 hw above the placed left eye (a brow) and on the unplaced right eye.
         let mut eyes = vec![eye([0.2, 0.15, 0.0]), eye([-0.2, 0.0, 0.0])];

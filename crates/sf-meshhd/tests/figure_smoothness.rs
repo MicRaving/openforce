@@ -9,8 +9,10 @@
 //!    material seams straight, two segments per edge) is measured beside the new one, which must
 //!    cut it well below.
 //! 2. **No cracks** (`figure_seams_stay_closed`): a figure is split into submeshes by material;
-//!    every source seam edge comes back as `segments` HD edges both submeshes share, and no new
-//!    open edge appears.
+//!    every source seam edge comes back as `segments` HD edges both submeshes share at one place,
+//!    and no new open edge appears. Faces are counted as geometry: a triangle stored twice in the
+//!    same cyclic order is one face, a triangle without area covers no edge; and the gap between
+//!    the two sides of every HD seam edge is measured, not assumed (see the test).
 //! 3. **Skins stay bound, nothing fails** (`figure_skins_stay_bound`): every figure converts with
 //!    its skin, every referenced source vertex keeps its position, every vertex's influences sum
 //!    to one on bones the skeleton has, and the box grows by a bounded amount.
@@ -36,10 +38,17 @@ use sf_meshhd::{build, Category, ControlNormals, HdOptions, HdStats, Patch};
 
 /// An outline vertex turning by more than this (degrees) is a visible polygon corner.
 const KINK_DEG: f32 = 20.0;
+/// How much of an axis of the box the smooth surface may lose at a tip (FACE-02-71).
+const MAX_SHRINK: f32 = 0.02;
 /// The grid of the position checks (mesh units): far below the converter's 1e-4 weld cell, so
 /// two distinct new points beside a sliver triangle are never merged, while a seam's two sides
 /// (bit-identical new points) still meet.
 const GRID: f32 = 1.0e-6;
+/// The doubled-area norm under which a triangle is a line: the surface's own `FLAT` (FACE-02-71).
+const FLAT: f32 = 1.0e-10;
+/// The largest gap the two sides of an HD seam edge may have apart (metres); the surface shares one
+/// place between the parts, so it measures 0.
+const MAX_SEAM_GAP: f32 = 1.0e-6;
 
 fn corpus() -> Option<PathBuf> {
     std::env::var_os("SPELLFORCE_CORPUS")
@@ -379,6 +388,71 @@ fn boundary_keys(part: &Part) -> BTreeSet<([i64; 3], [i64; 3])> {
         .collect()
 }
 
+/// The source faces as geometry: a face stored twice in the same cyclic order in one part (the
+/// same triangle written twice) counts once, a face with no area (`FLAT`) covers no edge. Both are
+/// no face to the smooth surface either (it keeps the first copy, and a line has no side): measured
+/// on 40 figures the 268 copies had the very same vertices (gap 0) and the 17 slivers were under
+/// 1e-10 m2; without this the HD mesh counted 3 open edges per vanished face where the source
+/// counted the copies as two faces on the edge.
+fn faces_as_geometry(part: Part) -> Part {
+    let mut seen: BTreeSet<[u32; 3]> = BTreeSet::new();
+    let mut faces = Vec::with_capacity(part.faces.len());
+    for f in part.faces {
+        let (a, b, c) = (
+            part.positions[f[0] as usize],
+            part.positions[f[1] as usize],
+            part.positions[f[2] as usize],
+        );
+        let n = cross(sub(b, a), sub(c, a));
+        if dot(n, n).sqrt() <= FLAT {
+            continue;
+        }
+        let low = (1..3).fold(0, |m, k| if f[k] < f[m] { k } else { m });
+        if seen.insert([f[low], f[(low + 1) % 3], f[(low + 2) % 3]]) {
+            faces.push(f);
+        }
+    }
+    Part {
+        positions: part.positions,
+        faces,
+    }
+}
+
+/// The largest distance (metres) between the two sides of any HD boundary edge that two parts
+/// share (the same edge by welded position): the crack itself. A boundary edge no other part has
+/// is an open border (the source's own); this looks only where the mesh should be closed.
+fn seam_gap(parts: &[Part]) -> f32 {
+    /// By a welded edge, the ends of each part's boundary edge there.
+    type Sides = BTreeMap<([i64; 3], [i64; 3]), Vec<[[f32; 3]; 2]>>;
+    let mut sides: Sides = BTreeMap::new();
+    for part in parts {
+        for ((a, b), fs) in edge_faces(part) {
+            if fs.len() != 1 {
+                continue;
+            }
+            let (from, to) = (part.positions[a as usize], part.positions[b as usize]);
+            let (x, y) = (q(from), q(to));
+            let key = if x <= y { (x, y) } else { (y, x) };
+            sides.entry(key).or_default().push([from, to]);
+        }
+    }
+    let dist = |a: [f32; 3], b: [f32; 3]| {
+        let d = sub(a, b);
+        dot(d, d).sqrt()
+    };
+    let mut worst = 0.0f32;
+    for all in sides.values() {
+        for i in 1..all.len() {
+            let [a, b] = all[0];
+            let [r, s] = all[i];
+            let same = dist(a, r).max(dist(b, s));
+            let turned = dist(a, s).max(dist(b, r));
+            worst = worst.max(same.min(turned));
+        }
+    }
+    worst
+}
+
 /// (boundary edges another part shares, boundary edges no other part has).
 fn seam_counts(parts: &[Part]) -> (usize, usize) {
     let keyed: Vec<_> = parts.iter().map(boundary_keys).collect();
@@ -407,23 +481,41 @@ fn figure_seams_stay_closed() {
     };
     let mut failures = Vec::new();
     let (mut src_shared, mut hd_shared) = (0usize, 0usize);
+    let mut worst_gap = (0.0f32, String::new());
     for f in figures(&corpus) {
         let (hd, stats) = convert(&f, &opts());
         // The segments the model actually got (3 is not a power of two: not `1 << level`).
         let segments = stats.segments as usize;
-        let (s_shared, s_open) = seam_counts(&source_parts(&f.msb));
-        let (h_shared, h_open) = seam_counts(&hd_parts(&hd));
+        let source: Vec<Part> = source_parts(&f.msb)
+            .into_iter()
+            .map(faces_as_geometry)
+            .collect();
+        let parts = hd_parts(&hd);
+        let (s_shared, s_open) = seam_counts(&source);
+        let (h_shared, h_open) = seam_counts(&parts);
+        let gap = seam_gap(&parts);
+        if gap > worst_gap.0 {
+            worst_gap = (gap, f.stem.clone());
+        }
         src_shared += s_shared;
         hd_shared += h_shared;
-        if h_shared < s_shared * segments || h_open > s_open * segments {
+        // Every seam edge is there segments times (not fewer and not more), no open edge is new,
+        // and the two sides of a seam stand at the same place to the bit.
+        if h_shared != s_shared * segments || h_open > s_open * segments || gap > MAX_SEAM_GAP {
             failures.push(format!(
                 "{}: source shared {s_shared} open {s_open}; hd shared {h_shared} open {h_open} \
-                 (x{segments})",
-                f.stem
+                 (x{segments}); seam gap {:.4} mm",
+                f.stem,
+                gap * 1000.0
             ));
         }
     }
-    println!("seam edges: source {src_shared}, hd {hd_shared}");
+    println!(
+        "seam edges: source {src_shared}, hd {hd_shared}; largest gap between the two sides of a \
+         seam edge {:.4} mm ({})",
+        worst_gap.0 * 1000.0,
+        worst_gap.1
+    );
     assert!(
         failures.is_empty(),
         "{} figures with cracks:\n{}",
@@ -456,7 +548,13 @@ fn figure_skins_stay_bound() {
             skinned += 1;
         }
         let bones = hd.bones.len();
-        // Every referenced source vertex is still there (the patch interpolates).
+        if !stats.smooth {
+            failures.push(format!("{}: fell back to patches", f.stem));
+        }
+        // Retired clause (FACE-02-71, the owner's yes to the smooth surface 2026-12-26): r59 held
+        // every source vertex in place, because the patches interpolate. The smooth surface irons
+        // the bends out and leaves the vertices by some millimetres; it holds the size instead
+        // (below). The clause still guards the patches a figure falls back to.
         let out: BTreeSet<[i64; 3]> = hd
             .submeshes
             .iter()
@@ -471,7 +569,7 @@ fn figure_skins_stay_bound() {
             })
             .filter(|p| !out.contains(&q(*p)))
             .count();
-        if moved > 0 {
+        if moved > 0 && !stats.smooth {
             failures.push(format!("{}: {moved} source vertex uses moved", f.stem));
         }
         for (si, s) in hd.submeshes.iter().enumerate() {
@@ -522,7 +620,8 @@ fn figure_skins_stay_bound() {
             let axis = (shi[k] - slo[k]).max(1e-6);
             growth = growth.max((slo[k] - hlo[k]).max(hhi[k] - shi[k]).max(0.0) / axis);
             let shrink = (hlo[k] - slo[k]).max(shi[k] - hhi[k]).max(0.0) / axis;
-            if shrink > 1e-3 {
+            let most = if stats.smooth { MAX_SHRINK } else { 1e-3 };
+            if shrink > most {
                 failures.push(format!("{}: axis {k} shrank {shrink:.4}", f.stem));
             }
         }

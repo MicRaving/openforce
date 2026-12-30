@@ -1,6 +1,7 @@
 # hud_r44_live: the animated bottom-left portrait, to watch (borderless, 20 s a state, no captures).
 # Run through preview-hud-r44.bat. States: the avatar selected (idle breathing), a worker selected,
 # the large human headquarters with its upgrade buttons.
+# owner-review: the animated bottom-left portrait of hero, worker and headquarters
 set covers ui
 set window 1280 720
 set windowmode borderless
@@ -35,6 +36,8 @@ pan_to figure $w
 wait 3s
 click figure $w
 wait 20s
+# expect: the worker is not the selected figure; source: header (a worker selected)
+expect figure.$w.selected == true
 # The headquarters trio: small (2), medium (1), large (3); the large one offers the upgrade
 # buttons. Build them in order: 2029 DependentBuildingID chains them (medium needs small, large
 # needs medium, 0x006D8010, RTS-01-10), so `setup building 3` alone is refused MissingBuilding.
@@ -42,6 +45,8 @@ setup building 2 217 287 complete
 setup building 1 226 285 complete
 setup building 3 205 266 complete
 wait 10f
+# expect: the large headquarters does not stand; source: header
+expect rts.complete.3 >= 1
 pan_to building 3
 wait 2s
 click building 3

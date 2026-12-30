@@ -12,7 +12,7 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-# A run without a character save opens the creator at once (UI-01-R26-netui29, owner 2026-12-02): the free-game screen comes after Accept.
+# A run without a character save opens the creator at once (UI-01-327, owner 2026-12-02): the free-game screen comes after Accept.
 # The hero comes first (UI-01-66): the creation screen in the free game's mode ("FREE GAME MODE"
 # title, no Skip Prologue box); Accept goes on to the lobby.
 wait_until phase == CharCreate within 90s

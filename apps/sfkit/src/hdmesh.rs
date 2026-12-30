@@ -326,6 +326,11 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         }
     }
 
+    let fell_back: Vec<&String> = manifest_entries
+        .iter()
+        .filter(|(_, e)| e.get("fell_back").and_then(Value::as_bool) == Some(true))
+        .map(|(stem, _)| stem)
+        .collect();
     if changed {
         write_manifest(&manifest_path, &corpus, &out_root, &manifest_entries)?;
     }
@@ -360,6 +365,7 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         "failed": failed.len(),
         "cancelled": cancelled,
         "failures": failed,
+        "fell_back": fell_back,
     }))
 }
 
@@ -451,6 +457,8 @@ fn convert_one(
         "source": source,
         "scheme": stats.scheme.map(|s| format!("{s:?}")),
         "skin_gap": stats.skin_gap,
+        // A figure without the smooth surface (FACE-02-71): drawn with the patches of ASSETS-03-17.
+        "fell_back": (category == Category::Figure && !stats.smooth).then_some(true),
         "bones": hd.bones.len(),
         "source_hash": source_hash,
         "tool": TOOL_VERSION,

@@ -414,204 +414,203 @@ pub fn window(ctx: &egui::Context, state: &mut TryState, faction_name: &str) -> 
     let theme = style::theme(ctx);
     let mut close = false;
     let mut request = None;
-    egui::Window::new("Try on a skirmish map")
-        .collapsible(false)
-        .resizable(false)
-        .default_width(TRY_WIDTH)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (mark, _) =
-                    ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    mark,
-                    6.0,
-                    egui::Color32::from_rgb(
-                        state.look.colour[0],
-                        state.look.colour[1],
-                        state.look.colour[2],
-                    ),
-                );
-                ui.painter().text(
-                    mark.center(),
-                    egui::Align2::CENTER_CENTER,
-                    state.look.crest.icon().glyph(),
-                    egui::FontId::proportional(18.0),
-                    theme.on_accent,
-                );
-                ui.vertical(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{} on a free-game map", faction_name))
-                            .strong()
-                            .size(style::TITLE)
-                            .color(theme.text),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "The editor writes a copy of the map with this faction in the human \
-                             seat and starts the game on it, with the project mounted as the mod.",
-                        )
-                        .small()
-                        .color(theme.mute),
-                    );
-                });
-            });
-            ui.add_space(style::SPACE_2);
-            if let Some(error) = state.error.clone() {
-                ui.colored_label(theme.error, error.as_str());
-            }
-            ui.label(
-                egui::RichText::new(match state.selected.and_then(|at| state.maps.get(at)) {
-                    Some(map) => {
-                        format!("{} free-game maps · picked: {}", state.maps.len(), map.stem)
-                    }
-                    None => format!("{} free-game maps · none picked", state.maps.len()),
-                })
-                .small()
-                .color(theme.dim),
+    // A modal, not a plain window (EDAUD-51): the backdrop eats the clicks behind it while the
+    // try-map copy is being set up.
+    let modal = egui::Modal::new(egui::Id::unique("faction-try-map")).show(ctx, |ui| {
+        ui.set_width(TRY_WIDTH);
+        ui.strong("Try on a skirmish map");
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+            ui.painter().rect_filled(
+                mark,
+                6.0,
+                egui::Color32::from_rgb(
+                    state.look.colour[0],
+                    state.look.colour[1],
+                    state.look.colour[2],
+                ),
             );
-            let mut picked = state.selected;
-            let reveal = std::mem::take(&mut state.reveal_pick);
-            egui::ScrollArea::vertical()
-                .id_salt("faction_try_maps")
-                .max_height(240.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if state.maps.is_empty() {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "No free-game maps in {}/{} or the project's own folder.",
-                                state.install, FREE_GAME_FOLDER
-                            ))
-                            .small()
-                            .color(theme.warn),
-                        );
-                    }
-                    for (at, map) in state.maps.iter().enumerate() {
-                        let label = format!(
-                            "{}{} — {} start(s){}",
-                            map.module
-                                .as_ref()
-                                .map_or_else(String::new, |id| format!("{id}: ")),
-                            map.title,
-                            map.seats,
-                            if map.seats == 0 { " (no seat)" } else { "" }
-                        );
-                        let response = ui.add(
-                            egui::Button::new(egui::RichText::new(label).color(
-                                if map.seats == 0 {
-                                    theme.mute
-                                } else {
-                                    theme.text
-                                },
-                            ))
-                            .fill(if picked == Some(at) {
-                                theme.accent_bg
-                            } else {
-                                theme.bg2
-                            })
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                if picked == Some(at) {
-                                    theme.accent
-                                } else {
-                                    theme.line_strong
-                                },
-                            ))
-                            .min_size(egui::vec2(ui.available_width(), 26.0)),
-                        );
-                        if reveal && picked == Some(at) {
-                            response.scroll_to_me(Some(egui::Align::Center));
-                        }
-                        if response.clicked() && map.seats > 0 {
-                            picked = Some(at);
-                        }
-                    }
-                });
-            state.selected = picked;
-            ui.add_space(style::SPACE_2);
-            let writable = state.project.is_some();
-            if !writable {
-                badge(
-                    ui,
-                    BadgeTone::Warn,
-                    "save the project once: the try map is written into its folder",
+            ui.painter().text(
+                mark.center(),
+                egui::Align2::CENTER_CENTER,
+                state.look.crest.icon().glyph(),
+                egui::FontId::proportional(18.0),
+                theme.on_accent,
+            );
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{} on a free-game map", faction_name))
+                        .strong()
+                        .size(style::TITLE)
+                        .color(theme.text),
                 );
-            }
-            let ready = picked
-                .and_then(|at| state.maps.get(at))
-                .is_some_and(|map| map.seats > 0)
-                && writable;
-            ui.horizontal(|ui| {
-                if widgets::button(
-                    ui,
-                    ButtonKind::Primary,
-                    Some(Icon::Play),
-                    "Write map and play",
-                    ready,
-                    if ready {
-                        "write the copy into the project's map/lanfreegame and start the game"
-                    } else {
-                        "pick a map that has a seat and save the project first"
-                    },
-                )
-                .clicked()
-                {
-                    match state.build_request(true) {
-                        Ok(built) => request = Some(built),
-                        Err(error) => state.error = Some(error),
+                ui.label(
+                    egui::RichText::new(
+                        "The editor writes a copy of the map with this faction in the human \
+                             seat and starts the game on it, with the project mounted as the mod.",
+                    )
+                    .small()
+                    .color(theme.mute),
+                );
+            });
+        });
+        ui.add_space(style::SPACE_2);
+        if let Some(error) = state.error.clone() {
+            ui.colored_label(theme.error, error.as_str());
+        }
+        ui.label(
+            egui::RichText::new(match state.selected.and_then(|at| state.maps.get(at)) {
+                Some(map) => {
+                    format!("{} free-game maps · picked: {}", state.maps.len(), map.stem)
+                }
+                None => format!("{} free-game maps · none picked", state.maps.len()),
+            })
+            .small()
+            .color(theme.dim),
+        );
+        let mut picked = state.selected;
+        let reveal = std::mem::take(&mut state.reveal_pick);
+        egui::ScrollArea::vertical()
+            .id_salt("faction_try_maps")
+            .max_height(240.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if state.maps.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "No free-game maps in {}/{} or the project's own folder.",
+                            state.install, FREE_GAME_FOLDER
+                        ))
+                        .small()
+                        .color(theme.warn),
+                    );
+                }
+                for (at, map) in state.maps.iter().enumerate() {
+                    let label = format!(
+                        "{}{} — {} start{}{}",
+                        map.module
+                            .as_ref()
+                            .map_or_else(String::new, |id| format!("{id}: ")),
+                        map.title,
+                        map.seats,
+                        crate::ui::widgets::plural_suffix(map.seats),
+                        if map.seats == 0 { " (no seat)" } else { "" }
+                    );
+                    let response = ui.add(
+                        egui::Button::new(egui::RichText::new(label).color(if map.seats == 0 {
+                            theme.mute
+                        } else {
+                            theme.text
+                        }))
+                        .fill(if picked == Some(at) {
+                            theme.accent_bg
+                        } else {
+                            theme.bg2
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if picked == Some(at) {
+                                theme.accent
+                            } else {
+                                theme.line_strong
+                            },
+                        ))
+                        .min_size(egui::vec2(ui.available_width(), 26.0)),
+                    );
+                    if reveal && picked == Some(at) {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                    if response.clicked() && map.seats > 0 {
+                        picked = Some(at);
                     }
                 }
+            });
+        state.selected = picked;
+        ui.add_space(style::SPACE_2);
+        let writable = state.project.is_some();
+        if !writable {
+            badge(
+                ui,
+                BadgeTone::Warn,
+                "save the project once: the try map is written into its folder",
+            );
+        }
+        let ready = picked
+            .and_then(|at| state.maps.get(at))
+            .is_some_and(|map| map.seats > 0)
+            && writable;
+        ui.horizontal(|ui| {
+            if widgets::button(
+                ui,
+                ButtonKind::Primary,
+                Some(Icon::Play),
+                "Write map and play",
+                ready,
+                if ready {
+                    "write the copy into the project's map/lanfreegame and start the game"
+                } else {
+                    "pick a map that has a seat and save the project first"
+                },
+            )
+            .clicked()
+            {
+                match state.build_request(true) {
+                    Ok(built) => request = Some(built),
+                    Err(error) => state.error = Some(error),
+                }
+            }
+            if widgets::button(
+                ui,
+                ButtonKind::Ghost,
+                Some(Icon::Save),
+                "Write the map only",
+                ready,
+                "write the copy and leave the game alone (the map is then in the mod's list)",
+            )
+            .clicked()
+            {
+                match state.build_request(false) {
+                    Ok(built) => request = Some(built),
+                    Err(error) => state.error = Some(error),
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::button(
                     ui,
                     ButtonKind::Ghost,
-                    Some(Icon::Save),
-                    "Write the map only",
-                    ready,
-                    "write the copy and leave the game alone (the map is then in the mod's list)",
+                    None,
+                    "Close",
+                    true,
+                    "close the dialog",
                 )
                 .clicked()
                 {
-                    match state.build_request(false) {
-                        Ok(built) => request = Some(built),
-                        Err(error) => state.error = Some(error),
-                    }
+                    close = true;
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::button(
-                        ui,
-                        ButtonKind::Ghost,
-                        None,
-                        "Close",
-                        true,
-                        "close the dialog",
-                    )
-                    .clicked()
-                    {
-                        close = true;
-                    }
-                });
             });
-            if let Some((path, _)) = state.prepared.as_ref() {
-                // The path has no spaces to break at: it ends in an ellipsis inside the dialog
-                // (the hover text has it whole) instead of widening the window.
-                ui.set_max_width(TRY_WIDTH);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "written: {FREE_GAME_FOLDER}/{}",
-                            path.file_name()
-                                .map_or_else(String::new, |name| name.to_string_lossy().into())
-                        ))
-                        .small()
-                        .color(theme.ok),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(path.display().to_string());
-            }
         });
-    if close {
+        if let Some((path, _)) = state.prepared.as_ref() {
+            // The path has no spaces to break at: it ends in an ellipsis inside the dialog
+            // (the hover text has it whole) instead of widening the window.
+            ui.set_max_width(TRY_WIDTH);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "written: {FREE_GAME_FOLDER}/{}",
+                        path.file_name()
+                            .map_or_else(String::new, |name| name.to_string_lossy().into())
+                    ))
+                    .small()
+                    .color(theme.ok),
+                )
+                .truncate(),
+            )
+            .on_hover_text(path.display().to_string());
+        }
+    });
+    // Esc (and a click on the backdrop) closes.
+    if close || modal.should_close() {
         state.close();
     }
     request

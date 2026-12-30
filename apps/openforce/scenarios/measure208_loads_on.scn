@@ -1,0 +1,53 @@
+# measure208_loads_on (PERF-01-R27-measure208-2): the owner's save with the buildings of all six races,
+# loaded four times after each other with "Dynamic buildings" on; measure208_loads_off is the same run with
+# it off. The first load comes from the menu, the others from the running game. "measure loadN" has the
+# seconds of the load, "measure loadN_after" the memory it leaves: growth from load to load is a leak.
+# Fixture: cargo xtask scenarios builds target/races12-save from the owner's save (as for races12_six);
+# running the exe itself needs that folder below the working folder.
+set covers perf
+set retired a measuring rig, run by name
+set config apps/openforce/scenarios/fixtures/measure208/parts_on.cfg.txt
+set window 3840 2160
+set wallclock on
+set speed 1
+set timeout 1800
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+measure start
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+measure load1
+print load_phases
+setup peace
+measure start
+wait 20sw
+measure load1_after
+measure start
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+measure load2
+print load_phases
+setup peace
+measure start
+wait 20sw
+measure load2_after
+measure start
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+measure load3
+print load_phases
+setup peace
+measure start
+wait 20sw
+measure load3_after
+measure start
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+measure load4
+print load_phases
+setup peace
+measure start
+wait 20sw
+measure load4_after
+expect rts.banks == 3

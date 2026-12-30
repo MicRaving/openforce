@@ -8,6 +8,7 @@
 # peace are pinned, and the spot is the flat plateau west of the monument (the round-46 ground
 # scenario's own still).
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: checks nothing: no expect, sole capture pending/rejected
 set window 1280 720
 set scripts off
 set autostart on

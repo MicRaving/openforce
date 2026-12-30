@@ -1,0 +1,41 @@
+# farland_overcast173: the far end of the land in dull weather (RENDER-01-99). The land's fog curve
+# leaves nothing of it 200 units out; the sea beside it and the sky behind it now close in with it,
+# as the original's do, so the far cliff dissolves instead of standing as a pale slab against dark
+# water and a blue sky. A clear day keeps the long view.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+clock 30
+view 700,40,600,700,40,200
+
+weather clear
+wait 26s
+expect weather contains "closing 0.00"
+capture far_clear
+
+weather overcast
+wait 26s
+expect weather contains "closing 1.00"
+capture far_overcast
+
+# The water at a play camera's distance is still water.
+view 700,40,600,700,0,560
+wait 2s
+capture near_overcast
+view 700,40,600,700,40,200
+
+weather storm
+wait 26s
+expect weather contains "closing 1.00"
+capture far_storm

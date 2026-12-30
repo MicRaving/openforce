@@ -16,6 +16,7 @@ use super::{
 use crate::dbedit::buildtree::{self, BuildNode, ProductKind};
 use crate::dbedit::model::TableDoc;
 use crate::dbedit::view::costs_text;
+use crate::faction::model::UPGRADE_EXTENSION;
 use crate::ui::icons::Icon;
 use crate::ui::style::{self};
 use crate::ui::widgets::{
@@ -23,6 +24,7 @@ use crate::ui::widgets::{
     PropertyState,
 };
 use egui::{FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use serde_json::Value;
 
 /// The canvas's height (the inspector and the status line stay beside and below it).
 const CANVAS_HEIGHT: f32 = 470.0;
@@ -47,8 +49,23 @@ enum Edit {
     AddUnit(u16, u16),
     RemoveUnit(u16, u16),
     DetachUpgrade(u16),
+    /// A research row's cost column edited (the column number 1..=7 in record order, not a
+    /// good id; what each column is paid as is `buildtree::UPGRADE_COST_COLUMNS` — the
+    /// faction-editor gaps: research details editable here).
+    UpgradeCost(u16, u8, u16),
+    /// A research row's `ProductionTime` edited in ms (RTS-01: the game's countdown is
+    /// `ms * 10 / 1000` ticks).
+    UpgradeTime(u16, u32),
+    /// A research row's icon mesh (`MeshName`) edited.
+    UpgradeIcon(u16, String),
+    /// A research row deleted: the `2036` row and its `2035` engine-extension row (a copied
+    /// row is the mod's own; the faction-editor gaps: research can be deleted, not only
+    /// detached).
+    DeleteUpgrade(u16),
+    AddUpgrade(u16, u16),
     AddBuilding(u8),
     RemoveBuilding(u16),
+    Model(u16, u16),
 }
 
 impl Edit {
@@ -95,13 +112,31 @@ impl Edit {
                 unit(doc, *u)
             ),
             Edit::DetachUpgrade(u) => format!("upgrade {u}: no building"),
+            Edit::UpgradeCost(u, column, amount) => {
+                let good = buildtree::UPGRADE_COST_COLUMNS
+                    .get(usize::from(*column - 1))
+                    .map_or(0, |(_, good)| *good);
+                format!("upgrade {u}: cost {} = {amount}", good_name(doc, good))
+            }
+            Edit::UpgradeTime(u, time) => format!(
+                "upgrade {u}: research time {} ticks ({} s)",
+                time / 100,
+                time / 1000
+            ),
+            Edit::UpgradeIcon(u, mesh) => format!("upgrade {u}: icon mesh {mesh}"),
+            Edit::DeleteUpgrade(u) => format!("upgrade {u}: deleted"),
+            Edit::AddUpgrade(b, u) => format!("{}: research {u} added", building(doc, *b)),
             Edit::AddBuilding(race) => format!("race {race}: a new building"),
             Edit::RemoveBuilding(b) => format!("{}: removed", building(doc, *b)),
+            Edit::Model(b, source) => {
+                format!("{}: model #{source}", building(doc, *b))
+            }
         }
     }
 }
 
 /// Draw the faction's Buildings & tech section. Returns whether it changed a table.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
     doc: &mut TableDoc,
@@ -109,6 +144,9 @@ pub fn show(
     state: &mut TechState,
     install: &str,
     revision: u64,
+    models: &mut std::collections::BTreeMap<u16, u16>,
+    library: &[crate::faction::artifacts::ModelChoice],
+    pending: &mut Option<crate::faction::artifacts::ScriptArtifacts>,
 ) -> bool {
     let theme = style::theme(ui.ctx());
     state.show_race(race);
@@ -174,7 +212,16 @@ pub fn show(
         }
         TechMode::List => list(ui, doc, graph, state, canvas_rect),
     }
-    inspector(ui, doc, graph, state, inspector_rect, &mut edit);
+    inspector(
+        ui,
+        doc,
+        graph,
+        state,
+        inspector_rect,
+        &mut edit,
+        models,
+        library,
+    );
     ui.advance_cursor_after_rect(Rect::from_min_size(
         area.min,
         Vec2::new(area.width(), height),
@@ -185,7 +232,31 @@ pub fn show(
     });
 
     if let Some(edit) = edit {
-        match apply(doc, edit, state) {
+        if let Edit::Model(building, source) = edit {
+            let mut artifacts = pending
+                .take()
+                .unwrap_or_else(|| crate::faction::artifacts::ScriptArtifacts::from_doc(doc));
+            match crate::faction::edits::set_building_model(
+                doc,
+                &mut artifacts,
+                race,
+                building,
+                source,
+            ) {
+                Ok(_) => {
+                    *pending = Some(artifacts);
+                    models.insert(building, source);
+                    state.notice = None;
+                    return true;
+                }
+                Err(error) => {
+                    *pending = Some(artifacts);
+                    state.notice = Some((true, error));
+                    return false;
+                }
+            }
+        }
+        match apply(doc, edit, state, race) {
             Ok(()) => {
                 state.notice = None;
                 return true;
@@ -210,8 +281,9 @@ fn header(ui: &mut egui::Ui, graph: &TechGraph, state: &mut TechState, edit: &mu
         );
         ui.label(
             egui::RichText::new(format!(
-                "{} building(s) · buildings, costs, units and research",
-                graph.tree.nodes.len()
+                "{} building{} · buildings, costs, units and research",
+                graph.tree.nodes.len(),
+                crate::ui::widgets::plural_suffix(graph.tree.nodes.len())
             ))
             .small()
             .color(theme.mute),
@@ -888,6 +960,7 @@ fn list(ui: &mut egui::Ui, doc: &TableDoc, graph: &TechGraph, state: &mut TechSt
 
 /// The inspector: the selected node's role, requirement, hit points, build work, costs,
 /// products and problems.
+#[allow(clippy::too_many_arguments)]
 fn inspector(
     ui: &mut egui::Ui,
     doc: &mut TableDoc,
@@ -895,6 +968,8 @@ fn inspector(
     state: &mut TechState,
     rect: Rect,
     edit: &mut Option<Edit>,
+    models: &mut std::collections::BTreeMap<u16, u16>,
+    library: &[crate::faction::artifacts::ModelChoice],
 ) {
     let theme = style::theme(ui.ctx());
     let mut area = ui.new_child(
@@ -909,10 +984,16 @@ fn inspector(
         "Inspector",
         None,
         |ui| {
-            egui::ScrollArea::vertical()
+            // A scripted scroll (`faction:scroll=N`) lands the inspector on the section the
+            // scenario shows; consumed on this frame only.
+            let scripted_scroll = state.pending_scroll.take();
+            let mut scroll_area = egui::ScrollArea::vertical()
                 .id_salt("tech_inspector")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .auto_shrink([false, false]);
+            if let Some(offset) = scripted_scroll {
+                scroll_area = scroll_area.vertical_scroll_offset(offset);
+            }
+            scroll_area.show(ui, |ui| {
                     let Some(node) = state.selected.and_then(|id| graph.node(id)).cloned() else {
                         ui.label(
                             egui::RichText::new("Pick a building on the canvas or in the list.")
@@ -1003,6 +1084,68 @@ fn inspector(
                         }
                     }
 
+                    // The model: the building's row in `script/sql_building.lua` chosen from the
+                    // shipped library. The engine role (2033) stays, so the work place, tower
+                    // crew and costs do not change; the 2030 footprint follows the new model.
+                    let current_model = models.get(&node.building).copied();
+                    let model_label = match current_model {
+                        Some(source) => {
+                            let name = doc.display_name(
+                                crate::dbedit::buildtree::BUILDINGS,
+                                i64::from(source),
+                            );
+                            if name.trim().is_empty() {
+                                format!("#{source}")
+                            } else {
+                                format!("#{source} {}", name.trim())
+                            }
+                        }
+                        None => "(copied model row)".to_string(),
+                    };
+                    let mut picked_model: Option<u16> = None;
+                    property_row(
+                        ui,
+                        "Model",
+                        &PropertyState::new(&model_label, None),
+                        PropertyField::Widget,
+                        None,
+                        "sql_building.lua: the building's model row; the engine role (2033) stays",
+                        |ui| {
+                            egui::ComboBox::from_id_salt(("tech_model", node.building))
+                                .selected_text(&model_label)
+                                .width(ui.available_width().max(80.0))
+                                .height(360.0)
+                                .show_ui(ui, |ui| {
+                                    for choice in library {
+                                        let name = doc.display_name(
+                                            crate::dbedit::buildtree::BUILDINGS,
+                                            i64::from(choice.kind),
+                                        );
+                                        let name = name.trim();
+                                        let label = if name.is_empty() {
+                                            format!("#{}  {}", choice.kind, choice.meshes)
+                                        } else {
+                                            format!("#{} {}  {}", choice.kind, name, choice.meshes)
+                                        };
+                                        if ui
+                                            .selectable_label(
+                                                current_model == Some(choice.kind),
+                                                label,
+                                            )
+                                            .on_hover_text(&choice.meshes)
+                                            .clicked()
+                                        {
+                                            picked_model = Some(choice.kind);
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    if let Some(source) = picked_model {
+                        *edit = Some(Edit::Model(node.building, source));
+                    }
+
                     let mut life = i64::from(node.life);
                     let baseline_life = baseline_u16(doc, node.building, "LifePoints");
                     let current_life = node.life.to_string();
@@ -1052,7 +1195,15 @@ fn inspector(
                         ui,
                         "Workers",
                         &PropertyState::new(
-                            &format!("{} place(s) · max {}", node.worker_places, node.max_workers),
+                            &format!(
+                                "{} · max {}",
+                                crate::ui::widgets::plural(
+                                    usize::from(node.worker_places),
+                                    "place",
+                                    "places"
+                                ),
+                                node.max_workers
+                            ),
                             None,
                         ),
                         PropertyField::ReadOnly,
@@ -1061,8 +1212,13 @@ fn inspector(
                         |ui| {
                             ui.add(
                                 egui::Label::new(format!(
-                                    "{} place(s) · max {}",
-                                    node.worker_places, node.max_workers
+                                    "{} · max {}",
+                                    crate::ui::widgets::plural(
+                                        usize::from(node.worker_places),
+                                        "place",
+                                        "places"
+                                    ),
+                                    node.max_workers
                                 ))
                                 .truncate(),
                             );
@@ -1115,6 +1271,7 @@ fn inspector(
                     ui.add_space(style::SPACE_2);
                     section(ui, "Produces");
                     let mut remove: Option<(u16, bool)> = None;
+                    let mut delete_upgrade: Option<u16> = None;
                     for product in &node.products {
                         ui.horizontal_wrapped(|ui| {
                             let (kind, name, tip) = match product.kind {
@@ -1148,7 +1305,7 @@ fn inspector(
                                     .color(theme.mute),
                             );
                             ui.label(
-                                egui::RichText::new(format!("{} tick(s)", product.ticks))
+                                egui::RichText::new(format!("{} tick{}",  product.ticks,  crate::ui::widgets::plural_suffix(product.ticks)))
                                     .small()
                                     .color(theme.mute),
                             );
@@ -1160,6 +1317,101 @@ fn inspector(
                                 remove = Some((product.id, product.kind == ProductKind::ArmyUnit));
                             }
                         });
+                        // A research product's own details, editable here (the faction-editor
+                        // gaps: cost, time and icon were Game-data-only, and delete was
+                        // missing).
+                        if product.kind == ProductKind::Upgrade {
+                            ui.indent(("upgrade_details", product.id), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (index, (field, good)) in
+                                        buildtree::UPGRADE_COST_COLUMNS.iter().enumerate()
+                                    {
+                                        let column = u8::try_from(index + 1).unwrap_or(7);
+                                        let mut amount = i64::from(super::u16_field(
+                                            doc,
+                                            buildtree::UPGRADES,
+                                            product.id,
+                                            field,
+                                        ));
+                                        let label = good_name(doc, *good).to_ascii_lowercase();
+                                        let response = ui
+                                            .add(
+                                                egui::DragValue::new(&mut amount)
+                                                    .prefix(format!("{label} "))
+                                                    .range(0..=u16::MAX)
+                                                    .speed(1.0),
+                                            )
+                                            .on_hover_text(format!(
+                                                "the research's {label} cost (2036 {field}, \
+                                                 paid as good {good})"
+                                            ));
+                                        if response.changed() {
+                                            if let Ok(amount) = u16::try_from(amount) {
+                                                *edit = Some(Edit::UpgradeCost(
+                                                    product.id, column, amount,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    let mut time = super::u32_field(
+                                        doc,
+                                        buildtree::UPGRADES,
+                                        product.id,
+                                        "ProductionTime",
+                                    );
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut time)
+                                                .suffix(" ms")
+                                                .range(0..=u32::MAX)
+                                                .speed(100.0),
+                                        )
+                                        .on_hover_text(format!(
+                                            "the research's time in ms: {} ticks ({} s) in the \
+                                             game (RTS-01: ticks = ms * 10 / 1000)",
+                                            time / 100,
+                                            time / 1000
+                                        ))
+                                        .changed()
+                                    {
+                                        *edit = Some(Edit::UpgradeTime(product.id, time));
+                                    }
+                                    let mut mesh = doc
+                                        .value_of(
+                                            buildtree::UPGRADES,
+                                            i64::from(product.id),
+                                            "MeshName",
+                                        )
+                                        .and_then(|v| v.as_str().map(str::to_owned))
+                                        .unwrap_or_default();
+                                    let response = ui.add(
+                                        crate::ui::widgets::line_edit(&mut mesh)
+                                            .desired_width(180.0)
+                                            .hint_text("icon mesh name"),
+                                    );
+                                    let entered = response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    if response.changed() || entered {
+                                        *edit = Some(Edit::UpgradeIcon(
+                                            product.id,
+                                            mesh.trim().to_string(),
+                                        ));
+                                    }
+                                    if ui
+                                        .small_button(Icon::Trash.glyph().to_string())
+                                        .on_hover_text(
+                                            "delete the research: its 2036 row and its 2035 \
+                                             engine-extension row (one step; Ctrl+Z brings it back)",
+                                        )
+                                        .clicked()
+                                    {
+                                        delete_upgrade = Some(product.id);
+                                    }
+                                });
+                            });
+                        }
                     }
                     if let Some((id, is_unit)) = remove {
                         *edit = Some(if is_unit {
@@ -1167,6 +1419,9 @@ fn inspector(
                         } else {
                             Edit::DetachUpgrade(id)
                         });
+                    }
+                    if let Some(upgrade) = delete_upgrade {
+                        *edit = Some(Edit::DeleteUpgrade(upgrade));
                     }
                     let mut pick_unit: Option<u16> = None;
                     egui::ComboBox::from_id_salt(("tech_add_unit", node.building))
@@ -1187,6 +1442,52 @@ fn inspector(
                         });
                     if let Some(unit) = pick_unit {
                         *edit = Some(Edit::AddUnit(node.building, unit));
+                    }
+                    // Add research from the game's library: a shipped research row copied onto
+                    // this building with its costs, time, icon and name.
+                    let mut pick_upgrade: Option<u16> = None;
+                    egui::ComboBox::from_id_salt(("tech_add_upgrade", node.building))
+                        .selected_text(format!("{}  Add research", Icon::Plus.glyph()))
+                        .width(ui.available_width().max(100.0))
+                        .show_ui(ui, |ui| {
+                            let mut listed = 0usize;
+                            for key in doc.keys(crate::dbedit::buildtree::UPGRADES) {
+                                let Ok(id) = u16::try_from(key) else {
+                                    continue;
+                                };
+                                let owner = doc
+                                    .value_of(crate::dbedit::buildtree::UPGRADES, key, "BuildingID")
+                                    .and_then(|v| v.as_i64())
+                                    .and_then(|b| {
+                                        doc.value_of(
+                                            crate::dbedit::buildtree::BUILDINGS,
+                                            b,
+                                            "RaceID",
+                                        )
+                                        .and_then(|r| r.as_i64())
+                                    });
+                                if owner == Some(i64::from(graph.race)) {
+                                    continue;
+                                }
+                                let name =
+                                    doc.display_name(crate::dbedit::buildtree::UPGRADES, key);
+                                let label = if name.trim().is_empty() {
+                                    format!("#{id}")
+                                } else {
+                                    format!("{} (#{id})", name.trim())
+                                };
+                                if ui.button(label).clicked() {
+                                    pick_upgrade = Some(id);
+                                    ui.close();
+                                }
+                                listed += 1;
+                                if listed >= 32 {
+                                    break;
+                                }
+                            }
+                        });
+                    if let Some(source) = pick_upgrade {
+                        *edit = Some(Edit::AddUpgrade(node.building, source));
                     }
 
                     ui.add_space(style::SPACE_2);
@@ -1315,7 +1616,7 @@ fn baseline_u16(doc: &TableDoc, building: u16, field: &str) -> Option<u16> {
 }
 
 /// Apply the frame's one edit.
-fn apply(doc: &mut TableDoc, edit: Edit, state: &mut TechState) -> Result<(), String> {
+fn apply(doc: &mut TableDoc, edit: Edit, state: &mut TechState, race: u8) -> Result<(), String> {
     // The Factions editor's step in the project History (UX-06): the building the author changed,
     // in words, rather than the table document's default "costs: 1 row, 1 value".
     let step =
@@ -1336,6 +1637,44 @@ fn apply(doc: &mut TableDoc, edit: Edit, state: &mut TechState) -> Result<(), St
                 0u16.into(),
             )
             .map_err(|e| e.to_string()),
+        Edit::UpgradeCost(upgrade, good, amount) => {
+            let field = super::column_field(good);
+            doc.set_field(
+                buildtree::UPGRADES,
+                i64::from(upgrade),
+                field,
+                amount.into(),
+            )
+            .map_err(|e| e.to_string())
+        }
+        Edit::UpgradeTime(upgrade, time) => doc
+            .set_field(
+                buildtree::UPGRADES,
+                i64::from(upgrade),
+                "ProductionTime",
+                time.into(),
+            )
+            .map_err(|e| e.to_string()),
+        Edit::UpgradeIcon(upgrade, mesh) => doc
+            .set_field(
+                buildtree::UPGRADES,
+                i64::from(upgrade),
+                "MeshName",
+                Value::String(mesh),
+            )
+            .map_err(|e| e.to_string()),
+        Edit::DeleteUpgrade(upgrade) => {
+            doc.remove_row(buildtree::UPGRADES, i64::from(upgrade))
+                .map_err(|e| e.to_string())?;
+            if doc.row_exists(UPGRADE_EXTENSION, i64::from(upgrade)) {
+                doc.remove_row(UPGRADE_EXTENSION, i64::from(upgrade))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+        Edit::AddUpgrade(building, source) => {
+            super::super::wizard::add_upgrade_from(doc, race, building, source).map(|_| ())
+        }
         Edit::AddBuilding(race) => {
             let id = buildtree::add_building(doc, race)?;
             state.selected = Some(id);
@@ -1350,6 +1689,7 @@ fn apply(doc: &mut TableDoc, edit: Edit, state: &mut TechState) -> Result<(), St
             }
             Ok(())
         }
+        Edit::Model(_, _) => Ok(()),
     })
 }
 
@@ -1411,5 +1751,69 @@ mod tests {
             "good 1 40 · good 2 30"
         );
         assert_eq!(costs_text(&doc, &[]), "no cost");
+    }
+
+    /// A research row's cost, time and icon are editable in the inspector and the row (with its
+    /// engine-extension row) can be deleted (the faction-editor gaps). The row here is a mod's
+    /// own (added) row: what `Add research` copies — a shipped row's deletion stages the overlay
+    /// removal the same way.
+    #[test]
+    fn a_research_rows_cost_time_icon_and_delete_apply() {
+        let mut r = vec![0u8; 90];
+        r[0..2].copy_from_slice(&7u16.to_le_bytes()); // UpgradeID
+        let mut e = vec![0u8; 4];
+        e[0..2].copy_from_slice(&7u16.to_le_bytes()); // UpgradeID
+        e[2..4].copy_from_slice(&7u16.to_le_bytes()); // EngineUpgrade
+        let mut doc = TableDoc::new(Database::parse(&cff(&[(2036, 3, r), (2035, 3, e)])).unwrap());
+        let mut state = TechState::default();
+        super::apply(&mut doc, Edit::UpgradeCost(7, 1, 40), &mut state, 1).unwrap();
+        assert_eq!(
+            doc.value_of(buildtree::UPGRADES, 7, "ResWood")
+                .and_then(|v| v.as_i64()),
+            Some(40)
+        );
+        super::apply(&mut doc, Edit::UpgradeTime(7, 15_000), &mut state, 1).unwrap();
+        assert_eq!(
+            doc.value_of(buildtree::UPGRADES, 7, "ProductionTime")
+                .and_then(|v| v.as_u64()),
+            Some(15_000)
+        );
+        super::apply(
+            &mut doc,
+            Edit::UpgradeIcon(7, "ui_spellicon_x".into()),
+            &mut state,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            doc.value_of(buildtree::UPGRADES, 7, "MeshName")
+                .and_then(|v| v.as_str().map(str::to_owned)),
+            Some("ui_spellicon_x".to_string())
+        );
+        // A copy is really dropped: add the row again as the mod's own (no baseline behind it),
+        // delete it, and it is gone with its extension row.
+        let mut added = crate::dbedit::model::DocEdits::default();
+        added.row_sets.insert(
+            (buildtree::UPGRADES, 8),
+            vec![{
+                let mut row = crate::dbedit::model::FieldEdits::new();
+                row.insert("UpgradeID".to_string(), serde_json::json!(8));
+                row
+            }],
+        );
+        added.row_sets.insert(
+            (UPGRADE_EXTENSION, 8),
+            vec![{
+                let mut row = crate::dbedit::model::FieldEdits::new();
+                row.insert("UpgradeID".to_string(), serde_json::json!(8));
+                row.insert("EngineUpgrade".to_string(), serde_json::json!(8));
+                row
+            }],
+        );
+        doc.merge_doc_edits(&added).unwrap();
+        assert!(doc.row_exists(buildtree::UPGRADES, 8));
+        super::apply(&mut doc, Edit::DeleteUpgrade(8), &mut state, 1).unwrap();
+        assert!(!doc.row_exists(buildtree::UPGRADES, 8));
+        assert!(!doc.row_exists(UPGRADE_EXTENSION, 8));
     }
 }

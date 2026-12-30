@@ -8,6 +8,11 @@
 //! library, so it sits above the tools). A crate may only depend on **strictly lower** layers;
 //! same-layer or upward is a violation.
 //!
+//! The **offline gate** (below) rides on the same command: the game programmes (`openforce`,
+//! `openforce-sf2`) may not depend - directly or transitively, over `cargo metadata` - on the
+//! setup-side fetch stack (`sf-fetch`, `sf-modrepo`) or any HTTP/TLS client crate. Their only
+//! network stays the LAN UDP of `sf-net`; downloading is the setup programme's job.
+//!
 //! `sf-walk` (the campaign walker and its non-cheating player, CAMPAIGN-WALK/H15) drives the
 //! dialog turn machine (`sf-ui`, layer 7) and is driven by both apps (`openforce`, `sfkit`), so
 //! it sits between the screen framework and the apps. The apps moved up one layer to make room.
@@ -26,12 +31,14 @@
 //! violation, not an unknown.
 //!
 //!
-//! `sf-mod` (WP-16, mods and content compatibility) is layer 4: it reads the VFS and the
-//! containers (`sf-io`, layer 1), the `GameData.cff` readers (`sf-data`, layer 2), the ONE
-//! corpus-proven DES-family text reader (`sf-assets`, layer 2, for `mod\config.des`) and the
-//! Lua runtime (`sf-lua`, layer 3), and it drives them to discover mods, compose a mod database
-//! over the base and load mod scripts. Everything it reads is strictly below it, and nothing
-//! below it depends on mod policy.
+//! `sf-mod` (WP-16, mods and content compatibility) is layer 6 (the table below): it reads
+//! the VFS and the containers (`sf-io`/`sf-pack`, layer 1), the `GameData.cff` readers
+//! (`sf-data`, layer 2), the ONE corpus-proven DES-family text reader (`sf-assets`, layer 2,
+//! for `mod\config.des`), the Lua runtime (`sf-lua`, layer 3), the script surface
+//! (`sf-script`/`sf-scriptapi`, layers 4-5) and the tuning registry (`sf-config`, layer 0),
+//! and it drives them to discover mods, compose a mod database over the base and load mod
+//! scripts. Everything it reads is strictly below it, and nothing below it depends on mod
+//! policy. (Its prose said layer 4 until MODREPO L0 corrected it; the table always said 6.)
 
 use std::path::Path;
 
@@ -44,7 +51,11 @@ pub fn layer_of(name: &str) -> Option<u8> {
         // sf-config (round 47): the typed registry of tuning keys and the one text format they are
         // read from (`docs/MODS.md` 6). No dependencies at all: the renderer, the mixer, the app and
         // sf-mod's load path all read it, so it sits below every one of them.
-        "sf-core" | "sf-config" => 0,
+        // sf-fetch (MODREPO L1): the setup-side HTTPS transport (bounded get, resumable
+        // verified download, the local test server). It depends on no internal crate, so it
+        // sits at layer 0 beside sf-install; the game must never link it (the offline gate
+        // below refuses `openforce`/`openforce-sf2` edges to it).
+        "sf-core" | "sf-config" | "sf-fetch" => 0,
         // sf-install (round 48): where the player's installation and OpenForce's own curated
         // game folder are. Both shipped programs (`openforce`, `openforce-setup`) ask it, and
         // nothing below it does; it reads the registry and the Steam libraries and depends on no
@@ -94,6 +105,12 @@ pub fn layer_of(name: &str) -> Option<u8> {
         "sf2-save" => 5,
         "sf-scriptapi" => 5,
         "sf-render" | "sf-sound" | "sf-net" | "sf-mod" => 6,
+        // sf-modrepo (MODREPO L2): the mod repository's network half - signed index and
+        // root verification, the trust store, the resolver, download orchestration over
+        // sf-fetch and the transaction over sf-mod's journal. It reads sf-mod (6) and
+        // sf-fetch (0), and only the setup programme, sfkit and the editor read it; the
+        // game must never link it (the offline gate below refuses `openforce` edges to it).
+        "sf-modrepo" => 7,
         // The screen framework draws through sf-render's surface and capture path, so it sits
         // one layer above it (the gate is strict: a same-layer edge is a violation).
         "sf-ui" => 7,
@@ -216,7 +233,7 @@ pub fn check_workspace(rust_root: &Path) -> Result<(), String> {
     if checked == 0 {
         return Err("no member manifests found".to_string());
     }
-    Ok(())
+    check_offline(rust_root)
 }
 
 /// The `name = "..."` line at the top of a package manifest.
@@ -237,4 +254,209 @@ pub fn crate_name_of(cargo_toml: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The game programmes the offline gate keeps network-free.
+pub const OFFLINE_GAMES: [&str; 2] = ["openforce", "openforce-sf2"];
+
+/// The crates a game programme may not depend on, directly or transitively: the setup-side
+/// fetch stack and the HTTP/TLS clients it is built on. (The game's own `sf-net` LAN UDP is
+/// not on this list - it is not an HTTP client and links no TLS.)
+pub const OFFLINE_DENY: [&str; 8] = [
+    "sf-fetch",
+    "sf-modrepo",
+    "ureq",
+    "rustls",
+    "native-tls",
+    "reqwest",
+    "hyper",
+    "curl",
+];
+
+/// The offline gate over a `cargo metadata --format-version 1` document: from each game
+/// programme, walk the *normal* dependencies (dev-dependencies cannot enter a shipped game
+/// binary, exactly as the layer check above already holds; build dependencies likewise stay
+/// out of the binary) and refuse any denied crate, naming the chain that reaches it.
+///
+/// The walk is by crate *name* over every resolved package of that name: a renamed
+/// dependency (`ureq_client = { package = "ureq", .. }`) still reads `name = "ureq"` in the
+/// metadata, and two versions of one crate are both walked - conservative in the safe
+/// direction for a deny rule.
+pub fn check_offline_metadata(metadata: &serde_json::Value) -> Result<(), String> {
+    let packages = metadata
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "cargo metadata has no packages array".to_string())?;
+    // name -> normal dependency names, per package; and the set of names present.
+    let mut deps_of: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for package in packages {
+        let Some(name) = package.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let mut deps: Vec<String> = Vec::new();
+        if let Some(deps_array) = package
+            .get("dependencies")
+            .and_then(serde_json::Value::as_array)
+        {
+            for dep in deps_array {
+                // `kind` is null for a normal dependency, "dev"/"build" for the rest; a
+                // fixture may omit it, which reads as normal.
+                let is_normal = matches!(dep.get("kind"), None | Some(serde_json::Value::Null));
+                if is_normal {
+                    if let Some(dep_name) = dep.get("name").and_then(serde_json::Value::as_str) {
+                        if !deps.iter().any(|d| d == dep_name) {
+                            deps.push(dep_name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        deps_of.entry(name.to_string()).or_default().extend(deps);
+    }
+
+    for game in OFFLINE_GAMES {
+        if !deps_of.contains_key(game) {
+            continue;
+        }
+        // Breadth-first, keeping each crate's parent so the refusal can name the chain.
+        let mut parent: std::collections::BTreeMap<String, Option<String>> =
+            std::collections::BTreeMap::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        parent.insert(game.to_string(), None);
+        queue.push_back(game.to_string());
+        while let Some(current) = queue.pop_front() {
+            if OFFLINE_DENY.contains(&current.as_str()) {
+                let mut chain: Vec<String> = Vec::new();
+                let mut cursor: Option<String> = Some(current.clone());
+                while let Some(name) = cursor {
+                    chain.push(name.clone());
+                    cursor = parent.get(&name).cloned().flatten();
+                }
+                chain.reverse();
+                return Err(format!(
+                    "offline gate: {game} may not depend on '{current}' ({}); the game stays \
+                     offline - no sf-fetch/sf-modrepo or HTTP/TLS client may be linked into it",
+                    chain.join(" -> ")
+                ));
+            }
+            if let Some(deps) = deps_of.get(&current).cloned() {
+                for dep in deps {
+                    if !parent.contains_key(&dep) {
+                        parent.insert(dep.clone(), Some(current.clone()));
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The offline gate for a workspace root: resolve it with `cargo metadata` (locked and
+/// offline, so the gate never reaches the network or rewrites the lockfile) and check the
+/// graph. A root with no workspace manifest (a scanned fixture tree) has no graph to check.
+fn check_offline(rust_root: &Path) -> Result<(), String> {
+    if !rust_root.join("Cargo.toml").is_file() {
+        return Ok(());
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let output = std::process::Command::new(&cargo)
+        .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+        .current_dir(rust_root)
+        .output()
+        .map_err(|e| format!("offline gate: cannot run cargo metadata: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "offline gate: cargo metadata failed: {}",
+            stderr.trim()
+        ));
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("offline gate: cannot parse cargo metadata: {e}"))?;
+    check_offline_metadata(&metadata)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn metadata(packages: Vec<serde_json::Value>) -> serde_json::Value {
+        serde_json::json!({ "packages": packages, "workspace_members": [] })
+    }
+
+    fn package(name: &str, deps: &[(&str, &str)]) -> serde_json::Value {
+        // deps are (crate name, kind) with kind "" for a normal dependency.
+        let dependencies: Vec<serde_json::Value> = deps
+            .iter()
+            .map(|(dep, kind)| {
+                if kind.is_empty() {
+                    serde_json::json!({ "name": dep, "kind": null })
+                } else {
+                    serde_json::json!({ "name": dep, "kind": kind })
+                }
+            })
+            .collect();
+        serde_json::json!({ "name": name, "dependencies": dependencies })
+    }
+
+    #[test]
+    fn offline_gate_fails_a_fixture_where_openforce_depends_on_ureq() {
+        let fixture = metadata(vec![
+            package("openforce", &[("ureq", "")]),
+            package("ureq", &[]),
+        ]);
+        let err = check_offline_metadata(&fixture).unwrap_err();
+        assert!(err.contains("openforce"), "{err}");
+        assert!(err.contains("ureq"), "{err}");
+        assert!(err.contains("openforce -> ureq"), "{err}");
+    }
+
+    #[test]
+    fn offline_gate_follows_transitive_edges_and_names_the_chain() {
+        let fixture = metadata(vec![
+            package("openforce", &[("mid", "")]),
+            package("mid", &[("ureq", "")]),
+            package("ureq", &[]),
+            package("openforce-sf2", &[("sf2-game", "")]),
+            package("sf2-game", &[]),
+        ]);
+        let err = check_offline_metadata(&fixture).unwrap_err();
+        assert!(err.contains("openforce -> mid -> ureq"), "{err}");
+    }
+
+    #[test]
+    fn offline_gate_catches_the_sf2_game_too() {
+        let fixture = metadata(vec![
+            package("openforce-sf2", &[("reqwest", "")]),
+            package("reqwest", &[]),
+        ]);
+        let err = check_offline_metadata(&fixture).unwrap_err();
+        assert!(err.contains("openforce-sf2"), "{err}");
+        assert!(err.contains("reqwest"), "{err}");
+    }
+
+    #[test]
+    fn offline_gate_passes_the_game_as_it_is() {
+        let fixture = metadata(vec![
+            package("openforce", &[("sf-net", ""), ("sf-mod", "")]),
+            package("sf-net", &[("sf-core", "")]),
+            package("sf-mod", &[("sf-core", "")]),
+            package("sf-core", &[]),
+        ]);
+        assert!(check_offline_metadata(&fixture).is_ok());
+    }
+
+    #[test]
+    fn offline_gate_ignores_dev_and_build_dependencies() {
+        // A test-only or build-time edge cannot enter the shipped game binary.
+        let fixture = metadata(vec![
+            package("openforce", &[("ureq", "dev"), ("curl", "build")]),
+            package("ureq", &[]),
+            package("curl", &[]),
+        ]);
+        assert!(check_offline_metadata(&fixture).is_ok());
+    }
 }

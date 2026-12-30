@@ -433,6 +433,12 @@ pub struct MshTextureMap {
     pub bitmap: Option<String>,
     /// The `MappingType` record, quotes removed.
     pub mapping_type: Option<String>,
+    /// The `UserData` record, as written in the text (the engine stores one byte of it at
+    /// material-image `+0x54`, RENDER-01-84).
+    pub user_data: Option<u32>,
+    /// The `Amount` record: the engine reads it as a float, multiplies it by 255 and stores a
+    /// byte at material-image `+0x59` (RENDER-01-84).
+    pub amount: Option<f32>,
     /// The `TilingU` record — **the same field the `.msb` material block carries at `+0x0E`**, in
     /// the source the `.msb` was exported from.
     ///
@@ -472,6 +478,8 @@ impl MshTextureMap {
                 .record("MappingType")
                 .and_then(|r| r.as_quoted())
                 .map(str::to_string),
+            user_data: block.record("UserData").and_then(|r| r.as_u32()),
+            amount: block.record("Amount").and_then(|r| r.as_f32()),
             tiling_u: block.record("TilingU").and_then(|r| r.as_f32()),
             tiling_v: block.record("TilingV").and_then(|r| r.as_f32()),
         })
@@ -682,4 +690,29 @@ fn vec3(record: &crate::des::DesRecord) -> Option<[f32; 3]> {
         *dst = src;
     }
     Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// RENDER-01-84: the `[Map_Bump]` stage's `UserData` and `Amount` are typed, not dropped
+    /// (the engine stores them at material-image +0x54 and +0x59).
+    #[test]
+    fn a_bump_map_keeps_its_user_data_and_amount() {
+        let text = "[Vertex]\n{\nNumOfV = 0\n}\n[Material]\n{\nNumOfM = 1\n[M0]\n{\nName = \"t\"\n[Map_Bump]\n{\nName = \"b\"\nBitmap = \"bump\"\nUserData = 5\nAmount = 0.5\nTilingU = 4.0\nTilingV = 1.0\n}\n}\n}\n";
+        let doc = MshDocument::parse(text.as_bytes()).unwrap();
+        let materials = doc.materials();
+        let map = materials
+            .first()
+            .unwrap()
+            .maps
+            .iter()
+            .find(|m| m.kind == "Map_Bump")
+            .unwrap();
+        assert_eq!(map.user_data, Some(5));
+        assert_eq!(map.amount, Some(0.5));
+        assert_eq!(map.tiling_u, Some(4.0));
+    }
 }

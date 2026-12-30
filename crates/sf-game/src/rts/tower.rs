@@ -36,17 +36,17 @@ impl World {
             .map(|(i, _)| i)
     }
 
-    /// The reach of a tower's shot: the **smallest** range among the spells its unit carries
-    /// (0x006E29A0, the job-142 entry setup). The engine walks the figure's fifteen action slots,
-    /// keeps the lowest `MaxRange` (`0x0066DDC0`, the spell row's word at 28) and writes the
-    /// window `{0, that}` into the figure's range bytes; a unit with two spells therefore shoots
-    /// at the shorter one's reach, not the longer one's. 0 when the unit carries no spell, so the
-    /// tower never looks.
-    pub fn tower_reach(&self, unit: u16) -> u8 {
+    /// The reach of a tower's shot: the **smallest** range among the spells the figure carries
+    /// at its level (0x006E29A0, the job-142 entry setup). The engine walks the figure's fifteen
+    /// action slots, keeps the lowest `MaxRange` (`0x0066DDC0`, the spell row's word at 28) and
+    /// writes the window `{0, that}` into the figure's range bytes; a unit with two spells
+    /// therefore shoots at the shorter one's reach, not the longer one's. The spells are the
+    /// figure's own (the creation-levelled ones, `combat_spells`: the row's spells replaced by
+    /// `best_spell_of_line` at the figure's level for races 0..=6), not the raw unit row's. 0
+    /// when it carries no spell, so the tower never looks.
+    pub fn tower_reach(&self, figure: u16) -> u8 {
         Self::smallest_reach(
-            self.handlers
-                .spells
-                .unit_spells(unit)
+            self.combat_spells(figure)
                 .iter()
                 .filter_map(|s| self.handlers.spells.row(*s))
                 .map(|r| r.max_range),
@@ -63,13 +63,13 @@ impl World {
     }
 
     /// Write the shooter's range window the job-142 entry sets (0x006E29A0): `range_min` 0 and
-    /// `range_max` = [`World::tower_reach`] of its unit. A shooter that re-enters its routine job
+    /// `range_max` = [`World::tower_reach`] of the figure. A shooter that re-enters its routine job
     /// through the dispatch keeps the reach it was created with.
     pub(crate) fn arm_tower_range(&mut self, index: u16) {
-        let Some(unit) = self.figure(index).map(|f| f.unit_id) else {
+        if self.figure(index).is_none() {
             return;
-        };
-        let reach = self.tower_reach(unit);
+        }
+        let reach = self.tower_reach(index);
         if let Some(f) = self.figure_mut(index) {
             f.range_min = 0;
             f.range_max = reach;
@@ -89,7 +89,23 @@ impl World {
             return None;
         }
         let units = self.units.clone()?;
-        let slot = self.spawn_unit(&units, unit, cell, owner, 0)?;
+        // 0x006D9290: the creature row the shooter is made from is copied and, for the tower of
+        // a player in use, its level word replaced with the level of the player's figure. The
+        // attributes stay the row's; life, mana, weapon and armour (0x00700C45) follow that
+        // level. It is read once, when the tower is finished: a stored crew does not rise with
+        // the avatar later. A player without a figure, or with a dead one, is not settled
+        // (RTS-01-40).
+        let level = self
+            .avatar_of(owner)
+            .and_then(|avatar| self.figure(avatar))
+            .map(|f| f.level);
+        let shooter = match level {
+            Some(level) => units.build_figure_at_level(unit, level, cell, owner, 0)?,
+            None => units.build_figure(unit, cell, owner, 0)?,
+        };
+        let slot = self.free_slot()?;
+        self.insert(slot, shooter);
+        self.start_idle(slot);
         let dwell = self.jobs.dwell(jobs::WAR_TOWER_IDLE).max(1);
         if let Some(f) = self.figure_mut(slot) {
             f.job.id = jobs::WAR_TOWER_IDLE;
@@ -102,6 +118,8 @@ impl World {
             f.countdown = dwell;
             f.anim_length = dwell;
         }
+        // The shooter's spell is its unit's at the level the crew has now.
+        self.give_unit_spells(slot);
         // The job-142 entry's range window (0x006E29A0).
         self.arm_tower_range(slot);
         Some(slot)

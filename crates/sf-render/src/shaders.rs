@@ -26,6 +26,14 @@ const SHADOW_BIAS: f32 = 0.00005;
 const SHADOW_NORMAL_OFFSET: f32 = 0.06;
 const GAMMA: f32 = 2.2;
 
+// A normal that is never NaN (ours, MOD-02-56): a texture that decodes to a zero vector, a
+// degenerate triangle or a zero-length half vector would make `normalize` return NaN, and a NaN
+// spread by a later pass blackens its whole footprint. The valid case is `normalize`'s own
+// arithmetic, bit for bit; only a vector shorter than 1e-6 takes the fallback.
+fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    return select(fallback, normalize(v), length(v) > 1e-6);
+}
+
 // The frame: the camera, the sun's box, the light (RENDER-01-05..07), the fog (RENDER-01-10) and
 // the sky. `sun_dir.w` switches the shadow map, `ambient.w` is the exponent a light factor is
 // raised to (2.2 for the world's light, 1 for the neutral one), `directed.w` the factor the
@@ -33,7 +41,8 @@ const GAMMA: f32 = 2.2;
 // its brightness, `terrain` = (cells per side, cells per texture repeat, light map present,
 // shadow map texel), `terrain2` = (base repeats, base share, shadow strength, the unlit water's
 // day light), `eye.w` the
-// time in seconds, `fog_colour` = (encoded colour, fog on), `fog_a` = the shifted curve
+// time in seconds, `fog_colour` = (encoded colour, fog on, plus how far a dull weather closes the
+// far view in: 1 none, 2 all, `lighting::weather_closing`), `fog_a` = the shifted curve
 // (a, b, c, d), `fog_b` = (e, -, -, -), `sky_sun.w` / `sky_moon.w` the horizon fog's height and
 // density, `sun_colour` the disc's encoded colour and alpha, `sky_misc` = (stars' alpha, night,
 // tan of the half horizontal view angle, tan of the half vertical one), `cam_right` /
@@ -114,7 +123,7 @@ struct Frame {
     // The round-28 weather looks (`crate::quality`, ours, both off by default): x whether the
     // foliage cut-outs take the backlight/transmission term (V-04), y whether the still objects
     // draw the detailed snow cover (V-05); z the ground's detail-normal cap (`1 ± z`, 0 off,
-    // RENDER-01-83), w unused.
+    // RENDER-01-83), w whether the ground reads the sun's map between its taps (RENDER-01-100).
     look: vec4<f32>,
     // The post chain (lane visao31): x whether the ambient occlusion is on, y and z the frame's
     // reciprocal size (the AO image is sampled by screen position), w the AO's strength 0..1.
@@ -128,7 +137,8 @@ struct Instance {
     @location(5) m2: vec4<f32>,
     @location(6) m3: vec4<f32>,
     // x: 1 when the node takes the world's light, 0 when it is drawn unlit (water); y: how far
-    // the node is faded out by an effect (0 whole, 1 gone; EFFECT-01-10); z: the target tint;
+    // the node is faded out by an effect (0 whole, 1 gone; EFFECT-01-10); z: the target tint,
+    // and above its 12 bits the figure's own look (figure_look.rs, 0 for none);
     // w: 1 for a figure, which takes no cast shadow (RENDER-06-J7).
     @location(7) params: vec4<f32>,
 };
@@ -161,7 +171,16 @@ fn fog_visibility(dist: f32) -> f32 {
 // material towards: 0 the fog colour, 1 nothing (added light), 2 white (a multiply), 3 grey (a
 // doubling multiply).
 fn apply_fog(colour: vec3<f32>, dist: f32, mode: f32) -> vec3<f32> {
-    let v = fog_visibility(dist);
+    return fog_over(colour, fog_visibility(dist), mode);
+}
+
+// How far a dull weather closes the far view in (`lighting::weather_closing`, RENDER-01-99).
+fn weather_closing() -> f32 {
+    return clamp(frame.fog_colour.w - 1.0, 0.0, 1.0);
+}
+
+// The same with the visibility `v` already known (the sea has a law of its own).
+fn fog_over(colour: vec3<f32>, v: f32, mode: f32) -> vec3<f32> {
     if (v >= 1.0) {
         return colour;
     }
@@ -867,7 +886,22 @@ fn ground_shadow_cover(light_pos: vec4<f32>) -> f32 {
         let o = GROUND_SHADOW_TAPS[k] * texel;
         lit = lit + shadow_map_lit(uv + o, ndc.z);
     }
-    return 1.0 - lit / f32(taps);
+    // Between lit and covered each tap is read over the texel of the original's map it stands for
+    // (RENDER-01-100): our map is finer, and single taps skip the texels between them, so every
+    // leaf that crossed one made the ground flicker.
+    if (frame.look.w < 0.5 || lit <= 0.0 || lit >= f32(taps)) {
+        return 1.0 - lit / f32(taps);
+    }
+    lit = 0.0;
+    for (var k: u32 = 0u; k < taps; k = k + 1u) {
+        let c = uv + GROUND_SHADOW_TAPS[k] * texel;
+        let h = 0.25 * texel;
+        lit = lit + shadow_map_lit(c + vec2<f32>(-h, -h), ndc.z);
+        lit = lit + shadow_map_lit(c + vec2<f32>(h, -h), ndc.z);
+        lit = lit + shadow_map_lit(c + vec2<f32>(-h, h), ndc.z);
+        lit = lit + shadow_map_lit(c + vec2<f32>(h, h), ndc.z);
+    }
+    return 1.0 - lit / f32(4u * taps);
 }
 "#;
 
@@ -899,7 +933,7 @@ struct Material {
     // (kept a vec4 for the uniform's 16-byte row). All zero for an SF1 material with no term.
     specular: vec4<f32>,
     // The normal map (RENDER-01-R28-matlook-2): x the strength 0..2 (0 = vertex normal; the
-    // owner's levels 0.6 / 1.0 / 1.5, RENDER-01-R26-visnorm31-2), yzw unused. Zero for a material
+    // owner's levels 0.6 / 1.0 / 1.5, RENDER-01-90), yzw unused. Zero for a material
     // with no map.
     normal: vec4<f32>,
     // xyz: a flat emission colour added after the texture modulation (ours; zero for SF1).
@@ -950,7 +984,40 @@ struct VsOut {
     @location(7) figure: f32,
     // faceF1-r41: the face slot (1-based) of a vertex of a talking figure's face submesh, else 0.
     @location(8) @interpolate(flat) face: f32,
+    // The figure's own look (figure_look.rs), 0 for a node without one: its wear is drawn by the
+    // fragment stage, its shade is in `tint`.
+    @location(9) @interpolate(flat) look: f32,
 };
+
+// The shade of a figure's look: brightness 3 % a step round 4, warmth 0.8 % a step round 7.
+fn look_shade(look: u32) -> vec3<f32> {
+    let light = 1.0 + 0.03 * (f32((look >> 8u) & 7u) - 4.0);
+    let warm = 0.008 * (f32((look >> 4u) & 15u) - 7.0);
+    return light * vec3<f32>(1.0 + warm, 1.0, 1.0 - warm);
+}
+
+// A smooth noise of 0..1 over the texture, for the wear.
+fn wear_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let w = f * f * (3.0 - 2.0 * f);
+    let k = vec2<f32>(127.1, 311.7);
+    let a = fract(sin(dot(cell, k)) * 43758.547);
+    let b = fract(sin(dot(cell + vec2<f32>(1.0, 0.0), k)) * 43758.547);
+    let c = fract(sin(dot(cell + vec2<f32>(0.0, 1.0), k)) * 43758.547);
+    let d = fract(sin(dot(cell + vec2<f32>(1.0, 1.0), k)) * 43758.547);
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// The wear of a figure's look: dull, dirty patches over its texture, up to a quarter darker, at
+// places of the figure's own.
+fn look_wear(look: f32, uv: vec2<f32>) -> vec3<f32> {
+    let amount = f32(u32(look + 0.5) & 15u) / 15.0;
+    let at = uv + vec2<f32>(look * 0.137, look * 0.071);
+    let patches = 0.65 * wear_noise(at * 9.0) + 0.35 * wear_noise(at * 31.0);
+    let dirt = 0.25 * amount * smoothstep(0.42, 0.72, patches);
+    return vec3<f32>(1.0) - dirt * vec3<f32>(0.85, 1.0, 1.15);
+}
 
 // The contact ambient occlusion that used to bed a placed thing into the ground here
 // (`CONTACT_AO`, RENDER-01-29 §6) is **removed** in round 36 (`RENDER-02-10`): the owner read it
@@ -1190,7 +1257,7 @@ fn object_vertex(in: VsIn, inst: Instance) -> VsOut {
     // (the depth bias alone cannot cover a surface the light grazes), which read as a dark rim
     // around the foliage. The offset is a real world distance along the light's own depth.
     out.light_pos = frame.light_vp
-        * vec4<f32>(raw + normalize(world_normal + vec3<f32>(0.0, 1e-4, 0.0)) * SHADOW_NORMAL_OFFSET, 1.0);
+        * vec4<f32>(raw + safe_normalize(world_normal, vec3<f32>(0.0, 1.0, 0.0)) * SHADOW_NORMAL_OFFSET, 1.0);
     out.world = raw;
     out.lit = inst.params.x;
     out.fade = inst.params.y;
@@ -1203,6 +1270,11 @@ fn object_vertex(in: VsIn, inst: Instance) -> VsOut {
         f32((packed >> 4u) & 15u),
         f32(packed & 15u),
     ) / 15.0;
+    let look = packed >> 12u;
+    out.look = f32(look);
+    if (look != 0u) {
+        out.tint = out.tint * look_shade(look);
+    }
     return out;
 }
 
@@ -1213,6 +1285,12 @@ fn object_vertex(in: VsIn, inst: Instance) -> VsOut {
 // worth minified) instead of stepping, so a branch card's edge is smooth at any distance and
 // an interior of any partial alpha (>= that change) stays solid, as the engine draws it.
 override a2c: f32 = 0.0;
+
+// 1 for Lighting Extreme's near-cascade shadow pipeline (lane shadowflicker82, ours): a
+// cut-out caster is discarded by the same outline field its colour pass draws (mip-free),
+// not by the mip-sampled alpha cut, whose level changed with the sway's derivatives and
+// flipped shadow texels frame to frame on moving foliage.
+override shadow_outline: f32 = 0.0;
 
 // 1 for the fading figures' pipeline (RENDER-06-XRAY-02): a figure whose draw alpha is not 1 is
 // blended with that alpha (the engine queues it in its sorted transparent pass, 0x008AC1A0 /
@@ -1368,7 +1446,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (in.face > 0.5) {
         tex = face_paint(u32(in.face + 0.5), in.uv, tex);
     }
-    var c = material.color * vec4<f32>(tex.rgb * in.tint, tex.a);
+    var tint = in.tint;
+    if (in.look > 0.5) {
+        tint = tint * look_wear(in.look, in.uv);
+    }
+    // RENDER-01-23: material diffuse (material.color.rgb, block +0xA2..+0xA4 when UserData bit
+    // 0 is set) multiplies the lit texel; the self-illumination term (material.sway.yzw, block
+    // +0xA6..+0xA8, shader constant c10) is added WITHOUT the material diffuse, as the object
+    // vertex shaders do (0x00BEF5E0 etc.: oD0 = light * v2 * c8 + c10).
+    var texel = tex.rgb * tint;
+    var c = material.color * vec4<f32>(texel, tex.a);
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
     var cover = select(cutout_coverage(c.a), 1.0 - in.fade, blend_fade > 0.5);
@@ -1410,7 +1497,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (field.x < OUTLINE_INSIDE && in.face < 0.5) {
             let inward = field.yz * ((OUTLINE_INSIDE - field.x) * smooth_share / max(dot(field.yz, field.yz), OUTLINE_SLOPE));
             let inner = textureSampleGrad(t_diffuse, s_diffuse, in.uv + inward / dims, uv_dx, uv_dy);
-            c = material.color * vec4<f32>(inner.rgb * in.tint, tex.a);
+            texel = inner.rgb * tint;
+            c = material.color * vec4<f32>(texel, tex.a);
         }
     } else if (c.a <= material.alpha_cut) {
         discard;
@@ -1426,7 +1514,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // before. The perturbation reaches the sun's and the lights' diffuse term, the bounce and
     // the damp sheen; the shadow-map lookups keep the vertex normal (they are depth tests, not
     // shading, and a bent normal there would open peter-panning gaps at a silhouette).
-    let base_n = normalize(in.normal);
+    let base_n = safe_normalize(in.normal, vec3<f32>(0.0, 1.0, 0.0));
     let n = perturb_normal(base_n, in.world, in.uv);
     let facing = max(dot(n, frame.sun_dir.xyz), 0.0);
     // The sun's own visibility: the shadow map (1 outside its box) and the cloud cover. The
@@ -1464,9 +1552,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let below = clamp(0.5 - 0.5 * dot(n, vec3<f32>(0.0, 1.0, 0.0)), 0.0, 1.0);
         lit = lit + c.rgb * frame.bounce.rgb * frame.bounce.w * (below * below);
     }
-    // Self-illuminated texels (RENDER-01-03's 0xA6 word) glow on their own, so windows,
-    // lanterns and fire meshes read at night even outside a spell's light.
-    lit = lit + c.rgb * material.sway.yzw;
+    // Self-illuminated texels (RENDER-01-03's 0xA6 word, c10) glow on their own, so windows,
+    // lanterns and fire meshes read at night even outside a spell's light. The texture factor
+    // stays the texel; the material diffuse has already multiplied only the light above.
+    lit = lit + texel * material.sway.yzw;
     // A flat emission (ours): not modulated by the texel; zero for every SF1 material.
     // Its w marks a glow that follows the texel's brightness (the lava golem's veins, ours).
     var glow = material.emission.xyz;
@@ -1628,7 +1717,7 @@ fn tangent_basis(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
     let b = (dp2 * duv1.x - dp1 * duv2.x) * inv;
     // Gram-Schmidt: the tangent is made perpendicular to the vertex normal, then the bitangent
     // is their cross (its UV hand is kept by the sign of the vertex normal).
-    let t_ortho = normalize(t - n * dot(n, t));
+    let t_ortho = safe_normalize(t - n * dot(n, t), vec3<f32>(1.0, 0.0, 0.0));
     let sign = select(-1.0, 1.0, dot(cross(n, t_ortho), b) >= 0.0);
     let b_final = cross(n, t_ortho) * sign;
     return mat3x3<f32>(t_ortho, b_final, n);
@@ -1647,8 +1736,8 @@ fn perturb_normal(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let xy = s * 2.0 - vec2<f32>(1.0);
     let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
     let basis = tangent_basis(n, world, uv);
-    let mapped = normalize(basis * vec3<f32>(xy, z));
-    return normalize(mix(n, mapped, clamp(strength, 0.0, 2.0)));
+    let mapped = safe_normalize(basis * vec3<f32>(xy, z), n);
+    return safe_normalize(mix(n, mapped, clamp(strength, 0.0, 2.0)), n);
 }
 
 // A material's own specular highlight (RENDER-01-R28-matlook-1, ours): a Blinn-Phong term for the
@@ -1662,7 +1751,7 @@ fn specular_term(uv: vec2<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -
     if (strength <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let v = normalize(frame.eye.xyz - world);
+    let v = safe_normalize(frame.eye.xyz - world, vec3<f32>(0.0, 0.0, 1.0));
     let exponent = max(material.specular.y, 1.0);
     // A `spcl` map is bound (flag 1): its RGB is the highlight's tint; no map is white.
     var tint = vec3<f32>(1.0);
@@ -1671,8 +1760,8 @@ fn specular_term(uv: vec2<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -
     }
     var sum = vec3<f32>(0.0);
     // The sun.
-    let sun = normalize(frame.sun_dir.xyz);
-    let sun_h = normalize(sun + v);
+    let sun = safe_normalize(frame.sun_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
+    let sun_h = safe_normalize(sun + v, sun);
     sum = sum + decode(frame.directed.rgb)
         * pow(max(dot(n, sun_h), 0.0), exponent) * max(dot(n, sun), 0.0) * sun_seen;
     // The effect lights (RENDER-01-18).
@@ -1685,7 +1774,7 @@ fn specular_term(uv: vec2<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -
         let dist = length(d);
         let fall = clamp(1.0 - dist / l.w, 0.0, 1.0);
         let li = d / max(dist, 0.001);
-        let h = normalize(li + v);
+        let h = safe_normalize(li + v, li);
         sum = sum + decode(frame.light_colour[i].rgb)
             * pow(max(dot(n, h), 0.0), exponent) * max(dot(n, li), 0.0) * (fall * fall);
     }
@@ -1715,7 +1804,7 @@ fn reflection_lights(r: vec3<f32>, world: vec3<f32>, sharp: f32) -> vec3<f32> {
 }
 
 fn reflection(texel: vec3<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -> vec3<f32> {
-    let v = normalize(world - frame.eye.xyz);
+    let v = safe_normalize(world - frame.eye.xyz, vec3<f32>(0.0, 0.0, 1.0));
     let r = reflect(v, n);
     let cos_v = clamp(dot(-v, n), 0.0, 1.0);
     // The class's base reflectance: metal is high face-on, glass mostly at the rim (ours).
@@ -1741,7 +1830,7 @@ fn reflection(texel: vec3<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -
     let rough = clamp(material.shading.z, 0.0, 1.0);
     let env = sky_reflection(r, 0.35 + 2.6 * rough) * fresnel;
     let sharp = mix(220.0, 24.0, rough);
-    let highlight = pow(max(dot(r, normalize(frame.sun_dir.xyz)), 0.0), sharp) * sun_seen
+    let highlight = pow(max(dot(r, safe_normalize(frame.sun_dir.xyz, vec3<f32>(0.0, 1.0, 0.0))), 0.0), sharp) * sun_seen
         * decode(frame.directed.rgb) * (1.4 - rough);
     let lamps = reflection_lights(r, world, sharp * 0.5);
     // The specular is capped (RENDER-02-10): a bright sky plus the sun's own highlight on a
@@ -1778,7 +1867,14 @@ fn fs_shadow(in: ShadowOut) {
     // (RENDER-05-4); elsewhere the shadow's own cut stands.
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
-    if (cutout_smooth() && cutout_share(uv_dx, uv_dy) > 0.5) {
+    if (shadow_outline > 0.5 && material.swing.w > 0.5 && cutout_smooth()) {
+        // The near cascade's cut-outs at the drawn outline (lane shadowflicker82): the
+        // field is read at its fixed level, so the silhouette stands where the colour
+        // pass puts it however the caster sways across the map's texels.
+        if (cutout_field(in.uv).x <= OUTLINE_LEVEL) {
+            discard;
+        }
+    } else if (cutout_smooth() && cutout_share(uv_dx, uv_dy) > 0.5) {
         if (cutout_field(in.uv).x <= OUTLINE_LEVEL) {
             discard;
         }
@@ -2060,7 +2156,7 @@ fn ground_picture(layer: i32, d_layer: bool, f: GroundFrame) -> vec3<f32> {
 // own smooth normal by `strength` (0..1, the level's). `ground_normals::bend` is the Rust twin.
 fn ground_bend(n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, xy: vec2<f32>) -> vec3<f32> {
     let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
-    return normalize(t * xy.x + b * xy.y + n * z);
+    return safe_normalize(t * xy.x + b * xy.y + n * z, n);
 }
 
 fn ground_detail_normal(layer: i32, f: GroundFrame, n: vec3<f32>, strength: f32) -> vec3<f32> {
@@ -2077,7 +2173,7 @@ fn ground_detail_normal(layer: i32, f: GroundFrame, n: vec3<f32>, strength: f32)
         let xy = ground_normal_xy(layer, vec2<f32>(f.world.x, f.world.y) / f.world_period, f.gxz, f.gyz);
         mapped = mapped + f.side_wz * ground_bend(n, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), xy);
     }
-    return normalize(mix(n, mapped, clamp(strength, 0.0, 1.0)));
+    return safe_normalize(mix(n, mapped, clamp(strength, 0.0, 1.0)), n);
 }
 
 fn overlay_alpha(t0: vec4<u32>, v: u32) -> f32 {    let word = select(select(t0.w, t0.z, v < 8u), t0.y, v < 4u);
@@ -2251,7 +2347,7 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
     // blend in the two side projections (along y/z and y/x), weighted by the normal, so the
     // texture keeps its density down a cliff. Flat ground (normal y at or above the band's top)
     // skips the side samples and multiplies by exactly 1, so its pixels are unchanged.
-    let ground_n = normalize(in.normal);
+    let ground_n = safe_normalize(in.normal, vec3<f32>(0.0, 1.0, 0.0));
     // With the switch off there are no side projections to make up the rest of the weight, so
     // the top projection keeps all of it: weighting it by the slope alone faded every steep face
     // towards black (ground17, the owner's black holes on the mountains).
@@ -2967,7 +3063,12 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     // height `skyfog` gives (a dome 10 km across: 3000 is about 17 degrees), times its density.
     let band = max(frame.sky_sun.w, 1.0) / 10000.0;
     let rise = max(elevation, 0.0) / band;
-    let haze = clamp(frame.sky_moon.w, 0.0, 1.0) * exp(-3.0 * rise);
+    let thin = clamp(frame.sky_moon.w, 0.0, 1.0) * exp(-3.0 * rise);
+    // In a dull weather the land is fog alone 200 units out, and the thin haze left it standing as
+    // a pale slab against a blue sky. The original's dome is fog alone up to a few degrees and
+    // clears in a straight line (`classic_sky_fog`), so its far land dissolves: that law takes over
+    // by the weather's closing (RENDER-01-99).
+    let haze = mix(thin, max(thin, 1.0 - classic_sky_fog(elevation)), weather_closing());
     // The horizon's own band (round 48, the water lane's "single-pixel sparkles"): the hard
     // select at elevation 0 put a step into the sky exactly where the sea's reflected ray runs,
     // and the ray's least tilt - a ripple's slope a pixel cannot even resolve - flipped a
@@ -3572,6 +3673,24 @@ mod tests {
         let alpha = format!("SHADE_ALPHA: f32 = {:.6};", f32::from_bits(0x3F34_B4B5));
         assert!(src.contains(&alpha), "{alpha}");
         assert!(src.contains("override blend_fade: f32 = 0.0;"));
+    }
+
+    /// RENDER-01-23: the object shaders put the material diffuse (c8, block +0xA2..+0xA4
+    /// when UserData bit 0 is set) on the light times the texel, and add the material
+    /// self-illumination (c10, block +0xA6..+0xA8) without the diffuse: oD0 = light * v2 * c8
+    /// + c10. Multiplying self-illumination by the diffuse made a #010101 fire crystal black.
+    #[test]
+    fn the_material_diffuse_multiplies_only_the_light_not_self_illumination() {
+        let src = object_source();
+        assert!(src.contains("tint = tint * look_wear(in.look, in.uv);"));
+        assert!(src.contains("var texel = tex.rgb * tint;"));
+        assert!(src.contains("texel = inner.rgb * tint;"));
+        assert!(src.contains("var c = material.color * vec4<f32>(texel, tex.a);"));
+        assert!(src.contains("lit = lit + texel * material.sway.yzw;"));
+        assert!(
+            !src.contains("lit = lit + c.rgb * material.sway.yzw;"),
+            "self-illumination must not be multiplied by material.color"
+        );
     }
 
     #[test]

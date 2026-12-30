@@ -180,8 +180,13 @@ impl Catalogs {
             .unwrap_or(0);
         world.default_arrival = self.campaign.default_arrival(world.platform);
         world.place_campaign_objects(&doc);
-        if let Some(start) = doc.views.start_points.first() {
-            let cell = Cell::new(start.w0, start.w1);
+        // The map's first bindstone object, as the app's loader takes it (CAMPAIGN-01-B3); a map
+        // without one falls back to its first start point.
+        let start = sf_game::campaign_bind_point(&doc).or_else(|| {
+            let start = doc.views.start_points.first()?;
+            Some(Cell::new(start.w0, start.w1))
+        });
+        if let Some(cell) = start {
             world.map_start = Some(cell);
             world.add_bind_point(sf_game::BindPoint::at(world.platform, cell));
         }
@@ -251,6 +256,10 @@ impl Catalogs {
             .ok_or_else(|| fail(ErrorKind::Schema, "no free figure slot"))?;
         world.insert(slot, hero);
         world.start_idle(slot);
+        // The first placement binds the player to the map's start (CAMPAIGN-01-13).
+        if let Some(start) = world.map_start.filter(|_| world.platform != 0) {
+            world.bind_at_start(sf_game::avatar::HERO_OWNER, start);
+        }
         Ok(slot)
     }
 }
@@ -639,10 +648,11 @@ impl MapRun {
                 self.avatar = a;
             }
         }
-        let dead = self
-            .world
-            .figure(self.avatar)
-            .is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::DEAD));
+        let dead = self.world.figure(self.avatar).is_some_and(|f| {
+            // An avatar inside its bindstone (CAMPAIGN-01-16c) is down like a dead one.
+            use sf_game::figure::figure_flags::{DEAD, RESERVED_ONLY};
+            f.has_flag(DEAD | RESERVED_ONLY)
+        });
         if dead {
             if !self.dead {
                 self.deaths += 1;
@@ -2062,8 +2072,12 @@ fn walk_mode(
         );
         reports.push(report);
         route.push(json!([run.platform, change.portal_id, target.platform]));
-        // The map change (CAMPAIGN-01-12): the player's figure and database travel.
-        let Some(carry) = run.world.take_player_carry(change.player) else {
+        // The map change (CAMPAIGN-01-12, -24): the player's figure and database travel.
+        let Some(carry) = run
+            .world
+            .leave_map(change.player, &[])
+            .map(|departure| departure.carry)
+        else {
             break;
         };
         let script = run.api.export_player_state();
@@ -2322,7 +2336,10 @@ pub fn walk_platform(
     let player = sf_game::avatar::HERO_OWNER;
     let carry = match end {
         MapEnd::EndGame => None,
-        _ => run.world.take_player_carry(player),
+        _ => run
+            .world
+            .leave_map(player, &[])
+            .map(|departure| departure.carry),
     };
     Ok(Step {
         report,

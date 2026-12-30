@@ -20,7 +20,7 @@
 
 use std::rc::Rc;
 
-use super::model::{Faction, RACES, RACE_EXTENSION};
+use super::model::{Faction, CREATURE_SPELLS, RACES, RACE_EXTENSION};
 use super::rules::{Checklist, Coverage, FactionTab, JumpTarget, Severity};
 use super::tech::TechState;
 use super::wizard::FactionTemplate;
@@ -117,8 +117,8 @@ impl Tab {
                 "What this faction is: its race and diplomacy rows and its kit's size."
             }
             Tab::Roster => {
-                "The monument roster and the race's units, with their training costs and the \
-                 buildings that train them."
+                "The monument roster and the race's units, with their production costs and the \
+                 buildings each unit requires."
             }
             Tab::Buildings => {
                 "The race's build tree as a graph, with the selected building's requirement, hit \
@@ -378,6 +378,8 @@ pub struct FactionView {
     pub tab: Tab,
     /// The faction list's search.
     pub search: String,
+    /// A Find command asked to focus the faction search field (EDAUD-29).
+    focus_search: bool,
     /// The newest message (an edit's refusal or a confirmation).
     pub notice: Option<(bool, String)>,
     /// The Roster tab's selection.
@@ -401,10 +403,27 @@ pub struct FactionView {
     pub try_map: super::try_map::TryState,
     /// A copied building's model rows and footprint, handed to the shell's Save (drag-to-add).
     pub pending_artifacts: Option<super::artifacts::ScriptArtifacts>,
+    /// The model source kind each building was given this session (the picker's current value;
+    /// the Lua row itself lives in the project's `script/sql_building.lua`).
+    pub model_choice: std::collections::BTreeMap<u16, u16>,
+    /// The shipped building models (`sql_building.lua`), loaded once per install folder.
+    model_library: Option<(String, Vec<super::artifacts::ModelChoice>)>,
     /// The project folder and mod id the looks and the try map are written under.
     pub project_module: String,
     /// A building to select on the tech graph (the `faction:select=` step or a Fix).
     pending_building: Option<u16>,
+    /// The AI & start tab's button asked for the start kit on the open map (the owner seat):
+    /// the shell places it through the placement history, one undo step.
+    pub pending_place_kit: Option<u16>,
+    /// The Factions page's "Open the Undead example" button was clicked (GAMEDATA-UNDEAD
+    /// item 3): the tab asks the shell for the folder ask, the same one the start page makes.
+    pub pending_open_example: bool,
+    /// The AI & start tab's "place the start kit" button, its centre in window points the last
+    /// frame the tab was drawn (the `probe faction.start-kit-button` of the click step).
+    pub start_kit_at: Option<egui::Pos2>,
+    /// A scripted scroll for the AI & start tab's next frame (`faction:scroll=N`), consumed
+    /// once.
+    pub ai_scroll: Option<f32>,
     wizard: Option<Wizard>,
     /// The model and checklist per race and document revision — the same evaluations the Problems
     /// dock reads (UX-04, `faction::rules::Facts`).
@@ -413,6 +432,9 @@ pub struct FactionView {
     list: Option<(u64, Rc<Vec<RaceRow>>)>,
     /// The completeness count per race, so the list shows x / 12 without a second evaluation.
     scores: Option<(u64, Rc<Scores>)>,
+    /// The Overview balance table, computed once per document revision and race (its seven
+    /// Faction loads are too much to repeat every frame).
+    balance: Option<(u64, u8, Option<super::balance::Balance>)>,
 }
 
 /// A race's `(passed, total)` completeness at the revision it was evaluated.
@@ -432,6 +454,41 @@ impl FactionView {
         self.looks_dir = wanted.clone();
         self.looks.set_dir(wanted.as_deref());
     }
+    /// The balance comparison against the six, cached per revision and race.
+    pub fn balance(
+        &mut self,
+        doc: &TableDoc,
+        race: u8,
+        revision: u64,
+    ) -> Option<super::balance::Balance> {
+        if let Some((cached, cached_race, balance)) = &self.balance {
+            if *cached == revision && *cached_race == race {
+                return balance.clone();
+            }
+        }
+        let balance = super::balance::check(doc, race);
+        self.balance = Some((revision, race, balance.clone()));
+        balance
+    }
+
+    /// The shipped building models (`script/sql_building.lua`), loaded once per install folder:
+    /// the model picker's choices.
+    pub fn building_models(&mut self, install: &str) -> &[super::artifacts::ModelChoice] {
+        let stale = self
+            .model_library
+            .as_ref()
+            .is_none_or(|(key, _)| key != install);
+        if stale {
+            self.model_library = Some((
+                install.to_string(),
+                super::artifacts::building_models(install, None),
+            ));
+        }
+        self.model_library
+            .as_ref()
+            .map_or(&[], |(_, models)| models.as_slice())
+    }
+
     /// Select a race (a list click, a step, or the race the wizard created).
     pub fn select_race(&mut self, race: u8) {
         if self.race != Some(race) {
@@ -442,6 +499,11 @@ impl FactionView {
         self.pending_building = None;
         self.roster.selected = None;
         self.economy.rune = None;
+    }
+
+    /// EDAUD-29: the Find command focuses the faction search field.
+    pub fn request_find(&mut self) {
+        self.focus_search = true;
     }
 
     /// Show a tab.
@@ -469,14 +531,29 @@ impl FactionView {
                 self.select_race(race);
                 Ok(())
             }
-            "select" => {
-                let building: u16 = value.parse().map_err(|_| {
-                    format!("faction:select needs a whole-number building id: '{value}'")
-                })?;
-                self.pending_building = Some(building);
-                self.tab = Tab::Buildings;
-                Ok(())
-            }
+            "select" => match value.split_once(':') {
+                // `select=unit:ID` picks a roster unit (the roster's own selection).
+                Some(("unit", unit)) => {
+                    let unit: u16 = unit.trim().parse().map_err(|_| {
+                        format!("faction:select=unit needs a whole-number unit id, not '{value}'")
+                    })?;
+                    self.roster.selected = Some(unit);
+                    self.tab = Tab::Roster;
+                    Ok(())
+                }
+                // A building selects on the tech graph, as it always did.
+                Some((other, _)) => Err(format!(
+                    "faction:select needs BUILDING or unit:ID, not '{other}:'"
+                )),
+                None => {
+                    let building: u16 = value.parse().map_err(|_| {
+                        format!("faction:select needs a whole-number building id: '{value}'")
+                    })?;
+                    self.pending_building = Some(building);
+                    self.tab = Tab::Buildings;
+                    Ok(())
+                }
+            },
             "search" => {
                 self.search = value.to_string();
                 Ok(())
@@ -503,6 +580,11 @@ impl FactionView {
                     wizard.step = step;
                 }
                 self.wizard = Some(wizard);
+                Ok(())
+            }
+            // Close the wizard without writing anything (a scripted run's cancel).
+            "wizard-close" => {
+                self.wizard = None;
                 Ok(())
             }
             // The dialog's step without reopening it: `wizard-step=Review`.
@@ -659,6 +741,12 @@ impl FactionView {
         let rows = self.races(doc, revision);
         let mut scores = std::collections::BTreeMap::new();
         for row in rows.iter() {
+            // Creature and neutral races have no player kit to rate; skipping them keeps the
+            // list's badge pass to the playable and modded factions (the Other rows still list
+            // their building and unit counts from the same snapshot).
+            if row.group == Group::Other {
+                continue;
+            }
             if let Some(entry) = self.facts.get(doc, row.race, revision) {
                 scores.insert(
                     row.race,
@@ -683,7 +771,31 @@ impl FactionView {
         let yes_no = |b: bool| if b { "yes" } else { "no" }.to_string();
         Ok(match key {
             "faction.race" => race.map_or_else(|| "none".to_string(), |race| race.to_string()),
+            // The selected race's monument kind, as the race row names it (FACTION-01-6's
+            // repair: 0x400 before it, a free 0x1000.. kind after).
+            "faction.monument-kind" => match (race, doc) {
+                (Some(race), Some(doc)) => doc
+                    .value_of(
+                        super::model::RACE_EXTENSION,
+                        i64::from(race),
+                        "MonumentObject",
+                    )
+                    .and_then(|value| value.as_i64())
+                    .map(|kind| format!("0x{kind:03X}"))
+                    .unwrap_or_else(|| "none".to_string()),
+                _ => "none".to_string(),
+            },
             "faction.tab" => self.tab.label().to_string(),
+            // The roster unit a Fix or the `faction:select=unit:ID` step picked (the roster
+            // page's selection, GAMEDATA-UNDEAD item 3's acceptance).
+            "faction.roster" => self
+                .roster
+                .selected
+                .map_or_else(|| "none".to_string(), |unit| unit.to_string()),
+            "faction.start-kit-button" => self.start_kit_at.map_or_else(
+                || "not drawn".to_string(),
+                |pos| format!("{:.0},{:.0}", pos.x, pos.y),
+            ),
             "faction.look" => race.map_or_else(String::new, |race| {
                 super::look::hex(self.looks.look(race).colour)
             }),
@@ -700,11 +812,14 @@ impl FactionView {
             ),
             "faction.plan" => match self.wizard.as_ref().and_then(|w| w.preview.as_ref()) {
                 Some((_, Ok(plan))) => format!(
-                    "race {}, {} building(s), {} unit(s), {} text(s), {} / {} checks",
+                    "race {}, {} building{}, {} unit{}, {} text{}, {} / {} checks",
                     plan.race,
                     plan.report.buildings.len(),
+                    crate::ui::widgets::plural_suffix(plan.report.buildings.len()),
                     plan.report.units.len(),
+                    crate::ui::widgets::plural_suffix(plan.report.units.len()),
                     plan.report.texts.len(),
+                    crate::ui::widgets::plural_suffix(plan.report.texts.len()),
                     plan.checklist.passed,
                     plan.checklist.items.len()
                 ),
@@ -773,17 +888,97 @@ impl FactionView {
                         })
                         .sum();
                     format!(
-                        "{} text(s), {} language(s), {} missing",
+                        "{} text{}, {} language{}, {} missing",
                         texts.len(),
+                        crate::ui::widgets::plural_suffix(texts.len()),
                         languages.len(),
+                        crate::ui::widgets::plural_suffix(languages.len()),
                         missing
                     )
+                }
+            }
+            "faction.failures" => {
+                let doc = doc.ok_or_else(|| "no database is loaded".to_string())?;
+                let race = race.ok_or_else(|| "no faction is selected".to_string())?;
+                let faction = super::model::Faction::load(doc, race)?;
+                let checklist = super::rules::RuleSet::default_rules().evaluate(&faction, doc);
+                let failed: Vec<String> = checklist
+                    .failures()
+                    .map(|item| format!("{}: {}", item.id, item.message))
+                    .collect();
+                if failed.is_empty() {
+                    "none".to_string()
+                } else {
+                    failed.join(" | ")
                 }
             }
             "faction.ai" => race.map_or_else(
                 || "none".to_string(),
                 |race| super::ai_view::summary(&self.ai.profile(race)),
             ),
+            "faction.spells" => {
+                let doc = doc.ok_or_else(|| "no database is loaded".to_string())?;
+                let unit = self
+                    .roster
+                    .selected
+                    .ok_or_else(|| "no roster unit is selected".to_string())?;
+                let unit_spells = doc
+                    .child_rows(super::model::UNIT_SPELLS, i64::from(unit))
+                    .len();
+                let creature = doc
+                    .value_of(super::model::UNITS, i64::from(unit), "CreoID")
+                    .and_then(|v| v.as_i64());
+                let creature_spells = creature
+                    .map(|creo| doc.child_rows(CREATURE_SPELLS, creo).len())
+                    .unwrap_or(0);
+                format!(
+                    "unit {unit}: {unit_spells} spell row{}, creature {creature_spells}",
+                    crate::ui::widgets::plural_suffix(unit_spells)
+                )
+            }
+            "faction.balance" => {
+                let doc = doc.ok_or_else(|| "no database is loaded".to_string())?;
+                let race = race.ok_or_else(|| "no faction is selected".to_string())?;
+                super::balance::check(doc, race)
+                    .ok_or_else(|| format!("race {race} cannot be measured against the six"))?
+                    .summary()
+            }
+            "faction.worker_body" => {
+                let doc = doc.ok_or_else(|| "no database is loaded".to_string())?;
+                let race = race.ok_or_else(|| "no faction is selected".to_string())?;
+                let faction = super::model::Faction::load(doc, race)?;
+                let engine = doc
+                    .value_of(super::model::RACE_EXTENSION, i64::from(race), "EngineRace")
+                    .and_then(|v| v.as_i64())
+                    .and_then(|v| u8::try_from(v).ok())
+                    .filter(|v| (1..=6).contains(v))
+                    .unwrap_or(race);
+                let body = faction
+                    .worker_body
+                    .or_else(|| sf_game::rts::workers::worker_body(engine));
+                match body {
+                    Some((plain, employed)) => format!(
+                        "{plain} / {employed} ({})",
+                        if faction.worker_body.is_some() {
+                            "chunk 2038"
+                        } else {
+                            "engine default"
+                        }
+                    ),
+                    None => "none".to_string(),
+                }
+            }
+            "faction.models" => {
+                if self.model_choice.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.model_choice
+                        .iter()
+                        .map(|(building, source)| format!("{building}={source}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }
+            }
             "faction.ai.error" => self.ai.error().unwrap_or("none").to_string(),
             "faction.ai.unsaved" => yes_no(self.ai.has_unsaved()),
             // Whether the section's file is on the disk now (a Save wrote it).
@@ -802,7 +997,7 @@ impl FactionView {
 
 /// Name one committed edit in the project History (UX-06) as the Factions owner. Every point this
 /// editor pushes one undo entry calls it with a sentence a person can read, so the dock's History
-/// lists named steps instead of the table document's generic "costs: 4 row(s)".
+/// lists named steps instead of the table document's generic "costs: 4 rows".
 pub(crate) fn as_step<R>(
     doc: &mut TableDoc,
     name: String,
@@ -853,12 +1048,14 @@ fn checklist_note(faction: &Faction, checklist: &Checklist) -> (bool, String) {
     (
         checklist.errors > 0,
         format!(
-            "{}: {} / {} checks passed, {} error(s), {} warning(s)",
+            "{}: {} / {} checks passed, {} error{}, {} warning{}",
             faction.name,
             checklist.passed,
             checklist.items.len(),
             checklist.errors,
-            checklist.warnings
+            crate::ui::widgets::plural_suffix(checklist.errors),
+            checklist.warnings,
+            crate::ui::widgets::plural_suffix(checklist.warnings)
         ),
     )
 }
@@ -1019,6 +1216,22 @@ fn ensure_race(doc: &TableDoc, view: &mut FactionView, revision: u64) {
     view.race = pick.map(|row| row.race);
 }
 
+/// The faction's units in words: the monument roster first, then the race's other (titan,
+/// tower, swarm, siege) units, so the header's count and the roster check cannot look like a
+/// disagreement.
+fn unit_breakdown(faction: &Faction) -> String {
+    let roster = faction.roster_units().len();
+    let others = faction.units.len().saturating_sub(roster);
+    if others == 0 {
+        format!("{roster} unit{}", crate::ui::widgets::plural_suffix(roster))
+    } else {
+        format!(
+            "{roster} army + {others} engine/summon unit{}",
+            crate::ui::widgets::plural_suffix(others)
+        )
+    }
+}
+
 /// Every race row of the document, in the engine's order, grouped for the list.
 fn collect_races(doc: &TableDoc) -> Vec<RaceRow> {
     factions::factions(doc)
@@ -1059,14 +1272,19 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
         PaneSide::List,
         Some(Icon::Faction),
         "Factions",
-        Some(&format!("{} race row(s)", races.len())),
+        Some(&crate::ui::widgets::plural(
+            races.len(),
+            "faction",
+            "factions",
+        )),
         |ui| {
             ui.horizontal(|ui| {
-                ui.add(
-                    crate::ui::widgets::line_edit(&mut view.search)
-                        .hint_text("Find a faction")
-                        .desired_width(f32::INFINITY),
-                );
+                let search =
+                    crate::ui::widgets::search_field(ui, &mut view.search, "Find a faction");
+                if view.focus_search {
+                    search.request_focus();
+                    view.focus_search = false;
+                }
             });
             ui.add_space(style::SPACE_1);
             if widgets::button(
@@ -1088,12 +1306,26 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                 });
                 view.wizard = Some(Wizard::new(source, "New faction".to_string(), false));
             }
+            ui.add_space(style::SPACE_1);
+            if widgets::button(
+                ui,
+                ButtonKind::Ghost,
+                Some(Icon::Faction),
+                "Open the Undead example…",
+                true,
+                "build the Undead example mod (a complete undead faction) from your install \
+                 into a folder you choose, and open it",
+            )
+            .clicked()
+            {
+                view.pending_open_example = true;
+            }
             ui.add_space(style::SPACE_2);
             ui.separator();
             let needle = view.search.trim().to_ascii_lowercase();
             let matches = |row: &RaceRow| {
                 needle.is_empty()
-                    || row.name.to_ascii_lowercase().contains(&needle)
+                    || crate::ui::widgets::search_matches(&needle, &row.name)
                     || row.race.to_string() == needle
                     || format!("race {}", row.race) == needle
             };
@@ -1120,8 +1352,11 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                             let selected = view.race == Some(row.race);
                             let units = scores.get(&row.race).map_or(row.units, |s| s.2);
                             let subtitle = format!(
-                                "race {} · {} bld · {} unit(s)",
-                                row.race, row.buildings, units
+                                "race {} · {} bld · {} unit{}",
+                                row.race,
+                                row.buildings,
+                                units,
+                                crate::ui::widgets::plural_suffix(units)
                             );
                             // The look comes from the project's file; a creature/neutral race
                             // keeps the plain users icon (it is not a player faction).
@@ -1143,7 +1378,7 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                     }
                     if races.is_empty() {
                         ui.label(
-                            egui::RichText::new("This database has no race rows.")
+                            egui::RichText::new("This database has no races.")
                                 .small()
                                 .color(theme.mute),
                         );
@@ -1369,12 +1604,16 @@ fn centre_pane(
         });
     });
     let summary = format!(
-        "{} building(s) · {} unit(s) · {} worker rune(s) · {} plan(s) · {} relation(s)",
+        "{} building{} · {} · {} worker rune{} · {} plan{} · {} relation{}",
         faction.buildings.len(),
-        faction.units.len(),
+        crate::ui::widgets::plural_suffix(faction.buildings.len()),
+        unit_breakdown(faction),
         faction.worker_runes.len(),
+        crate::ui::widgets::plural_suffix(faction.worker_runes.len()),
         faction.plans.len(),
-        faction.relations.len()
+        crate::ui::widgets::plural_suffix(faction.plans.len()),
+        faction.relations.len(),
+        crate::ui::widgets::plural_suffix(faction.relations.len())
     );
     ui.label(egui::RichText::new(summary).small().color(theme.mute));
     if let Some((is_error, text)) = view.notice.clone() {
@@ -1390,7 +1629,7 @@ fn centre_pane(
             icon: Some(tab.icon()),
             tooltip: Some(tab.hint()),
             count: match tab {
-                Tab::Roster => Some(faction.units.len()),
+                Tab::Roster => Some(faction.roster_units().len()),
                 Tab::Buildings => Some(faction.buildings.len()),
                 _ => None,
             },
@@ -1402,7 +1641,8 @@ fn centre_pane(
     ui.separator();
     match view.tab {
         Tab::Overview => {
-            overview(ui, doc, faction);
+            let balance = view.balance(doc, faction.race, revision);
+            overview(ui, doc, faction, balance.as_ref());
             false
         }
         Tab::Roster => {
@@ -1415,8 +1655,18 @@ fn centre_pane(
             edited
         }
         Tab::Buildings => {
-            let mut edited =
-                super::tech::view::show(ui, doc, faction.race, tech, install, revision);
+            let library = view.building_models(install).to_vec();
+            let mut edited = super::tech::view::show(
+                ui,
+                doc,
+                faction.race,
+                tech,
+                install,
+                revision,
+                &mut view.model_choice,
+                &library,
+                &mut view.pending_artifacts,
+            );
             let width = tech.below_width;
             ui.scope(|ui| {
                 if width > 0.0 {
@@ -1455,7 +1705,12 @@ fn centre_pane(
 }
 
 /// The Overview: what the faction is, from the identity rows and the kit's size.
-fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
+fn overview(
+    ui: &mut egui::Ui,
+    doc: &TableDoc,
+    faction: &Faction,
+    balance: Option<&super::balance::Balance>,
+) {
     let theme = style::theme(ui.ctx());
     egui::ScrollArea::vertical()
         .id_salt("faction_overview")
@@ -1574,23 +1829,22 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 None,
                 &monument_tip,
             );
-            let counts = format!(
-                "{} building(s) · {} unit(s) · {} plan item(s)",
-                faction.buildings.len(),
-                faction.units.len(),
+            let counts = format!("{} building{} · {} · {} plan item{}",
+                faction.buildings.len(),  crate::ui::widgets::plural_suffix(faction.buildings.len()),
+                unit_breakdown(faction),
                 faction.plans.len()
-            );
+            ,  crate::ui::widgets::plural_suffix(faction.plans.len()));
             widgets::property_value(
                 ui,
                 "Kit size",
                 &counts,
                 &unchanged(&counts),
                 None,
-                "buildings, units and plan items that belong to this race",
+                "buildings, army units, the engine's summon/engine units and plan items of this race",
             );
             let roster = faction.roster_units().len();
             let workers = faction.worker_runes.len();
-            let army = format!("{roster} monument unit(s) · {workers} worker rune(s)");
+            let army = format!("{roster} monument unit{} · {workers} worker rune{}", crate::ui::widgets::plural_suffix(roster), crate::ui::widgets::plural_suffix(workers));
             widgets::property_value(
                 ui,
                 "Production",
@@ -1617,6 +1871,7 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 None,
                 "the goods this kit's building and unit costs name",
             );
+            super::balance::panel(ui, doc, faction, balance);
             ui.add_space(style::SPACE_3);
             ui.label(
                 egui::RichText::new(
@@ -1634,69 +1889,89 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
 /// The AI & start tab: the race's AI profile (its typed controls) and the map-start template.
 fn ai_and_start(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, view: &mut FactionView) {
     let theme = style::theme(ui.ctx());
-    egui::ScrollArea::vertical()
-        .id_salt("faction_ai_start")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_max_width((ui.available_width() - SCROLL_BAR).max(80.0));
-            if let Some(edit) = super::ai_view::card(ui, faction, &view.ai, &mut view.ai_tab) {
-                match super::ai_view::apply(&mut view.ai, faction, edit) {
-                    Ok(changed) => view.ai_edited |= changed,
-                    Err(why) => view.notice = Some((true, why)),
-                }
+    let scripted_scroll = view.ai_scroll.take();
+    let mut area = egui::ScrollArea::vertical().id_salt("faction_ai_start");
+    if let Some(offset) = scripted_scroll {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_max_width((ui.available_width() - SCROLL_BAR).max(80.0));
+        if let Some(edit) = super::ai_view::card(ui, faction, &view.ai, &mut view.ai_tab) {
+            match super::ai_view::apply(&mut view.ai, faction, edit) {
+                Ok(changed) => view.ai_edited |= changed,
+                Err(why) => view.notice = Some((true, why)),
             }
-            ui.add_space(style::SPACE_4);
-            ui.separator();
-            ui.label(egui::RichText::new("Start").strong().color(theme.text));
-            let unchanged = |value: &str| PropertyState::new(value, Some(value));
-            let starts = if faction.start.buildings.is_empty() {
-                "none".to_string()
-            } else {
-                faction
-                    .start
-                    .buildings
-                    .iter()
-                    .map(|id| building_name(doc, *id))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            };
-            widgets::property_value(
-                ui,
-                "Start buildings",
-                &starts,
-                &unchanged(&starts),
-                None,
-                "the headquarters a map starts this faction with",
-            );
-            let monument = faction.start.monument.map_or_else(
-                || "none".to_string(),
-                |kind| match faction.monument.as_ref().filter(|m| m.kind == kind) {
-                    Some(monument) => monument.name.clone(),
-                    None => format!("object 0x{kind:03X}"),
-                },
-            );
-            let monument_tip = faction.start.monument.map_or_else(
-                || "the monument a map sets up for this faction".to_string(),
-                |kind| format!("the monument a map sets up for this faction (object 0x{kind:03X})"),
-            );
-            widgets::property_value(
-                ui,
-                "Start monument",
-                &monument,
-                &unchanged(&monument),
-                None,
-                &monument_tip,
-            );
-            ui.label(
-                egui::RichText::new(
-                    "Where a start building stands, who owns it and its level belong to each \
+        }
+        ui.add_space(style::SPACE_4);
+        ui.separator();
+        ui.label(egui::RichText::new("Start").strong().color(theme.text));
+        let unchanged = |value: &str| PropertyState::new(value, Some(value));
+        let starts = if faction.start.buildings.is_empty() {
+            "none".to_string()
+        } else {
+            faction
+                .start
+                .buildings
+                .iter()
+                .map(|id| building_name(doc, *id))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        widgets::property_value(
+            ui,
+            "Start buildings",
+            &starts,
+            &unchanged(&starts),
+            None,
+            "the headquarters a map starts this faction with",
+        );
+        let monument = faction.start.monument.map_or_else(
+            || "none".to_string(),
+            |kind| match faction.monument.as_ref().filter(|m| m.kind == kind) {
+                Some(monument) => monument.name.clone(),
+                None => format!("object 0x{kind:03X}"),
+            },
+        );
+        let monument_tip = faction.start.monument.map_or_else(
+            || "the monument a map sets up for this faction".to_string(),
+            |kind| format!("the monument a map sets up for this faction (object 0x{kind:03X})"),
+        );
+        widgets::property_value(
+            ui,
+            "Start monument",
+            &monument,
+            &unchanged(&monument),
+            None,
+            &monument_tip,
+        );
+        ui.add_space(style::SPACE_2);
+        // Place the kit on the open map (the faction-editor gaps: the start kit was
+        // scenario-only). The shell runs the placement through the map's placement
+        // history (one undo step) and answers here, refusal or not.
+        let place_kit = widgets::button(
+            ui,
+            ButtonKind::Default,
+            Some(Icon::Home),
+            "Place the start kit on the open map",
+            true,
+            "place the kit's start buildings into the open map's starting buildings (chunk \
+                 0xB) around its first start point, owner seat 1; undo with the placement \
+                 history",
+        );
+        view.start_kit_at = Some(place_kit.rect.center());
+        if place_kit.clicked() {
+            view.pending_place_kit = Some(1);
+        }
+        ui.label(
+            egui::RichText::new(
+                "Where a start building stands, who owns it and its level belong to each \
                      map, so placing them is done on the map; this tab shows the kit's start \
                      types.",
-                )
-                .small()
-                .color(theme.mute),
-            );
-        });
+            )
+            .small()
+            .color(theme.mute),
+        );
+    });
 }
 /// The right column: the completeness checklist, live from the same rule registry.
 fn checklist_pane(
@@ -1725,8 +2000,11 @@ fn checklist_pane(
                 badge(ui, tone, &caption);
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} error(s), {} warning(s)",
-                        checklist.errors, checklist.warnings
+                        "{} error{}, {} warning{}",
+                        checklist.errors,
+                        crate::ui::widgets::plural_suffix(checklist.errors),
+                        checklist.warnings,
+                        crate::ui::widgets::plural_suffix(checklist.warnings)
                     ))
                     .small()
                     .color(theme.mute),
@@ -1853,16 +2131,16 @@ fn wizard_window(
     let mut request = None;
     let mut close = false;
     let wizard = view.wizard.as_mut()?;
-    egui::Window::new(if wizard.duplicate {
-        "Duplicate faction"
-    } else {
-        "New faction"
-    })
-    .collapsible(false)
-    .resizable(false)
-    .default_width(560.0)
-    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-    .show(ctx, |ui| {
+    // A modal, not a plain window (EDAUD-51): while the wizard is up its backdrop eats the
+    // clicks and edits behind it, so no step is answered about an older state.
+    let modal = egui::Modal::new(egui::Id::unique("faction-wizard")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        ui.strong(if wizard.duplicate {
+            "Duplicate faction"
+        } else {
+            "New faction"
+        });
+        ui.add_space(4.0);
         // The four steps. A step already passed is a button; clicking it goes back.
         ui.horizontal(|ui| {
             for (index, step) in WizardStep::ALL.into_iter().enumerate() {
@@ -1975,7 +2253,8 @@ fn wizard_window(
             });
         });
     });
-    if close {
+    // Esc (and a click on the backdrop) closes without writing anything.
+    if close || modal.should_close() {
         view.wizard = None;
     }
     request
@@ -2064,8 +2343,11 @@ fn template_step(ui: &mut egui::Ui, races: &[RaceRow], wizard: &mut Wizard) {
                             &mut wizard.source,
                             Some(row.race),
                             format!(
-                                "{} — race {}, {} building(s)",
-                                row.name, row.race, row.buildings
+                                "{} — race {}, {} building{}",
+                                row.name,
+                                row.race,
+                                row.buildings,
+                                crate::ui::widgets::plural_suffix(row.buildings)
                             ),
                         );
                     }
@@ -2547,7 +2829,17 @@ mod tests {
         assert_eq!(first.faction.race, 1);
         assert_eq!(first.checklist.items.len(), 12);
         assert!(Rc::ptr_eq(&first, &view.entry(&doc, 1).unwrap()));
-        let next = view.entry(&doc, 2).unwrap();
+        // The entry follows the document's own revision (the cache's one key), not the caller's
+        // counter: an edit of the document evaluates again, whatever number the caller names.
+        let mut doc = doc;
+        doc.set_field(
+            crate::faction::model::RACES,
+            1,
+            "StringID",
+            serde_json::Value::from(2),
+        )
+        .expect("the name text moves");
+        let next = view.entry(&doc, 1).unwrap();
         assert!(!Rc::ptr_eq(&first, &next));
     }
 

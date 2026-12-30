@@ -1,0 +1,143 @@
+# traces204: footprints, blood and scorch marks on the ground (TRACES-01, ours). Off by default; on
+# through the Graphics page's own checkbox. Sand on Kathai, snow on Icegate Marsh, blood and fire on
+# Greyfell's grass, which takes no footprints. Probe: render.traces {enabled,scorch,blood,prints,draws}.
+set covers render
+set retired a review capture of an option that ships off, not a golden
+set map map/campaign3/P209_Kathai.map
+set window 1280 720
+set hour 10
+set lighting modern
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+# The avatar's 80-cell sight (FOG-01-AVATAR) draws the map's buffalo that walk the sand (unit 352,
+# about 46 cells off here) and their prints are laid like any seen figure's (TRACES-01-6), so they
+# would still be walking fresh prints into the fade check below. They leave the world first while
+# traces is off (no blood is laid), leaving the hero's own prints in the fade check.
+setup slay 352
+# Clean sand (texture 58): cells 111..120, 443..445.
+setup hero_at 119 444
+setup select_hero
+wheel 1
+wheel 1
+pan_to cell 115 444
+wait 1s
+rclick cell 112 444
+wait 3s
+expect render.traces.enabled == false
+expect render.traces.prints == 0
+capture sand_01_off
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 5f
+click options mode 1
+wait 5f
+expect options.value.Graphic.GroundTraces == 0
+click options row 25
+wait 5f
+expect options.value.Graphic.GroundTraces == 1
+capture options_graphics_traces_row
+click options accept
+wait 5f
+expect options.open == false
+rclick cell 119 444
+wait 4s
+print render.traces
+expect render.traces.enabled == true
+expect render.traces.prints >= 4
+expect render.traces.draws >= 1
+capture sand_02_on
+# Sand forgets after 45 s of game time.
+speed 6
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+expect render.traces.draws == 0
+capture sand_03_gone
+
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem == 006_icegate_marsh within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+traces on
+# Clean snow (textures 97, 19): cells 343..356, 258..262.
+setup hero_at 354 260
+setup select_hero
+wheel 1
+wheel 1
+pan_to cell 349 260
+wait 1s
+rclick cell 346 260
+wait 4s
+print render.traces
+expect render.traces.prints >= 4
+capture snow_01
+
+set map map map/campaign/000_Greyfell.map
+wait_until map.stem == 000_Greyfell within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+speed 1
+weather clear
+traces on
+setup hero_at 190 297
+setup select_hero
+wait 1s
+# `setup hero_at` moves the hero's cell but not the camera, which still stands where this map's
+# opening cutscene left it; pan to the cell the click needs on screen.
+pan_to cell 184 297
+rclick cell 184 297
+wait 4s
+print render.traces
+expect render.traces.prints == 0
+# A fight, and a fire ball (spell 6) and Fireburst (spell 1) on whoever is nearest.
+setup spawn 783 184 293 1 4
+setup spawn 783 184 289 0 4
+wait 2s
+setup spell 6 nearest hostile
+wait 3s
+setup spell 1 nearest hostile
+wait 15s
+pan_to cell 184 291
+wait 1s
+print render.traces
+expect render.traces.blood >= 1
+expect render.traces.scorch >= 1
+capture grass_01_blood_fire
+# A burning forge falls: its place stays black.
+setup peace
+setup building 75 196 296 complete
+wait 3s
+setup building_damage 75 60
+wait 3s
+setup fell 75
+wait 12s
+pan_to cell 196 296
+wait 1s
+print render.traces
+capture grass_02_burnt_site
+traces off
+wait 5f
+expect render.traces.blood == 0
+expect render.traces.scorch == 0
+expect render.traces.draws == 0

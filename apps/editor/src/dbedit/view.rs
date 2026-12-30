@@ -87,6 +87,10 @@ pub struct DbEditState {
     /// The project folder whose `data/<chunk>.json` files the document took on, so entering the
     /// tab again does not read them a second time over the edits.
     mod_dir_read: Option<std::path::PathBuf>,
+    /// The database load running off the UI thread (EDAUD-46): the result carries the
+    /// document's revision as the read started, so an edit made while it read refuses it
+    /// (EDAUD-46 review).
+    load_job: Option<crate::background::Job<(u64, Result<TableDoc, String>)>>,
 }
 
 impl Default for DbEditState {
@@ -110,7 +114,13 @@ impl DbEditState {
             recent: super::simple::Recent::default(),
             faction_artifacts: None,
             mod_dir_read: None,
+            load_job: None,
         }
+    }
+
+    /// EDAUD-29: the Rename command focuses the details header's name field on the next draw.
+    pub fn focus_rename(&mut self) {
+        self.details.rename_focus = true;
     }
 
     /// A successful edit clears an earlier refusal from the panel.
@@ -136,15 +146,70 @@ impl DbEditState {
         true
     }
 
-    /// Load `<install>/data/GameData.cff` and show the first preset.
+    /// Load `<install>/data/GameData.cff` and show the first preset. The read runs off the UI
+    /// thread (EDAUD-46): the form stays live, the status bar names the load, and the document
+    /// is applied when the read ends. The document's revision as the load starts travels in the
+    /// result, so an edit made while it read refuses it (EDAUD-46 review).
     pub fn load(&mut self, install: &Path) {
         // The loaded install is what the 3-D preview opens the art over (`crate::preview`), and
         // what the form shows, whether the load came from the button or a `database:` step.
         self.view.install = install.display().to_string();
-        match TableDoc::load_install(install) {
-            Ok(doc) => self.set_doc(doc),
-            Err(e) => self.view.notice = Some((true, e)),
+        let folder = install.to_path_buf();
+        let revision_before = self.view.revision;
+        self.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            move |report| {
+                report.step("reading GameData.cff");
+                (revision_before, TableDoc::load_install(&folder))
+            },
+        ));
+    }
+
+    /// Apply the load's result when its thread has ended (EDAUD-46). A thread that never
+    /// started or died without a result (a panic included) clears the job and says so, and a
+    /// result whose document was edited while it read is refused (EDAUD-46 review).
+    pub fn follow_load(&mut self) {
+        let Some(job) = self.load_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.load_job = None;
+                self.view.notice = Some((
+                    true,
+                    format!("the database read failed: {}", failure.describe()),
+                ));
+            }
+            crate::background::Polled::Done((revision_before, loaded)) => {
+                self.load_job = None;
+                if self.view.revision != revision_before {
+                    self.view.notice = Some((
+                        true,
+                        "the database read is refused: the document was edited while it read; \
+                         load again to take the folder's tables"
+                            .to_string(),
+                    ));
+                } else {
+                    match loaded {
+                        Ok(doc) => self.set_doc(doc),
+                        Err(e) => self.view.notice = Some((true, e)),
+                    }
+                }
+            }
         }
+    }
+
+    /// The load the status bar names, with its progress (EDAUD-46).
+    pub fn load_job(&self) -> Option<&crate::background::Job<(u64, Result<TableDoc, String>)>> {
+        self.load_job.as_ref()
+    }
+
+    pub fn cancel_load(&mut self) {
+        if let Some(job) = self.load_job.as_mut() {
+            job.cancel();
+        }
+        self.load_job = None;
     }
 
     /// The game folder the shell reads (Settings: Project, Game folder).
@@ -164,6 +229,10 @@ impl DbEditState {
         self.view.selected = None;
         self.view.notice = None;
         self.view.revision += 1;
+        // A new document adopts the mod folder again: the folder was adopted into the document
+        // this one replaces, and a load that ran after the project opened must see the mod's
+        // saved changes (the Undead example's overlays, GAMEDATA-UNDEAD item 4's acceptance).
+        self.mod_dir_read = None;
         self.doc = Some(doc);
     }
 
@@ -203,10 +272,13 @@ impl DbEditState {
         if self.mod_dir_read.as_deref() == Some(dir) {
             return;
         }
-        self.mod_dir_read = Some(dir.to_path_buf());
+        // A folder named while the document was still reading (the autoload starts on a tab's
+        // prepare) is not recorded: the caller re-adopts when the document has arrived, and
+        // only a folder whose tables were actually read in counts as adopted.
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
+        self.mod_dir_read = Some(dir.to_path_buf());
         if let Err(e) = super::overlay::read_changes(doc, dir) {
             self.view.notice = Some((true, e));
         } else {
@@ -395,19 +467,18 @@ impl DbEditState {
             }
             crate::faction::FactionTemplate::Blank => "blank".to_string(),
         };
-        let summary = format!(
-            "new faction {} (race {}, faction {}, {}): {} building(s), {} unit(s), {} creature(s), {} item(s), {} / {} checklist item(s) complete",
+        let summary = format!("new faction {} (race {}, faction {}, {}): {} building{}, {} unit{}, {} creature{}, {} item{}, {} / {} checklist item{} complete",
             created.faction.name,
             created.faction.race,
             created.faction.faction,
             origin,
-            created.report.buildings.len(),
-            created.report.units.len(),
-            created.report.creatures.len(),
-            created.report.items.len(),
+            created.report.buildings.len(),  crate::ui::widgets::plural_suffix(created.report.buildings.len()),
+            created.report.units.len(),  crate::ui::widgets::plural_suffix(created.report.units.len()),
+            created.report.creatures.len(),  crate::ui::widgets::plural_suffix(created.report.creatures.len()),
+            created.report.items.len(),  crate::ui::widgets::plural_suffix(created.report.items.len()),
             created.checklist.passed,
             created.checklist.items.len()
-        );
+        ,  crate::ui::widgets::plural_suffix(created.checklist.items.len()));
         self.view.notice = Some((false, summary.clone()));
         self.view.revision += 1;
         Ok((race, summary))
@@ -426,6 +497,7 @@ impl DbEditState {
 
 /// Draw the editor into `ui`.
 pub fn show(ui: &mut egui::Ui, state: &mut DbEditState) {
+    state.follow_load();
     if state.doc.is_none() {
         load_form(ui, state);
         return;
@@ -543,14 +615,24 @@ fn load_form(ui: &mut egui::Ui, state: &mut DbEditState) {
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(if state.view.install.trim().is_empty() {
-                "No game folder yet: choose it in Settings (rail, bottom)".to_string()
+                crate::ui::style::NO_GAME_FOLDER.to_string()
             } else {
                 format!("Game folder: {}", state.view.install)
             })
             .small()
             .weak(),
         );
-        if ui
+        let reading = state.load_job().map(|job| job.line());
+        if let Some(line) = reading {
+            // The read is running off the UI thread (EDAUD-46): the form names it and offers the
+            // Cancel that abandons the result.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{line} — reading…")).small());
+                if ui.button("Cancel").clicked() {
+                    state.cancel_load();
+                }
+            });
+        } else if ui
             .add_enabled(
                 !state.view.install.trim().is_empty(),
                 egui::Button::new("Load"),
@@ -840,7 +922,7 @@ fn refresh_visible(doc: &TableDoc, view: &mut ViewState, preset: Option<&Preset>
     if view.visible_for.as_ref() == Some(&wanted) {
         return;
     }
-    let needle = view.search.trim().to_lowercase();
+    let needle = view.search.trim().to_string();
     let columns = columns_for(doc, preset, chunk);
     view.visible = doc
         .keys(chunk)
@@ -848,9 +930,10 @@ fn refresh_visible(doc: &TableDoc, view: &mut ViewState, preset: Option<&Preset>
         .filter(|key| !view.changed_only || doc.is_changed(chunk, *key))
         .filter(|key| {
             needle.is_empty()
-                || row_text(doc, preset, chunk, *key, &columns)
-                    .to_lowercase()
-                    .contains(&needle)
+                || crate::ui::widgets::search_matches(
+                    &needle,
+                    &row_text(doc, preset, chunk, *key, &columns),
+                )
         })
         .collect();
     view.visible_for = Some(wanted);
@@ -864,11 +947,7 @@ fn row_list(
     chunk: u16,
 ) {
     ui.horizontal(|ui| {
-        ui.add(
-            crate::ui::widgets::line_edit(&mut view.search)
-                .desired_width(190.0)
-                .hint_text("Search by number, name or value"),
-        );
+        crate::ui::widgets::search_field(ui, &mut view.search, "Search by number, name or value");
         ui.checkbox(&mut view.changed_only, "Changed rows only");
     });
     refresh_visible(doc, view, preset, chunk);
@@ -1286,12 +1365,8 @@ fn reference_picker(
         .selected_text(label)
         .show_ui(ui, |ui| {
             let search = view.pick_search.entry(slot).or_default();
-            ui.add(
-                crate::ui::widgets::line_edit(search)
-                    .desired_width(220.0)
-                    .hint_text("search name or key"),
-            );
-            let needle = search.trim().to_lowercase();
+            crate::ui::widgets::search_field(ui, search, "Search name or key");
+            let needle = search.trim().to_string();
             let mut shown = 0usize;
             egui::ScrollArea::vertical()
                 .id_salt(("dbedit_pick_list", slot.0, slot.1, slot.2))
@@ -1313,7 +1388,8 @@ fn reference_picker(
                         } else {
                             format!("{key}  {name}")
                         };
-                        if !needle.is_empty() && !line.to_lowercase().contains(&needle) {
+                        if !needle.is_empty() && !crate::ui::widgets::search_matches(&needle, &line)
+                        {
                             continue;
                         }
                         shown += 1;
@@ -1342,10 +1418,11 @@ fn child_section(
     let rows: Vec<ChildRowView> = doc.child_rows(chunk, parent_key);
     let known = doc.chunks().contains(&chunk);
     let heading = format!(
-        "{} — {} ({chunk}) · {} row(s)",
+        "{} — {} ({chunk}) · {} row{}",
         child.title,
         table_name(doc, chunk),
-        rows.len()
+        rows.len(),
+        crate::ui::widgets::plural_suffix(rows.len())
     );
     egui::CollapsingHeader::new(heading)
         .id_salt(("dbedit_child", chunk))
@@ -1759,5 +1836,55 @@ mod tests {
         assert_eq!(fresh.value_of(2002, 1, "ManaUsage"), Some(json!(61)));
         assert!(!fresh.has_unsaved(), "an adopted key is the disk's own");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-46 review: a raw database read whose thread dies without a result (a panic
+    /// included) is never mistaken for one still running — the job is cleared, the section
+    /// says why, and the form offers the Load again.
+    #[test]
+    fn a_panicking_raw_database_read_clears_its_job_and_says_so() {
+        let mut state = DbEditState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            |_: &_| -> (u64, Result<TableDoc, String>) {
+                panic!("the raw database read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the failed slot is cleared");
+        let (_, text) = state.view.notice.as_ref().expect("the section says why");
+        assert!(text.contains("the database read failed"), "{text}");
+        assert!(text.contains("panic"), "{text}");
+        assert!(state.doc.is_none(), "nothing was applied");
+    }
+
+    /// EDAUD-46 review: an edit made while the raw read ran refuses the read's result — the
+    /// edited document is not replaced.
+    #[test]
+    fn a_raw_database_read_is_refused_when_the_document_was_edited_while_it_read() {
+        let mut state = DbEditState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            move |_: &_| (u64::MAX, Ok(spells_doc())),
+        ));
+        // The revision moved since the read started (an edit bumped it).
+        state.view.revision += 1;
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the result was taken");
+        let (_, text) = state.view.notice.as_ref().expect("the section says why");
+        assert!(text.contains("refused"), "{text}");
+        assert!(state.doc.is_none(), "the edited document was not replaced");
     }
 }

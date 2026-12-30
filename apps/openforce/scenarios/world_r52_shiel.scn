@@ -1,6 +1,8 @@
 # world_r52_shiel: the Shiel's ground for the owner's B7 (RENDER-05-B7), the six places vis-world-r49 held.
 # The owner's evidence is the Icegate Marsh snow capture (weather_snow/final.png), not the Shiel: this walks
 # the Shiel anyway, borderless, every state held 20 s. The effect slots are buildslots_r52.
+# owner-review: the Shiel's ground at six places
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

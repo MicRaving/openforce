@@ -18,13 +18,17 @@
 //! | bounds | 6 x `f32` (min, max), verbatim: the `fits` test compares them |
 //! | bones | `u16` count, then per bone a `u8` length and the name bytes |
 //! | submeshes | `u16` count, then per submesh: |
-//! | - flags | `u8`: bit 0 skin, bit 1 texture, bit 2 `u32` indices |
+//! | - flags | `u8`: bit 0 skin, bit 1 texture, bit 2 `u32` indices, bit 3 places on the file's polygons |
 //! | - texture | `u8` length and the name bytes (bit 1) |
 //! | - counts | `u32` vertices, `u32` indices |
 //! | - box | 6 x `f32`: the submesh's position minimum and extent |
 //! | - vertex | position `u16 x 3` over the box, normal octahedral `i16 x 2`, uv `f32 x 2` |
 //! | - skin | bone `u8 x 4`, weight `u8 x 4` (sum 255) per vertex (bit 0) |
+//! | - file | per vertex 2 x `u8` steps and `u16` triangle, `u16` triangle count, 3 x `u32` corners each (bit 3) |
 //! | - indices | `u16` or `u32` (bit 2) |
+//!
+//! A figure with places on the file's polygons (FACE-02-71) has one box for all its submeshes, so
+//! copies of a point in two of them are read back at the same place.
 //!
 //! A vertex is 18 bytes (26 skinned) against the glTF's 32 (52). Positions keep 1/65535 of the
 //! submesh's extent (0.25 mm on a 16-unit building), normals about 0.01 degrees, uvs exactly (the
@@ -35,7 +39,10 @@
 
 use std::path::Path;
 
-use sf_assets::gltf::{HdBone, HdMesh, HdSkin, HdSubMesh, HdVertex, HD_MAX_BONES};
+use sf_assets::gltf::{
+    pack_place, unpack_place, FilePolygons, HdBone, HdMesh, HdSkin, HdSubMesh, HdVertex,
+    HD_MAX_BONES,
+};
 
 use crate::error::{err, ErrorKind, R};
 
@@ -56,6 +63,7 @@ const VERTEX_BYTES: usize = 18;
 const FLAG_SKIN: u8 = 1;
 const FLAG_TEXTURE: u8 = 2;
 const FLAG_WIDE_INDICES: u8 = 4;
+const FLAG_FILE: u8 = 8;
 
 // ---------------------------------------------------------------------------------------------
 // Writing
@@ -147,6 +155,7 @@ pub fn write_ofm(mesh: &HdMesh) -> Vec<u8> {
     }
     let submeshes = mesh.submeshes.len().min(usize::from(MAX_SUBMESHES));
     out.extend_from_slice(&(submeshes as u16).to_le_bytes());
+    let one_box = mesh.submeshes.iter().any(|sm| sm.file.is_some());
     for sm in mesh.submeshes.iter().take(submeshes) {
         let wide = sm.vertices.len() > usize::from(u16::MAX) + 1;
         let mut flags = 0u8;
@@ -159,6 +168,9 @@ pub fn write_ofm(mesh: &HdMesh) -> Vec<u8> {
         if wide {
             flags |= FLAG_WIDE_INDICES;
         }
+        if sm.file.is_some() {
+            flags |= FLAG_FILE;
+        }
         out.push(flags);
         if let Some(t) = &sm.texture {
             put_name(&mut out, t);
@@ -167,13 +179,23 @@ pub fn write_ofm(mesh: &HdMesh) -> Vec<u8> {
         out.extend_from_slice(&(sm.indices.len() as u32).to_le_bytes());
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
-        for v in &sm.vertices {
+        let boxed = if one_box {
+            mesh.submeshes.as_slice()
+        } else {
+            std::slice::from_ref(sm)
+        };
+        for v in boxed.iter().flat_map(|sm| &sm.vertices) {
             for ((l, h), p) in lo.iter_mut().zip(hi.iter_mut()).zip(v.position) {
-                *l = l.min(p);
-                *h = h.max(p);
+                // Written out: which zero `min` keeps of 0.0 and -0.0 is the compiler's choice.
+                if p <= *l {
+                    *l = p;
+                }
+                if p >= *h {
+                    *h = p;
+                }
             }
         }
-        if sm.vertices.is_empty() {
+        if boxed.iter().all(|sm| sm.vertices.is_empty()) {
             lo = [0.0; 3];
             hi = [0.0; 3];
         }
@@ -199,6 +221,16 @@ pub fn write_ofm(mesh: &HdMesh) -> Vec<u8> {
                 let s = skin.get(k).copied().unwrap_or(HdSkin::ZERO);
                 out.extend_from_slice(&s.bone);
                 out.extend_from_slice(&encode_weights(s.weight));
+            }
+        }
+        if let Some(file) = &sm.file {
+            for at in &file.at {
+                out.extend_from_slice(&pack_place(at));
+            }
+            let count = file.triangles.len().min(usize::from(u16::MAX));
+            out.extend_from_slice(&(count as u16).to_le_bytes());
+            for corner in file.triangles.iter().take(count).flatten() {
+                out.extend_from_slice(&corner.to_le_bytes());
             }
         }
         for &i in &sm.indices {
@@ -360,6 +392,33 @@ pub fn read_ofm(bytes: &[u8]) -> R<HdMesh> {
         } else {
             None
         };
+        let file = if flags & FLAG_FILE != 0 {
+            let n = c.bounded(vertex_count, 4)?;
+            let at = c.take(n * 4)?.as_chunks::<4>().0;
+            let at = at.iter().map(|a| unpack_place(*a)).collect();
+            let n = u32::from(c.u16()?);
+            let n = c.bounded(n, 12)?;
+            let corners: Vec<u32> = c
+                .take(n * 12)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|a| u32::from_le_bytes(*a))
+                .collect();
+            let file = FilePolygons {
+                triangles: corners.as_chunks::<3>().0.to_vec(),
+                at,
+            };
+            if !file.fits(vertices.len()) {
+                return Err(err(
+                    ErrorKind::Schema,
+                    "ofm: places on the file's polygons do not fit",
+                ));
+            }
+            Some(file)
+        } else {
+            None
+        };
         let wide = flags & FLAG_WIDE_INDICES != 0;
         let width = if wide { 4 } else { 2 };
         let n = c.bounded(index_count, width)?;
@@ -387,6 +446,7 @@ pub fn read_ofm(bytes: &[u8]) -> R<HdMesh> {
             indices,
             texture,
             skin,
+            file,
         });
     }
     if c.at != bytes.len() {
@@ -551,6 +611,10 @@ mod tests {
                 indices,
                 texture: Some("figure_hero_female_robe".into()),
                 skin,
+                file: skinned.then(|| FilePolygons {
+                    triangles: vec![[0, 1, 2], [2, 1, 0]],
+                    at: vec![([3, 9], 1); vertices],
+                }),
             }],
             bones: if skinned {
                 ["Bip01", "Bip01 Pelvis", "Bip01 Spine"]
@@ -570,6 +634,7 @@ mod tests {
         for (x, y) in a.submeshes.iter().zip(&b.submeshes) {
             assert_eq!(x.indices, y.indices);
             assert_eq!(x.texture, y.texture);
+            assert_eq!(x.file, y.file);
             assert_eq!(x.vertices.len(), y.vertices.len());
             for (p, q) in x.vertices.iter().zip(&y.vertices) {
                 for k in 0..3 {
@@ -600,14 +665,31 @@ mod tests {
             let mesh = sample(skinned, 300);
             let bytes = write_ofm(&mesh);
             assert_close(&mesh, &read_ofm(&bytes).unwrap());
-            // 18 bytes a vertex (26 skinned) and u16 indices.
-            let per = if skinned { 26 } else { 18 };
+            // 18 bytes a vertex (26 skinned, 30 with its place) and u16 indices.
+            let per = if skinned { 30 } else { 18 };
             assert!(
                 bytes.len() < 300 * per + 298 * 3 * 2 + 200,
                 "{}",
                 bytes.len()
             );
         }
+    }
+
+    #[test]
+    fn a_point_two_submeshes_share_stays_one_place() {
+        let mut mesh = sample(true, 40);
+        let mut other = mesh.submeshes[0].clone();
+        other
+            .vertices
+            .iter_mut()
+            .for_each(|v| v.position[0] += 3.21);
+        other.vertices[7].position = mesh.submeshes[0].vertices[11].position;
+        mesh.submeshes.push(other);
+        let back = read_ofm(&write_ofm(&mesh)).unwrap();
+        assert_eq!(
+            back.submeshes[1].vertices[7].position,
+            back.submeshes[0].vertices[11].position
+        );
     }
 
     #[test]

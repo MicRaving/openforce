@@ -54,6 +54,8 @@ expect selection.len == 9
 
 # K: the nine die; no cell and no group member stays.
 key k
+wait 2f
+click rts Confirm(OK)
 wait 3s
 expect selection.len == 0
 expect ui.portraits == 0

@@ -8,6 +8,7 @@
 #   6/7   night, Liannon's torches - High | Extreme
 #   8     night, a falling house's dust: alpha-blended smoke, no light
 # After the states the window is yours, at Extreme.
+# owner-review: what each glowing effect lights at Extreme against High
 set covers render
 set windowmode borderless
 set lighting extreme
@@ -41,6 +42,12 @@ wait 20sw
 capture 01_camp_high
 xlight on
 wait 20sw
+# expect: Lighting Extreme is not in effect; source: header; TESTING (set lighting extreme)
+expect settings_game.extreme_lights == true
+# expect: the scripted campfire is not drawn; source: header (state 1/2)
+expect render.effects.named contains Campfire
+# expect: the scripted torch is not drawn; source: header (state 1/2)
+expect render.effects.named contains Torch
 capture 02_camp_extreme
 
 # A town of lanterns.
@@ -75,6 +82,8 @@ wheel 2
 setup script_action SetEffect{Effect = "FogForever", X = 68, Y = 260}
 wait 4s
 wait 20sw
+# expect: the fog bank is not drawn; source: header (state 5)
+expect render.effects.named contains FogForever
 capture 05_fog_extreme
 
 # Liannon's torches.

@@ -1,4 +1,4 @@
-# meshhd_r59_bld_off: buildings (farmhouse, wall tower, gate, dome) and a second tree species; the order of stations sets the camera, keep it hdmodels off. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+# meshhd_r59_bld_off: buildings (farmhouse, wall tower, gate, dome) and a second tree species; the order of stations sets the camera, keep it hdmodels off. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; active goldens: a, b, c, d, house_tower; gate_dome pending (cut off at right).
 set covers render
 set window 1280 720
 set hdmodels off

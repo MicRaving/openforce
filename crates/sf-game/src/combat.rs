@@ -228,6 +228,19 @@ pub fn reduced_damage(
     )
 }
 
+/// The percentage with which a weapon hit stops its target's cast (0x007176B0, FIG-JOB-31): 15 at
+/// equal levels, 5 more per level the target is below the attacker (at most 100), 2 less per level
+/// it is above (at least 0). The level is the record's byte 25, the one the hit chance reads. The
+/// caller compares it with one `rand(100)` draw (0..=100): `roll <= chance` stops the cast.
+pub fn cast_break_chance(attacker_level: u8, target_level: u8) -> u16 {
+    let (a, t) = (u16::from(attacker_level), u16::from(target_level));
+    if t < a {
+        ((a - t) * 5 + 15).min(100)
+    } else {
+        15u16.saturating_sub((t - a) * 2)
+    }
+}
+
 /// Adds `amount` to the target's Life `used` word, capped at its maximum, and sets the DEAD flag
 /// when `used` reaches the maximum (COMBAT-01-06 step 7 and the death flag).
 ///
@@ -373,6 +386,22 @@ pub fn cool_hate(figure: &mut Figure, rules: &crate::rules::Rules) {
     }
 }
 
+/// Set the hate of `enemy` (0x006B6AE0 with mode 0, what Forget and Distract call): the figure is
+/// flagged AGGROED and the **whole** entry becomes `{enemy, 0, hate}`, so its aggro is gone; an
+/// enemy without an entry takes a free one (or a weaker one's, 0x006AE160).
+pub fn replace_hate(figure: &mut Figure, enemy: u16, hate: u16) {
+    figure.flags |= figure_flags::AGGROED;
+    insert_hate(
+        figure,
+        HateEntry {
+            figure: enemy,
+            aggro: 0,
+            hate,
+        },
+        false,
+    );
+}
+
 /// Add hate for `enemy` (0x006B6AE0): the entry's hate rises by `amount`, saturating.
 pub fn add_hate(figure: &mut Figure, enemy: u16, amount: u16) {
     figure.flags |= figure_flags::AGGROED;
@@ -424,6 +453,29 @@ mod tests {
 
     /// The Difficulty row's three entries (Normal, Low, High) are the engine's bytes 0, 1, 2; an
     /// unknown value is Normal.
+    /// FIG-JOB-31 (0x007176B0): 15 at a tie, +5 a level the target is below, -2 a level above.
+    #[test]
+    fn the_cast_break_chance_follows_the_level_gap() {
+        for (attacker, target, chance) in [
+            (10, 10, 15),
+            (11, 10, 20),
+            (20, 10, 65),
+            (26, 10, 95),
+            (27, 10, 100),
+            (60, 10, 100),
+            (10, 11, 13),
+            (10, 17, 1),
+            (10, 18, 0),
+            (1, 60, 0),
+        ] {
+            assert_eq!(
+                cast_break_chance(attacker, target),
+                chance,
+                "{attacker} on {target}"
+            );
+        }
+    }
+
     #[test]
     fn the_options_row_maps_to_the_engines_difficulty_bytes() {
         assert_eq!(

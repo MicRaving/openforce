@@ -201,6 +201,17 @@ impl World {
                 return false;
             }
         }
+        // The stop order's validator (0x006F91AD, INPUT-01-09): the engine refuses the stop for
+        // a figure of another player or in a job `0x006E3A40` names (7, 0x0E, 0x44, 0x45, 0x4A,
+        // 0x51, 0x8A). The world sees only the job half — the issuing player is the caller's
+        // selection, not the world's — so a figure in one of those jobs keeps its job.
+        if matches!(order, Order::Stop)
+            && self
+                .figure(index)
+                .is_some_and(|f| !crate::world::stop_job_allowed(f.job.id))
+        {
+            return false;
+        }
         self.place_order(index, order, mode)
     }
 
@@ -249,7 +260,6 @@ impl World {
                 };
                 f.order_queue.clear();
                 f.route = None;
-                f.continuing_goto = None;
                 // The order's cancel empties the base point (0x006FA3CE writes the zero cell
                 // through 0x006B67C0), and every order kind runs it: the walk 0x006FBBFB, the
                 // attack 0x006FAF7A, the cast 0x006FB310, the follow 0x006FBBA0, the walk to an
@@ -524,35 +534,33 @@ impl World {
     /// relation test `0x006DA2C0` (the player's attack-anything modifier, command `0xFB8`'s third
     /// byte).
     pub fn order_attack_building(&mut self, index: u16, target: u16) -> bool {
-        let given = self.issue(
+        self.issue(
             index,
             Order::AttackBuilding {
                 building: target,
                 all: false,
             },
             OrderMode::Now,
-        );
+        )
+    }
+
+    /// A building attack the figure starts itself - its battle check's (0x0075BB20 -> 0x006F4916) or
+    /// a wave member's beside the wall - and not an order: no manual bit, so the check goes on
+    /// looking at the enemies around it.
+    pub(crate) fn order_attack_building_auto(&mut self, index: u16, target: u16) -> bool {
+        let given = self.order_attack_building(index, target);
         if given {
-            self.claim_attack_entry(index, target);
+            self.mark_own_attack(index);
         }
         given
     }
 
-    /// The job start of an attack on a building takes an entry cell for the figure and walks it
-    /// there (0x006DEA40: 0x006D9EC0 picks the nearest free entry, 0x006C84C0 claims it): a squad
-    /// ordered onto one building spreads over its entries instead of queueing on one cell. The
-    /// claimed cell replaces the order's access cell; without a footprint list the access cell
-    /// stays (COMBAT-01-R37-melee44-1).
-    pub(crate) fn claim_attack_entry(&mut self, index: u16, building: u16) {
-        let Some(cell) = self.claim_entry(building, index) else {
-            return;
-        };
+    /// Marks the pending building or stone attack as the figure's own (`switch_pending` gives a
+    /// record with `CHECK_BATTLE` no manual bit, as it does for the battle AI's casts). A computer
+    /// seat uses it too: its army razes a town and still answers whoever hits it (ours).
+    pub fn mark_own_attack(&mut self, index: u16) {
         if let Some(f) = self.figure_mut(index) {
-            if f.next_job.id == JobId::WALK_TO_ATTACK_BUILDING {
-                f.next_job.walk_to = (cell.x, cell.y);
-            } else if f.job.id == JobId::WALK_TO_ATTACK_BUILDING {
-                f.job.walk_to = (cell.x, cell.y);
-            }
+            f.next_job.flags |= job_flags::CHECK_BATTLE;
         }
     }
 
@@ -596,11 +604,15 @@ impl World {
         if self.monument_attack_spot(index, object).is_none() {
             return false;
         }
-        self.place_order(
+        let given = self.place_order(
             index,
             Order::AttackMonument { object, all: false },
             OrderMode::Now,
-        )
+        );
+        if given {
+            self.mark_own_attack(index);
+        }
+        given
     }
 
     /// Queue an attack on a monument behind the figure's current order.
@@ -685,13 +697,6 @@ impl World {
             let Some(f) = self.figure_mut(index) else {
                 return false;
             };
-            // A continuous goto called off by a fight starts again once nothing else is queued
-            // (the idle handler's mode-2 branch, 0x006EEEB0).
-            if f.order_queue.is_empty() {
-                if let Some(goto) = f.continuing_goto {
-                    f.order_queue.push_back(goto);
-                }
-            }
             let Some(record) = f.order_queue.pop_front() else {
                 return false;
             };
@@ -1153,5 +1158,102 @@ mod tests {
                 .any(|e| matches!(e, GameEvent::DialogStarted { .. }));
         }
         assert!(started, "a standing figure is talked to");
+    }
+    /// A building attack ordered through the command path (`Command::Issue`, what the player's
+    /// right click sends) claims a free entry cell when job 141 starts (0x006DEA40: 0x006D9EC0
+    /// picks it, 0x006C84C0 writes the claim). The order record's plain access cell is shared by
+    /// figures ordered from one spot; the claim spreads the squad over the building's entries.
+    #[test]
+    fn a_building_attack_claims_an_entry_when_job_141_starts() {
+        use crate::commands::{Command, CommandResult};
+        use crate::footprint::{BuildingShape, FootprintCatalog};
+        use crate::rts::construction::BuildingRecord;
+        let mut w = world();
+        let c = 2 * 65536;
+        let mut shape = BuildingShape {
+            valid: true,
+            ..BuildingShape::default()
+        };
+        shape.outlines[0] = vec![(-c, -c), (c, -c), (c, c), (-c, c)];
+        let mut catalog = FootprintCatalog::default();
+        catalog.buildings.insert(1, shape);
+        w.rts.footprints = Some(std::sync::Arc::new(catalog));
+        w.rts.records.insert(
+            7,
+            BuildingRecord {
+                cell: Cell::new(30, 30),
+                owner: 2,
+                kind: 1,
+                health: 500,
+                ..BuildingRecord::default()
+            },
+        );
+        let entries: Vec<Cell> = w
+            .building_entry_cells(7)
+            .expect("the footprint lists entries")
+            .into_iter()
+            .map(|e| e.cell)
+            .collect();
+        assert!(entries.len() >= 3, "the square has entries on every side");
+        for (slot, cell) in [
+            (1u16, Cell::new(20, 30)),
+            (2, Cell::new(20, 29)),
+            (3, Cell::new(20, 31)),
+        ] {
+            let mut f = Figure {
+                owner: 1,
+                cell,
+                destination: cell,
+                ..Figure::default()
+            };
+            f.stats.get_mut(AttributeId::Life).base = 50;
+            f.stats.get_mut(AttributeId::Stamina).base = 50;
+            f.job.id = JobId::WARRIOR_NOTHING;
+            f.melee.min_range = 1;
+            f.melee.max_range = 1;
+            w.insert(slot, f);
+        }
+        for slot in [1u16, 2, 3] {
+            let answer = Command::Issue {
+                figure: slot,
+                order: Order::AttackBuilding {
+                    building: 7,
+                    all: false,
+                },
+                mode: OrderMode::Now,
+            }
+            .apply(&mut w);
+            assert!(
+                matches!(answer, CommandResult::Issued(true)),
+                "figure {slot}'s building attack is issued"
+            );
+            let _ = w.switch_pending(slot);
+            assert_eq!(
+                w.figure(slot).unwrap().job.id,
+                JobId::WALK_TO_ATTACK_BUILDING
+            );
+        }
+        let mut claimed = Vec::new();
+        for slot in [1u16, 2, 3] {
+            let f = w.figure(slot).unwrap();
+            let at = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
+            assert!(
+                entries.contains(&at),
+                "figure {slot} walks to an entry: {at:?}"
+            );
+            claimed.push(at);
+            assert_eq!(
+                w.rts.entry_claims.get(&(7, at.x, at.y)),
+                Some(&slot),
+                "the claim is recorded for figure {slot}"
+            );
+        }
+        claimed.sort();
+        claimed.dedup();
+        assert_eq!(
+            claimed.len(),
+            3,
+            "the three figures take three different entries"
+        );
     }
 }

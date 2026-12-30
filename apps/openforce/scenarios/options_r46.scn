@@ -1,8 +1,9 @@
-# options_r46: the options dialog after round 46, in the window: the new page order (Interface,
-# Graphics, Game, Sound, Net, Controls, Enhancements), the seven tabs, the Interface page's
-# health-bars row (ours) and its four levels, the Graphics page without the filtering row, and an
-# open drop-down drawn as a plain semi-transparent black list (no frame art). Every page is
-# captured; the health-bars level is changed through the real dialog and the file keeps it.
+# options_r46: the options dialog in the window: the current five-tab order (General, Graphics,
+# Game, Controls, Mods), the Game page's health-bars row (ours) and its four levels, the Graphics
+# page without the old filtering row, and an open drop-down drawn as a plain semi-transparent
+# black list (no frame art). Every page is captured; the health-bars level and OrderStagger row
+# are changed through the real dialog and the file keeps them. (The capture names interface/
+# video are kept from the older tab layout.)
 set covers ui
 set window 1280 720
 set autostart on
@@ -27,7 +28,7 @@ click options menu 0
 wait 3f
 expect options.page == 1
 
-# Interface (ours): the health bars first.
+# Game page (mode 2): the health bars first.
 click options mode 2
 wait 3f
 expect options.mode == 2

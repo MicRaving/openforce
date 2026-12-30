@@ -1,0 +1,38 @@
+# apps/editor/scenarios/editplay64_play.scn - Play starts the full game on the map.
+#
+# The editor's Play (Map target) used to run `openforce play --map`, the developer's minimal
+# live view: no script host, no HUD. It now runs the game's own map start (`--start-map`,
+# `Shell::start_full_game`): the loading screen, the world, the map's Lua scripts, the HUD and
+# the in-game menu. This presses Play on the Quest template's sample map and reads the game's
+# own log line for the load ("loaded <map>: N figures placed, hero is figure H") - the line the
+# full game writes and the minimal view could only partially match. The game is ended with
+# `playstop`.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only editplay64_play --profile dev
+# Reference: golden/editplay64_play/ (PENDING until somebody looks at the capture).
+
+set window 1280 800
+set timeout 600s
+
+newproject:Editplay Play,@work/project,quest
+wait 2s
+saveproject
+map:@work/project/maps/editplay-play_sample.map
+wait 8s
+tab:Maps
+wait 5s
+capture map_view
+expect tab == Maps
+expect play.target == map
+expect play.map contains _sample.map
+expect play.running == no
+
+play
+wait 90s
+expect play.running == yes
+expect play.report contains figures placed
+expect play.report contains loaded
+probe play.report
+probe status
+playstop
+expect play.running == no

@@ -1,0 +1,50 @@
+# irispaint71_heads: the modelled eyes' colour (lane irispaint71). The default avatar
+# (male 1, figure_hero_male_head_beard_brown) with facial animation off (the shipped head),
+# full at rest (the modelled head), the jaw held open and speaking a line.
+# The NPC heads the owner named (red legion soldier, dark elves, dwarf worker, halite chief)
+# are not on the avatar's head list; their paint is judged on the offline triage sheets
+# (head_triage, target\irispaint71\triage\*.png).
+# Needs the head assets (faces/heads) in the game folder; without them the waits for a shown
+# head time out.
+set covers render
+set gamedata needed
+set window 1280 720
+set autostart on
+set avatar_head male 1
+set daylight on
+set hour 12
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+wait 2s
+
+setup facial off
+setup face_view 0 0.75
+wait 3s
+capture 1a_avatar_off
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 1b_avatar_rest
+setup face_force jawOpen 0.7
+wait 2s
+capture 1c_avatar_jaw
+setup face_force off
+setup face_say cutmainchargrf001
+wait 0.6s
+expect settings_game.face.speaking == true
+capture 1d_avatar_talk
+wait 3s
+setup face_head 0 off
+setup face_view off

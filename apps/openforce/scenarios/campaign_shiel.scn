@@ -79,6 +79,8 @@ wait 1s
 key f7
 wait 3s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 capture shiel_reloaded

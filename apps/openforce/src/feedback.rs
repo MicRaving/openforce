@@ -53,6 +53,67 @@ pub struct Floater {
     pub own_target: bool,
 }
 
+/// The colour of a delivery's number, (0.5, 1, 0.5) (0x007D9420).
+pub const DELIVERY_COLOUR: [u8; 3] = [128, 255, 128];
+/// How far a delivery's number rises in its second of life, world units (0x007D9420: 0.5 a second).
+pub const DELIVERY_RISE: f32 = 0.5;
+/// Where a delivery's number starts over the worker's feet, world units (0x007D9420).
+const DELIVERY_LIFT: f32 = 2.0;
+/// The farthest a delivery's number is drawn from the camera, world units (0x007DB170).
+const DELIVERY_RANGE: f32 = 90.0;
+/// Two deliveries nearer than this across the ground would print over each other all their life
+/// (a number rises only [`DELIVERY_RISE`]): the newer one takes the place (ours).
+const DELIVERY_SPACING: f32 = 1.0;
+
+/// A load credited to its owner, rising over the worker that brought it (UI-01-360).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Delivery {
+    pub at: [f32; 3],
+    pub amount: u32,
+    born: f64,
+    /// The ticks it lives: one second of the player's time, whatever the game speed.
+    life: f64,
+}
+
+impl Delivery {
+    /// `0.0` (just born) to `1.0` (gone) at the drawn time `now`, in ticks.
+    pub fn age(&self, now: f64) -> f32 {
+        ((now - self.born) / self.life).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// The deliveries whose numbers are in the air.
+#[derive(Clone, Debug, Default)]
+pub struct Deliveries(Vec<Delivery>);
+
+impl Deliveries {
+    /// A worker standing at `feet` delivered `amount` at tick `born`, while the game runs at
+    /// `pace` times its normal speed.
+    pub fn add(&mut self, feet: [f32; 3], amount: u32, born: f64, pace: f64) {
+        self.0
+            .retain(|d| (d.at[0] - feet[0]).hypot(d.at[1] - feet[1]) >= DELIVERY_SPACING);
+        self.0.push(Delivery {
+            at: [feet[0], feet[1], feet[2] + DELIVERY_LIFT],
+            amount,
+            born,
+            life: f64::from(sf_game::TICKS_PER_SECOND) * pace.max(0.1),
+        });
+    }
+
+    /// Drop the numbers whose second is over.
+    pub fn expire(&mut self, now: f64) {
+        self.0.retain(|d| now - d.born < d.life);
+    }
+
+    /// The numbers near enough to `eye` to be drawn.
+    pub fn shown(&self, now: f64, eye: [f32; 3]) -> impl Iterator<Item = &Delivery> {
+        self.0.iter().filter(move |d| {
+            let away: f32 = d.at.iter().zip(eye).map(|(a, e)| (a - e) * (a - e)).sum();
+            now - d.born < d.life && away <= DELIVERY_RANGE * DELIVERY_RANGE
+        })
+    }
+}
+
 /// One sound a fight asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CueKind {
@@ -96,6 +157,8 @@ pub struct BattleCue {
 #[derive(Clone, Debug, Default)]
 pub struct FightFx {
     pub floaters: Vec<Floater>,
+    /// The loads delivered in the last second (UI-01-360).
+    pub deliveries: Deliveries,
     /// The tick each figure last swung, was swung at or was hurt.
     pub last_fight: BTreeMap<u16, u64>,
     /// Cues recorded since the shell last took them.
@@ -460,6 +523,43 @@ mod tests {
         assert!(hit_info_shows(3, false, false));
         // The default (All) keeps every number, and an unknown level reads as All.
         assert!(hit_info_shows(9, false, false));
+    }
+
+    #[test]
+    fn a_deliverys_number_lives_one_second_of_the_players_time_near_the_camera() {
+        let mut d = Deliveries::default();
+        d.add([10.0, 10.0, 1.0], 10, 100.0, 1.0);
+        d.add([40.0, 10.0, 1.0], 20, 100.0, 3.0);
+        let eye = [10.0, 10.0, 20.0];
+        let now = |d: &Deliveries, at: f64, eye| -> Vec<u32> {
+            d.shown(at, eye).map(|d| d.amount).collect()
+        };
+        assert_eq!(now(&d, 105.0, eye), [10, 20]);
+        assert_eq!(d.0[0].at[2], 3.0, "two units over the feet");
+        assert!((d.0[0].age(105.0) - 0.5).abs() < 1e-6);
+        // Ten ticks are a second at normal speed; at 3x a second is thirty ticks.
+        assert_eq!(now(&d, 110.0, eye), [20]);
+        d.expire(129.0);
+        assert_eq!(now(&d, 129.0, eye), [20]);
+        d.expire(130.0);
+        assert!(d.0.is_empty());
+        // Farther than 90 units from the camera nothing is drawn.
+        d.add([10.0, 10.0, 0.0], 10, 200.0, 1.0);
+        assert!(now(&d, 200.0, [10.0, 10.0, 92.1]).is_empty());
+        assert_eq!(now(&d, 200.0, [10.0, 10.0, 91.9]), [10]);
+    }
+
+    #[test]
+    fn a_hundred_workers_at_one_door_show_one_number_at_a_time() {
+        let mut d = Deliveries::default();
+        for i in 0..100u16 {
+            let x = 10.0 + f32::from(i % 4) * 0.2;
+            d.add([x, 10.0, 0.0], 10, f64::from(i / 10), 3.0);
+        }
+        assert_eq!(d.0.len(), 1);
+        // Workers a cell apart keep their own.
+        d.add([10.0 + 1.4 * 2.0, 10.0, 0.0], 20, 10.0, 3.0);
+        assert_eq!(d.0.len(), 2);
     }
 
     #[test]

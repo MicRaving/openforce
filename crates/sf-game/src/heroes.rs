@@ -433,6 +433,47 @@ pub struct RuneBoard {
     pub workers: [u16; WORKER_SLOTS],
 }
 
+impl RuneBoard {
+    /// Put every worker rune of one of the six engine races in its race's own place
+    /// ([`worker_slot_of_rune_race`]), the only one the engine takes it in (0x00628A20's page and
+    /// subtype test). OpenForce saves from before SAVE-01-80 stored the orc, troll and dark elf runes
+    /// under each other's page; this sorts such a board and leaves a right one as it is. A rune of
+    /// a mod race keeps its place unless an engine race's rune needs it, then takes a free one.
+    pub fn settle_workers(&mut self, catalog: &HeroCatalog) {
+        let home = |item: u16| {
+            catalog
+                .items
+                .get(&item)
+                .and_then(|i| worker_slot_of_rune_race(i.race))
+        };
+        let mut settled = [0u16; WORKER_SLOTS];
+        let mut rest = Vec::new();
+        for (at, item) in self
+            .workers
+            .into_iter()
+            .enumerate()
+            .filter(|(_, i)| *i != 0)
+        {
+            match home(item).and_then(|place| settled.get_mut(place)) {
+                Some(cell) if *cell == 0 => *cell = item,
+                _ => rest.push((at, item)),
+            }
+        }
+        for (at, item) in rest {
+            let free = settled.get(at).is_some_and(|i| *i == 0);
+            let place = if free {
+                Some(at)
+            } else {
+                settled.iter().position(|i| *i == 0)
+            };
+            if let Some(cell) = place.and_then(|p| settled.get_mut(p)) {
+                *cell = item;
+            }
+        }
+        self.workers = settled;
+    }
+}
+
 /// A place on the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoardSlot {
@@ -851,7 +892,7 @@ impl World {
     /// holds the creature's spells (2067), each at its place in the list as the spell item it
     /// installs (a spell without one leaves the row empty), and one of the eleven creatures is
     /// dressed in its [`built_in_gear`].
-    fn new_hero_on_place(&mut self, player: u16, place: u8, creo: u16) {
+    pub(crate) fn new_hero_on_place(&mut self, player: u16, place: u8, creo: u16) {
         let character = place.saturating_add(1);
         let spells = self
             .heroes
@@ -1711,6 +1752,43 @@ mod tests {
         );
         // No record, no pass.
         assert!(w.hero_ability_spells(1, 3, 9).is_empty());
+    }
+
+    /// A board whose orc, troll and dark elf runes stand under each other's page (an older
+    /// OpenForce save) is sorted by the runes' races; a right board stays, and a rune of a mod
+    /// race keeps its place or takes a free one.
+    #[test]
+    fn worker_runes_settle_in_their_races_places() {
+        let mut catalog = HeroCatalog::default();
+        // The item id is 100 + the rune race; 107 is a mod race's rune.
+        for race in 1..=7u8 {
+            let id = 100 + u16::from(race);
+            catalog.items.insert(
+                id,
+                RuneItem {
+                    id,
+                    kind: item_type::BOARD,
+                    race,
+                    ..RuneItem::default()
+                },
+            );
+        }
+        let settle = |workers: [u16; WORKER_SLOTS]| {
+            let mut board = RuneBoard {
+                heroes: [781, 0, 0, 0, 0],
+                workers,
+            };
+            board.settle_workers(&catalog);
+            assert_eq!(board.heroes, [781, 0, 0, 0, 0]);
+            board.workers
+        };
+        let right = [101, 103, 102, 104, 105, 106];
+        assert_eq!(settle(right), right);
+        assert_eq!(settle([101, 103, 102, 106, 104, 105]), right);
+        assert_eq!(settle([101, 0, 0, 0, 104, 0]), [101, 0, 0, 104, 0, 0]);
+        // The mod race's rune stays where it lies; displaced by the orc's, it takes a free place.
+        assert_eq!(settle([101, 107, 0, 0, 0, 0]), [101, 107, 0, 0, 0, 0]);
+        assert_eq!(settle([101, 0, 0, 107, 104, 0]), [101, 107, 0, 104, 0, 0]);
     }
 
     #[test]

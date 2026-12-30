@@ -36,7 +36,9 @@ expect mp.session.hero_owner == 2
 print mp.session.tick
 print mp.session.figures
 wait 3s
-rclick cell 176 440
+# The rejoiner takes back the seat the first joiner held (seat 4, team 2's Human start at
+# (103, 183)), so its avatar walks to a cell just above that start.
+rclick cell 103 180
 wait_until mp.session.tick >= 320 within 600000s
 print mp.session.tick
 print mp.session.hashed

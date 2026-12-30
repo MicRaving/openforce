@@ -52,6 +52,11 @@ struct State {
     generation: u64,
 }
 
+/// The tests that set the process-wide folder and switches take turns (unit tests in other
+/// modules that load HD models take the same lock).
+#[cfg(test)]
+pub(crate) static SWITCHES: Mutex<()> = Mutex::new(());
+
 fn state() -> &'static Mutex<State> {
     static STATE: OnceLock<Mutex<State>> = OnceLock::new();
     STATE.get_or_init(|| {
@@ -311,6 +316,25 @@ pub fn skinned_mesh(stem: &str, doc: &MsbDocument, skeleton: &Skeleton) -> Optio
     Some(to_mesh(&hd, stem, true))
 }
 
+/// Where the vertices of [`skinned_mesh`]`(stem)` lie on the shipped file's polygons (RENDER-10):
+/// the submeshes' tables joined like their vertices. `None` when a submesh carries none.
+pub fn file_polygons(stem: &str) -> Option<crate::cloth::FileTable> {
+    let hd = lookup(stem)?;
+    let mut table = crate::cloth::FileTable::default();
+    for sm in &hd.submeshes {
+        let file = sm.file.as_ref()?;
+        let vertex = u32::try_from(table.at.len()).ok()?;
+        let triangle = u32::try_from(table.triangles.len()).ok()?;
+        table
+            .at
+            .extend(file.at.iter().map(|&(s, t)| (s, triangle + u32::from(t))));
+        table
+            .triangles
+            .extend(file.triangles.iter().map(|t| t.map(|v| v + vertex)));
+    }
+    Some(table)
+}
+
 /// [`skinned_mesh`] of a **head** mesh (a `sql_head` row's): the refined face is held under the
 /// hair pieces the shipped face lies under ([`crate::face_head::refined_under_hair`],
 /// FACE-02-44). `shipped` builds the shipped mesh it is compared with; it is only called the first
@@ -347,6 +371,14 @@ pub fn skinned_head_mesh(
         }
     }
     Some(mesh)
+}
+
+/// The places of `stem`'s HD vertices as the file has them, in the order of [`skinned_mesh`]:
+/// [`skinned_head_mesh`] may have moved the drawn ones.
+pub fn places(stem: &str) -> Option<Vec<[f32; 3]>> {
+    let hd = lookup(stem)?;
+    let all = hd.submeshes.iter().flat_map(|sm| &sm.vertices);
+    Some(all.map(|v| v.position).collect())
 }
 
 /// Whether `stem`'s HD file (when the switch is on) carries a skin on every submesh: an animated
@@ -429,6 +461,7 @@ mod tests {
                     3
                 ]
             }),
+            file: None,
         };
         HdMesh {
             submeshes: vec![sm.clone(), sm],
@@ -436,9 +469,6 @@ mod tests {
             bounds: ([0.0; 3], [2.0, 0.0, 0.0]),
         }
     }
-
-    /// The tests that set the process-wide folder and switches take turns.
-    static SWITCHES: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_model_set_in_a_pack_loads_and_a_loose_file_is_the_fallback() {

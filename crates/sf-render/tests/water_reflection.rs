@@ -232,6 +232,55 @@ fn red_gain(on: &Frame, off: &Frame, at: (i32, i32), radius: i32) -> (i32, i32, 
     (best, count, best_pixel)
 }
 
+/// hdplants27: a black sheet (RENDER-01-07: a cut-out our rim rule draws blended) is in the
+/// mirror too. The mirror drew the opaque blend only, so a dead tree's branch cards and an HD
+/// fir's sheets were missing from the water.
+#[test]
+fn a_black_sheet_over_the_lake_is_mirrored_in_it() {
+    let _render = render_lock();
+    let mut scene = scene();
+    let sheet = &mut scene.materials[1];
+    sheet.blend = Blend::Alpha;
+    sheet.depth_write = true;
+    sheet.coverage_sheet = true;
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skipped: no wgpu adapter on this machine");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+    renderer.set_clock(Some(0.0));
+    let render = |renderer: &mut GpuRenderer| {
+        renderer
+            .render_offscreen(
+                &context.device,
+                &context.queue,
+                &scene,
+                WIDTH,
+                HEIGHT,
+                format,
+            )
+            .unwrap()
+    };
+    renderer.set_reflection_enabled(true);
+    let _ = render(&mut renderer);
+    let on = render(&mut renderer);
+    let stats = renderer.last_stats();
+    assert!(
+        stats.reflection_sheets > 0,
+        "the sheet is drawn in the mirror"
+    );
+    renderer.set_reflection_enabled(false);
+    let off = render(&mut renderer);
+    let mirror = Mat4::reflect_y(WATER_LEVEL).transform_point(Vec3::new(6.0, 3.4, 10.0));
+    let below = project(&scene, mirror);
+    let (best, count, _) = red_gain(&on, &off, below, 14);
+    assert!(
+        count >= 6 && best > 40,
+        "the mirror paints the sheet below the water: {count} pixels, best {best}"
+    );
+}
+
 #[test]
 fn a_red_box_over_the_lake_is_mirrored_in_it() {
     let _render = render_lock();

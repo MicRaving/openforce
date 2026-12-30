@@ -114,6 +114,10 @@ pub struct Response {
     pub language_changed: bool,
     /// Entering the hub should run the export validator once (the caller runs Check mod).
     pub auto_check: bool,
+    /// An edit is complete this frame: a click on an atomic control (target, map, language, the
+    /// install's clear button) or the install field losing focus. The project History records
+    /// the step then (EDAUD-06); typing alone waits for the field's commit.
+    pub committed: bool,
 }
 
 /// What a click asked for.
@@ -239,8 +243,9 @@ fn overview(ui: &mut egui::Ui, census: &census::Census, response: &mut Response)
             ui.add_space(style::SPACE_2);
             ui.label(
                 RichText::new(format!(
-                    "{} file(s) could not be counted:",
-                    census.notes.len()
+                    "{} file{} could not be counted:",
+                    census.notes.len(),
+                    crate::ui::widgets::plural_suffix(census.notes.len())
                 ))
                 .small()
                 .color(EMBER_FORGE.warn),
@@ -264,17 +269,37 @@ fn live_check(
         let counts = problems.counts();
         ui.horizontal(|ui| {
             if counts.errors > 0 {
-                widgets::badge(ui, BadgeTone::Error, &format!("{} error(s)", counts.errors));
+                widgets::badge(
+                    ui,
+                    BadgeTone::Error,
+                    &format!(
+                        "{} error{}",
+                        counts.errors,
+                        crate::ui::widgets::plural_suffix(counts.errors)
+                    ),
+                );
             }
             if counts.warnings > 0 {
                 widgets::badge(
                     ui,
                     BadgeTone::Warn,
-                    &format!("{} warning(s)", counts.warnings),
+                    &format!(
+                        "{} warning{}",
+                        counts.warnings,
+                        crate::ui::widgets::plural_suffix(counts.warnings)
+                    ),
                 );
             }
             if counts.infos > 0 {
-                widgets::badge(ui, BadgeTone::Neutral, &format!("{} note(s)", counts.infos));
+                widgets::badge(
+                    ui,
+                    BadgeTone::Neutral,
+                    &format!(
+                        "{} note{}",
+                        counts.infos,
+                        crate::ui::widgets::plural_suffix(counts.infos)
+                    ),
+                );
             }
             if counts.errors == 0 && counts.warnings == 0 && counts.infos == 0 {
                 widgets::badge(
@@ -386,7 +411,8 @@ fn live_check(
         if let Some(rest) = rows.len().checked_sub(HUB_ROWS).filter(|rest| *rest > 0) {
             ui.label(
                 RichText::new(format!(
-                    "{rest} more finding(s) are in the Problems dock below.",
+                    "{rest} more finding{} are in the Problems dock below.",
+                    crate::ui::widgets::plural_suffix(rest)
                 ))
                 .small()
                 .color(EMBER_FORGE.mute),
@@ -421,6 +447,7 @@ fn play_settings(
             {
                 project.play.target = target;
                 response.changed = true;
+                response.committed = true;
             }
         });
         if project.play.target == PlayTarget::Map {
@@ -462,6 +489,7 @@ fn play_settings(
             if chosen != before {
                 project.play.set_map(chosen.as_deref(), view.dir);
                 response.changed = true;
+                response.committed = true;
             }
         } else {
             ui.label(
@@ -510,6 +538,7 @@ fn play_settings(
                 project.play.install.clear();
                 response.changed = true;
                 response.install_changed = true;
+                response.committed = true;
             }
         });
         let install_text = match view.install {
@@ -542,6 +571,7 @@ fn play_settings(
                 project.play.language = Some(language);
                 response.changed = true;
                 response.language_changed = true;
+                response.committed = true;
             }
             ui.label(
                 RichText::new("the language this project's texts are read and written in")
@@ -664,6 +694,7 @@ impl crate::app::Editor {
             self.start_open = false;
             self.pending_focus = Some(Focus::None);
         }
+        self.selection_read = false;
         self.pending_selection = (!session.selection.is_empty()).then_some(session.selection);
     }
 
@@ -676,7 +707,11 @@ impl crate::app::Editor {
         if self.tab == Tab::Data && self.data.dbedit.doc.is_none() && self.install_dir().is_some() {
             return;
         }
+        if self.selection_waits(&key) {
+            return;
+        }
         self.pending_selection = None;
+        self.selection_read = false;
         match self.restore_selection_key(&key) {
             Ok(()) => self.record_project_session(),
             Err(why) => {
@@ -684,6 +719,43 @@ impl crate::app::Editor {
                     "The project's last item: {why}"
                 )))
             }
+        }
+    }
+
+    /// Whether the saved item's tab still reads its data off the UI thread (EDAUD-46). The first
+    /// call shows the tab and starts the read; a user who leaves the tab meanwhile drops the
+    /// restore, and a read that ends without data lets the restore say what is missing.
+    fn selection_waits(&mut self, key: &str) -> bool {
+        let tab = match key.split_once(':') {
+            Some(("quest", _)) if !self.campaign.is_loaded() => Tab::Campaign,
+            Some(("spell", _)) if self.data.dbedit.doc.is_none() => Tab::Spells,
+            Some(("race", _)) if self.data.dbedit.doc.is_none() => Tab::Factions,
+            _ => return false,
+        };
+        let Some(install) = self.install_dir() else {
+            return false;
+        };
+        if self.selection_read {
+            if self.tab != tab {
+                self.pending_selection = None;
+                self.selection_read = false;
+                return true;
+            }
+        } else {
+            self.selection_read = true;
+            // Entering the tab must not come back here with the same item.
+            let pending = self.pending_selection.take();
+            self.select_tab(tab);
+            self.prepare_tab();
+            self.pending_selection = pending;
+            if tab == Tab::Campaign && self.campaign.load_job().is_none() {
+                self.campaign.load(&install);
+            }
+        }
+        if tab == Tab::Campaign {
+            self.campaign.load_job().is_some()
+        } else {
+            self.data.load_job().is_some()
         }
     }
 
@@ -714,12 +786,9 @@ impl crate::app::Editor {
                 let id: u32 = id.parse().map_err(|_| format!("'{id}' is not a quest"))?;
                 self.select_tab(Tab::Campaign);
                 self.prepare_tab();
-                // A project opens on the start page's campaign list only when the campaign was
-                // loaded before: read the install's campaign so the quest can be found.
+                // The campaign's books are read by now (`selection_waits`), or will not come.
                 if !self.campaign.is_loaded() {
-                    if let Some(install) = self.install_dir() {
-                        self.campaign.load(&install);
-                    }
+                    return Err("the campaign did not load".to_string());
                 }
                 if self.campaign.go_to_quest(platform, id) {
                     Ok(())

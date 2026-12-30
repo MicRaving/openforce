@@ -31,16 +31,17 @@ use std::sync::OnceLock;
 
 use sf_data::Database;
 
-use crate::combat::{add_hate, apply_damage, set_aggro};
+use crate::combat::{add_hate, set_aggro};
 use crate::effects::{kind as fx, EffectAt};
 use crate::figure::{figure_flags, Cell, Figure};
-use crate::handlers::{distance_squared, GameEvent, IdleExit, ResistContext};
+use crate::handlers::{distance_squared, GameEvent, HurtNews, IdleExit, ResistContext};
 use crate::job::JobId;
 use crate::script_events::end_reason;
 use crate::stats::AttributeId;
 use crate::world::World;
 
 mod abilities;
+pub mod actions;
 pub mod ai;
 pub mod damage;
 mod essence;
@@ -53,6 +54,7 @@ pub mod modjobs;
 mod nature;
 pub mod necro;
 mod persist;
+pub mod retail;
 #[cfg(test)]
 mod scenarios;
 
@@ -74,6 +76,9 @@ pub const AURA_RUNNING: u32 = 0x0000_8000;
 /// The highest slot index of the spell table (AddSpell 0x00728D60 gives up at 799).
 pub const SPELL_CAPACITY: u16 = 798;
 
+/// The job of Ice Burst 2 (0x0073E620), which makes no roll for the critical-magic set.
+const ICE_BURST_TWO: u16 = 98;
+
 /// The engine's global cooldown after any cast of a non-player caster, in ticks (SPELL-01-07).
 pub const GLOBAL_RECAST_TICKS: u64 = 20;
 
@@ -88,6 +93,14 @@ pub const REFRESH_REFUSE_FAMILIES: [&[u16]; 2] = [&[0x17], &[0x2E, 0x6C, 0x78, 0
 /// The line whose Refresh ends an older spell only when the new one's first requirement level is
 /// higher (0x0072A244, Manashield; the level is the spell row's `requirements[0][2]` byte).
 pub const REFRESH_HIGHER_LEVEL_LINE: u16 = 0xDA;
+
+/// The spell lines that call a creature into the world or turn the caster into one (0x0072B060).
+pub const SUMMON_LINES: [u16; 15] = [
+    0x14, 0x1D, 0x1F, 0x21, 0x5C, 0x6A, 0x6D, 0x85, 0x88, 0x8D, 0xBC, 0xC6, 0xCB, 0xCE, 0xD1,
+];
+
+/// The spell lines that take a figure over: the charms and dominations (0x0072AF60).
+pub const DOMINATION_LINES: [u16; 6] = [0x2E, 0x6C, 0x78, 0x7A, 0xC5, 0xED];
 
 /// The ability-line pairs whose Refresh also ends the partner's older spell (0x0072A09A:
 /// War Cry <-> Berserk, Patronize <-> Shelter, Endurance <-> Durability).
@@ -145,9 +158,71 @@ pub mod key {
     pub const DOUBLE_DAMAGE: u8 = 0x26;
     /// The attribute change a blessing applied (undone by it at the end).
     pub const STAT_MODIFIER: u8 = 0x0A;
+    /// The conservation shield's saved absorb (Conservation, line 0x8C).
+    pub const CONSERVATION_SHIELD: u8 = 0x0B;
+    /// Pestilence's carried damage (line 0x17).
+    pub const PESTILENCE_DAMAGE: u8 = 0x0E;
     pub const STAT_MODIFIER_2: u8 = 0x27;
+    /// Rock Bullet's extra entity index (lines 0x8B / 0xEC; the engine's sixth AddSpell
+    /// argument, SFSF `EFFECT_ENTITY_INDEX3`).
+    pub const ENTITY_INDEX_3: u8 = 0x2D;
     pub const STAT_MODIFIER_3: u8 = 0x2B;
     pub const STAT_MODIFIER_4: u8 = 0x2C;
+}
+
+/// The xdata keys 0x00728D60 writes as zero when AddSpell enters a slot of `line` (SPELL-01-09).
+/// The engine's switch is on the line, not the job, and the lines of one job can differ (job 20's
+/// 0x13 / 0xE7 clear only 0x26; job 8's 0x0E / 0xEB clear 0x05, 0x12 and 0x26). The 0x2D of
+/// lines 0x8B / 0xEC receives AddSpell's sixth argument; every caller here passes 0, so the key
+/// enters as 0 like the others (the engine's bolt landing copies the projectile's own 0x2D).
+pub(crate) fn initial_xdata_keys(line: u16) -> &'static [u8] {
+    use key::*;
+    match line {
+        // 0x05 only (115 lines)
+        0x4 | 0x6 | 0x9 | 0xA | 0xB | 0xC | 0xF | 0x10 | 0x11 | 0x14 | 0x15 | 0x16 | 0x19
+        | 0x1D | 0x1F | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x29 | 0x2E
+        | 0x2F | 0x31 | 0x33 | 0x35 | 0x36 | 0x37 | 0x38 | 0x3F | 0x40 | 0x41 | 0x48 | 0x49
+        | 0x4A | 0x4B | 0x4C | 0x4F | 0x55 | 0x56 | 0x5C | 0x5D | 0x60 | 0x63 | 0x64 | 0x65
+        | 0x6A | 0x6C | 0x6D | 0x70 | 0x78 | 0x7A | 0x7D | 0x80 | 0x85 | 0x87 | 0x88 | 0x8A
+        | 0x8D | 0x94 | 0x95 | 0x96 | 0x97 | 0x98 | 0x99 | 0x9A | 0x9B | 0x9C | 0x9D | 0x9E
+        | 0xA1 | 0xA4 | 0xA5 | 0xA7 | 0xA8 | 0xA9 | 0xAD | 0xAE | 0xAF | 0xB2 | 0xB3 | 0xB8
+        | 0xBB | 0xBC | 0xBD | 0xBE | 0xC1 | 0xC4 | 0xC5 | 0xC6 | 0xC8 | 0xC9 | 0xCA | 0xCB
+        | 0xCC | 0xCD | 0xCE | 0xCF | 0xD0 | 0xD1 | 0xD2 | 0xD3 | 0xD4 | 0xD5 | 0xD6 | 0xD7
+        | 0xD8 | 0xD9 | 0xDA | 0xDD | 0xDE | 0xED => &[AUX_TICKS],
+        // 0x05 and the effect index 0x06 (job 73 auras and job 85)
+        0x58 | 0x59 | 0x5B | 0x5E | 0x5F | 0x61 | 0x62 | 0x66 | 0x67 | 0x68 | 0x6B | 0x6E
+        | 0x6F | 0x71 | 0x72 | 0x73 | 0x7F | 0x81 | 0x83 | 0x86 | 0x89 | 0x8E | 0xC0 | 0xDF
+        | 0xE1 | 0xE2 | 0xE3 | 0xE4 => &[AUX_TICKS, EFFECT_INDEX],
+        // 0x05 and the stat modifier 0x0A
+        0x30 | 0x32 | 0x34 | 0x74 | 0x75 | 0x76 => &[AUX_TICKS, STAT_MODIFIER],
+        // 0x12 and 0x26 (Fireburst, Poison, Fireball 2)
+        0x1 | 0x5 | 0x93 | 0x9F | 0xEA => &[TICK_COUNT, DOUBLE_DAMAGE],
+        // 0x05 and 0x26
+        0x28 | 0x3A | 0xB6 | 0xB7 | 0xE6 => &[AUX_TICKS, DOUBLE_DAMAGE],
+        // 0x05, 0x0A, 0x27, 0x2B and 0x2C (Mutation's five stat keys)
+        0xC7 | 0xE5 | 0xE9 => &[
+            AUX_TICKS,
+            STAT_MODIFIER,
+            STAT_MODIFIER_2,
+            STAT_MODIFIER_3,
+            STAT_MODIFIER_4,
+        ],
+        // 0x05, 0x12 and 0x26 (Icestrike 1)
+        0xE | 0xEB => &[AUX_TICKS, TICK_COUNT, DOUBLE_DAMAGE],
+        // 0x26 alone (Lifetap)
+        0x13 | 0xE7 => &[DOUBLE_DAMAGE],
+        // 0x2D alone (Rock Bullet sub-spells; the engine's sixth AddSpell argument)
+        0x8B | 0xEC => &[ENTITY_INDEX_3],
+        // 0x05, 0x0E and 0x26 (Pestilence)
+        0x17 => &[AUX_TICKS, PESTILENCE_DAMAGE, DOUBLE_DAMAGE],
+        // 0x05, 0x0A and 0x27 (Enlightenment)
+        0x82 => &[AUX_TICKS, STAT_MODIFIER, STAT_MODIFIER_2],
+        // 0x05 and 0x0B (Conservation)
+        0x8C => &[AUX_TICKS, CONSERVATION_SHIELD],
+        // 0x05 and 0x12 (Icestrike 2)
+        0x91 => &[AUX_TICKS, TICK_COUNT],
+        _ => &[],
+    }
 }
 
 /// One number a handler used, with where it came from (`SpellTable::notes`, off by default): the
@@ -555,6 +630,11 @@ impl SpellCatalog {
         self.item_effects.insert(item, effects);
     }
 
+    /// The items with effect spells (chunk 2014) and their three spell words.
+    pub fn effect_items(&self) -> impl Iterator<Item = (u16, &[u16; 3])> {
+        self.item_effects.iter().map(|(item, e)| (*item, e))
+    }
+
     pub fn row(&self, spell: u16) -> Option<&SpellRow> {
         self.rows.get(&spell)
     }
@@ -864,8 +944,6 @@ const REFLECTING_LINES: [u16; 5] = [0x0C, 0x0F, 0x2F, 0xAF, 0xB3];
 const ROCK_BULLET_TENTH_UNITS: [u16; 6] = [0x8BC, 0x8BE, 0x8BF, 0x8C4, 0x8C5, 0x8C9];
 /// The unit whose death rings damage around it (0x006FA035, `Eng_Figure_Combat`).
 const DEATH_RING_UNIT: u16 = 0x50E;
-/// The flag the exploding corpse takes (0x006F08B0 with 0x2000).
-const DEATH_RING_FLAG: u32 = 0x0000_2000;
 /// Remediless (line 0x29): a figure carrying it cannot be healed (0x0073C070).
 pub(crate) const REMEDILESS_LINE: u16 = 0x29;
 /// The twelve spell lines whose slots several figures carry, the "area shapes" of
@@ -876,6 +954,17 @@ pub(crate) const REMEDILESS_LINE: u16 = 0x29;
 /// slots when a figure carrying them dies; every other line is ended (SPELL-01-43).
 pub const SHARED_SLOT_LINES: [u16; 12] = [
     10, 11, 0x4B, 0x94, 0x96, 0x97, 0xBB, 0xC8, 0xCF, 0xD2, 0xD7, 0xD8,
+];
+
+/// The lines whose EndSpell arm (0x0074B0A0) is `Done(slot, 1)` alone while living figures still
+/// need the slot: the eleven chains (their first target carries the slot) and the area curses and
+/// blessings. The carrier's death takes the slot off its list and the spell runs on. For the area
+/// lines the engine's own loop 0x00700A1E never gets past the entry (their target is a cell, so
+/// Done unlinks nobody); no unit, item or aura of the shipped data casts one, so only a mod meets
+/// them here (SPELL-01-43).
+pub const KEPT_SLOT_LINES: [u16; 19] = [
+    0xBE, 0xC1, 0xC4, 0xC9, 0xCA, 0xCC, 0xCD, 0xD0, 0xD4, 0xD6, 0xD9, 0x11, 0x25, 0x26, 0x27, 0x28,
+    0x31, 0x33, 0x35,
 ];
 
 /// A spell's source or target: `kind` 1 is a figure, 4 and 5 are map positions.
@@ -1208,6 +1297,17 @@ fn older_spells_of(table: &SpellTable, figure: u16, except: u16, line: u16) -> V
         .collect()
 }
 
+/// Whether a figure's spells are its unit row's: every unit figure except a hero (kind 9) and the
+/// avatar (kind 10), whose spells are their character's.
+pub(crate) fn has_unit_spells(f: &Figure) -> bool {
+    !f.is_free()
+        && f.unit_id != 0
+        && !matches!(
+            f.job.task,
+            crate::figure::KIND_HERO | crate::figure::KIND_AVATAR
+        )
+}
+
 impl World {
     // ---- the spell book ------------------------------------------------------------------
 
@@ -1224,23 +1324,107 @@ impl World {
         self.handlers.spellbooks.insert(figure, spells);
     }
 
+    /// The spells of a unit of `unit`'s row at a figure's `level` and `race` as the creation
+    /// finaliser 0x00700C45 leaves them in the action slots: for a figure of races 0..=6 every row
+    /// spell of chunk 2026 becomes `best_spell_of_line(spell, level)` (0x006F7C2B -> 0x0066DE20),
+    /// and a spell with no row in reach is left out (the engine's slot then holds spell 0, which
+    /// nothing casts). Races 7 and above keep the row's spells: 0x00700C45 has just stamped the
+    /// kind 11, so its second way into 0x006F7C2B (kind 12) is never taken there. A world without
+    /// a level table (a fixture) cannot ask for a rank and keeps the row's spells too.
+    pub fn unit_spells_for(&self, unit: u16, level: u8, race: u8) -> Vec<u16> {
+        let row = self
+            .handlers
+            .spells
+            .unit_spells(unit)
+            .iter()
+            .copied()
+            .filter(|s| *s != 0);
+        if race >= 7 || self.xp.catalog.is_none() {
+            return row.collect();
+        }
+        row.filter_map(|spell| self.best_spell_of_line(spell, level))
+            .collect()
+    }
+
+    /// The spells a figure without a book fights with: `unit_spells_for` of its unit, level and
+    /// race. A figure of the world has its book from its creation ([`World::insert`]); this is
+    /// the answer for one made before the world had its spell table.
+    pub fn figure_unit_spells(&self, figure: u16) -> Vec<u16> {
+        let Some(f) = self.figure(figure) else {
+            return Vec::new();
+        };
+        self.unit_spells_for(f.unit_id, f.level, f.race)
+    }
+
+    /// The spell part of the creation finaliser 0x00700C45 for `figure`: a unit figure gets its
+    /// unit's spells at the level and race it has **now**, whatever it carried before. Called when
+    /// a figure comes into the world and when a script changes its unit (0x006FCCB1); a later
+    /// level or race change leaves the slots alone, as 0x006F7C2B has no other caller. A hero's
+    /// and the avatar's spells come from their character (SPELL-01-25), not from here.
+    pub fn give_unit_spells(&mut self, figure: u16) {
+        self.handlers.spellbooks.remove(&figure);
+        let Some(f) = self.figure(figure).filter(|f| has_unit_spells(f)) else {
+            return;
+        };
+        let (unit, level, race) = (f.unit_id, f.level, f.race);
+        if self.handlers.spells.unit_spells(unit).is_empty() {
+            return;
+        }
+        let spells = self.unit_spells_for(unit, level, race);
+        self.handlers.spellbooks.insert(figure, spells);
+    }
+
     /// Give every figure without a spell book the spells it was created with: a unit figure its
-    /// unit's spells (chunk 2026), a summoned hero (kind 9) its character's memorised bar (DB
-    /// `0x7DB`, SPELL-01-25) or, without one, its creature's spells (chunk 2067) and the memory
-    /// they install. The engine builds the book when it creates the figure; ours runs at the map
-    /// build and at the save restore (a saved figure carries no book, d4f53308 / r63 item 6). A
-    /// book that is already there (a summon's, a save's) is kept.
+    /// unit's spells at its level (`figure_unit_spells`; only a figure that was there before the
+    /// world had its spell table still needs them), a summoned hero (kind 9) its character's
+    /// memorised bar (DB `0x7DB`, SPELL-01-25) or, without one, its creature's spells (chunk 2067)
+    /// and the memory they install. Ours runs it at the map build and at the save restore. A book
+    /// that is already there (the creation's, a summon's, a save's action slots) is kept.
     pub fn learn_unit_spells(&mut self) {
-        let units: Vec<(u16, u16)> = self
+        let units: Vec<(u16, u16, u8, u8)> = self
             .figures()
-            .filter(|(_, f)| !f.is_free() && f.unit_id != 0)
-            .map(|(i, f)| (i, f.unit_id))
+            .filter(|(_, f)| has_unit_spells(f))
+            .map(|(i, f)| (i, f.unit_id, f.level, f.race))
             .collect();
-        for (index, unit) in units {
-            let spells = self.handlers.spells.unit_spells(unit).to_vec();
+        for (index, unit, level, race) in units {
+            // A figure whose record's action slots carry spell actions takes its bar from them
+            // (the original's bar lives in the slots, SPELL-01-50); an older save of ours and a
+            // map-built figure with weapon actions only take the unit row's spells at its level.
+            let from_slots = self.figure(index).and_then(|f| {
+                f.actions
+                    .iter()
+                    .any(|a| a.is_spell() && a.id != 0)
+                    .then(|| actions::book_and_recasts(&f.actions).0)
+            });
+            let spells = match from_slots {
+                Some(book) => book,
+                None => self.unit_spells_for(unit, level, race),
+            };
             if !spells.is_empty() {
                 self.handlers.spellbooks.entry(index).or_insert(spells);
             }
+            // A map-built figure's weapon slots are the engine's creation list (0x006FF9F5); once
+            // the book is learned the spell actions follow them in the slots (0x00700C45), so a
+            // save's record and the world agree on the bar.
+            let initial = self.figure(index).map(|f| {
+                if f.actions
+                    .iter()
+                    .all(|a| *a == actions::FigureAction::empty())
+                {
+                    Some(actions::weapon_actions(
+                        f,
+                        f.job.task == crate::figure::KIND_AVATAR,
+                    ))
+                } else {
+                    None
+                }
+            });
+            if let Some(Some(slots)) = initial {
+                if let Some(f) = self.figure_mut(index) {
+                    f.actions = slots;
+                }
+            }
+            self.refresh_unit_actions(index);
         }
         // A summoned hero is not a unit figure: its book is its character's (a load restores the
         // memory `0x7DB` but no book, so a loaded game's hero showed no spells until it was
@@ -1558,12 +1742,9 @@ impl World {
         match &self.battle {
             Some(rules) => {
                 // The clan byte's rule (0x006FE7B9, MP-02-02): two set owners of different
-                // clans are enemies; a team-mate falls to the race relation.
-                if a.owner != 0
-                    && b.owner != 0
-                    && a.owner != b.owner
-                    && self.clan_of(a.owner) != self.clan_of(b.owner)
-                {
+                // clans are enemies; anything else (same clan, or an owner 0) falls to the race
+                // relation - the owner numbers are never compared for inequality.
+                if a.owner != 0 && b.owner != 0 && self.clan_of(a.owner) != self.clan_of(b.owner) {
                     return true;
                 }
                 rules.relation(self.relation_race_of(a), self.relation_race_of(b)) < 0
@@ -1594,7 +1775,12 @@ impl World {
     /// (`LineRow::portrait`, `0x0066E470`), with the spell's `CastType1` deciding the column —
     /// `1` (enemy) a debuff, `2` (friend) a buff (`0x0066DCF0` reads it). A spell of `CastType1`
     /// 3 (any) or 0 is not shown.
-    pub fn portrait_effects(&self, figure: u16) -> Vec<PortraitEffect> {
+    ///
+    /// `avatar`: the figure is the watching player's own avatar, whose portrait takes the flag
+    /// alone. Every other figure's leaves out the lines that call a creature or take one over
+    /// ([`SUMMON_LINES`], [`DOMINATION_LINES`]; `0x0096AC13`), so a summoned golem or a charmed
+    /// wolf does not carry the icon of the spell that holds it.
+    pub fn portrait_effects(&self, figure: u16, avatar: bool) -> Vec<PortraitEffect> {
         let table = &self.handlers.spell_table;
         let catalog = &self.handlers.spells;
         let mut out = Vec::new();
@@ -1603,6 +1789,9 @@ impl World {
                 continue;
             };
             if !catalog.line(s.line).is_some_and(|l| l.portrait) {
+                continue;
+            }
+            if !avatar && (SUMMON_LINES.contains(&s.line) || DOMINATION_LINES.contains(&s.line)) {
                 continue;
             }
             let debuff = match catalog.row(s.spell).map(|r| r.relation) {
@@ -1665,33 +1854,32 @@ impl World {
             .any(|i| table.get(*i).is_some_and(|s| s.line == line))
     }
 
-    /// The level-appropriate spell of `base`'s family the engine would use (0x0066DE20): the
-    /// highest-level row that shares the base row's line and its first requirement's ability and
-    /// specialisation, and whose requirement level the figure meets (a requirement level above 99
-    /// is the engine's "no requirement" marker; the engine walks in id order and keeps the first
-    /// row of each higher level). Falls back to `base` when nothing better is found.
+    /// The spell of `base`'s line that a figure of `level` uses (0x0066DE20). The figure's rank is
+    /// the level table's `AbilityMax` for its level (0 without a row). Every row of the line is
+    /// asked in id order with each of its four `{ability, specialisation, rank}` requirements; one
+    /// that names the base row's own first ability and specialisation counts when its rank is
+    /// within the figure's, or always when the base row's rank is 100 or more. The strictly
+    /// highest rank wins, the first row of it. `None` when nothing is in reach (the engine
+    /// answers 0).
     pub fn best_spell_of_line(&self, base: u16, level: u8) -> Option<u16> {
+        let rank = self
+            .xp
+            .catalog
+            .as_ref()
+            .map_or(0, |c| c.ability_max_at_most(level));
         let catalog = &self.handlers.spells;
         let base_row = catalog.row(base)?;
-        let (line, ability, spec) = (
-            base_row.line,
-            base_row.requirements[0][0],
-            base_row.requirements[0][1],
-        );
-        let mut best: Option<&SpellRow> = None;
-        for r in catalog.rows() {
-            if r.line != line || r.requirements[0][0] != ability || r.requirements[0][1] != spec {
-                continue;
-            }
-            let req = r.requirements[0][2];
-            if req <= 99 && req > level {
-                continue;
-            }
-            if best.is_none_or(|b| req > b.requirements[0][2]) {
-                best = Some(r);
+        let [ability, spec, base_rank] = base_row.requirements[0];
+        let mut best = (0, None);
+        for r in catalog.rows().filter(|r| r.line == base_row.line) {
+            for [a, s, need] in r.requirements.into_iter().chain([r.spare]) {
+                let reached = base_rank > 99 || need <= rank;
+                if (a, s) == (ability, spec) && reached && need > best.0 {
+                    best = (need, Some(r.id));
+                }
             }
         }
-        Some(best.map_or(base, |r| r.id))
+        best.1
     }
 
     /// An item's three enchant effect spells (chunk 2014), the list that `0x006693B0`
@@ -1734,17 +1922,10 @@ impl World {
             target,
             ..SpellSlot::default()
         };
-        // The keys a line starts with (SPELL-01-09: Fire Burst, Life Tap, Fire Ball 2 clear the
-        // tick counter and the double-damage mark; Ice Burst the aux counter).
-        match slot.job {
-            1 | 20 | 103 => {
-                slot.xdata.insert(key::TICK_COUNT, 0);
-                slot.xdata.insert(key::DOUBLE_DAMAGE, 0);
-            }
-            8 => {
-                slot.xdata.insert(key::AUX_TICKS, 0);
-            }
-            _ => {}
+        // The keys a line starts with (SPELL-01-09, the switch of 0x00728D60): the engine's
+        // switch is on the line, and every key it writes is written with the value 0.
+        for &k in initial_xdata_keys(slot.line) {
+            slot.xdata.insert(k, 0);
         }
         table.slots.insert(index, slot);
         if let Some(t) = target.figure_index().filter(|_| line != 0x5A) {
@@ -1938,7 +2119,7 @@ impl World {
     /// targeting gates use (SFSF-COMPAT 1.3).
     pub fn toolbox_hostile(&self, a: u16, b: u16) -> bool {
         match (self.figure(a), self.figure(b)) {
-            (Some(a), Some(b)) => a.owner != b.owner && !self.friends(a, b),
+            (Some(a), Some(b)) => self.enemies(a, b),
             _ => false,
         }
     }
@@ -1952,13 +2133,10 @@ impl World {
     /// skips the clan clause and reads the matrix. Without battle rules there is no matrix, and a
     /// pair of one owner is the only friendship a fixture can express.
     pub(crate) fn friends(&self, a: &Figure, b: &Figure) -> bool {
-        // The clan byte's rule (0x006FE953, MP-02-03): different owners are never friends
-        // unless their clan bytes match - a team-mate takes the relation path.
-        if a.owner != 0
-            && b.owner != 0
-            && a.owner != b.owner
-            && self.clan_of(a.owner) != self.clan_of(b.owner)
-        {
+        // The clan byte's rule (0x006FE953, MP-02-03): two set owners of different clans are
+        // never friends; anything else (same clan, or an owner 0) takes the relation path - the
+        // owner numbers are never compared for equality.
+        if a.owner != 0 && b.owner != 0 && self.clan_of(a.owner) != self.clan_of(b.owner) {
             return false;
         }
         match &self.battle {
@@ -1974,7 +2152,7 @@ impl World {
     pub(crate) fn set_double(&mut self, caster: u16, effect: u8, amount: u16) -> u16 {
         let wears = self
             .figure(caster)
-            .is_some_and(|c| !c.is_free() && c.set_bonus == effect);
+            .is_some_and(|c| alive(c) && c.set_bonus == effect);
         if wears && self.rng.draw(100) < 26 {
             amount.wrapping_mul(2)
         } else {
@@ -1997,11 +2175,38 @@ impl World {
         }
     }
 
-    /// A damage spell's blow (direct damage): doubled for a wearer of the critical-magic set
-    /// ([`World::set_double`]), then [`World::deal_spell_damage`].
-    pub(crate) fn deal_cast_damage(&mut self, caster: u16, target: u16, damage: u16) {
-        let damage = self.set_double(caster, crate::items::set_effect::SPELL_CRITICAL, damage);
+    /// The first damage of the spell in slot `index`, doubled on the critical-magic set's roll
+    /// ([`World::set_double`]). A doubled spell keeps the mark (key 0x26), which the handlers with
+    /// later ticks read: Fire Burst 0x00739FC0, Fire Ball's burn 0x00739A20, Poison 0x00742BE0,
+    /// Ice Burst 0x0073DD50, Pestilence 0x00742060, Hallow 0x0073BC60 and the elemental essences
+    /// 0x007379C0 and 0x0072ECA0.
+    pub(crate) fn cast_double(&mut self, index: u16, caster: u16, damage: u16) -> u16 {
+        let wears = self
+            .figure(caster)
+            .is_some_and(|c| alive(c) && c.set_bonus == crate::items::set_effect::SPELL_CRITICAL);
+        if !wears || self.rng.draw(100) >= 26 {
+            return damage;
+        }
+        if let Some(s) = self.handlers.spell_table.get_mut(index) {
+            s.xdata.insert(key::DOUBLE_DAMAGE, 1);
+        }
+        damage.wrapping_mul(2)
+    }
+
+    /// A damage spell's blow (direct damage): [`World::cast_double`], then
+    /// [`World::deal_spell_damage`]. Returns the damage dealt. Only for the handlers that make the
+    /// roll; Fire Shield 2, the Extincts, Ice Burst 2, Life Tap Aura, Spark, Tower Pain, Ice 1 and
+    /// 2, Fire Bullet and Torture make none.
+    pub(crate) fn deal_cast_damage(
+        &mut self,
+        index: u16,
+        caster: u16,
+        target: u16,
+        damage: u16,
+    ) -> u16 {
+        let damage = self.cast_double(index, caster, damage);
         self.deal_spell_damage(caster, target, damage, false);
+        damage
     }
 
     /// Spell damage (deal_damage with `is_spell = 1`, COMBAT-01-06): as [`World::deal_damage`]
@@ -2010,8 +2215,8 @@ impl World {
         self.deal_damage_as(source, target, amount, over_time, Blow::Spell);
     }
 
-    /// Damage of `blow`'s kind (deal_damage, COMBAT-01-06): the target's damage phase first
-    /// ([`World::damage_phase`]), then the life word, death or the provocation.
+    /// Damage of `blow`'s kind ([`World::hurt`], COMBAT-01-06). `over_time` marks a tick of a
+    /// lasting spell: its amount is shown, and the figure speaks no line for it.
     pub fn deal_damage_as(
         &mut self,
         source: u16,
@@ -2020,60 +2225,18 @@ impl World {
         over_time: bool,
         blow: Blow,
     ) {
-        if amount == 0
-            || self
-                .figure(target)
-                .is_none_or(|t| t.has_flag(figure_flags::DEAD))
-        {
-            return;
-        }
-        let mut amount = self.damage_phase(source, target, amount, blow);
-        if amount == 0 {
-            return;
-        }
-        // `damage.phase` (SFSF linkDealDamageHandler): the mod chain on a spell blow, after the
-        // engine's own phase and before the life word moves.
-        if blow.is_spell() {
-            amount = self
-                .handlers
-                .script
-                .spell_damage_phase(source, target, amount);
-            if amount == 0 {
-                return;
-            }
-        }
-        if over_time {
-            self.handlers.events.push(GameEvent::SpellDamage {
-                caster: source,
-                target,
-                damage: amount,
-            });
-        }
-        let Some(t) = self.figure_mut(target) else {
-            return;
+        let news = if over_time {
+            HurtNews::Lasting
+        } else {
+            HurtNews::Plain
         };
-        if t.has_flag(figure_flags::DEAD) {
-            return;
-        }
-        apply_damage(t, amount);
-        // The target's UNKILLABLE flag restores it before death is decided (COMBAT-01-06 step 8).
-        self.unkillable_survives(target);
-        let dead = self
-            .figure(target)
-            .is_some_and(|t| t.has_flag(figure_flags::DEAD));
-        if dead && self.dying_verdict(target, source, amount, blow) {
-            return;
-        }
-        if dead {
-            self.forget_enemy(target);
-            self.on_death(target, source, blow, amount);
-            self.handlers.events.push(GameEvent::Died {
-                figure: target,
-                killer: source,
-            });
-        } else if source != 0 {
-            self.provoke_by_damage(source, target, amount);
-        }
+        self.hurt(source, target, amount, blow, news);
+    }
+
+    /// Spell damage that shows its amount but is no tick of a lasting spell: the cloud of
+    /// 0x0072E370 and the thorns of 0x00749D70 pass deal_damage a last argument of 0.
+    pub(crate) fn deal_shown_spell_damage(&mut self, source: u16, target: u16, amount: u16) {
+        self.hurt(source, target, amount, Blow::Spell, HurtNews::Shown);
     }
 
     /// The death cleanup of figures that were busy with `dead` (0x006FF4DA): a figure whose job
@@ -2102,9 +2265,10 @@ impl World {
     /// a fixed set of 12 lines, [`SHARED_SLOT_LINES`] - the area shapes, the only lines whose slot
     /// several figures carry. A slot of such a line is **not** ended: the corpse leaves its list
     /// (`0x006FAD57`), the slot runs on, and two hold lines let go of the corpse
-    /// ([`World::release_hold_on_corpse`], SPELL-01-48). Every other line is ended at once
-    /// (`EndSpell`), a **summon's** included although the pet's own list carries the slot (the
-    /// figure-wide end 0x006FF6F9). SPELL-01-43.
+    /// ([`World::release_hold_on_corpse`], SPELL-01-48). Every other line goes to `EndSpell`, a
+    /// **summon's** included although the pet's own list carries the slot (the figure-wide end
+    /// 0x006FF6F9); that ends it, except for the lines whose arm keeps the slot
+    /// ([`KEPT_SLOT_LINES`]: a chain goes on when its first victim falls). SPELL-01-43.
     pub(crate) fn release_spells_on(&mut self, dead: u16) {
         let on_dead: Vec<u16> = self.handlers.spell_table.on_figure(dead).to_vec();
         for slot in on_dead {
@@ -2125,6 +2289,13 @@ impl World {
                 for &(bit, flag) in releases {
                     self.release_hold_on_corpse(dead, slot, bit, flag);
                 }
+                continue;
+            }
+            if KEPT_SLOT_LINES.contains(&line) {
+                // Done(slot, 1): off the corpse's list, a chain's list of reached figures
+                // forgotten (its next jump starts from the caster again), the slot kept.
+                self.handlers.spell_table.unlink(dead, slot);
+                self.handlers.spell_table.chains.remove(&slot);
                 continue;
             }
             self.end_spell_because(slot, end_reason::TARGET_DIED);
@@ -2262,8 +2433,7 @@ impl World {
                 return true;
             }
             for (old, _, _) in &same {
-                self.end_spell_because(*old, end_reason::REPLACED);
-                self.spell_done(*old);
+                self.replace_spell(*old);
             }
             if let Some(partner) = REFRESH_PARTNERS
                 .iter()
@@ -2275,8 +2445,7 @@ impl World {
                 .next()
             {
                 for old in older_spells_of(&self.handlers.spell_table, t, index, partner) {
-                    self.end_spell_because(old, end_reason::REPLACED);
-                    self.spell_done(old);
+                    self.replace_spell(old);
                 }
             }
             return true;
@@ -2311,17 +2480,29 @@ impl World {
             for old in older {
                 let old_spell = self.handlers.spell_table.get(old).map_or(0, |s| s.spell);
                 if req_level(&self.handlers.spells, old_spell) < mine {
-                    self.end_spell_because(old, end_reason::REPLACED);
-                    self.spell_done(old);
+                    self.replace_spell(old);
                 }
             }
         }
         true
     }
 
+    /// The tail of Refresh (0x00729F90) on the older spell: its records stop (0x0074B030), its
+    /// attribute change is taken back by its line (0x0072B310) and it is Done. EndSpell's hold
+    /// releases are not run: the new spell of the line takes the same marks.
+    fn replace_spell(&mut self, old: u16) {
+        let tick = self.tick;
+        self.handlers
+            .script
+            .note_end(old, end_reason::REPLACED, tick);
+        self.visual_effects.stop_slot(old, tick);
+        self.undo_change(old);
+        self.spell_done(old);
+    }
+
     // ---- handlers ----------------------------------------------------------------------------
 
-    /// Ice Burst (0x0073DD50): a hit deals `Params[0]`, freezes the target for `Params[2]` ms
+    /// Ice Burst (0x0073DD50, 0x0073E620): a hit deals `Params[0]`, freezes the target for `Params[2]` ms
     /// and then deals one less every `Params[1]` ms until the count reaches 0.
     fn ice_strike(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
@@ -2352,7 +2533,12 @@ impl World {
                 s.xdata.insert(key::TICK_COUNT, u32::from(damage));
             }
             self.push_resolved(caster, target, slot.spell, false, damage);
-            self.deal_cast_damage(caster, target, damage);
+            // Ice Burst 2 (0x0073E620) has no roll for the set.
+            if slot.job == ICE_BURST_TWO {
+                self.deal_spell_damage(caster, target, damage, false);
+            } else {
+                self.deal_cast_damage(index, caster, target, damage);
+            }
             if self.figure(target).is_some_and(alive) {
                 if let Some(f) = self.figure_mut(target) {
                     f.flags |= figure_flags::FREEZED | HAS_SPELLS;
@@ -2361,6 +2547,8 @@ impl World {
                     s.flags |= slot_flags::UNFREEZE | slot_flags::CHECK_SPELLS_BEFORE_JOB2;
                     s.to_do = interval;
                 }
+                // A hero-like figure in an interruptible job drops it (job 3, 0x006F0EF0).
+                self.interrupt(target);
             } else {
                 self.spell_done(index);
             }
@@ -2466,7 +2654,7 @@ impl World {
         // of 25; the damage follows the record.
         if damage != 0 {
             self.spell_effect(fx::SPELL_HIT_TARGET, &slot, target, 25);
-            self.deal_spell_damage(source, target, damage, true);
+            self.deal_shown_spell_damage(source, target, damage);
         } else {
             self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, target, 10);
         }
@@ -2479,8 +2667,9 @@ impl World {
     /// 0x006C1BA0 table). A figure there that is an enemy of the dead one (0x006FE7B9), whose
     /// level is not above the 0x50E's (`0x006792B0` on both) and whose current life is below 51 %
     /// (0x006FDEB0) takes damage equal to its whole current life from **no** source and as a plain
-    /// (non-spell) blow - so it dies unless a shield takes it - and the corpse takes figure flag
-    /// 0x2000 (0x006F08B0, the bit our `RETREATING` names; on a corpse nothing reads it).
+    /// (non-spell) blow - so it dies unless a shield takes it - and the dead unit's job
+    /// record takes flag 0x2000 (0x006F08B0), the mark of the `deathblow` movie, which no blow of its
+    /// own can follow (FIG-JOB-T4).
     /// SPELL-01-44.
     pub(crate) fn unit_death_ring(&mut self, index: u16) {
         let Some(dead) = self.figure(index) else {
@@ -2518,12 +2707,12 @@ impl World {
             let life = self
                 .figure(victim)
                 .map_or(0, |t| t.stats.life.current().max(0) as u16);
-            if life != 0 {
-                self.deal_damage_as(0, victim, life, false, Blow::Melee);
-            }
+            // Unguarded like the engine (0x006FA035 at 0x6FA183): a victim with 0 current life
+            // still takes the call of 0 (the wake and the miss event on itself).
+            self.deal_damage_as(0, victim, life, false, Blow::Melee);
         }
         if let Some(f) = self.figure_mut(index) {
-            f.flags |= DEATH_RING_FLAG;
+            f.job.flags |= crate::job::job_flags::DEATH_RING;
         }
     }
 
@@ -2623,12 +2812,7 @@ impl World {
             s.to_do = u16::try_from(lasts).unwrap_or(u16::MAX);
         }
         // A figure in the middle of a job lets go of it (0x006F0EF0), unit 0x785 excepted.
-        let busy = self
-            .figure(target)
-            .is_some_and(|f| f.job.id != JobId::WARRIOR_NOTHING && f.unit_id != 0x785);
-        if busy {
-            self.set_idle(target, IdleExit::Finished);
-        }
+        self.interrupt(target);
     }
 
     /// A freeze lets go (0x0072A5A0 + 0x0072A470): the hold and the battle-check mark of this
@@ -2752,6 +2936,9 @@ impl World {
         if !player_order {
             stamps.global = self.tick + GLOBAL_RECAST_TICKS;
         }
+        // The engine stamps the caster's spell action slots too (0x006B6DF0), so GetAction and a
+        // save see the cooldown in the slots (SPELL-01-50).
+        self.refresh_unit_actions(caster);
     }
 }
 
@@ -2787,10 +2974,8 @@ pub fn mana_cost(caster: &Figure, row: &SpellRow, aura: bool) -> u16 {
         _ => 0,
     };
     let mut cost = base;
-    if matches!(
-        caster.unit_id,
-        0x222 | 0x223 | 0x224 | 0x4D7 | 0x4D8 | 0x59B
-    ) && caster.flags & 0x0800_0000 != 0
+    if crate::race::FOREST_SPIRIT_UNITS.contains(&caster.unit_id)
+        && caster.has_flag(figure_flags::FOREST_SPIRIT)
     {
         cost = cost * 75 / 100;
     }
@@ -3065,6 +3250,69 @@ mod tests {
 
     fn life_used(world: &World, f: u16) -> u16 {
         world.figure(f).unwrap().stats.life.used
+    }
+
+    /// SPELL-01-09 / 0x00728D60: the keys AddSpell clears are chosen by the spell's line, not
+    /// its job; a key the engine did not write is absent from the slot's xdata map.
+    #[test]
+    fn add_spell_writes_the_lines_initial_xdata_keys() {
+        let mut w = arena();
+        let cases: &[(u16, u16, &[u8])] = &[
+            (9001, 0x01, &[key::TICK_COUNT, key::DOUBLE_DAMAGE]),
+            (9002, 0x13, &[key::DOUBLE_DAMAGE]),
+            (
+                9003,
+                0x0E,
+                &[key::AUX_TICKS, key::TICK_COUNT, key::DOUBLE_DAMAGE],
+            ),
+            (
+                9004,
+                0x17,
+                &[key::AUX_TICKS, key::PESTILENCE_DAMAGE, key::DOUBLE_DAMAGE],
+            ),
+            (9005, 0x8C, &[key::AUX_TICKS, key::CONSERVATION_SHIELD]),
+            (9006, 0x8B, &[key::ENTITY_INDEX_3]),
+            (
+                9007,
+                0x82,
+                &[key::AUX_TICKS, key::STAT_MODIFIER, key::STAT_MODIFIER_2],
+            ),
+            (
+                9008,
+                0xE5,
+                &[
+                    key::AUX_TICKS,
+                    key::STAT_MODIFIER,
+                    key::STAT_MODIFIER_2,
+                    key::STAT_MODIFIER_3,
+                    key::STAT_MODIFIER_4,
+                ],
+            ),
+            (9009, 0x5A, &[]),
+        ];
+        for &(spell, line, _) in cases {
+            w.handlers.spells.insert_row(row(spell, line, 0, 1, &[0]));
+        }
+        for &(spell, line, want) in cases {
+            let slot = w
+                .add_spell(spell, SpellTarget::figure(1), SpellTarget::figure(2))
+                .expect("the slot enters");
+            let got: Vec<u8> = w
+                .handlers
+                .spell_table
+                .get(slot)
+                .expect("the slot")
+                .xdata
+                .iter()
+                .map(|(&k, &v)| {
+                    assert_eq!(v, 0, "line {line:#X} key {k:#X} enters as zero");
+                    k
+                })
+                .collect();
+            let mut sorted = want.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(got, sorted, "line {line:#X}");
+        }
     }
 
     #[test]
@@ -3475,6 +3723,46 @@ mod tests {
         );
     }
 
+    /// 0x0072FD40, its final pick: the pulse goes to the friend with the least life left in percent,
+    /// the first met on a tie, without a draw from the RNG.
+    #[test]
+    fn the_healing_aura_takes_the_most_wounded() {
+        for (hurt, want) in [([10, 60, 30], 4), ([60, 20, 60], 3), ([5, 5, 6], 5)] {
+            let mut w = arena();
+            for (i, used) in hurt.into_iter().enumerate() {
+                let slot = 3 + i as u16;
+                let mut friend = Figure {
+                    cell: crate::Cell::new(12 + i as u16, 10),
+                    level: 1,
+                    owner: 1,
+                    ..Figure::default()
+                };
+                friend.stats.life.base = 100;
+                friend.stats.life.used = used;
+                friend.stats.charisma.base = 40;
+                friend.job.id = JobId::WARRIOR_NOTHING;
+                w.insert(slot, friend);
+            }
+            w.handlers
+                .spells
+                .insert_row(row(1040, 103, 0, 2, &[1000, 0, 9, 0, 0, 1, 1720, 0, 3]));
+            w.add_spell(1040, SpellTarget::figure(1), SpellTarget::figure(1))
+                .unwrap();
+            run(&mut w, 1);
+            let delivered: Vec<u16> = w
+                .handlers
+                .spell_table
+                .deliveries
+                .iter()
+                .filter_map(|d| match d.payload {
+                    Payload::SubSpell(1720) => Some(d.target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(delivered, vec![want], "life used {hurt:?}");
+        }
+    }
+
     #[test]
     fn the_cast_test_checks_relation_mana_handler_and_recharge() {
         let mut w = arena();
@@ -3810,5 +4098,302 @@ mod tests {
             assert!(handler_kind(job).is_none(), "job {job} has no handler");
         }
         assert_eq!(spell_job(87), 10, "job 10's only line (Spell Stone)");
+    }
+
+    struct CastOutcome {
+        cast_target: Option<(u8, u16, u16)>,
+        hero_end: Option<crate::Cell>,
+        final_job: JobId,
+        moved: bool,
+        victim_hit: u16,
+        seq: Vec<(u16, u16, u16)>,
+    }
+
+    fn cast_scene(
+        target: crate::Cell,
+        hero_at: crate::Cell,
+        blocked: &[(crate::Cell, u16)],
+    ) -> (World, CastOutcome) {
+        let mut w = arena();
+        w.jobs = crate::JobTable::from_millis(&[
+            (JobId::WARRIOR_NOTHING, 500),
+            (JobId::MANUAL_WALK_TO_TARGET, 790),
+            (JobId::PRE_CAST, 500),
+            (JobId::CAST, 500),
+            (JobId::CAST_RESOLVE, 500),
+            (JobId::CAST_POST_RESOLVE, 500),
+        ]);
+        {
+            let b = w.figure_mut(2).unwrap();
+            b.cell = crate::Cell::new(60, 60);
+            b.destination = b.cell;
+        }
+        // An enemy at the clicked cell: the radius-1 area spell damages it only when the
+        // spell lands on the clicked cell itself, not on a nudged walk cell.
+        let mut victim = w.figure(2).unwrap().clone();
+        victim.cell = target;
+        victim.destination = target;
+        victim.stats.life.used = 0;
+        w.insert(3, victim);
+        for &(cell, extra) in blocked {
+            let st = *w.grid.cell(cell).unwrap();
+            w.grid.set_dynamic(
+                cell,
+                st.flags | extra | crate::map::cell_flags::BLOCKED,
+                0,
+                0,
+            );
+        }
+        {
+            let f = w.figure_mut(1).unwrap();
+            f.cell = hero_at;
+            f.destination = hero_at;
+            f.stats.get_mut(crate::stats::AttributeId::WalkSpeed).base = 100;
+            for a in [
+                crate::stats::AttributeId::Stamina,
+                crate::stats::AttributeId::Strength,
+                crate::stats::AttributeId::Dexterity,
+                crate::stats::AttributeId::Agility,
+            ] {
+                f.stats.get_mut(a).base = 50;
+            }
+            f.job.id = JobId::WARRIOR_NOTHING;
+        }
+        w.handlers
+            .spells
+            .insert_row(position_row(30, 28, 1, &[5, 1]));
+        w.try_order_cast_at(1, 30, target)
+            .expect("the click is accepted");
+        let mut seq = vec![(0u16, 0u16, 0u16)];
+        let mut cast_target = None;
+        for _ in 0..3000 {
+            w.step(&mut crate::GridPlanner);
+            let (job_id, cell) = {
+                let f = w.figure(1).unwrap();
+                (f.job.id, f.cell)
+            };
+            let now = (job_id.0, cell.x, cell.y);
+            if seq.last() != Some(&now) {
+                seq.push(now);
+            }
+            for e in w.take_events() {
+                if matches!(e, GameEvent::SpellAdded { spell: 30, .. }) {
+                    let t = w.figure(1).unwrap().job.target;
+                    cast_target = Some((t.kind, t.x, t.y));
+                }
+            }
+            if cast_target.is_some() && job_id == JobId::WARRIOR_NOTHING {
+                break;
+            }
+        }
+        let (hero_end, final_job, used) = {
+            let f = w.figure(1).unwrap();
+            (f.cell, f.job.id, w.figure(3).unwrap().stats.life.used)
+        };
+        let outcome = CastOutcome {
+            cast_target,
+            hero_end: Some(hero_end),
+            final_job,
+            moved: hero_end != hero_at,
+            victim_hit: used,
+            seq,
+        };
+        (w, outcome)
+    }
+
+    /// PATH-01-T4 (0x006D2484, 0x0074EAE0) and SPELL-01-31: a player's ground click on any
+    /// in-map cell is a valid cast order (0x006F8C06 accepts target kind 4/5 when the cell is in
+    /// the map, 0x006FE5B0). The caster walks to a target cell that 0x006D2484 replaces, when
+    /// its sector is 0, by the first standing place of the offset-table spiral (0x0074EAE0,
+    /// rings 1..=15 for kinds 4/5, in the caster's sector). The spell still lands on the
+    /// clicked cell (the job's target words are not changed).
+    ///
+    /// **In range is no raw-distance shortcut** (original read, ai225 follow-up): 0x006F8C06's
+    /// range test (0x00699EB0 on the raw clicked cell) runs only when its check argument is set
+    /// (the player's third-person avatar; 0 in the RTS camera) and only accepts or refuses the
+    /// order; 0x006FB310 writes next job 125 (0x006C5580 with 0x7d; job 42 is WarriorNothing);
+    /// 0x006E2A50 sets pathing mode 2, walk_to to the cell and the spell row's min/max range
+    /// (0x006B6790). The walk handler 0x007693A0 for pathing mode 2 calls 0x00722180 directly
+    /// with no distance test; 0x00722180 asks 0x006D2484 for the target cell (nudged for sector
+    /// 0), its near branch (distance to that resolved cell <= 0x00679490 max * 150%) still calls
+    /// planner 0x006D1C01, and mode 2 there calls 0x00750C25 / 0x0075083D with the resolved cell,
+    /// the spell's min/max range and flag 1: the same sight sweep and +500 building-field
+    /// horizon shading for position spells as for figures. A cast starts only when 0x006D0362
+    /// finds the start cell's goal stamp (returns 0x20): 0x007693A0 turns pathing mode to 1 and
+    /// walk_to to the figure's own cell, and its job-125 switch arm (action class 0x00679F40)
+    /// faces the target and enters job 103 (0x006EC750). So free ground in range casts at once
+    /// (the start is a goal cell), while a building field between caster and target, a building
+    /// footprint on the clicked cell or a nudged target centre shades the start and the caster
+    /// walks round to a goal cell - in the original too. Old range handling stopped at distance
+    /// 15 from the raw cell, and a building field inside the clicked cell shaded every goal so
+    /// the order failed at once; both are fixed by the walk target nudge.
+    #[test]
+    fn a_ground_cast_on_a_blocked_cell_walks_to_the_nudged_target_and_lands_on_the_click() {
+        let patch5: Vec<_> = (-2i32..=2)
+            .flat_map(|dy| {
+                (-2i32..=2)
+                    .map(move |dx| (crate::Cell::new((35 + dx) as u16, (10 + dy) as u16), 0u16))
+            })
+            .collect();
+        let footprint: Vec<_> = (-2i32..=2)
+            .flat_map(|dy| {
+                (-2i32..=2).map(move |dx| {
+                    (
+                        crate::Cell::new((35 + dx) as u16, (10 + dy) as u16),
+                        crate::map::cell_flags::BUILDING_FIELD,
+                    )
+                })
+            })
+            .collect();
+        let disk12: Vec<_> = (-12i32..=12)
+            .flat_map(|dy| {
+                (-12i32..=12).filter_map(move |dx| {
+                    if dx * dx + dy * dy <= 144 {
+                        Some((crate::Cell::new((35 + dx) as u16, (35 + dy) as u16), 0u16))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        // A blocked square far larger than the 15 rings: no standing place exists in the
+        // spiral (0x0074EAE0 returns 0), so the raw cell stays the target and no goal cell can
+        // be reached in the spell's range: the order ends at once (idle), no cast, no hang.
+        let huge: Vec<_> = (-20i32..=20)
+            .flat_map(|dy| {
+                (-20i32..=20)
+                    .map(move |dx| (crate::Cell::new((35 + dx) as u16, (35 + dy) as u16), 0u16))
+            })
+            .collect();
+        // A free target with a 3x3 building footprint between it and the caster: the target
+        // itself is not nudged (sector != 0), but the blocked building-field cells raise the
+        // horizon +500 (0x0075083D) and shade the caster's cell, so the start is no goal cell.
+        let wall: Vec<_> = (9i32..=11)
+            .flat_map(|dy| {
+                (30i32..=32).map(move |x| {
+                    (
+                        crate::Cell::new(x as u16, dy as u16),
+                        crate::map::cell_flags::BUILDING_FIELD,
+                    )
+                })
+            })
+            .collect();
+        // Addresses of the outcomes (all original code):
+        // - a blocked click cell (sector 0) is replaced for the walk by 0x006D2484 ->
+        //   0x0074EAE0 (rings 1..=15, lenient, caster's sector), never the spell's landing cell;
+        // - mode 2's goal set is 0x00750C25 / 0x0075083D around that cell: max range, the figure
+        //   test (flag 1), sector, and the horizon sweep whose blocked building-field cells add
+        //   +500 (0x00750644 raise) and shade cells behind them;
+        // - 0x006D0362 compares the start cell's goal stamp and returns 0x20 only when the start
+        //   IS a goal cell; 0x007693A0 then turns pathing mode to 1 and the job-125 switch arm
+        //   enters job 103 (0x006EC750). There is no raw-range shortcut to 103: 0x006F8C06's
+        //   range test (0x00699EB0, raw cell) only accepts/refuses the order (third-person
+        //   avatar; check=0 in RTS), and the near branch of 0x00722180 still calls 0x006D1C01;
+        // - a free target (sector != 0) is not nudged; its start cell is a goal when in range and
+        //   seen, so the cast is immediate; behind a building it is shaded and the caster walks.
+        let empty: Vec<(crate::Cell, u16)> = Vec::new();
+        let cases = [
+            (
+                "5x5 blocked patch, out of range [0x006D2484->0x0074EAE0 nudge; 0x00750C25/0x0075083D goal band from the nudged cell]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(10, 10),
+                &patch5,
+                Some(crate::Cell::new(23, 10)),
+                true,
+            ),
+            (
+                "5x5 blocked patch, in range [0x00750C25 goal stamp -> 0x006D0362 0x20 -> 0x007693A0 case 125 -> 0x006EC750]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(28, 10),
+                &patch5,
+                Some(crate::Cell::new(28, 10)),
+                false,
+            ),
+            (
+                "building footprint, out of range [0x006F8C06/0x006FE5B0 accepts; 0x0074EAE0 nudge; 0x0075083D field shade -> walk]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(10, 10),
+                &footprint,
+                Some(crate::Cell::new(37, 6)),
+                true,
+            ),
+            (
+                "building footprint, in range [no raw-range shortcut: 0x00750C25 around the 0x006D2484 nudged cell, 0x0075083D building-field shade -> walks]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(28, 10),
+                &footprint,
+                Some(crate::Cell::new(37, 6)),
+                true,
+            ),
+            (
+                "radius-12 blocked patch, out of range [0x0074EAE0 first standing (1,12) -> 0x00750C25 goals]",
+                crate::Cell::new(35, 35),
+                crate::Cell::new(10, 35),
+                &disk12,
+                Some(crate::Cell::new(22, 42)),
+                true,
+            ),
+            (
+                "radius-12 blocked patch, in range [0x00750C25/0x0075083D around the nudged cell; walks into its range]",
+                crate::Cell::new(35, 35),
+                crate::Cell::new(21, 35),
+                &disk12,
+                Some(crate::Cell::new(23, 40)),
+                true,
+            ),
+            (
+                "free ground, in range [sector != 0, no 0x0074EAE0; start is a 0x00750C25 goal -> 0x006D0362 0x20 -> 0x006EC750 at once]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(28, 10),
+                &empty,
+                Some(crate::Cell::new(28, 10)),
+                false,
+            ),
+            (
+                "building between, free target, in range [0x00750C25/0x0075083D +500 horizon shades the caster -> walks around]",
+                crate::Cell::new(35, 10),
+                crate::Cell::new(28, 10),
+                &wall,
+                None,
+                true,
+            ),
+        ];
+        for (name, target, hero_at, blocked, want_end, want_moved) in cases {
+            let (_w, o) = cast_scene(target, hero_at, blocked);
+            assert_eq!(
+                o.cast_target,
+                Some((4, target.x, target.y)),
+                "{name}: lands on the clicked cell (target words unchanged)"
+            );
+            assert!(
+                o.victim_hit > 0,
+                "{name}: the radius-1 spell hit the enemy on the clicked cell ({} damage)",
+                o.victim_hit
+            );
+            assert_eq!(o.final_job, JobId::WARRIOR_NOTHING, "{name}: order ends");
+            assert_eq!(o.moved, want_moved, "{name}: hero moved/did not move");
+            if let Some(want_end) = want_end {
+                assert_eq!(
+                    o.hero_end,
+                    Some(want_end),
+                    "{name}: walk ends on the goal cell, seq {:?}",
+                    o.seq
+                );
+            }
+            assert!(
+                o.seq.iter().any(|&(id, _, _)| id == 103),
+                "{name}: the cast chain ran (job 103): {:?}",
+                o.seq
+            );
+        }
+        let (_w, o) = cast_scene(crate::Cell::new(35, 35), crate::Cell::new(10, 35), &huge);
+        assert_eq!(o.cast_target, None, "no place in 15 rings: no cast");
+        assert!(!o.moved, "the hero stays where it is");
+        assert_eq!(
+            o.final_job,
+            JobId::WARRIOR_NOTHING,
+            "the order ends, no hang"
+        );
+        assert_eq!(o.seq, vec![(0, 0, 0), (42, 10, 35)]);
     }
 }

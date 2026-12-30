@@ -18,79 +18,11 @@ impl GameUi {
 
     /// The minimap's dots in drawing order (`CUiMinimap` `0x00A2DAF0`, `0x00A2DD20`, `0x00A2CC60`,
     /// `0x00A2D000`): portals, bindstones and monuments, buildings, figures, and the avatar and
-    /// heroes last. The HUD keeps those on cells the player sees. Colours: [`sf_ui::minimap`].
+    /// heroes last. A dot of another player is kept only on a cell the player sees now
+    /// (`0x0089913F`); the seat's own dots always show. Colours: [`sf_ui::minimap`].
     pub(super) fn map_dots(&self, world: &World, hero: u16) -> Vec<MapDot> {
-        use sf_game::Standing;
-        use sf_ui::minimap as mm;
-        let player = world.figure(hero).map_or(0, |f| f.owner);
-        let mut out = Vec::new();
-        let dot = |cell: Cell, kind, colour| MapDot {
-            cell: (cell.x, cell.y),
-            kind,
-            colour,
-        };
-        for &(x, y) in self.hud.minimap().map_or(&[][..], |m| m.portals()) {
-            out.push(dot(Cell::new(x, y), DotKind::Building, mm::DOT_PORTAL));
-        }
-        for s in &world.rts.objects.specials {
-            out.push(dot(s.cell, DotKind::Building, mm::DOT_MONUMENT));
-        }
-        for (index, b) in world.buildings.iter() {
-            // A ruin in its sink window is no standing building (RTS-01-105): its dot goes at
-            // the fall, not at the teardown.
-            if world.building_fallen(index) {
-                continue;
-            }
-            // The building's relation race is the runtime record's (chunk `0x0A` `+0xB`,
-            // 0x006C6820); the script table keeps only position, owner and type.
-            let race = world.rts.records.get(&index).map_or(0, |r| r.race);
-            let colour = if player == 0 {
-                mm::DOT_NO_PLAYER
-            } else if b.owner == player {
-                mm::DOT_OWN
-            } else {
-                mm::dot_colour(
-                    false,
-                    world.standing_of_building(player, b.owner, race),
-                    false,
-                    false,
-                )
-            };
-            out.push(dot(b.cell, DotKind::Building, colour));
-        }
-        // The player's waiting plans (the global build queue, ours): the own colour dimmed, so a
-        // plan reads as a building that is not there yet.
-        let plan_colour = mm::DOT_OWN.map(|c| (u16::from(c) * 11 / 20) as u8);
-        for &(x, y) in &self.plan_marks {
-            out.push(dot(Cell::new(x, y), DotKind::Building, plan_colour));
-        }
-        let mut heroes = Vec::new();
-        for (slot, f) in world.figures() {
-            if f.is_free() || f.flags & (figure_flags::DEAD | figure_flags::RESERVED_ONLY) != 0 {
-                continue;
-            }
-            let standing = world.standing_of(player, f);
-            // An animal shows only while it is hostile.
-            if player != 0 && world.is_animal(f) && standing != Standing::Hostile {
-                continue;
-            }
-            let own = f.owner == player;
-            // The hero this session plays is the avatar whatever its job record says.
-            let kind = if slot == hero { 10 } else { f.job.task };
-            let colour = mm::dot_colour(
-                own,
-                standing,
-                (9..=12).contains(&kind),
-                f.flags & figure_flags::IMPORTANT_DIALOG != 0,
-            );
-            match (own, kind) {
-                (true, 10) => heroes.push(dot(f.cell, DotKind::Avatar, colour)),
-                (true, 9) => heroes.push(dot(f.cell, DotKind::Hero, colour)),
-                _ => out.push(dot(f.cell, DotKind::Unit, colour)),
-            }
-        }
-        out.extend(heroes);
-        out
+        let portals = self.hud.minimap().map_or(&[][..], |m| m.portals());
+        minimap_dots(world, hero, self.fog_seat, portals, &self.plan_marks)
     }
 
     /// Uncover the whole map (captures, debugging).
@@ -126,18 +58,9 @@ impl GameUi {
         let (x, y, w, h) = sf_ui::hud::MINIMAP_MAP;
         let canvas = |p: (f32, f32)| json!([x as f32 + p.0 * w as f32, y as f32 + p.1 * h as f32]);
         let mark = self.camera.and_then(|c| map.view_mark(c));
-        let drawn: Vec<MapDot> = self
-            .map_dots(world, hero)
-            .into_iter()
-            .filter(|d| {
-                // A dot is drawn while the fog does not cloak its cell (UI-01-47: an explored
-                // cell keeps full colour on the minimap, so its dots stay; the owner's round-35
-                // finding was a dot that vanished once its cell fell from seen to explored).
-                self.fog
-                    .as_ref()
-                    .is_none_or(|f| f.is_explored(d.cell.0, d.cell.1))
-            })
-            .collect();
+        // The dots the HUD draws: `map_dots` already applies the fog (0x0089913F: another
+        // player's dot only on a cell seen now; the seat's own always).
+        let drawn: Vec<MapDot> = self.map_dots(world, hero);
         let count = |k: DotKind| drawn.iter().filter(|d| d.kind == k).count();
         let at = |d: &MapDot| {
             let (fx, fy) = map.fraction_of(f32::from(d.cell.0), f32::from(d.cell.1));
@@ -156,6 +79,7 @@ impl GameUi {
                 "hero": count(DotKind::Hero),
                 "colours": drawn.iter().map(|d| format!("{:02x}{:02x}{:02x}", d.colour[0], d.colour[1], d.colour[2]))
                     .collect::<std::collections::BTreeSet<_>>(),
+                "cells": drawn.iter().map(|d| json!([d.cell.0, d.cell.1])).collect::<Vec<_>>(),
                 "avatar_at": drawn.iter().find(|d| d.kind == DotKind::Avatar).map(|d| canvas(at(d))),
             },
             "plan_marks": self.plan_marks.len(),
@@ -171,6 +95,12 @@ impl GameUi {
                 .iter()
                 .map(|a| format!("{:02x}{:02x}{:02x}", a.colour[0], a.colour[1], a.colour[2]))
                 .collect::<Vec<_>>(),
+            "alert_kinds": self
+                .map_alerts()
+                .iter()
+                .map(|a| a.kind)
+                .collect::<Vec<_>>(),
+            "alert_ages": self.map_alerts().iter().map(|a| a.age).collect::<Vec<_>>(),
             "side": map.side(),
         })
     }
@@ -225,7 +155,9 @@ impl GameUi {
     }
 
     /// The world runs the fog pass on its own tick; the UI keeps the seat tracked and mirrors.
-    pub(super) fn update_fog(&mut self, world: &mut World, hero: u16) {
+    /// Also called before the load's warm paint (PERF-01-R27-perf240-1), so the mirror is taken
+    /// before that paint instead of on the first frame.
+    pub fn update_fog(&mut self, world: &mut World, hero: u16) {
         self.ensure_seat(world, Some(hero));
         self.mirror_fog(world);
     }
@@ -250,6 +182,102 @@ pub fn sight_table(db: &sf_data::Database) -> BTreeMap<u8, (u8, u8)> {
             }
         }
     }
+    out
+}
+
+/// The minimap's dots: the composition behind [`GameUi::map_dots`], without the HUD around it
+/// (`portals` are the map's portal cells, `plan_marks` the player's waiting build plans).
+pub(super) fn minimap_dots(
+    world: &World,
+    hero: u16,
+    fog_seat: Option<u16>,
+    portals: &[(u16, u16)],
+    plan_marks: &[(u16, u16)],
+) -> Vec<MapDot> {
+    use sf_game::fog::FogState;
+    use sf_game::Standing;
+    use sf_ui::minimap as mm;
+    let player = world.figure(hero).map_or(0, |f| f.owner);
+    // The seat whose fog the minimap shows: the HUD tracks the hero's owner.
+    let seat = fog_seat.unwrap_or(player);
+    let mut out = Vec::new();
+    let dot = |cell: Cell, kind, colour| MapDot {
+        cell: (cell.x, cell.y),
+        kind,
+        colour,
+    };
+    // Every dot list of the original tests `0x0089913F` per entry before drawing it, in every
+    // camera mode: figures `0x00A2D000`, buildings `0x00A2CC60`, objects `0x00A2DAF0` /
+    // `0x00A2DD20`. It is true where the cell is seen now (blended lit level `>= 0x40`), with the
+    // fog off, or outside the map; the port reads the seat's `Visible` state. The seat's own
+    // dots always show: its own cell is always in its sight (owner decision 2026-12-18, FOG-01).
+    let mut push = |cell: Cell, kind, colour, own: bool| {
+        if own || world.fog_state(seat, cell) == FogState::Visible {
+            out.push(dot(cell, kind, colour));
+        }
+    };
+    for &(x, y) in portals {
+        push(Cell::new(x, y), DotKind::Building, mm::DOT_PORTAL, false);
+    }
+    for s in &world.rts.objects.specials {
+        push(s.cell, DotKind::Building, mm::DOT_MONUMENT, false);
+    }
+    for (index, b) in world.buildings.iter() {
+        // A ruin in its sink window is no standing building (RTS-01-105): its dot goes at
+        // the fall, not at the teardown.
+        if world.building_fallen(index) {
+            continue;
+        }
+        // The building's relation race is the runtime record's (chunk `0x0A` `+0xB`,
+        // 0x006C6820); the script table keeps only position, owner and type.
+        let race = world.rts.records.get(&index).map_or(0, |r| r.race);
+        let colour = if player == 0 {
+            mm::DOT_NO_PLAYER
+        } else if b.owner == player {
+            mm::DOT_OWN
+        } else {
+            mm::dot_colour(
+                false,
+                world.standing_of_building(player, b.owner, race),
+                false,
+                false,
+            )
+        };
+        push(b.cell, DotKind::Building, colour, b.owner == player);
+    }
+    // The player's waiting plans (the global build queue, ours): the own colour dimmed, so a
+    // plan reads as a building that is not there yet. They are the player's own marks and stay
+    // whatever the fog says (the original has no such dots).
+    let plan_colour = mm::DOT_OWN.map(|c| (u16::from(c) * 11 / 20) as u8);
+    for &(x, y) in plan_marks {
+        push(Cell::new(x, y), DotKind::Building, plan_colour, true);
+    }
+    let mut heroes = Vec::new();
+    for (slot, f) in world.figures() {
+        if f.is_free() || f.flags & (figure_flags::DEAD | figure_flags::RESERVED_ONLY) != 0 {
+            continue;
+        }
+        let standing = world.standing_of(player, f);
+        // An animal shows only while it is hostile.
+        if player != 0 && world.is_animal(f) && standing != Standing::Hostile {
+            continue;
+        }
+        let own = f.owner == player;
+        // The hero this session plays is the avatar whatever its job record says.
+        let kind = if slot == hero { 10 } else { f.job.task };
+        let colour = mm::dot_colour(
+            own,
+            standing,
+            (9..=12).contains(&kind),
+            f.flags & figure_flags::IMPORTANT_DIALOG != 0,
+        );
+        match (own, kind) {
+            (true, 10) => heroes.push(dot(f.cell, DotKind::Avatar, colour)),
+            (true, 9) => heroes.push(dot(f.cell, DotKind::Hero, colour)),
+            _ => push(f.cell, DotKind::Unit, colour, own),
+        }
+    }
+    out.extend(heroes);
     out
 }
 

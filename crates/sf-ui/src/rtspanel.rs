@@ -38,8 +38,10 @@ pub enum RtsAction {
     CancelLast,
     /// Start placing a building of this type with the selected workers.
     Place(u8),
-    /// Open the bind-point travel window (`<Ctrl>btnBindpoint`, CAMPAIGN-01-14): the bindstone
-    /// monument's first command button.
+    /// Bind to the selected bindstone (`<Ctrl>btnBindpoint`, command `0x1F95`, CAMPAIGN-01-13):
+    /// its window's first command button.
+    BindStone,
+    /// Open the bind-point travel window (`<Ctrl>btnTravel`, CAMPAIGN-01-14): the second one.
     BindPoints,
     /// Arm the rally tool for the selected monument (INPUT-01-25, command `0xFD4`): the next
     /// left click chooses the cell its produced figures walk to.
@@ -51,9 +53,9 @@ pub enum RtsAction {
     /// Give the selected monument up (`<Ctrl>btnRelease`, CUiMonument 0x00A4AEE0; its click
     /// 0x00A4EA60 asks the confirm dialog, whose OK sends command `0xFCA`, UI-01-118).
     ReleaseMonument,
-    /// The Abandon confirm's OK (`true`) or Cancel (0x009DE450; the OK, button code 0x20,
-    /// sends `0xFCA` through 0x009F03A0 -> 0x00A4E700).
-    ConfirmRelease(bool),
+    /// The in-game confirm box's OK (`true`) or Cancel (0x009DE450; the OK, button code 0x20,
+    /// runs the question's arm of 0x009F03A0).
+    Confirm(bool),
     /// Destroy the selected own building (the command row's place 9 on a selected building,
     /// `ui_btn_bottom_delete_building`, 0x00A49760, hint 4553; its click asks the confirm,
     /// whose OK sends command `0xFAD`, RTS-01-98).
@@ -69,14 +71,17 @@ pub enum RtsAction {
 
 /// Which action picture a button shows when it is not an item's (a unit's plan or a rune).
 ///
-/// Hashed whole by the HUD's button key: the payload is the drawn picture (`ClaimRune`'s race
-/// and rune, `ClaimHeroRune`'s claim state, `WorkerCue`'s race, `Upgrade`'s id), so a payload
+/// Hashed whole by the HUD's button key: the payload is the drawn picture (`ClaimRune`'s race,
+/// rune and claim state, `ClaimHeroRune`'s claim state, `WorkerCue`'s race, `Upgrade`'s id), so a payload
 /// change must repaint the slot even when the kind does not (A6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionIcon {
     /// `ui_btn_bottom_bindmonument.msb`, the bindstone window's bind-point button
     /// (`<Ctrl>btnBindpoint`, 0x00A4AEE0; CAMPAIGN-01-14).
     BindPoint,
+    /// `ui_btn_bottom_travelmonument.msb`, the bindstone window's travel button
+    /// (`<Ctrl>btnTravel`, 0x00A4AEE0; CAMPAIGN-01-14).
+    Travel,
     /// The claim of an unclaimed monument: the bottom bar's own monument button
     /// (`<>btToggleMonumentM`, 0x00A4AEE0 and CUiBottom 0x009CC110) — the shipped
     /// `ui_btn_bottom_monument_{default,pressed,disabled}` triple, each quad 28 x 46
@@ -87,18 +92,20 @@ pub enum ActionIcon {
     ClaimMonument,
     /// An unclaimed race monument's button (0x00A4FBB0, monument types below 6): the race's rune
     /// place, `ui_btn_rune_slot_<race>_default` while the player's rune board holds a rune of
-    /// the race, else `..._empty`; drawn at alpha 1.0 while the claim may be made (the claim
-    /// test 0x006B8D60 passes), 0.7 while it is refused. `race` is the engine race 1..6.
-    ClaimRune { race: u8, rune: bool },
+    /// the race, else `..._empty`; drawn at alpha 1.0 while the claim test 0x006B8D60 passes
+    /// (`possible`), 0.7 while it is refused. `race` is the engine race 1..6. A place holding a
+    /// rune claims; an empty place opens the rune board (0x00A4EDD0, code nibble 1).
+    ClaimRune {
+        race: u8,
+        rune: bool,
+        possible: bool,
+    },
     /// One of an unclaimed hero monument's five buttons (0x00A4FBB0, monument type 6), one per
     /// hero place of the player's rune board: `ui_btn_rune_slot_hero_default` while the place
     /// holds a rune, else `ui_btn_rune_slot_hero_empty`; alpha 1.0 while the claim test
-    /// (0x006B8D60) passes (`possible`), 0.7 while it is refused. Only a place with a rune is
-    /// enabled, and its click claims (0x00A4EDD0).
+    /// (0x006B8D60) passes (`possible`), 0.7 while it is refused. A place holding a rune claims
+    /// while the test passes; an empty place opens the rune board (code nibble 1).
     ClaimHeroRune { rune: bool, possible: bool },
-    /// `ui_btn_bottom_bindmonument.msb`, the bindstone's own claim picture (the same art as its
-    /// bind-point button; the two are told apart by the slot's state).
-    ClaimBindstone,
     /// The race's worker picture on the monument's production button, engine race 1..6:
     /// `ui_btn_race_<race>.msb` (0x00A4FBB0; the queue rows show `ui_btn_race_<race>_cue_big`).
     WorkerCue(u8),
@@ -195,9 +202,6 @@ pub struct RtsView {
     /// The worker slots over a finished building's picture (0x00A49760); `None` while the
     /// building is not complete or is not a workplace.
     pub worker_row: Option<WorkerRow>,
-    /// The confirm the Abandon button asks (UI-01-118), while it is up: the panel then takes
-    /// every click (the original's `ConfirmDialog` is modal, 0x009DE450).
-    pub confirm: Option<ReleaseConfirm>,
     /// The install's word for "Level" (UI string `0x1149`, "Level" / "Stufe"): the production
     /// line above the queue head reads `"<word> <n>"` (UIG-13).
     pub level_word: String,
@@ -289,8 +293,14 @@ pub struct MonumentPanel {
     /// How far the production in progress is (percent, the `Slider`).
     pub progress: u8,
     /// The monument's race (1 human, 2 elf, 4 orc; the panel art is `ui_cnt_monument_*`), when
-    /// the window has one.
+    /// the window has one. A copied faction that plays a shipped race's tables wears that
+    /// race's pictures (FACTION-01), so this is the art race; the game race the panel's
+    /// production commands run with is [`MonumentPanel::monument_race`].
     pub race: Option<u8>,
+    /// The game race whose workers the panel's production commands make (the monument slot's
+    /// race row, RTS-01-05), when the window has one. A tooltip reads the worker rune from it:
+    /// the art race above resolves to the copied-from race's creature, not this race's.
+    pub monument_race: Option<u8>,
 }
 
 /// The monument window's art (0x00A4AEE0): the queue frame `ui_cnt_monument_cue`, its progress
@@ -527,6 +537,11 @@ const LEVEL_Y: i32 = BOTTOM_Y + 191;
 /// 0x00A4AEE0's builder is unread, so the row is ours: the icon's bottom edge + 9).
 const RUNE_ICON: Area = (132, BOTTOM_Y + 109, 26, 26);
 const RUNE_LABEL: (i32, i32) = (145, BOTTOM_Y + 144);
+/// How far a count's hover area reaches from its icon's left edge (the icon, the gap and the
+/// widest number `99/99`; ours, the label's own width is unread) and how far the rune power's
+/// reaches below its icon.
+const COUNT_ROW_WIDTH: u32 = 70;
+const RUNE_LABEL_HEIGHT: u32 = 18;
 /// The count labels' centre rows (`lbAbility2` 125, `lbAbility` 147; slot `0x2C` is a centre).
 const CIVILIAN_ROW: i32 = BOTTOM_Y + 125;
 const ARMY_ROW: i32 = BOTTOM_Y + 147;
@@ -572,13 +587,53 @@ fn inside(a: Area, x: i32, y: i32) -> bool {
     x >= bx && y >= by && x < bx + w as i32 && y < by + h as i32
 }
 
-/// The Abandon confirm (UI-01-118): CUiMain's `ConfirmDialog` (0x009DE450) with the text of
-/// the request's kind - 0x11A6 a race monument, 0x11A7 one with units of the race, 0x11A8 the
-/// hero monument - and its OK and Cancel. Drawn over a black veil of opacity 0.2 (0x009DE450's
+/// The session flags that decide whether the save/load shortcuts are refused
+/// (0x009EF770 the F7 quicksave, 0x009EF1B0 the F12 save menu, 0x009EF3A0 the F9 quickload;
+/// UI-01-378). `single_player` is the network mode word (`CNetMain +0x40 == 1`, held in
+/// `CUiMain +0x88FC`), `free_game` the session's free-game/lobby flag (`GameInfo +0x230`) and
+/// `free_game_session` its free-game session flag (`GameInfo +0x234`, set by the free-game
+/// result code 8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SaveMode {
+    pub single_player: bool,
+    pub free_game: bool,
+    pub free_game_session: bool,
+}
+
+impl SaveMode {
+    /// Single-player campaign (neither free-game flag).
+    pub fn campaign_single_player(self) -> bool {
+        self.single_player && !self.free_game && !self.free_game_session
+    }
+
+    /// F7 quicksave refused: `(not single player and not free game) or the free-game session
+    /// flag` - the box kind 0x14, text 0x1C78.
+    pub fn refuses_quicksave(self) -> bool {
+        (!self.single_player && !self.free_game) || self.free_game_session
+    }
+
+    /// F12 save menu refused: `not single player and not free game` - the box kind 0x14.
+    pub fn refuses_save_menu(self) -> bool {
+        !self.single_player && !self.free_game
+    }
+
+    /// F9 quickload refused: anything but a single-player campaign - the box kind 0x15,
+    /// text 0x1C7B.
+    pub fn refuses_quickload(self) -> bool {
+        !self.campaign_single_player()
+    }
+}
+
+/// The in-game confirm box: CUiMain's `ConfirmDialog` (0x009DE450) with the text of the asked
+/// kind and its OK and Cancel. Kinds 0, 1 and 2 give a monument up (0x11A6 a race monument,
+/// 0x11A7 one with units of the race, 0x11A8 the hero monument; UI-01-118), 7 kills the selected
+/// figures (0x11AF), 10 destroys a building (0x196A), 11 loads the quicksave (0x1BB8;
+/// UI-01-370), 0x14 refuses a save (0x1C78) and 0x15 a load (0x1C7B; UI-01-378). Drawn over a
+/// black veil of opacity 0.2 (0x009DE450's
 /// layer at 0x3E4CCCCD) with the game menu's confirm box (`ui_savegame_menu_dialogue`, the
 /// [`crate::options::CONFIRM_BOX`] places; the dialog's own layout is unread - ours).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ReleaseConfirm {
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ConfirmBox {
     pub text: String,
     pub ok: String,
     pub cancel: String,
@@ -596,8 +651,15 @@ pub fn confirm_area(ok: bool) -> Area {
     }
 }
 
-/// Draw the Abandon confirm over the whole canvas.
-fn draw_release_confirm(p: &mut Paint, c: &ReleaseConfirm, art: Option<&MonumentArt>) {
+/// The button of the open confirm box under a canvas position: OK (`true`) or Cancel.
+pub fn confirm_hit(x: i32, y: i32) -> Option<bool> {
+    [true, false]
+        .into_iter()
+        .find(|ok| inside(confirm_area(*ok), x, y))
+}
+
+/// Draw the confirm box over the whole canvas.
+pub fn draw_confirm(p: &mut Paint, c: &ConfirmBox, art: Option<&MonumentArt>) {
     p.fill(
         (
             0,
@@ -612,9 +674,10 @@ fn draw_release_confirm(p: &mut Paint, c: &ReleaseConfirm, art: Option<&Monument
     // (render mode 6, RENDER-01-03), so the world shows through the frame under the 0.2 veil
     // only. Round 68 filled the inside with a near-black panel the original does not draw
     // (the owner's "transparent black background", r69).
-    let boxed = art
-        .and_then(|a| a.confirm_box.as_ref())
-        .is_some_and(|b| p.skin_in(b, crate::options::CONFIRM_BOX) > 0);
+    let boxed = with_art(art.and_then(|a| a.confirm_box.as_ref()), |b| {
+        p.skin_in(b, crate::options::CONFIRM_BOX);
+    })
+    .is_some();
     if !boxed {
         // Without the art: its frame's lines only, the inside left clear like the art's.
         let (x, y, w, h) = crate::options::CONFIRM_BOX;
@@ -639,9 +702,16 @@ fn draw_release_confirm(p: &mut Paint, c: &ReleaseConfirm, art: Option<&Monument
         y += lh;
     }
     for ok in [true, false] {
+        // Whether the face is loaded, not whether the clipped draw wrote texels: under a HUD
+        // partial repaint's clip the clip can cover only a transparent part of the art, and a
+        // `skin_in(..) > 0` test then painted the fallback fill where a full repaint drew the art
+        // (the confirm box's gold corner, stalewindow175, UI-01-370).
         let area = confirm_area(ok);
-        let face = art.and_then(|a| a.confirm_button.as_ref());
-        if !face.is_some_and(|f| p.skin_in(f, area) > 0) {
+        if with_art(art.and_then(|a| a.confirm_button.as_ref()), |face| {
+            p.skin_in(face, area);
+        })
+        .is_none()
+        {
             p.fill(area, [60, 48, 20, 255]);
         }
         let caption = if ok { &c.ok } else { &c.cancel };
@@ -786,9 +856,6 @@ impl RtsView {
 
     /// The button under a canvas position.
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        if self.confirm.is_some() {
-            return None;
-        }
         (0..self.buttons.len().min(COMMAND_COUNT)).find(|&i| {
             inside(button_area(i), x, y)
                 && self
@@ -805,6 +872,41 @@ impl RtsView {
         (0..m.queue.len().min(QUEUE_PLACES)).find(|&i| inside(queue_area(i), x, y))
     }
 
+    /// The extended tooltip of a part of the monument window that is no button (0x00A4AEE0): the
+    /// production in progress, a waiting one, the progress bar, the workers' and the units'
+    /// counts, the rune power; and of a bindstone's detail view.
+    pub fn part_tip(&self, x: i32, y: i32) -> Option<u16> {
+        use crate::tipdata::rts as t;
+        let Some(m) = &self.monument else {
+            let bindstone = self
+                .buttons
+                .iter()
+                .any(|b| b.action_icon == Some(ActionIcon::BindPoint));
+            return (bindstone && inside(MONUMENT_AREA, x, y)).then_some(t::BINDSTONE);
+        };
+        if let Some(i) = self.queue_hit(x, y) {
+            return Some(if i == 0 { t::QUEUE_HEAD } else { t::QUEUE });
+        }
+        if m.progress > 0 && inside(QUEUE_BAR, x, y) {
+            return Some(t::QUEUE_BAR);
+        }
+        // An icon with its number: from the icon to the label's end.
+        let row = |icon: Area| (icon.0, icon.1, COUNT_ROW_WIDTH, icon.3);
+        if m.civilians.is_some() && inside(row(CIVILIAN_ICON), x, y) {
+            return Some(t::WORKERS);
+        }
+        if m.army.is_some() && inside(row(ARMY_ICON), x, y) {
+            return Some(t::UNITS);
+        }
+        let rune = (
+            RUNE_ICON.0,
+            RUNE_ICON.1,
+            RUNE_ICON.2,
+            RUNE_ICON.3 + RUNE_LABEL_HEIGHT,
+        );
+        inside(rune, x, y).then_some(t::RUNE_POWER)
+    }
+
     /// The shown worker slot under a canvas position (0x00A43510's `btSpecialist` buttons).
     pub fn worker_slot_hit(&self, x: i32, y: i32) -> Option<usize> {
         let row = self.worker_row?;
@@ -814,9 +916,7 @@ impl RtsView {
     /// Whether the panel takes a click at a canvas position (a button, a queue place or a
     /// worker slot).
     pub fn takes(&self, x: i32, y: i32) -> bool {
-        // The confirm is modal: every click is its.
-        self.confirm.is_some()
-            || self.hit(x, y).is_some()
+        self.hit(x, y).is_some()
             || self.queue_hit(x, y).is_some()
             || self.worker_slot_hit(x, y).is_some()
     }
@@ -836,17 +936,6 @@ impl RtsView {
     /// hovering gets no other chance, so the click's refusal is handed back with the same words.
     /// The queue and the worker slots have no disabled state: their clicks always act.
     pub fn press_at(&self, x: i32, y: i32) -> Option<RtsPress> {
-        if self.confirm.is_some() {
-            let action = [true, false]
-                .into_iter()
-                .find(|ok| inside(confirm_area(*ok), x, y))
-                .map(RtsAction::ConfirmRelease)?;
-            return Some(RtsPress {
-                action,
-                enabled: true,
-                refusal: String::new(),
-            });
-        }
         if self.queue_hit(x, y).is_some() {
             return Some(RtsPress {
                 action: RtsAction::CancelLast,
@@ -957,7 +1046,7 @@ impl RtsView {
             let w = u32::from(m.progress.min(100)) * QUEUE_BAR.2 / 100;
             match art.and_then(|a| a.bar.as_ref()) {
                 Some(bar) if w > 0 => {
-                    p.skin_in(bar, (QUEUE_BAR.0, QUEUE_BAR.1, w.max(1), QUEUE_BAR.3));
+                    p.skin_in_changing(bar, (QUEUE_BAR.0, QUEUE_BAR.1, w.max(1), QUEUE_BAR.3));
                 }
                 _ => p.fill(
                     (QUEUE_BAR.0, QUEUE_BAR.1, w, QUEUE_BAR.3),
@@ -1046,8 +1135,7 @@ impl RtsView {
         self.draw_pressed(p, icons, art, None);
     }
 
-    /// [`RtsView::draw_with`] with the command button the pointer holds down (`pressed`); the
-    /// Abandon confirm, while it is up, over everything.
+    /// [`RtsView::draw_with`] with the command button the pointer holds down (`pressed`).
     pub fn draw_pressed(
         &self,
         p: &mut Paint,
@@ -1056,9 +1144,6 @@ impl RtsView {
         pressed: Option<usize>,
     ) {
         self.draw_panel(p, icons, art, pressed);
-        if let Some(c) = &self.confirm {
-            draw_release_confirm(p, c, art);
-        }
     }
 
     fn draw_panel(
@@ -1121,14 +1206,25 @@ impl RtsView {
             }
             let area = button_area(i);
             let (x, y, w, h) = area;
+            // An unclaimed monument's rune places carry their state in the alpha alone
+            // (0x00A4FBB0 sets 1.0 / 0.7 and "no other disabled look", UI-01-113): a place the
+            // claim test refuses keeps the default face. The disabled face is a near-black
+            // frame, which read as "the claim button has a black frame" (polish12 hud12 c;
+            // since the r66/r67 rune places took `enabled = possible` under the r65 face rule).
+            let claim_place = matches!(
+                b.action_icon,
+                Some(ActionIcon::ClaimRune { .. } | ActionIcon::ClaimHeroRune { .. })
+            );
             // The hero monument's rune-slot buttons carry their own full-slot art (the stone
             // empty slot `ui_btn_rune_slot_hero_empty`, the knot-work and the hero's face) at the
             // button's 46 x 46, with the button face drawn over it below (r70, UI-01-120) - no
-            // frame fill, no edge lines, no dim.
-            let rune_slot = matches!(
-                b.action,
-                RtsAction::SummonHero(_) | RtsAction::OpenRuneboard
-            );
+            // frame fill, no edge lines, no dim. A race monument's empty rune place opens the
+            // rune board too (action `OpenRuneboard`) but draws the race's own slot art.
+            let rune_slot = !claim_place
+                && matches!(
+                    b.action,
+                    RtsAction::SummonHero(_) | RtsAction::OpenRuneboard
+                );
             // The button class's three faces (0x00A4AEE0 / 0x009CC110 load
             // `ui_btn_bottom_buttons_{default,pressed,disabled}`): the pressed face shows while
             // the pointer holds the button down, there is no hover face.
@@ -1140,15 +1236,6 @@ impl RtsView {
             // 0x0091D5F0's state 5 colours the picture by `1 + percent / 100`).
             let picture = crate::skin::picture_colour(b.enabled);
             let picture_button = b.icon.is_some() || b.portrait.is_some();
-            // An unclaimed monument's rune places carry their state in the alpha alone
-            // (0x00A4FBB0 sets 1.0 / 0.7 and "no other disabled look", UI-01-113): a place the
-            // claim test refuses keeps the default face. The disabled face is a near-black
-            // frame, which read as "the claim button has a black frame" (polish12 hud12 c;
-            // since the r66/r67 rune places took `enabled = possible` under the r65 face rule).
-            let claim_place = matches!(
-                b.action_icon,
-                Some(ActionIcon::ClaimRune { .. } | ActionIcon::ClaimHeroRune { .. })
-            );
             if !rune_slot {
                 let face = art.and_then(|a| {
                     let state = if !b.enabled && !claim_place {
@@ -1183,10 +1270,16 @@ impl RtsView {
                 _ => false,
             };
             let action = match (b.action_icon, art) {
-                (Some(ActionIcon::BindPoint), Some(skin)) => skin
-                    .bind_point
-                    .as_ref()
-                    .is_some_and(|bind| p.skin_in(bind, (x + 3, y + 3, w - 6, h - 6)) > 0),
+                (Some(ActionIcon::BindPoint), Some(skin)) => {
+                    with_art(skin.bind_point.as_ref(), |bind| {
+                        p.skin_in(bind, (x + 3, y + 3, w - 6, h - 6))
+                    })
+                    .is_some()
+                }
+                (Some(ActionIcon::Travel), Some(skin)) => with_art(skin.travel.as_ref(), |art| {
+                    p.skin_in(art, (x + 3, y + 3, w - 6, h - 6))
+                })
+                .is_some(),
                 (Some(ActionIcon::ClaimMonument), Some(skin)) => {
                     // The claim art's own triple (0x00A4AEE0, `<>btToggleMonumentM`): the
                     // disabled face while the hero is out of reach, else the default (the row
@@ -1200,70 +1293,87 @@ impl RtsView {
                     } else {
                         0
                     };
-                    skin.claim_monument
-                        .get(face)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|art| {
+                    with_art(
+                        skin.claim_monument.get(face).and_then(Option::as_ref),
+                        |art| {
                             let (aw, ah) = art.size();
                             let px = x + ((w as i32 - aw as i32) / 2).max(0);
                             let py = y + ((h as i32 - ah as i32) / 2).max(0);
-                            p.skin(art, px, py) > 0
-                        })
+                            p.skin(art, px, py);
+                        },
+                    )
+                    .is_some()
                 }
-                (Some(ActionIcon::ClaimRune { race, rune }), Some(skin)) => {
+                (
+                    Some(ActionIcon::ClaimRune {
+                        race,
+                        rune,
+                        possible,
+                    }),
+                    Some(skin),
+                ) => {
                     // The rune place keeps its authored size, centred in the slot; a refused
                     // claim draws it at 0.7 (0x00A4FBB0 sets the button's alpha 0.7 / 1.0).
-                    let opacity = if b.enabled { 255 } else { 179 };
-                    usize::from(race)
-                        .checked_sub(1)
-                        .and_then(|i| skin.rune_slot.get(i))
-                        .and_then(|pair| pair.get(usize::from(!rune)))
-                        .and_then(Option::as_ref)
-                        .is_some_and(|art| {
+                    let opacity = if possible { 255 } else { 179 };
+                    with_art(
+                        usize::from(race)
+                            .checked_sub(1)
+                            .and_then(|i| skin.rune_slot.get(i))
+                            .and_then(|pair| pair.get(usize::from(!rune)))
+                            .and_then(Option::as_ref),
+                        |art| {
                             let (aw, ah) = art.size();
                             let px = x + ((w as i32 - aw as i32) / 2).max(0);
                             let py = y + ((h as i32 - ah as i32) / 2).max(0);
-                            p.skin_veiled(art, px, py, opacity) > 0
-                        })
+                            p.skin_veiled(art, px, py, opacity);
+                        },
+                    )
+                    .is_some()
                 }
                 (Some(ActionIcon::ClaimHeroRune { rune, possible }), Some(skin)) => {
                     // The hero place at its authored size, centred in the slot; the claim
                     // test alone sets the alpha (0x00A4FBB0: 1.0 / 0.7), so an empty place
                     // beside the hero is drawn at full alpha though it cannot be pressed.
                     let opacity = if possible { 255 } else { 179 };
-                    if rune {
-                        skin.hero_default.as_ref()
-                    } else {
-                        skin.hero_empty.as_ref()
-                    }
-                    .is_some_and(|art| {
-                        let (aw, ah) = art.size();
-                        let px = x + ((w as i32 - aw as i32) / 2).max(0);
-                        let py = y + ((h as i32 - ah as i32) / 2).max(0);
-                        p.skin_veiled(art, px, py, opacity) > 0
-                    })
+                    with_art(
+                        if rune {
+                            skin.hero_default.as_ref()
+                        } else {
+                            skin.hero_empty.as_ref()
+                        },
+                        |art| {
+                            let (aw, ah) = art.size();
+                            let px = x + ((w as i32 - aw as i32) / 2).max(0);
+                            let py = y + ((h as i32 - ah as i32) / 2).max(0);
+                            p.skin_veiled(art, px, py, opacity);
+                        },
+                    )
+                    .is_some()
                 }
-                (Some(ActionIcon::ReleaseMonument), Some(skin)) => skin
-                    .release
-                    .as_ref()
-                    .is_some_and(|art| p.skin_in(art, (x + 3, y + 3, w - 6, h - 6)) > 0),
-                (Some(ActionIcon::DestroyBuilding), Some(skin)) => skin
-                    .destroy
-                    .as_ref()
-                    .is_some_and(|art| p.skin_in(art, (x + 3, y + 3, w - 6, h - 6)) > 0),
-                (Some(ActionIcon::ClaimBindstone), Some(skin)) => skin
-                    .bind_point
-                    .as_ref()
-                    .is_some_and(|bind| p.skin_in(bind, (x + 3, y + 3, w - 6, h - 6)) > 0),
-                (Some(ActionIcon::WorkerCue(race)), Some(skin)) => skin
-                    .command_cue_of(race)
-                    .is_some_and(|cue| p.skin_in(cue, (x + 2, y + 2, w - 4, h - 4)) > 0),
+                (Some(ActionIcon::ReleaseMonument), Some(skin)) => {
+                    with_art(skin.release.as_ref(), |art| {
+                        p.skin_in(art, (x + 3, y + 3, w - 6, h - 6))
+                    })
+                    .is_some()
+                }
+                (Some(ActionIcon::DestroyBuilding), Some(skin)) => {
+                    with_art(skin.destroy.as_ref(), |art| {
+                        p.skin_in(art, (x + 3, y + 3, w - 6, h - 6))
+                    })
+                    .is_some()
+                }
+                (Some(ActionIcon::WorkerCue(race)), Some(skin)) => {
+                    with_art(skin.command_cue_of(race), |cue| {
+                        p.skin_in(cue, (x + 2, y + 2, w - 4, h - 4))
+                    })
+                    .is_some()
+                }
                 (Some(ActionIcon::Upgrade(id)), Some(skin))
                 | (Some(ActionIcon::UpgradeHeld(id)), Some(skin)) => {
-                    let shown = skin
-                        .upgrade_art
-                        .get(&id)
-                        .is_some_and(|pic| p.skin_in(pic, (x + 2, y + 2, w - 4, h - 4)) > 0);
+                    let shown = with_art(skin.upgrade_art.get(&id), |pic| {
+                        p.skin_in(pic, (x + 2, y + 2, w - 4, h - 4));
+                    })
+                    .is_some();
                     if let (true, Some(ActionIcon::UpgradeHeld(_)), Some(mark)) =
                         (shown, b.action_icon, skin.checkmark.as_ref())
                     {
@@ -1272,17 +1382,16 @@ impl RtsView {
                     }
                     shown
                 }
-                (Some(ActionIcon::HeroEmpty), Some(skin)) => skin
-                    .hero_empty
-                    .as_ref()
-                    // The stone empty slot at its authored 46 x 46, over the whole button
-                    // (0x00A4FBB0 draws the mesh as the button's own picture, alpha 1.0).
-                    .is_some_and(|face| p.skin(face, x, y) > 0),
-                (Some(ActionIcon::SetRallyPoint), Some(skin)) => skin
-                    .rally
-                    .get(usize::from(!b.enabled))
-                    .and_then(Option::as_ref)
-                    .is_some_and(|face| skin_in_whole(p, face, (x + 2, y + 2, w - 4, h - 4)) > 0),
+                (Some(ActionIcon::HeroEmpty), Some(skin)) => {
+                    with_art(skin.hero_empty.as_ref(), |face| p.skin(face, x, y)).is_some()
+                }
+                (Some(ActionIcon::SetRallyPoint), Some(skin)) => with_art(
+                    skin.rally
+                        .get(usize::from(!b.enabled))
+                        .and_then(Option::as_ref),
+                    |face| skin_in_whole(p, face, (x + 2, y + 2, w - 4, h - 4)),
+                )
+                .is_some(),
                 _ => false,
             };
             let hero = match (&b.portrait, art.and_then(|a| a.hero_bg.as_ref())) {
@@ -1334,7 +1443,11 @@ impl RtsView {
             // art read as greyed out (r69, the owner's "hero monument heroes always greyed out").
             let alpha_only = matches!(
                 b.action_icon,
-                Some(ActionIcon::ClaimHeroRune { .. } | ActionIcon::HeroEmpty)
+                Some(
+                    ActionIcon::ClaimRune { .. }
+                        | ActionIcon::ClaimHeroRune { .. }
+                        | ActionIcon::HeroEmpty
+                )
             );
             // A claimed hero monument's place is a `<Ctrl>btnMonument%u` button like the rest of
             // the row (0x00A4AEE0 gives each the `ui_btn_bottom_buttons_{default,pressed,
@@ -1377,6 +1490,16 @@ impl RtsView {
             }
         }
     }
+}
+
+/// Draw `skin` with `draw` when its art is loaded: `Skin::span()` says whether the loaded skin
+/// has quads, never how many texels a draw wrote. Under a HUD partial repaint's clip a draw over
+/// only a transparent part of the art writes 0 texels (`skin_in(..) > 0` was false), so asking
+/// `skin_in(..) > 0` to choose a fallback frame or caption painted the fallback where a full
+/// repaint drew the art. `None` when the art is missing: the caller draws its fallback.
+fn with_art<T>(skin: Option<&Skin>, draw: impl FnOnce(&Skin) -> T) -> Option<T> {
+    let skin = skin.filter(|s| s.span().is_some())?;
+    Some(draw(skin))
 }
 
 /// Draw `skin` with **all** its quads fitted into `area`. A cursor mesh (the rally button's
@@ -1882,7 +2005,7 @@ pub fn unit_picture(figure: PictureFigure) -> Option<UnitPicture> {
 /// later lookups find that text and name no mesh). Ours: such a unit shows a head crop of its own
 /// model instead of the red cross (owner 11-26: "error portraits"), [`crate::bust::HEAD_CROP`].
 pub fn unit_picture_missing(figure: PictureFigure) -> bool {
-    figure.unit_id != 0 && ui_type_stem(figure.unit_id).is_none()
+    figure.unit_id != 0 && unit_picture(figure) == Some(UnitPicture::Dummy)
 }
 
 /// The face of a control-group button (0x009E6A40): the avatar's quick-select face when the
@@ -1917,11 +2040,12 @@ pub fn group_face(members: &[(PictureFigure, Option<u8>)]) -> Option<GroupFace> 
     }
     let first = members.first()?.0;
     let figure = match best {
-        Some((unit_id, _)) => PictureFigure {
-            unit_id,
-            engine_unit_id: 0,
-            ..first
-        },
+        // A member of that unit: a faction's unit keeps its source's picture.
+        Some((unit_id, _)) => members
+            .iter()
+            .map(|m| m.0)
+            .find(|f| f.unit_id == unit_id)
+            .unwrap_or(first),
         // No unit id: the first member's worker art (a hero cannot reach this: it took a place).
         None => PictureFigure {
             unit_id: 0,
@@ -2464,19 +2588,60 @@ mod tests {
         }
     }
 
+    /// UI-01-378: the three refusal rules of the save/load shortcuts (0x009EF770, 0x009EF1B0,
+    /// 0x009EF3A0) over the session flags.
+    #[test]
+    fn the_save_load_shortcut_refusals_follow_the_session_flags() {
+        let campaign = SaveMode {
+            single_player: true,
+            free_game: false,
+            free_game_session: false,
+        };
+        assert!(!campaign.refuses_quicksave());
+        assert!(!campaign.refuses_save_menu());
+        assert!(!campaign.refuses_quickload());
+        // A single-player free game: +0x230 and +0x234 both set.
+        let free = SaveMode {
+            single_player: true,
+            free_game: true,
+            free_game_session: true,
+        };
+        assert!(
+            free.refuses_quicksave(),
+            "free game: quicksave refused (flag +0x234)"
+        );
+        assert!(!free.refuses_save_menu(), "free game: the save menu opens");
+        assert!(free.refuses_quickload(), "free game: quickload refused");
+        // LAN campaign: not single player, no free-game flag.
+        let lan_campaign = SaveMode {
+            single_player: false,
+            free_game: false,
+            free_game_session: false,
+        };
+        assert!(lan_campaign.refuses_quicksave());
+        assert!(lan_campaign.refuses_save_menu());
+        assert!(lan_campaign.refuses_quickload());
+        // LAN free game: the lobby's free-game flag is set, the start flag is not.
+        let lan_free = SaveMode {
+            single_player: false,
+            free_game: true,
+            free_game_session: false,
+        };
+        assert!(!lan_free.refuses_quicksave());
+        assert!(!lan_free.refuses_save_menu());
+        assert!(lan_free.refuses_quickload(), "LAN never quickloads");
+    }
+
     /// The Abandon confirm draws its box as the art alone over the 0.2 veil: inside the frame
     /// the ground shows through, darkened by the veil only (0x009ACE70 `<>imgBackground`, the
     /// frame textures' alpha 0 inside, blend mode 6). Base (r68): a near-black panel (alpha 235)
     /// filled the frame, the pixel read about 20.
     #[test]
     fn the_abandon_confirm_has_no_panel_inside_its_frame() {
-        let view = RtsView {
-            confirm: Some(ReleaseConfirm {
-                text: "Release?".into(),
-                ok: "OK".into(),
-                cancel: "Cancel".into(),
-            }),
-            ..RtsView::default()
+        let ask = ConfirmBox {
+            text: "Release?".into(),
+            ok: "OK".into(),
+            cancel: "Cancel".into(),
         };
         let fonts = crate::text::FontSet::new();
         let mut surface = sf_render::hud::Surface::new(1024, 768).expect("surface");
@@ -2485,7 +2650,7 @@ mod tests {
             [255, 255, 255, 255],
         );
         let mut paint = crate::paint::Paint::canvas(&mut surface, &fonts);
-        view.draw(&mut paint, None);
+        draw_confirm(&mut paint, &ask, None);
         let b = crate::options::CONFIRM_BOX;
         // Inside the frame, left of the text and above the buttons.
         let inside = paint
@@ -2498,6 +2663,166 @@ mod tests {
             "the box's inside is veiled like the screen, no panel: inside {inside:?}, outside {outside:?}"
         );
         assert!(outside[0] < 230, "the 0.2 veil is drawn: {outside:?}");
+    }
+
+    /// Whether the confirm box has its art is asked of the loaded skin, not of how many texels a
+    /// clipped draw wrote: a HUD partial repaint clipped to the box art's transparent corner drew
+    /// the fallback gold frame there while a full repaint drew none (the gold corner of
+    /// stalewindow175, UI-01-370).
+    #[test]
+    fn a_clipped_confirm_draw_matches_a_full_one_over_a_transparent_art_corner() {
+        let ask = ConfirmBox {
+            text: "Load?".into(),
+            ok: "OK".into(),
+            cancel: "Cancel".into(),
+        };
+        let b = crate::options::CONFIRM_BOX;
+        // A 4 x 4 picture whose top-left quarter is transparent: stretched over the box, the
+        // box's top-left quarter stays clear while the rest is opaque.
+        let mut rgba = vec![0u8; 4 * 4 * 4];
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                if x < 2 && y < 2 {
+                    continue;
+                }
+                let i = usize::try_from((y * 4 + x) * 4).unwrap_or(0);
+                rgba[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let texture = crate::assets::Texture::from_rgba(4, 4, rgba).expect("texture");
+        let art = MonumentArt {
+            confirm_box: Some(Skin::from_texture(
+                "confirm-box",
+                std::sync::Arc::new(texture),
+                b.2,
+                b.3,
+            )),
+            ..MonumentArt::default()
+        };
+        let fonts = crate::text::FontSet::new();
+        let draw = |clip: Option<sf_render::hud::Rect>| {
+            let mut surface = sf_render::hud::Surface::new(1024, 768).expect("surface");
+            surface.fill_rect(
+                sf_render::hud::Rect::new(0, 0, 1024, 768),
+                [255, 255, 255, 255],
+            );
+            let mut paint = crate::paint::Paint::canvas(&mut surface, &fonts);
+            paint.surface.set_clip(clip);
+            draw_confirm(&mut paint, &ask, Some(&art));
+            paint.surface.set_clip(None);
+            surface
+        };
+        let corner = sf_render::hud::Rect::new(b.0, b.1, 13, 5);
+        let full = draw(None);
+        let clipped = draw(Some(corner));
+        for y in b.1..b.1 + 5 {
+            for x in b.0..b.0 + 13 {
+                let (Ok(xu), Ok(yu)) = (u32::try_from(x), u32::try_from(y)) else {
+                    continue;
+                };
+                assert_eq!(
+                    clipped.pixel(xu, yu),
+                    full.pixel(xu, yu),
+                    "pixel ({x}, {y}) of the clipped draw differs from a full one"
+                );
+            }
+        }
+    }
+
+    /// The command row's action icon fallback follows the loaded skin too: clipped to the
+    /// transparent part of the icon art, a partial repaint must draw what a full repaint draws
+    /// (no caption under the art), and the caption must still appear when the art is missing.
+    #[test]
+    fn a_clipped_command_row_cell_matches_a_full_draw_over_a_transparent_art_corner() {
+        let b = button_area(0);
+        // A 4 x 4 picture: transparent except its bottom-right texel, so over the icon area the
+        // top-left quarter is transparent and the opaque part lies in the button's lower right.
+        let mut rgba = vec![0u8; 4 * 4 * 4];
+        let red = (3 * 4 + 3) * 4;
+        if let Some(slice) = rgba.get_mut(red..red + 4) {
+            slice.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let texture = crate::assets::Texture::from_rgba(4, 4, rgba).expect("texture");
+        let art = MonumentArt {
+            release: Some(Skin::from_texture(
+                "release",
+                std::sync::Arc::new(texture),
+                b.2,
+                b.3,
+            )),
+            ..MonumentArt::default()
+        };
+        let view = RtsView {
+            buttons: vec![RtsButton {
+                action: RtsAction::ReleaseMonument,
+                action_icon: Some(ActionIcon::ReleaseMonument),
+                caption: "Abandon".into(),
+                enabled: true,
+                ..gap_button()
+            }],
+            ..RtsView::default()
+        };
+        // A synthetic face whose every cell has one ink texel and a bar (text::tests::rgba_sheet)
+        // so the fallback caption draws pixels inside the clip.
+        let sheet = 512u32;
+        let cell = 32u32;
+        let mut px = vec![0u8; (sheet * sheet * 4) as usize];
+        for index in 0..224u32 {
+            let (x0, y0) = ((index % 16) * cell, (index / 16) * cell);
+            let ink = usize::try_from(((y0 + 2) * sheet + x0 + 2) * 4 + 3).unwrap_or(0);
+            if let Some(a) = px.get_mut(ink) {
+                *a = 255;
+            }
+            for step in 0..9u32 {
+                let i =
+                    usize::try_from(((y0 + cell - 1) * sheet + x0 + 4 + step) * 4 + 3).unwrap_or(0);
+                if let Some(a) = px.get_mut(i) {
+                    *a = 255;
+                }
+            }
+        }
+        let mut fonts = crate::text::FontSet::new();
+        fonts.insert(
+            FONT,
+            sf_render::hud::FontAtlas::from_rgba("test", 512, 512, &px).expect("font"),
+        );
+        let draw = |art: Option<&MonumentArt>, clip: Option<sf_render::hud::Rect>| {
+            let mut surface = sf_render::hud::Surface::new(1024, 768).expect("surface");
+            surface.fill_rect(
+                sf_render::hud::Rect::new(0, 0, 1024, 768),
+                [255, 255, 255, 255],
+            );
+            let mut paint = crate::paint::Paint::canvas(&mut surface, &fonts);
+            paint.surface.set_clip(clip);
+            view.draw_pressed(&mut paint, None, art, None);
+            paint.surface.set_clip(None);
+            surface
+        };
+        // The caption's middle: the transparent part of the icon art, well clear of the opaque
+        // texel's lower-right corner (the 4 x 4 picture's bilinear sampling reaches it only in
+        // the icon area's last quarter).
+        let clip = sf_render::hud::Rect::new(b.0 + 3, b.1 + 3, 20, 20);
+        let same = |a: &sf_render::hud::Surface, c: &sf_render::hud::Surface| {
+            (clip.y..clip.y + clip.h as i32).all(|y| {
+                (clip.x..clip.x + clip.w as i32).all(|x| {
+                    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+                        return true;
+                    };
+                    a.pixel(x, y) == c.pixel(x, y)
+                })
+            })
+        };
+        let full = draw(Some(&art), None);
+        let clipped = draw(Some(&art), Some(clip));
+        assert!(
+            same(&clipped, &full),
+            "the clipped command-row cell differs from a full repaint in its clip"
+        );
+        let fallback = draw(None, None);
+        assert!(
+            !same(&fallback, &full),
+            "the fallback caption draws ink inside the clip"
+        );
     }
 
     /// `<Ctrl>btnRelease` stands at x 647 (0x00A4AEE0): the row's place 9, the places between

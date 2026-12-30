@@ -13,6 +13,7 @@ set autostart on
 set speed 1
 set timeout 900
 
+wait_until phase == InGame within 300s
 wait_until cutscene == true within 120s
 speed 12
 wait_until cutscene == false within 300s

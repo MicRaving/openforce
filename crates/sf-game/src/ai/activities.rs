@@ -46,10 +46,14 @@ pub enum Activity {
     Attack {
         enemy: u8,
         area: Area,
-        target: Cell,
+        /// The pre-set point at `+0x48`/`+0x4C`: last argument of the setter 0x0077B150 (the
+        /// Defensive alarm cell; always (0, 0) from the Agressive wave). The target chooser
+        /// 0x0077A9E0 returns it once when both words are non-zero and clears both; it never
+        /// stores a drawn target (ai225).
+        preset: Cell,
         /// The activity's saved record (`+0x44`, 16 bytes, and `+0x54`, 8): the enemy byte, the
-        /// target words, a flag the ctor sets to 1 and the area; the bytes the activity does not
-        /// model are kept as they came (SAVE-01-T7).
+        /// preset words at 4 and 8, a flag the ctor sets to 1 and the area; the bytes the
+        /// activity does not model are kept as they came (SAVE-01-T7).
         record: [u8; ATTACK_RECORD],
     },
     Scout(Box<Scout>),
@@ -129,7 +133,7 @@ impl Activity {
         Activity::Attack {
             enemy,
             area,
-            target: Cell::default(),
+            preset: Cell::default(),
             record,
         }
     }
@@ -267,6 +271,7 @@ impl World {
         id: u8,
         index: u16,
     ) -> u8 {
+        let enemy_player = self.goal_enemy_player(goal, view.enemy);
         let Some(g) = goal.groups.get_mut(&id) else {
             return status::GOING_ON;
         };
@@ -287,9 +292,9 @@ impl World {
             Activity::Attack {
                 enemy,
                 area,
-                target,
+                preset,
                 ..
-            } => self.attack(view, *enemy, *area, target, index),
+            } => self.attack(view, *enemy, enemy_player, *area, preset, index),
             Activity::Goto { target } => self.goto(*target, index),
         };
         if let Some(g) = goal.groups.get_mut(&id) {
@@ -524,13 +529,14 @@ impl World {
         status::GOING_ON
     }
 
-    /// The attack (0x0077B200, draft: no formations; AI-01-17).
+    /// The attack (0x0077B200, AI-01-17b, AI-01-60).
     fn attack(
         &mut self,
         view: &ClanView,
         enemy: u8,
+        enemy_player: Option<u16>,
         area: Area,
-        target: &mut Cell,
+        preset: &mut Cell,
         index: u16,
     ) -> u8 {
         let Some(f) = self.figure(index) else {
@@ -539,82 +545,100 @@ impl World {
         if !valid(f) {
             return status::GOING_ON;
         }
-        let (leader, job, formation) = (f.group_leader, f.job.id, f.formation);
+        let (leader, formation) = (f.group_leader, f.formation);
         if let Some(f) = self.figure_mut(index) {
             f.ai_flags &= !ai_flags::SCOUT;
             f.flags |= figure_flags::AGGROED;
         }
-        // A player clan names its team's first player (0x00775C80, AI-01-36, MP-02-07).
-        if let Some(player) = self.enemy_player(enemy) {
-            self.strike_building(index, player);
-        }
         if leader != index {
-            // A member of the wave's formation walks in its slot (0x0077B200 reads the formation).
-            if formation == 0 && idle_job(job) && *target != Cell::default() {
-                if let Some(goal) = self.ai_nudge(index, *target, 0, 2, false) {
-                    self.ai_order_walk(index, goal, 0, true);
-                }
-            }
+            // 0x0077B200: only the formation's first member acts (0x0070F012 != fig returns 5);
+            // the other members walk in their slots.
             return status::GOING_ON;
         }
-        let here = self.figure(index).map_or(Cell::default(), |f| f.cell);
+        // 0x0070EE40: the cell this activity uses is the formation's walk cell (the leader's
+        // cell, nudged into the map when it has no sector); a formation with none (0, 0) falls
+        // back to the figure's own cell (0x0077B200).
+        let figure_cell = self.figure(index).map_or(Cell::default(), |f| f.cell);
+        let leader_cell = if formation != 0 {
+            self.formation_leader(formation).unwrap_or_default()
+        } else {
+            Cell::default()
+        };
+        // 0x0070EF9B target, 0x0077A980(leader, target, 0, 5): until the formation's leader cell
+        // (the raw 0x0070EE40 answer, (0, 0) before the first layout) is within squared distance
+        // 26 of the formation's target (the form-up included: the target is the first member's
+        // cell), the activity goes on and picks nothing new (ai225).
         if formation != 0 {
-            // 0x0077B200 only chooses a new target once the formation's leader has reached the
-            // target it walks (`0x0070EE40` leader cell, `0x0070EF9B` target): squared distance
-            // below 27 (the engine's `d^2 - 25 != 0` arm is inside that) goes on, anything else
-            // answers 5. Before the first layout the leader is (0, 0), so the creation-time
-            // climb to the first member's cell (0x0076C700's tail) is never overwritten.
             if let Some(form) = self.formation(formation) {
                 let (dx, dy) = (
-                    i32::from(form.target.0) - i32::from(form.leader.0),
-                    i32::from(form.target.1) - i32::from(form.leader.1),
+                    i32::from(form.target.0) - i32::from(leader_cell.x),
+                    i32::from(form.target.1) - i32::from(leader_cell.y),
                 );
-                if form.target != (0, 0) && dx * dx + dy * dy > 26 {
+                if dx * dx + dy * dy > 26 {
                     return status::GOING_ON;
                 }
             }
         }
-        if *target == Cell::default() || !beyond(here, *target, 5) {
-            *target = self.attack_target(enemy, area, here);
-        }
-        if *target == Cell::default() {
+        // A leader cell of (0, 0) is the figure's own cell from here on (0x0077B200).
+        let here = if leader_cell == Cell::default() {
+            figure_cell
+        } else {
+            leader_cell
+        };
+        // 0x0077A9E0 is called on every pass that reaches here (the distance gate above is the
+        // only thing that skips it): its pre-set point (+0x48/+0x4C, both words non-zero) is
+        // returned once and cleared without a draw, else the target map is cleared, rebuilt and
+        // one random word drawn (0x006AD200(count >> 1)). The chosen cell is local to the pass;
+        // the activity stores no drawn target (ai225).
+        let target = if preset.x != 0 && preset.y != 0 {
+            let p = *preset;
+            *preset = Cell::default();
+            p
+        } else {
+            self.attack_target(enemy, enemy_player, area, here)
+        };
+        if target == Cell::default() {
             // No target (0x0077B200 after the builder 0x0077A9E0 gave (0, 0)): a wave against a
             // player clan (above 27) keeps waiting and asks again on the next pass - Eloni's
             // bridge camps behind the closed gate (278,166) stand ready until it opens, because
             // the player's influence peak lies in another sector. A wave against an AI clan goes
-            // home and ends there (0x0077E051: the figure within 5 cells of the home point,
-            // squared distance <= 26, is stopped and the activity answers 6; otherwise the
-            // nearest standing place within 5 rings of home is walked to, mode 2 and running).
+            // home and ends there (0x0077E051, the figure's own cell): the figure within 5 cells
+            // of the home point is stopped and the activity answers 6; otherwise the nearest
+            // standing place within 5 rings of home is walked to, mode 2 and running.
             if enemy > 27 {
                 let _ = view;
                 return status::GOING_ON;
             }
-            return self.attack_no_way_home(index, view, here);
+            return self.attack_no_way_home(index, view, figure_cell);
         }
-        if idle_job(job) || formation != 0 {
-            if let Some(goal) = self.ai_nudge(index, *target, 0, 2, false) {
-                if formation != 0 {
-                    // The formation walks as one to the leader's goal (0x0070EACC); the order is
-                    // only renewed when the goal changes.
-                    let same = self
-                        .formation(formation)
-                        .is_some_and(|f| f.target == (goal.x, goal.y));
-                    if !same {
-                        self.formation_walk(formation, goal, 0);
-                    }
-                } else {
-                    self.ai_order_walk(index, goal, 0, true);
-                }
+        if formation != 0 {
+            // 0x0077B200 tail: FormationWalk(formation, target, 0) when the leader cell - by
+            // here the figure's own cell whenever the formation's leader cell was (0, 0), since
+            // that replacement is done before this test - is not (0, 0), farther than 5 cells
+            // from the raw target (0x0077A980(leader, target, 0, 5) != 0, squared distance 26)
+            // and in the target's sector (0x006BC930); otherwise nothing is ordered this pass.
+            // The target is the drawn one, not nudged (ai225). FormationWalk (0x0070EACC)
+            // overwrites the formation's target and clears its grid plan, so a changed draw at
+            // the arrival redraw turns the group toward the new cell.
+            if here != Cell::default()
+                && beyond(here, target, 5)
+                && self.grid.sector(here) == self.grid.sector(target)
+            {
+                self.formation_walk(formation, target, 0);
             }
         }
         status::GOING_ON
     }
 
     /// The way home of a wave with no target against an AI clan (0x0077E051, the scout's "NO way
-    /// home"): within 5 cells of the home point (squared distance <= 26) the figure is stopped and
-    /// the activity answers 6 (done); otherwise the nearest standing place within 5 rings of home
-    /// is walked to, walking mode 2, running. Only an idle figure gets the walk.
+    /// home"): the calm bit 0x40 is set first, on both arms (0x006CB260); within 5 cells of the
+    /// home point (squared distance <= 26) the figure is stopped and the activity answers 6
+    /// (done); otherwise the nearest standing place within 5 rings of home is walked to, walking
+    /// mode 2, running. Only an idle figure gets the walk.
     fn attack_no_way_home(&mut self, index: u16, view: &ClanView, here: Cell) -> u8 {
+        if let Some(f) = self.figure_mut(index) {
+            f.ai_flags |= ai_flags::SCOUT;
+        }
         if !beyond(here, view.home.cell, 5) {
             self.order_stop(index);
             return status::DONE;
@@ -634,45 +658,15 @@ impl World {
     /// Where a wave goes (0x0077A9E0): the enemy player's buildings and claimed monuments in the
     /// wave's own sector, then the enemy clan's influence peak at weight 5000 (0x0077AD60), one of
     /// the lighter half drawn. `Cell::default()` when the map holds no entry the draw can pick.
-    pub(crate) fn attack_target(&mut self, enemy: u8, _area: Area, from: Cell) -> Cell {
-        self.draw_attack_target(enemy, from).unwrap_or_default()
-    }
-
-    /// A wave member standing idle beside an enemy building hits it (AI-02-14): the target
-    /// choice above sends the wave to buildings, and a figure's own battle check only finds
-    /// figures, so the blow is ordered here like the player's right click (RTS-01-32). A member
-    /// beside the enemy player's **monument or bindstone** orders the stone's attack the same way
-    /// (AI-01-17b's target map holds the enemy's monuments; the order is RTS-01-48's).
-    fn strike_building(&mut self, index: u16, player: u16) {
-        let Some(f) = self.figure(index) else {
-            return;
-        };
-        if !valid(f) || !idle_job(f.job.id) {
-            return;
-        }
-        let cell = f.cell;
-        let monument = self
-            .rts
-            .monuments
-            .values()
-            .filter(|m| m.owner == player && m.power > 0)
-            .map(|m| (crate::path::heuristic(cell, m.cell), m.object))
-            .filter(|&(d, _)| d <= STRIKE_REACH)
-            .min();
-        if let Some((_, object)) = monument {
-            self.order_attack_monument(index, object);
-            return;
-        }
-        let hit = self
-            .player_buildings(player)
-            .into_iter()
-            .filter(|(_, r)| r.health != 0)
-            .map(|(i, r)| (crate::path::heuristic(cell, r.cell), i))
-            .filter(|&(d, _)| d <= STRIKE_REACH)
-            .min();
-        if let Some((_, building)) = hit {
-            self.order_attack_building(index, building);
-        }
+    pub(crate) fn attack_target(
+        &mut self,
+        enemy: u8,
+        player: Option<u16>,
+        _area: Area,
+        from: Cell,
+    ) -> Cell {
+        self.draw_attack_target(enemy, player, from)
+            .unwrap_or_default()
     }
 
     /// The Goto (0x0077E9C0): run to the target, done within one cell.
@@ -701,8 +695,6 @@ impl World {
 /// Within this many cells (engine distance) of the post a watcher takes its post's fighting
 /// mode (0x0077D89D).
 const AT_POST: u32 = 5;
-/// An idle wave member within this many cells of an enemy building starts hitting it (ours).
-const STRIKE_REACH: u32 = 8;
 /// The radius of the way home after an alarm (0x0077E051 with 5).
 const LOOKOUT_HOME: u16 = 5;
 
@@ -839,7 +831,7 @@ impl World {
                 continue;
             }
             if (d <= hear || field.sees(t.cell))
-                && super::clan_byte(t) == view.enemy
+                && self.clan_byte(t) == view.enemy
                 && view.enemy != 0
             {
                 at = Some(t.cell);

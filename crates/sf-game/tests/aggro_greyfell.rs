@@ -52,7 +52,7 @@ fn nearest_enemy(world: &World, hero: u16) -> u16 {
                 && !f.is_free()
                 && f.owner == 0
                 && f.npc_id == 0
-                && rules.hostile(f, me, |m| world.master_race(m))
+                && rules.hostile(f, me, |m| world.master_race(m), |o| world.clan_of(o))
         })
         .min_by_key(|(i, f)| (heuristic(f.cell, me.cell), *i))
         .map(|(i, _)| i)

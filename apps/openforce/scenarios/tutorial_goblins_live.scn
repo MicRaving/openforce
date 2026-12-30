@@ -4,6 +4,7 @@
 # opens door 3334 and whose next state orders the eight goblins, npcs 3659..3666, to
 # (204,208) with Range 15). They must leave their start (about (249,228)) and walk (job 38).
 set covers campaign,ui
+set retired suite243, viewing only, its pictures cannot be compared: checks nothing: no expect, no active golden
 set window 1280 720
 set autostart on
 set tutorial on

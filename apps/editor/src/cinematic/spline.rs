@@ -709,8 +709,9 @@ pub fn parse(src: &[u8]) -> Result<Spline, SplineError> {
     }
     if spline.points.len() < MIN_POINTS {
         spline.notes.push(format!(
-            "the file has {} point(s); a flight needs at least {MIN_POINTS}",
-            spline.points.len()
+            "the file has {} point{}; a flight needs at least {MIN_POINTS}",
+            spline.points.len(),
+            crate::ui::widgets::plural_suffix(spline.points.len())
         ));
     }
     Ok(spline)
@@ -724,8 +725,9 @@ fn reject_args(_scan: &Scan<'_>, call: &RawCall, want: usize) -> Result<(), Spli
     Err(SplineError {
         offset: call.offset,
         reason: format!(
-            "`{}` takes {want} argument(s), the call states {}",
+            "`{}` takes {want} argument{}, the call states {}",
             call.verb,
+            crate::ui::widgets::plural_suffix(want),
             call.args.len()
         ),
     })
@@ -1230,8 +1232,9 @@ pub fn apply(src: &[u8], edit: &Edit) -> Result<Vec<u8>, String> {
 fn point_of_index(spline: &Spline, index: usize) -> Result<&Point, String> {
     spline.points.get(index).ok_or_else(|| {
         format!(
-            "the spline has {} point(s), not {index}",
-            spline.points.len()
+            "the spline has {} point{}, not {index}",
+            spline.points.len(),
+            crate::ui::widgets::plural_suffix(spline.points.len())
         )
     })
 }
@@ -1986,7 +1989,7 @@ mod tests {
             },
         )
         .expect_err("there is no point 9");
-        assert!(error.contains("4 point(s)"), "{error}");
+        assert!(error.contains("4 points"), "{error}");
         // The cursor is clamped: a length of zero is refused.
         assert!(apply(
             FIXTURE.as_bytes(),
@@ -2095,7 +2098,7 @@ mod tests {
         assert_eq!(
             refused.len(),
             2,
-            "the unreadable shipped spline(s): {refused:?}"
+            "shipped splines that could not be read: {refused:?}"
         );
         assert!(refused
             .first()

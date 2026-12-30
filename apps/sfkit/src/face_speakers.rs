@@ -189,7 +189,7 @@ pub const SPEAKING_MESHES: [&str; 174] = [
 /// The owner's per-head review of the existing inserts against the shipped heads (2026-11-16):
 /// a mouth opening through a mask or veil, or a face nobody sees behind a helmet. The open-hood
 /// Wulfgar chief and the Wulfgar soldier (owner's choice) keep their inserts.
-pub const INSERT_REJECTS: [(&str, &str); 32] = [
+pub const INSERT_REJECTS: [(&str, &str); 41] = [
     (
         "figure_darkelf_necromancer_cold",
         "skull mask: the mouth opens through it",
@@ -217,12 +217,6 @@ pub const INSERT_REJECTS: [(&str, &str); 32] = [
     (
         "figure_orc_firemaster_cold",
         "skull mask with antlers: no face to fit (FACE-02-27)",
-    ),
-    // Held by the lead (FACE-02-34): passes the gates, but the bared teeth painted over the
-    // host's mouth bake onto the insert's lips and chin.
-    (
-        "figure_dwarf_clan_halite_chief",
-        "held: the insert's mouth sits above the painted one; lip paint blotches (FACE-02-35)",
     ),
     // Owner review 2026-11-17 (FACE-02-34 triage): non-human or helmeted faces.
     ("figure_animal_wolf_ice", "wolf muzzle"),
@@ -264,11 +258,59 @@ pub const INSERT_REJECTS: [(&str, &str); 32] = [
     ("figure_npc_skerg_cold", "muzzle"),
     ("figure_npc_tar_skerg_cold", "muzzle"),
     ("figure_npc_zombie_cloth3", "rotted face without lips"),
+    // Lane face166: passes the gates, does not look like the shipped head (FACE-02-60).
+    (
+        "figure_boss_dryade",
+        "held: the mouth's corners end 3 mm short of the painted ones, the shipped mouth's inside shows in the opened mouth",
+    ),
+    (
+        "figure_boss_dryade_ghost",
+        "held: the mouth's corners end 3 mm short of the painted ones, the shipped mouth's inside shows in the opened mouth",
+    ),
     // figure_orc_worker_cold2, held since FACE-02-27/29 (dark inner teeth), released by
     // FACE-02-35: its teeth carry its painted teeth and the upper lip parts over them.
     // FACE-02-35b: the open rest passes the gates but does not look like the shipped head.
     (
         "figure_orc_totem_warm",
         "held: open rest half the painted snarl, lower fangs smeared on the lip (FACE-02-35)",
+    ),
+    // Lane facefit70 (FACE-02-48) held twelve heads that failed the gate or looked wrong; lane
+    // face166 released eight (with the halite chief), looked at beside the shipped heads.
+    (
+        "figure_npc_darkelf_bard",
+        "face166: the black eyes lie on the paint now, but the lifted lid tears the painted brow beside the fringe",
+    ),
+    (
+        "figure_hero_female_head_blacktail",
+        "face166: narrowed eyes, a pale sliver two texels high in heavy make-up, read as solid black",
+    ),
+    (
+        "figure_dwarf_workeradvanced_cold2",
+        "face166: the moustache hides the mouth wholly; opened, the mouth cuts through it",
+    ),
+    (
+        "figure_dwarf_battlepriest_cold2",
+        "face166: loose beard triangles of the shipped head stay in front of the opened mouth",
+    ),
+    // Lane heads200 (FACE-02-72): a closed mask has no mouth to open; no moving mouth of the
+    // basic face either (`reject` in sf-face's overrides.json).
+    (
+        "figure_human_clan_halite_chief",
+        "closed mask: keeps the shipped head",
+    ),
+    (
+        "figure_human_clan_utran_chief",
+        "closed mask: keeps the shipped head",
+    ),
+    // Lane heads200 (FACE-02-72), lead's ruling of 2026-12-27 (item 3/4): the hollow rule does
+    // not cure the strand across the saurian Rohan's open mouth; briarwolves keeps ragged
+    // corner notches and rim jumps.
+    (
+        "figure_boss_rohan_on_saurian_undead",
+        "keeps the shipped head: the strand across the open mouth stays",
+    ),
+    (
+        "figure_human_clan_briarwolves_chief",
+        "keeps the shipped head: ragged notches at both mouth corners, rim jumps",
     ),
 ];

@@ -1,0 +1,60 @@
+# facepolish79_review: the remaining modelled-face defects to judge live (lane facepolish79),
+# borderless at the monitor's resolution, every state held 20 s. The preselected avatar
+# (torn hairline at the brow strands) and Rohen (nostril holes at rest, dark chin shards
+# with the jaw open), each: shipped face, modelled head at rest, modelled head jaw forced.
+# owner-review: hairline, nostril holes and chin shards on the modelled heads
+# no check: the fit and movement of a face are only visible in the picture; the facial probes are not asserted by this run's header.
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 1377 72 268 1
+wait 2s
+
+# The preselected avatar.
+setup facial off
+setup face_view 0 0.75
+wait 20s
+capture 1a_avatar_off
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 20s
+capture 1b_avatar_rest
+setup face_force jawOpen 0.7
+wait 20s
+capture 1c_avatar_jaw
+setup face_force off
+setup face_head 0 off
+wait 3s
+
+# Rohen.
+setup facial off
+setup face_view unit 1377 0.75
+wait 20s
+capture 2a_rohen_off
+setup facial full
+setup face_head unit 1377
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 20s
+capture 2b_rohen_rest
+setup face_force jawOpen 0.7
+wait 20s
+capture 2c_rohen_jaw
+setup face_force off
+setup face_view off

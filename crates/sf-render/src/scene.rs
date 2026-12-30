@@ -144,10 +144,20 @@ impl Mesh {
         for (s, sm) in doc.submeshes.iter().enumerate() {
             let first_index = indices.len();
             let base = vertices.len() as u32;
-            for v in &sm.vertices {
+            for (vi, v) in sm.vertices.iter().enumerate() {
+                // The shipped meshes carry a few zero vertex normals (2,836 of 2,522,126
+                // vertices, 210 submeshes, all of them used by a triangle); a zero normal
+                // shades black. Fill only those from the triangle list, as the engine's
+                // smooth-normal rebuild does per vertex (0x005F5F30, RENDER-01-49); every
+                // authored normal is kept.
+                let normal = if v.normal == [0.0, 0.0, 0.0] {
+                    sm.smoothed_normal(vi).unwrap_or(v.normal)
+                } else {
+                    v.normal
+                };
                 vertices.push(Vertex {
                     position: v.position,
-                    normal: v.normal,
+                    normal,
                     uv: v.uv,
                 });
                 let resolved = match skin {
@@ -833,6 +843,15 @@ pub struct Material {
     /// Whether the material's back faces are culled (RENDER-01-29 4d: the block's flag bit 2,
     /// which 0x00AFA610 turns into `D3DCULL_CCW`); a material without it draws both sides.
     pub cull_back: bool,
+    /// Whether the material depth-tests (RENDER-01-29 4c: the block's flag bit 1, which
+    /// 0x00AFA610 sends as D3DRS_ZENABLE). Set in every shipped block (census: flags {2, 3, 6, 7}
+    /// over 11,182 blocks), so shipped scenes draw exactly as before; a block that clears it
+    /// draws without a depth test, whatever its depth-write bit says.
+    pub depth_test: bool,
+    /// The material's texture address mode (RENDER-01-29 4c: the block byte at `+0x07`, image
+    /// `+5` in 0x00AFA610). `0` in every shipped block (wrap, the one sampler the world draws
+    /// with); the other modes take their own sampler.
+    pub address: TextureAddress,
     /// How the material is shaded beyond its texture and the light (RENDER-01-13/14).
     pub shading: Shading,
     /// How much the material sways in the wind, `0..=1` (RENDER-01-27): a nature plant's leaves.
@@ -842,9 +861,9 @@ pub struct Material {
     /// The plant's own wind motion (RENDER-03-12, ours): the mass model's species, set with the
     /// sway from the names ([`SwingKind::of_name`]).
     pub swing: SwingKind,
-    /// The material's self-illumination colour (RENDER-01-03: the `.msb` block's `0xA6` word,
-    /// `B, G, R, 0`), `0..=1`. Added to the lit colour so windows, lanterns and fire meshes glow
-    /// in the dark (ours: the engine's self-illumination is not decoded beyond the block).
+    /// The material's self-illumination colour (RENDER-01-03 / RENDER-01-23: the `.msb` block's
+    /// `0xA6` word, `B, G, R, 0`; the shader's c10, `0x00946B10`, added after the light ×
+    /// material diffuse term and therefore not multiplied by the diffuse). `0..=1`.
     pub self_illum: [f32; 3],
     /// A flat emission colour added to the lit colour AFTER the texture modulation (ours, for
     /// callers that drive a glow themselves: `lit = lit + emission`). Unlike `self_illum` it is
@@ -863,6 +882,9 @@ pub struct Material {
     /// a blended sheet that writes depth hid the foliage drawn after it behind its own faint
     /// rim, and the sky showed through the trees.
     pub coverage_sheet: bool,
+    /// A see-through part that casts a shadow because its mesh does (RENDER-06-D51): the engine
+    /// asks the whole mesh, not the part. Set by [`Material::cast_with_mesh`]; `false` elsewhere.
+    pub casts_with_mesh: bool,
     /// A lake part's own bump window (RENDER-01-58, `crate::water::LakeAnim`): `0` for every
     /// material that is not a lake.
     pub lake_anim: [f32; 2],
@@ -1281,6 +1303,17 @@ impl Blend {
         raw.get(0x0C).is_none_or(|f| f & 1 != 0)
     }
 
+    /// Whether a part of this material block puts its **whole mesh** into the engine's shadow map
+    /// (RENDER-06-D51; the mask 0x007B54F0 / 0x007B5550): an opaque block (mode 0 at full
+    /// opacity), or one whose flag byte `+0x06` carries bit 1 or 2 (a `UserData` of 3 or 5) or
+    /// whose depth bias `+0x0D` is 1, which the mesh build turns into bit 1 (0x0079BA40).
+    pub fn block_in_shadow_mask(raw: &[u8]) -> bool {
+        let byte = |at: usize, short: u8| raw.get(at).copied().unwrap_or(short);
+        byte(0x06, 0) & 0b110 != 0
+            || byte(0x0D, 0) == 1
+            || (byte(0x0A, 0) == 0 && byte(0x0B, 255) == 255)
+    }
+
     /// Whether a material block culls back faces: its flag byte `+0x0C` bit 2. The engine's
     /// state fill (0x00AFA610) sets the cull state to `D3DCULL_CCW` for bit 2, `D3DCULL_CW` for
     /// bit 3, else none, and 0x005D2B90 / 0x005D0CF0 send it as `D3DRS_CULLMODE`. Bit 3 is set
@@ -1288,6 +1321,58 @@ impl Blend {
     /// draws both sides.
     pub fn block_culls_back(raw: &[u8]) -> bool {
         raw.get(0x0C).is_some_and(|f| f & 4 != 0)
+    }
+
+    /// Whether a material block depth-tests: its flag byte `+0x0C` bit 1 (0x00AFA610 sends it
+    /// as D3DRS_ZENABLE). A short block tests, as every pipeline did before the bit was read.
+    pub fn block_depth_test(raw: &[u8]) -> bool {
+        raw.get(0x0C).is_none_or(|f| f & 2 != 0)
+    }
+}
+
+/// Whether a mesh is drawn into the engine's shadow map: one of its blocks is in the mask
+/// ([`Blend::block_in_shadow_mask`], RENDER-06-D51).
+pub fn msb_in_shadow_mask(doc: &MsbDocument) -> bool {
+    doc.submeshes
+        .iter()
+        .any(|s| Blend::block_in_shadow_mask(&s.material_raw))
+}
+
+/// A material block's texture address mode (`+0x07`; 0x00AFA610's switch on image `+5` sends
+/// 0..=4 as the D3D address modes 1..=5). The engine stops on any other byte ("illegal texture
+/// address mode in material map"); a block this crate reads falls back to wrap, as an unknown
+/// blend mode falls back to opaque.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextureAddress {
+    Wrap,
+    Mirror,
+    Clamp,
+    Border,
+    MirrorOnce,
+}
+
+impl TextureAddress {
+    /// The address mode of a raw 206-byte `.msb` material block: the byte at `+0x07`. A short
+    /// block wraps.
+    pub fn from_block(raw: &[u8]) -> Self {
+        match raw.get(0x07).copied().unwrap_or(0) {
+            1 => Self::Mirror,
+            2 => Self::Clamp,
+            3 => Self::Border,
+            4 => Self::MirrorOnce,
+            _ => Self::Wrap,
+        }
+    }
+
+    /// The mode byte of an address mode (the `+0x07` values above).
+    pub fn mode(self) -> u8 {
+        match self {
+            Self::Wrap => 0,
+            Self::Mirror => 1,
+            Self::Clamp => 2,
+            Self::Border => 3,
+            Self::MirrorOnce => 4,
+        }
     }
 }
 
@@ -1303,6 +1388,19 @@ impl Material {
         }
     }
 
+    /// Let a see-through part cast when its mesh does (RENDER-06-D51): the engine's shadow pass asks
+    /// the mesh's mask once and then draws every part of it (0x0094D720), so the leaf cards of
+    /// the mountain birches cast with their trunk. `mesh_casts` is whether any block of the mesh
+    /// is in the mask ([`Blend::block_in_shadow_mask`]).
+    ///
+    /// Only the modes that cover what is behind them (2 and 6). The engine draws a glow (the
+    /// adding modes: a lantern's halo, a magic blade's shine) into the map too; ours keeps light
+    /// from casting a shadow.
+    pub fn cast_with_mesh(&mut self, mesh_casts: bool) {
+        self.casts_with_mesh =
+            mesh_casts && matches!(self.blend, Blend::Alpha | Blend::Premultiplied);
+    }
+
     pub fn flat(name: Option<String>, base_color: [f32; 4]) -> Material {
         Material {
             name,
@@ -1314,6 +1412,8 @@ impl Material {
             blend: Blend::Opaque,
             depth_write: true,
             cull_back: false,
+            depth_test: true,
+            address: TextureAddress::Wrap,
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -1321,6 +1421,7 @@ impl Material {
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -1346,9 +1447,22 @@ impl Material {
         let (blend, opacity) = Blend::from_material_block(raw);
         // The opacity only weighs a blended pass; an opaque one is written whole.
         let alpha = if blend == Blend::Opaque { 1.0 } else { opacity };
+        // RENDER-01-23 (0x0079BA40 / 0x007A0D30 / 0x0079C100): the engine loader keeps the
+        // diffuse RGB (block +0xA2..+0xA4 = B, G, R) only when the material's UserData byte
+        // (block +0x06) has bit 0 set, and forces the word to white on every other part. The
+        // mesh loader keeps the block's byte verbatim; only the kept blocks tint the texel.
+        // The material alpha stays the opacity above (the kept diffuse alpha is 0xFF).
+        let keeps_diffuse = raw.get(0x06).is_some_and(|user| user & 1 != 0);
+        let channel = |at: usize| {
+            if keeps_diffuse {
+                f32::from(raw.get(at).copied().unwrap_or(255)) / 255.0
+            } else {
+                1.0
+            }
+        };
         Material {
             name,
-            base_color: [1.0, 1.0, 1.0, alpha],
+            base_color: [channel(0xA4), channel(0xA3), channel(0xA2), alpha],
             texture,
             uv_scale: Material::uv_scale(sf_assets::msb::material_tiling_u_from_block(raw)),
             second_texture: None,
@@ -1356,6 +1470,8 @@ impl Material {
             blend,
             depth_write: Blend::block_writes_depth(raw),
             cull_back: Blend::block_culls_back(raw),
+            depth_test: Blend::block_depth_test(raw),
+            address: TextureAddress::from_block(raw),
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -1367,6 +1483,7 @@ impl Material {
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -2503,7 +2620,7 @@ impl Scene {
         for mut material in materials {
             material.promote_translucent_sheet(material.texture.and_then(|t| textures.get(t)));
             material.texture = material.texture.map(|t| t + texture_base);
-            // A generated normal map is a scene texture of its own (RENDER-01-R26-visnorm31-2).
+            // A generated normal map is a scene texture of its own (RENDER-01-90).
             material.normal_map = material.normal_map.map(|t| t + texture_base);
             if let Shading::Refractive(r) = &mut material.shading {
                 r.tint_blur = r.tint_blur.map(|t| t + texture_base);
@@ -2663,6 +2780,8 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             blend: Blend::Opaque,
             depth_write: true,
             cull_back: false,
+            depth_test: true,
+            address: TextureAddress::Wrap,
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -2670,6 +2789,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -2997,6 +3117,8 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             blend: Blend::from_material_block(&sm.material_raw).0,
             depth_write: Blend::block_writes_depth(&sm.material_raw),
             cull_back: Blend::block_culls_back(&sm.material_raw),
+            depth_test: Blend::block_depth_test(&sm.material_raw),
+            address: TextureAddress::from_block(&sm.material_raw),
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -3004,6 +3126,7 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -3096,6 +3219,8 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             blend: Blend::Opaque,
             depth_write: true,
             cull_back: false,
+            depth_test: true,
+            address: TextureAddress::Wrap,
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -3103,6 +3228,7 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -3285,6 +3411,8 @@ fn figure_textures(
             blend: Blend::from_material_block(&sm.material_raw).0,
             depth_write: Blend::block_writes_depth(&sm.material_raw),
             cull_back: Blend::block_culls_back(&sm.material_raw),
+            depth_test: Blend::block_depth_test(&sm.material_raw),
+            address: TextureAddress::from_block(&sm.material_raw),
             shading: Shading::Standard,
             sway: 0.0,
             swing: SwingKind::None,
@@ -3292,6 +3420,7 @@ fn figure_textures(
             emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            casts_with_mesh: false,
             lake_anim: [0.0; 2],
             water_level: None,
             specular: None,
@@ -3390,6 +3519,115 @@ fn find_texture(root: &Path, stem: &str) -> Option<PathBuf> {
     clippy::indexing_slicing
 )]
 mod tests {
+    #[test]
+    fn a_material_block_carries_its_z_enable_and_address_mode() {
+        // RENDER-01-29 4c (0x00AFA610): flags `+0x0C` bit 1 is ZENABLE, byte `+0x07` the
+        // texture address mode (0..=4). The census: bit 1 set and mode 0 in all 11,182
+        // shipped blocks, so the defaults below are the shipped look.
+        let block = |flags: u8, address: u8| {
+            let mut raw = [0u8; 206];
+            raw[0x0C] = flags;
+            raw[0x07] = address;
+            raw
+        };
+        for (flags, test, write) in [
+            (7u8, true, true),
+            (6, true, false),
+            (3, true, true),
+            (2, true, false),
+            (5, false, true),
+            (4, false, false),
+            (1, false, true),
+            (0, false, false),
+        ] {
+            let raw = block(flags, 0);
+            assert_eq!(Blend::block_depth_test(&raw), test, "flags {flags:#04x}");
+            assert_eq!(Blend::block_writes_depth(&raw), write, "flags {flags:#04x}");
+        }
+        for (mode, want) in [
+            (0u8, TextureAddress::Wrap),
+            (1, TextureAddress::Mirror),
+            (2, TextureAddress::Clamp),
+            (3, TextureAddress::Border),
+            (4, TextureAddress::MirrorOnce),
+            (9, TextureAddress::Wrap),
+        ] {
+            let raw = block(7, mode);
+            assert_eq!(TextureAddress::from_block(&raw), want, "mode {mode}");
+            if mode <= 4 {
+                assert_eq!(want.mode(), mode, "round trip {mode}");
+            }
+        }
+        // Through the material both bits land, and a short block keeps today's behaviour.
+        let raw = block(5, 2);
+        let material = Material::from_block(None, None, &raw);
+        assert!(!material.depth_test && material.depth_write);
+        assert_eq!(material.address, TextureAddress::Clamp);
+        let short = Material::from_block(None, None, &[0u8; 4]);
+        assert!(short.depth_test && short.depth_write);
+        assert_eq!(short.address, TextureAddress::Wrap);
+    }
+
+    #[test]
+    fn only_userdata_bit_0_set_materials_keep_their_diffuse_colour() {
+        // RENDER-01-23 / 0x0079BA40: block +0x06 is Map_Diffuse/UserData; bit 0 set keeps the
+        // block's diffuse B,G,R (0xA2..0xA4) and clears them to white when the bit is clear.
+        let mut raw = [0u8; 206];
+        raw[0xA2] = 0x3B; // B
+        raw[0xA3] = 0x23; // G
+        raw[0xA4] = 0xB8; // R
+        for user in [0u8, 2, 4, 6] {
+            raw[0x06] = user;
+            let material = Material::from_block(None, None, &raw);
+            assert_eq!(material.base_color, [1.0, 1.0, 1.0, 1.0], "UserData {user}");
+        }
+        for user in [1u8, 3, 5] {
+            raw[0x06] = user;
+            let material = Material::from_block(None, None, &raw);
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+            assert!(
+                near(material.base_color[0], 0xB8 as f32 / 255.0),
+                "red {user}"
+            );
+            assert!(
+                near(material.base_color[1], 0x23 as f32 / 255.0),
+                "green {user}"
+            );
+            assert!(
+                near(material.base_color[2], 0x3B as f32 / 255.0),
+                "blue {user}"
+            );
+            assert_eq!(material.base_color[3], 1.0, "alpha {user}");
+        }
+        // A short block or an explicit white diffuse stays white.
+        assert_eq!(
+            Material::from_block(None, None, &[]).base_color,
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        let mut white = [255u8; 206];
+        white[0x06] = 1;
+        assert_eq!(
+            Material::from_block(None, None, &white).base_color,
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        // RENDER-01-23 / 0x00946B10: the loader reset leaves SelfIllumination (+0xA6..+0xA8)
+        // alone for both branches; it is the shader's c10, added apart from the diffuse.
+        let mut lit_raw = [0u8; 206];
+        lit_raw[0xA6] = 0x7F;
+        lit_raw[0xA7] = 0x7F;
+        lit_raw[0xA8] = 0x7F;
+        for user in [0u8, 1, 3, 5] {
+            lit_raw[0x06] = user;
+            let material = Material::from_block(None, None, &lit_raw);
+            for channel in material.self_illum {
+                assert!(
+                    (channel - 0x7F as f32 / 255.0).abs() < 1e-6,
+                    "self-illum {user}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_texture_with_no_opaque_texel_is_a_translucent_sheet() {
         let texture = |alphas: &[u8]| TextureData {
@@ -3850,5 +4088,53 @@ mod sharing_tests {
         assert_eq!(weak.upgrade().map(|t| t.bytes()), Some(4));
         drop(second);
         assert!(weak.upgrade().is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod smooth_normal_tests {
+    use super::*;
+    use sf_assets::msb::{MeshTriangle, MeshVertex, SubMesh};
+
+    fn vertex(position: [f32; 3], normal: [f32; 3]) -> MeshVertex {
+        MeshVertex {
+            position,
+            normal,
+            weights: [0xff; 4],
+            uv: [0.0; 2],
+            bone_indices: [0; 4],
+        }
+    }
+
+    /// A zero vertex normal is filled from its triangles (0x005F5F30's accumulation); every
+    /// authored normal is kept, and a vertex no triangle uses stays zero.
+    #[test]
+    fn a_zero_normal_is_filled_from_its_triangles_and_authored_normals_kept() {
+        let doc = MsbDocument {
+            submeshes: vec![SubMesh {
+                vertices: vec![
+                    vertex([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+                    vertex([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                    vertex([0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+                    vertex([5.0, 5.0, 5.0], [0.0, 0.0, 0.0]),
+                ],
+                triangles: vec![MeshTriangle {
+                    indices: [0, 1, 2],
+                    control: 0,
+                }],
+                material_raw: vec![0; sf_assets::msb::MATERIAL_BLOCK_SIZE],
+            }],
+            bounding_box: ([0.0; 3], [5.0; 3]),
+        };
+        let (mesh, gap) = Mesh::from_msb(&doc, "t", None);
+        assert!(gap.is_none());
+        // The engine's triangle normal: cross(v2 - v0, v1 - v0) = (0, 0, -1).
+        assert_eq!(mesh.vertices[0].normal, [0.0, 0.0, -1.0]);
+        assert_eq!(mesh.vertices[2].normal, [0.0, 0.0, -1.0]);
+        // An authored normal is never replaced.
+        assert_eq!(mesh.vertices[1].normal, [0.0, 1.0, 0.0]);
+        // A vertex no triangle uses has no triangles to average.
+        assert_eq!(mesh.vertices[3].normal, [0.0; 3]);
     }
 }

@@ -1,0 +1,234 @@
+# figs203_review (lane figs203, IMPROVE-C2): the variety of figures and the reworked ragdolls, live,
+# borderless, each state held 20 s or more, ending in handover.
+#   1  setting off: ten goblins, ten skeletons, a talking troll, as the original draws them
+#   2  setting on, the same figures: shades, wear and sizes differ; the troll gestures
+#   3  ten goblins fall, ragdolls off: two ways to fall
+#   4  ten skeletons fall, ragdolls off
+#   5  the troll and three orcs fall, ragdolls off
+#   6  ragdolls on: ten new goblins are thrown by one blow
+#   7  ragdolls on: ten new skeletons, slowed to a third for the fall
+#   8  ragdolls on, setting off: ten goblins in the one shipped fall
+#   9  big, middle and small side by side: three giants, three soldiers, three goblins fall at the same moment. The giant must take
+#      visibly longer to the ground than the goblin; each kind has two ways to fall. Real speed, ragdolls off
+#  10  the same at a third of the speed
+#  11  the same thrown by the blow (ragdolls on), real speed
+#
+# One command:
+#   $env:OPENFORCE_GAMEDATA="<game folder>"; $env:OPENFORCE_HANDOVER="play"; target\openforce-deaths209.exe run --scenario figs203_review
+# owner-review: figures that differ, second falls, thrown bodies, the troll's gestures
+set retired a review for the eye, run by name
+set covers render
+set windowmode borderless
+set wallclock on
+set speed 12
+set timeout 1800
+set autostart on
+set hour 10
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+# 1  off
+setup variety off
+setup ragdolls off
+setup spawn 268 184 288 0 10
+setup spawn 603 196 288 0 10
+setup spawn 449 190 286 0
+setup talking 449 on
+wait 25s
+# 2  on
+setup variety on
+wait 30s
+# 3  the goblins fall
+setup slay 268
+wait 20s
+# 4  the skeletons fall
+setup slay 603
+wait 20s
+# 5  the troll and the orcs
+setup spawn 390 188 284 0 3
+wait 3s
+setup talking 449 off
+setup slay 449
+setup slay 390
+wait 20s
+# 6  ragdolls, goblins
+setup ragdolls on
+setup spawn 268 184 296 0 10
+wait 3s
+setup slay 268
+wait 20s
+# 7  ragdolls, skeletons, slowed
+setup spawn 603 196 296 0 10
+wait 3s
+speed 0.33
+setup slay 603
+wait 12s
+speed 1
+wait 20s
+# 8  ragdolls with the setting off
+setup variety off
+setup spawn 268 190 299 0 10
+wait 3s
+setup slay 268
+wait 20s
+setup variety on
+wait 20s
+# 9  a giant, a soldier and a goblin in each of three rows, falling together
+setup ragdolls off
+pan_to cell 183 289
+setup spawn 129 179 285 0
+setup spawn 475 183 285 0
+setup spawn 261 186 285 0
+setup spawn 129 179 289 0
+setup spawn 475 183 289 0
+setup spawn 261 186 289 0
+setup spawn 129 179 293 0
+setup spawn 475 183 293 0
+setup spawn 261 186 293 0
+wait 5s
+setup slay 129
+setup slay 475
+setup slay 261
+wait 20s
+# 10  slowed
+setup spawn 129 179 285 0
+setup spawn 475 183 285 0
+setup spawn 261 186 285 0
+setup spawn 129 179 289 0
+setup spawn 475 183 289 0
+setup spawn 261 186 289 0
+setup spawn 129 179 293 0
+setup spawn 475 183 293 0
+setup spawn 261 186 293 0
+wait 5s
+speed 0.33
+setup slay 129
+setup slay 475
+setup slay 261
+wait 25s
+speed 1
+wait 10s
+# 10a  bears, wolves and moose, three of each; each falls by one of its two deaths
+view 532.0,62.59,326.0,532.0,55.09,336.0
+setup hero_at 380 230
+setup clear hero
+setup spawn 344 377 237 0
+setup spawn 344 377 240 0
+setup spawn 344 377 243 0
+setup spawn 349 380 237 0
+setup spawn 349 380 240 0
+setup spawn 349 380 243 0
+setup spawn 355 383 237 0
+setup spawn 355 383 240 0
+setup spawn 355 383 243 0
+wait 5s
+setup slay 344
+setup slay 349
+setup slay 355
+wait 20s
+# 10b  buffaloes, cows, wild boars
+view 470.4,38.23,376.4,470.4,30.73,386.4
+setup hero_at 336 266
+setup clear hero
+setup spawn 352 333 273 0
+setup spawn 352 333 276 0
+setup spawn 352 333 279 0
+setup spawn 356 336 273 0
+setup spawn 356 336 276 0
+setup spawn 356 336 279 0
+setup spawn 348 339 273 0
+setup spawn 348 339 276 0
+setup spawn 348 339 279 0
+wait 5s
+setup slay 352
+setup slay 356
+setup slay 348
+wait 20s
+# 10c  old deer, young deer, rabbits
+view 532.0,62.59,326.0,532.0,55.09,336.0
+setup hero_at 380 230
+setup clear hero
+setup spawn 354 377 237 0
+setup spawn 354 377 240 0
+setup spawn 354 377 243 0
+setup spawn 353 380 237 0
+setup spawn 353 380 240 0
+setup spawn 353 380 243 0
+setup spawn 343 383 237 0
+setup spawn 343 383 240 0
+setup spawn 343 383 243 0
+wait 5s
+setup slay 354
+setup slay 353
+setup slay 343
+wait 20s
+# 10d  ogres, minotaurs, werewolves
+view 470.4,38.23,376.4,470.4,30.73,386.4
+setup hero_at 336 266
+setup clear hero
+setup spawn 193 333 273 0
+setup spawn 193 333 276 0
+setup spawn 193 333 279 0
+setup spawn 269 336 273 0
+setup spawn 269 336 276 0
+setup spawn 269 336 279 0
+setup spawn 1501 339 273 0
+setup spawn 1501 339 276 0
+setup spawn 1501 339 279 0
+wait 5s
+setup slay 193
+setup slay 269
+setup slay 1501
+wait 20s
+# 10e  zombies, ghouls, gladiators
+view 532.0,62.59,326.0,532.0,55.09,336.0
+setup hero_at 380 230
+setup clear hero
+setup spawn 227 377 237 0
+setup spawn 227 377 240 0
+setup spawn 227 377 243 0
+setup spawn 164 380 237 0
+setup spawn 164 380 240 0
+setup spawn 164 380 243 0
+setup spawn 1177 383 237 0
+setup spawn 1177 383 240 0
+setup spawn 1177 383 243 0
+wait 5s
+setup slay 227
+setup slay 164
+setup slay 1177
+wait 20s
+view off
+setup hero_at 190 291
+pan_to cell 183 289
+wait 1s
+# 11  thrown
+setup ragdolls on
+setup spawn 129 179 285 0
+setup spawn 475 183 285 0
+setup spawn 261 186 285 0
+setup spawn 129 179 289 0
+setup spawn 475 183 289 0
+setup spawn 261 186 289 0
+setup spawn 129 179 293 0
+setup spawn 475 183 293 0
+setup spawn 261 186 293 0
+wait 5s
+setup slay 129
+setup slay 475
+setup slay 261
+wait 20s
+key space
+handover

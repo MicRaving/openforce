@@ -18,7 +18,8 @@
 //! 3. Write the index and the header, flush and `sync_all`.
 //! 4. Read the new file back through [`crate::Archive`]: every entry must have the size, the
 //!    compression and the crc32 it was written with, every **compressed** entry is inflated and
-//!    checked against its crc32, and the payload area must end exactly at the file's length.
+//!    checked against its crc32, and the payloads with their ZIP local headers and the ZIP
+//!    trailer must end exactly at the file's length, the trailer findable by a ZIP reader.
 //! 5. Rename the temporary over the target - the one step that changes anything the caller can
 //!    see. A stop (the progress callback returns `false`), an I/O error or a failed verification
 //!    removes the temporary and leaves the target exactly as it was.
@@ -173,6 +174,9 @@ struct Prepared {
 struct Written {
     names: Vec<String>,
     records: Vec<EntryRecord>,
+    /// The entries' ZIP facts (`crate::polyglot`): the verifier recomputes the trailer's
+    /// length from them rather than trusting the written bytes' own account of it.
+    heads: Vec<crate::polyglot::Head>,
     report: PatchReport,
 }
 
@@ -495,6 +499,7 @@ fn write_archive(
         .map(|source| Copier::open(source))
         .collect::<Result<_, _>>()?;
     let mut records: Vec<EntryRecord> = Vec::with_capacity(prepared.entries.len());
+    let mut heads: Vec<crate::polyglot::Head> = Vec::with_capacity(prepared.entries.len());
     let mut names: Vec<String> = Vec::with_capacity(prepared.entries.len());
     let mut at = payload_offset;
     let mut copied_bytes = 0u64;
@@ -512,6 +517,22 @@ fn write_archive(
                 let copier = copiers.get_mut(*source).ok_or_else(|| {
                     PackError::Malformed(format!("'{}' names no source archive", entry.name))
                 })?;
+                // The entry's ZIP local header stands before its payload (`crate::polyglot`);
+                // the record names the data behind it, as the packer writes them.
+                let head = crate::polyglot::Head::new(
+                    entry.name.clone(),
+                    *compression,
+                    *crc32,
+                    *stored_size,
+                    *original_size,
+                    at,
+                );
+                let header = crate::polyglot::local_header(&head);
+                writer.write_all(&header).map_err(werr)?;
+                heads.push(head);
+                let data_at = at
+                    .checked_add(header.len() as u64)
+                    .ok_or_else(|| PackError::Limit("the payload area overflows".to_string()))?;
                 // A stored payload is the entry's bytes: hash it while it is copied and refuse a
                 // pack whose record no longer matches them.
                 let mut hasher = (*compression == Compression::Stored).then(Crc32::new);
@@ -537,29 +558,43 @@ fn write_archive(
                     name_offset: entry.name_offset,
                     name_length: entry.name_length,
                     compression: *compression,
-                    payload_offset: at,
+                    payload_offset: data_at,
                     stored_size: *stored_size,
                     original_size: *original_size,
                     crc32: *crc32,
                 });
-                at = at
+                at = data_at
                     .checked_add(*stored_size)
                     .ok_or_else(|| PackError::Limit("the payload area overflows".to_string()))?;
             }
             Payload::File(path) => {
                 let (compression, payload, original_size, crc32) = framed(&entry.name, path)?;
+                let head = crate::polyglot::Head::new(
+                    entry.name.clone(),
+                    compression,
+                    crc32,
+                    payload.len() as u64,
+                    original_size,
+                    at,
+                );
+                let header = crate::polyglot::local_header(&head);
+                writer.write_all(&header).map_err(werr)?;
+                heads.push(head);
+                let data_at = at
+                    .checked_add(header.len() as u64)
+                    .ok_or_else(|| PackError::Limit("the payload area overflows".to_string()))?;
                 writer.write_all(&payload).map_err(werr)?;
                 written_bytes = written_bytes.saturating_add(payload.len() as u64);
                 records.push(EntryRecord {
                     name_offset: entry.name_offset,
                     name_length: entry.name_length,
                     compression,
-                    payload_offset: at,
+                    payload_offset: data_at,
                     stored_size: payload.len() as u64,
                     original_size,
                     crc32,
                 });
-                at = at
+                at = data_at
                     .checked_add(payload.len() as u64)
                     .ok_or_else(|| PackError::Limit("the payload area overflows".to_string()))?;
                 if !progress(payload.len() as u64) {
@@ -569,6 +604,17 @@ fn write_archive(
         }
         names.push(entry.name.clone());
     }
+    // The ZIP central directory and end record follow the last payload (`crate::polyglot`).
+    let trailer = crate::polyglot::trailer(&heads, at);
+    let trailer_len = trailer.len() as u64;
+    writer.write_all(&trailer).map_err(werr)?;
+    at = at
+        .checked_add(trailer_len)
+        .ok_or_else(|| PackError::Limit("the payload area overflows".to_string()))?;
+    debug_assert_eq!(
+        trailer_len,
+        crate::polyglot::trailer_len(&heads, at - trailer_len)
+    );
 
     let header = Header {
         version: PACK_VERSION,
@@ -608,6 +654,7 @@ fn write_archive(
     Ok(Written {
         names,
         records,
+        heads,
         report,
     })
 }
@@ -743,18 +790,34 @@ fn verify_written(
             }
         }
     }
+    // The payload area holds each entry's ZIP local header before its data, and the ZIP
+    // trailer after the last one (`crate::polyglot`): the three together are the file, and
+    // the trailer must be there for a ZIP reader to find.
     let end = written
         .records
         .iter()
         .try_fold(archive.header().payload_offset, |at, record| {
-            at.checked_add(record.stored_size)
+            at.checked_add(crate::polyglot::local_header_len(
+                usize::from(record.name_length),
+                record.stored_size,
+                record.original_size,
+            ) as u64)?
+                .checked_add(record.stored_size)
         })
         .ok_or_else(|| PackError::Malformed("the payload area overflows".to_string()))?;
-    if archive.file_len() != end {
+    let want = end
+        .checked_add(crate::polyglot::trailer_len(&written.heads, end))
+        .ok_or_else(|| PackError::Malformed("the payload area overflows".to_string()))?;
+    if archive.file_len() != want {
         return Err(PackError::Corrupt(format!(
-            "the new archive is {} bytes, its payloads end at {end}",
+            "the new archive is {} bytes, its payloads and ZIP directory end at {want}",
             archive.file_len()
         )));
+    }
+    if !crate::polyglot::file_has_zip_directory(temp) {
+        return Err(PackError::Corrupt(
+            "the new archive has no ZIP directory a ZIP reader can find".to_string(),
+        ));
     }
     report.verified_entries = written.names.len();
     report.verified_bytes = inflated;
@@ -1028,7 +1091,11 @@ mod tests {
         let archive = Archive::open(&pack).unwrap();
         assert!(archive.entries().is_empty());
         assert!(archive.read("keep/text.txt").is_err());
-        assert_eq!(archive.file_len(), HEADER_SIZE as u64);
+        // The empty pack is the header plus an empty ZIP directory's end record (22 bytes).
+        assert_eq!(archive.file_len(), HEADER_SIZE as u64 + 22);
+        assert!(crate::polyglot::has_zip_directory(
+            &std::fs::read(&pack).unwrap()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1060,6 +1127,41 @@ mod tests {
         assert_eq!(archive.read("new/f.json").unwrap(), b"{}");
         assert!(!archive.contains("toss/one.bin"));
         assert!(!temp_beside(&first).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_patched_pack_stays_a_zip_archive() {
+        let dir = scratch("zip");
+        let pack = sample(&dir);
+        std::fs::write(dir.join("new.txt"), b"a fresh entry ".repeat(40)).unwrap();
+        let mut plan = PatchPlan::new();
+        plan.remove("toss/one.bin")
+            .replace("new/added.txt", dir.join("new.txt"));
+        patch_archive(&pack, &plan, None, &mut |_| true).unwrap();
+        assert!(crate::polyglot::file_has_zip_directory(&pack));
+        let mut zip = crate::zip::Zip::open(&pack).unwrap();
+        let names: Vec<&str> = zip.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "keep/stored.ktx2",
+                "keep/text.txt",
+                "keep/tiny.bin",
+                "new/added.txt",
+                "toss/two.txt"
+            ]
+        );
+        let members = zip.members.clone();
+        for member in &members {
+            let archive = Archive::open(&pack).unwrap();
+            assert_eq!(
+                zip.read(member).unwrap(),
+                archive.read(&member.name).unwrap(),
+                "{} reads the same through both readers",
+                member.name
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

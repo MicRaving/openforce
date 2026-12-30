@@ -74,7 +74,7 @@ pub fn override_count(profile: &AiProfile) -> usize {
     .count()
 }
 
-/// The profile in a few words: `Automatic`, or `3 override(s): defence fortified, ...`.
+/// The profile in a few words: `Automatic`, or `3 overrides: defence fortified, ...`.
 pub fn summary(profile: &AiProfile) -> String {
     let mut parts = Vec::new();
     if let Some(preset) = profile.defence {
@@ -103,7 +103,12 @@ pub fn summary(profile: &AiProfile) -> String {
     if parts.is_empty() {
         "Automatic".to_string()
     } else {
-        format!("{} override(s): {}", parts.len(), parts.join(", "))
+        format!(
+            "{} override{}: {}",
+            parts.len(),
+            crate::ui::widgets::plural_suffix(parts.len()),
+            parts.join(", ")
+        )
     }
 }
 
@@ -386,7 +391,14 @@ pub fn card(
         if count == 0 {
             badge(ui, BadgeTone::Neutral, "Automatic");
         } else {
-            badge(ui, BadgeTone::Accent, &format!("{count} override(s)"));
+            badge(
+                ui,
+                BadgeTone::Accent,
+                &format!(
+                    "{count} override{}",
+                    crate::ui::widgets::plural_suffix(count)
+                ),
+            );
         }
         if widgets::button(
             ui,
@@ -794,6 +806,7 @@ mod tests {
             ai: None,
             ai_error: None,
             rune_race: 3,
+            worker_body: None,
             headquarters: None,
             monument: None,
             buildings: vec![building(40, "Bowyer"), building(26, "Small Hall")],
@@ -934,7 +947,7 @@ mod tests {
         assert_eq!(override_count(&profile), 3);
         assert_eq!(
             summary(&profile),
-            "3 override(s): defence choke, build order 40 999, army 7:2"
+            "3 overrides: defence choke, build order 40 999, army 7:2"
         );
         assert_eq!(
             unknown_names(&faction, &profile),

@@ -12,6 +12,12 @@
 //! within [`SEAM_REST_M`] of the visible host at the bind pose. The visible host is every
 //! triangle outside the head's vertex range that the pose does not collapse. Without the weld,
 //! the joins between the exporter's parts (skin, strip, host patch) counted as rim (FACE-02-19).
+//! The openings' own rims (the lid and lip borders, within [`OPENING_REACH_M`] of an eye,
+//! teeth or mouth vertex) are not the seam: they face the eyeballs and the teeth, not the
+//! host surface, and a hair strand drawn over the brow puts them within the bound's reach
+//! of visible host at rest with the strand's own height (2-5 mm) as their measured gap -
+//! not an opening in the seam (avatarface80, measured at the bald hero's brow: 4.97 mm,
+//! the strand's signed height over the lid skin, with the strand drawn correctly).
 //!
 //! Skips without `SPELLFORCE_INSTALL`, or without the head asset (`OPENFORCE_HEAD_DIR`, else the
 //! curated game folder: `OPENFORCE_GAMEDATA` or the shard's own conversion, never the per-user
@@ -44,6 +50,9 @@ const FRAMES: usize = 30;
 const BOUND_M: f32 = 0.002;
 /// A border vertex is part of the rim when it lies this close to the host at the bind pose.
 const SEAM_REST_M: f32 = 0.005;
+/// A border vertex this close to an eye, teeth or mouth vertex is an opening's rim (a lid
+/// or lip border), not the seam rim (metres; avatarface80).
+const OPENING_REACH_M: f32 = 0.006;
 /// Head vertices of different parts closer than this at the bind pose are one vertex (the
 /// copies an exporter writes where two of its parts meet), metres.
 const WELD_M: f64 = 1e-5;
@@ -164,6 +173,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
         PartKind::Mouth => HeadPartKind::Mouth,
         PartKind::Lashes => HeadPartKind::Lashes,
         PartKind::Brows => HeadPartKind::Brows,
+        PartKind::Lid => HeadPartKind::Lid,
     };
     let parts = asset
         .primitives
@@ -227,6 +237,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
             },
         },
         parts,
+        cut: None,
         textures: asset
             .textures
             .into_iter()
@@ -546,9 +557,35 @@ fn the_neck_rim_stays_on_the_host_through_a_talk_cycle() {
         .collect();
     border.sort_unstable();
     border.dedup();
+    // The openings' feature vertices (eyes, teeth, mouth inside): border vertices
+    // next to them are lid/lip rims, not the seam (see the file doc).
+    let opening_feats: Vec<V3> = model
+        .mesh
+        .submeshes
+        .iter()
+        .filter(|s| {
+            head.part_materials.iter().any(|(m, k)| {
+                *m == s.material
+                    && matches!(
+                        k,
+                        HeadPartKind::Eye | HeadPartKind::Teeth | HeadPartKind::Mouth
+                    )
+            })
+        })
+        .flat_map(|s| {
+            model.mesh.indices[s.first_index..s.first_index + s.index_count]
+                .iter()
+                .map(|i| rest[*i as usize].position)
+        })
+        .collect();
     let rim: Vec<u32> = border
         .into_iter()
         .filter(|&v| nearest(rest[v as usize].position, &rest_host) <= SEAM_REST_M)
+        .filter(|&v| {
+            opening_feats
+                .iter()
+                .all(|f| length(sub(*f, rest[v as usize].position)) > OPENING_REACH_M)
+        })
         .collect();
     assert!(!rim.is_empty(), "no rim vertex lies on the host at rest");
     let clip = model

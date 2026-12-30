@@ -1,0 +1,68 @@
+set covers rts,render
+# workers194 (owner 2026-12-25, RTS-01-144): eight builders spread around the site, each against the
+# wall, no rows behind each other; then a right click with workers selected repairs the damaged,
+# finished building (RTS-01-36).
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+weather clear
+hour 11
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+setup stock wood 5000
+setup stock stone 5000
+setup stock food 5000
+setup stock iron 5000
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+setup worker 1 1 190 293
+wait_until rts.workers >= 8 within 60s
+setup hero_at 180 290
+click hud BuildMenu
+wait 1s
+click buildmenu 4
+wait 10f
+click site 4
+wait 1s
+wait_until rts.crews.4 >= 8 within 60s
+speed 1
+pan_to building 4
+wait 6s
+capture crew_at_the_site
+wheel 3
+wait 1s
+capture crew_close
+wheel -3
+speed 20
+wait_until rts.complete.4 >= 1 within 600s
+speed 4
+wait 3s
+setup building_damage 4 60
+wait 10f
+capture damaged
+setup select_own
+wait 10f
+pan_to building 4
+wait 10f
+rclick building 4
+wait 2s
+expect rts.crews.4 >= 1
+speed 1
+wait 5s
+capture repairing

@@ -7,6 +7,7 @@
 #   B. The stone gate (160,156, SteinTorKlein): shut, then LiannonGateOpen - the slab sinks 4.5
 #      into the ground over 1.5 s (StoneGateSmallOpen).
 #   C. The northern Torfeste gate (227,61): shut (it opens on quest 90).
+# owner-review: Liannon's gate leaves slide and sink naturally after a load
 set covers render,save
 set windowmode borderless
 set wallclock on
@@ -28,14 +29,24 @@ setup peace
 # A. shut, then opening and open.
 view 82.4,24,294.2,92.4,18,284.2
 wait 22s
+# expect: a loaded Liannon's gates are not shut; source: gates_r69_liannon.scn (SCRIPT-02-06)
+expect object.66.203.kind == 2013
+expect object.160.156.kind == 2142
+expect object.227.61.kind == 2013
+expect route.62.208.69.200.open == false
+expect route.156.160.164.152.open == false
 setup player_flag QuestGetToEloniSolved on
 wait 22s
+# expect: gate A does not open; source: gates_r69_liannon.scn
+expect object.66.203.kind == 2024
 
 # B. shut, then sinking and open.
 view 214,18,228.4,224,13,218.4
 wait 22s
 setup flag LiannonGateOpen on
 wait 22s
+# expect: gate B does not open; source: gates_r69_liannon.scn
+expect object.160.156.kind == 2163
 
 # C. shut.
 view 317.8,26,99.4,317.8,21,85.4

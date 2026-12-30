@@ -167,7 +167,7 @@ pub fn check_readback(bytes: &[u8], game: &GameHost) -> R<HeadAsset> {
 }
 
 /// Up to four `(bone, weight)` pairs, weights clamped to 0 and summing to 1.
-fn normalised(s: [(u32, f32); 4]) -> ([u16; 4], [f32; 4]) {
+pub(crate) fn normalised(s: [(u32, f32); 4]) -> ([u16; 4], [f32; 4]) {
     let total: f32 = s.iter().map(|x| x.1.max(0.0)).sum();
     (
         s.map(|x| x.0 as u16),
@@ -183,7 +183,7 @@ fn normalised(s: [(u32, f32); 4]) -> ([u16; 4], [f32; 4]) {
 
 /// Corner skins blended by barycentric weight: each bone's weight is the sum over the corners
 /// of corner weight x bone weight; the four largest are kept (the contract's limit).
-fn blend_skin(corners: &[([(u32, f32); 4], f32)]) -> [(u32, f32); 4] {
+pub(crate) fn blend_skin(corners: &[([(u32, f32); 4], f32)]) -> [(u32, f32); 4] {
     let mut by_bone: BTreeMap<u32, f32> = BTreeMap::new();
     for (skin, b) in corners {
         for (bone, w) in skin {
@@ -948,6 +948,7 @@ pub fn export(
                 game.bones.len()
             ],
             primitives,
+            cut: None,
             textures,
             ignored_targets: Vec::new(),
         },

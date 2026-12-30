@@ -1,0 +1,428 @@
+# traces204_shapes: the race painted footprint shapes stamped on the ground (TRACES-01-10, feet236
+# step 2/3). Closed snow (006_icegate_marsh cells 343..348, row 260: all snow, no grass) and plain
+# sand (P209_Kathai cells 113..120, row 444). One kind at a time: a fixed close capture camera
+# (`view`, renderer space, x = cell x * 1.4, z = cell y * 1.4): eye 2.2 above the ground and 1.5
+# behind (north of) the middle of the track, looking at the ground there (fov 55, 1920x1080; a
+# goblin print is about 100 px long). Light from the side: hour 8. Map scripts off; the hero is
+# parked 40 cells away; `setup alone` keeps every other creature out; the pointer is parked
+# outside the window (no tooltip). Each kind walks a short track (1..4 cells), is vanished
+# (`setup vanish`, script vanish, no blood/corpse) and the empty track with 3..5 of its prints is
+# captured; prints fade to zero before the next kind. 8 captures on snow, 8 on sand.
+set covers render
+set retired a review capture of a footprint shape, not a golden
+set map map/campaign/006_icegate_marsh.map
+set window 1920 1080
+set hour 8
+set lighting modern
+set autostart on
+set scripts off
+set speed 12
+set timeout 3600
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+setup alone
+setup hero_at 308 257
+setup reveal all
+setup alone
+move px -100 -100
+# snow: goblin (783, race 100 Bare3); track 345->346 on row 260 (1 cell).
+view 483.700,37.410,362.500,483.700,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 783 345 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 8s
+setup vanish 783
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_goblin
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: troll (449, race 141 Bare3); track 344->348 on row 260 (4 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 449 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 348 260
+wait 20s
+setup vanish 449
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_troll
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: ogre (190, race 104 Bare5); track 344->347 on row 260 (3 cells).
+view 483.700,37.410,362.500,483.700,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 190 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 347 260
+wait 16s
+setup vanish 190
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_ogre
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: skeleton (605, race 114 Bony); track 345->347 on row 260 (2 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 605 345 260 1 1
+wait 1s
+setup select_own
+rclick cell 347 260
+wait 12s
+setup vanish 605
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_skeleton
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: minotaur (269, race 119 ClovenHoof); track 344->348 on row 260 (4 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 269 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 348 260
+wait 20s
+setup vanish 269
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_minotaur
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: soldier (475, race 139 Boot); track 344->348 on row 260 (4 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 475 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 348 260
+wait 20s
+setup vanish 475
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_soldier
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: wolf (349, race 130 Paw); track 345->347 on row 260 (2 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 349 345 260 1 1
+wait 1s
+setup select_own
+rclick cell 347 260
+wait 12s
+setup vanish 349
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_wolf
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: demon (178, race 121 body home 213 Claw); track 344->347 on row 260 (3 cells).
+view 483.700,37.410,362.500,483.700,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 178 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 347 260
+wait 16s
+setup vanish 178
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture snow_demon
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: beastman (215, race 111 body 426 ClovenHoof); track 344->348 on row 260 (4 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 215 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 348 260
+wait 20s
+setup vanish 215
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 2
+capture snow_beastman
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# snow: troll titan (1098, race 4 body 2984 Bare3); track 344->348 on row 260 (4 cells).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 1098 344 260 1 1
+wait 1s
+setup select_own
+rclick cell 348 260
+wait 20s
+setup vanish 1098
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 2
+capture snow_troll_titan
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+setup alone
+setup hero_at 77 444
+setup reveal all
+setup alone
+move px -100 -100
+# sand: goblin (783, race 100 Bare3); track 117->118 on row 444 (1 cell).
+view 164.500,51.840,620.100,164.500,49.640,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 783 117 444 1 1
+wait 1s
+setup select_own
+rclick cell 118 444
+wait 8s
+setup vanish 783
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_goblin
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: troll (449, race 141 Bare3); track 116->120 on row 444 (4 cells).
+view 165.200,51.830,620.100,165.200,49.630,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 449 116 444 1 1
+wait 1s
+setup select_own
+rclick cell 120 444
+wait 20s
+setup vanish 449
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_troll
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: ogre (190, race 104 Bare5); track 116->119 on row 444 (3 cells).
+view 164.500,51.840,620.100,164.500,49.640,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 190 116 444 1 1
+wait 1s
+setup select_own
+rclick cell 119 444
+wait 16s
+setup vanish 190
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_ogre
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: skeleton (605, race 114 Bony); track 117->119 on row 444 (2 cells).
+view 165.200,51.830,620.100,165.200,49.630,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 605 117 444 1 1
+wait 1s
+setup select_own
+rclick cell 119 444
+wait 12s
+setup vanish 605
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_skeleton
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: minotaur (269, race 119 ClovenHoof); track 116->120 on row 444 (4 cells).
+view 165.200,51.830,620.100,165.200,49.630,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 269 116 444 1 1
+wait 1s
+setup select_own
+rclick cell 120 444
+wait 20s
+setup vanish 269
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_minotaur
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: soldier (475, race 139 Boot); track 116->120 on row 444 (4 cells).
+view 165.200,51.830,620.100,165.200,49.630,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 475 116 444 1 1
+wait 1s
+setup select_own
+rclick cell 120 444
+wait 20s
+setup vanish 475
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_soldier
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: wolf (349, race 130 Paw); track 117->119 on row 444 (2 cells).
+view 165.200,51.830,620.100,165.200,49.630,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 349 117 444 1 1
+wait 1s
+setup select_own
+rclick cell 119 444
+wait 12s
+setup vanish 349
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_wolf
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+# sand: demon (178, race 121 body home 213 Claw); track 116->119 on row 444 (3 cells).
+view 164.500,51.840,620.100,164.500,49.640,621.600
+wait 5f
+pan_to cell 118 444
+setup spawn 178 116 444 1 1
+wait 1s
+setup select_own
+rclick cell 119 444
+wait 16s
+setup vanish 178
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 3
+capture sand_demon
+speed 12
+wait 60s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+

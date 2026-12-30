@@ -187,7 +187,32 @@ fn pack_folder_files(
                 .iter()
                 .any(|entry| !loose_names.contains(entry.name.as_str()));
             if missing_loose {
-                let _ = restore(root, folder, &mut |_| true);
+                // A failed restore aborts the repack with the old pack untouched: sealing the
+                // loose subset over it would delete every entry that lives only in the pack
+                // (audit 2026-12-12, "A failed restore during repacking silently shrinks the
+                // pack").
+                restore(root, folder, &mut |_| true).map_err(|e| {
+                    e.context(format!(
+                        "put back the packed files of {folder} before repacking it"
+                    ))
+                })?;
+                // Defence in depth: if the pack still holds a file the loose folder has not
+                // got (an entry the restore could not make loose), refuse to pack rather than
+                // shrink the pack to the subset.
+                let restored: std::collections::BTreeSet<String> = plan_folder(root, folder)
+                    .iter()
+                    .map(|input| input.name.clone())
+                    .collect();
+                if archive
+                    .entries()
+                    .iter()
+                    .any(|entry| goes_in(&entry.name) && !restored.contains(&entry.name))
+                {
+                    return Err(Error::new(ErrorKind::Io).context(format!(
+                        "{folder}: the pack holds entries the loose folder does not, and they \
+                         could not be put back; the pack is left untouched"
+                    )));
+                }
             }
         }
     }
@@ -1177,6 +1202,35 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_restore_leaves_the_pack_untouched_and_errors() {
+        let root = scratch("restore-fails");
+        fill(&root);
+        pack_folder(&root, "textures_hd", &mut |_| true).unwrap();
+        let before = std::fs::read(root.join("textures_hd.ofpak")).unwrap();
+        // The interrupted state the repack guards against: one loose file beside the pack, and
+        // the place of a packed file (`sub/b.ktx2`) taken by a folder, so putting it back
+        // fails when the rename onto it is refused.
+        std::fs::write(root.join("textures_hd").join("a.ktx2"), b"ktx2".repeat(100)).unwrap();
+        std::fs::create_dir_all(root.join("textures_hd").join("sub").join("b.ktx2")).unwrap();
+        let outcome = pack_folder(&root, "textures_hd", &mut |_| true);
+        assert!(
+            outcome.is_err(),
+            "the repack must refuse when a packed file cannot be put back: {outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read(root.join("textures_hd.ofpak")).unwrap(),
+            before,
+            "the old pack is byte-identical"
+        );
+        let archive = Archive::open(root.join("textures_hd.ofpak")).unwrap();
+        assert!(
+            archive.contains("textures_hd/sub/b.ktx2"),
+            "the entry that lives only in the pack survives"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_file_a_stage_rewrote_makes_the_pack_new() {
         let root = scratch("changed");
         fill(&root);
@@ -1366,10 +1420,15 @@ mod tests {
             vec![9u8; 512],
         ));
         std::fs::write(source.join("fix1.ofpak"), writer.finish().unwrap()).unwrap();
-        // A corrupt copy: flip a payload byte.
+        // A corrupt copy: flip a payload byte (the entry's data, past its ZIP local header;
+        // the file's last bytes are its ZIP directory, whose damage no entry read notices).
         let mut corrupt = std::fs::read(source.join("fix1.ofpak")).unwrap();
-        let last = corrupt.len() - 4;
-        corrupt[last] ^= 0xFF;
+        let entry = sf_pack::Archive::open_bytes(corrupt.clone())
+            .unwrap()
+            .entry("textures_hd/landscape_island_001_based_l8.ktx2")
+            .unwrap()
+            .clone();
+        corrupt[entry.payload_offset as usize] ^= 0xFF;
         std::fs::write(source.join("fix0.ofpak"), corrupt).unwrap();
         let install = root.join("install");
         std::fs::create_dir_all(&install).unwrap();

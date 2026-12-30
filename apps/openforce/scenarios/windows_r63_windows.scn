@@ -25,9 +25,9 @@ expect ui.quest_page == "Questbook"
 expect ui.quest_tab == "Active"
 capture questbook_open
 
-# A click on the first quest row (the centre list's first line under the heading) opens the
+# A click on the first quest row (the centre list's line under the heading and its empty line) opens the
 # quest's detail view.
-click canvas 400 174
+click charwin quest 2
 wait 1s
 expect ui.quest_chosen != null
 capture quest_detail_open

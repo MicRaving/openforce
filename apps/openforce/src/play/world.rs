@@ -52,14 +52,17 @@ pub(crate) fn render_placements(world: &World) -> Vec<sf_render::objects::Placem
         }
     }
     for (index, b) in world.buildings.iter() {
+        let record = world.rts.records.get(&index);
+        // A player's building, finished or not, is drawn by its construction alone
+        // (`Game::draw_new_buildings`, RTS-01-22): placed here as well, it stood in the scene
+        // twice from the load on, and a site's finished body stood over it.
+        if record.is_some_and(|r| r.owner != 0) {
+            continue;
+        }
         out.push(Placement {
             kind: PlacedKind::Building(b.kind),
             cell: b.cell,
-            angle: world
-                .rts
-                .records
-                .get(&index)
-                .map_or(0, |record| record.angle),
+            angle: record.map_or(0, |r| r.angle),
             adorn: None,
         });
     }
@@ -564,6 +567,13 @@ impl Catalogs {
         if world.heroes.catalog.is_none() {
             world.heroes.catalog = self.heroes.clone();
         }
+        // A save of an older OpenForce holds three worker runes under each other's page
+        // (SAVE-01-80): each goes to its own race's place.
+        if let Some(catalog) = world.heroes.catalog.clone() {
+            for board in world.heroes.boards.values_mut() {
+                board.settle_workers(&catalog);
+            }
+        }
         if world.battle.is_none() {
             if let Some(db) = &self.database {
                 world.set_battle_rules(sf_game::BattleRules::from_database(db));
@@ -775,7 +785,31 @@ pub fn load_world(map: &Path, install: Option<&Path>) -> R<LoadedWorld> {
 
 /// Build the world of `map` from already-loaded catalogues.
 pub fn build_world(map: &Path, catalogs: &Catalogs) -> R<LoadedWorld> {
-    let doc = sf_map::MapDocument::load(map)?;
+    build_world_with(map, catalogs, &[])
+}
+
+/// [`build_world`] for a free game whose seats chose their races (FACTION-02-4): `seat_kinds[i]`
+/// is the monument kind seat `i` of the map's start list plays from (`None` keeps the map's).
+/// The seats' monuments are re-kinded in the document before anything is built from it, and
+/// the world keeps the re-kinds (`rts.rekinds`) for every later copy of the map.
+pub fn build_world_with(
+    map: &Path,
+    catalogs: &Catalogs,
+    seat_kinds: &[Option<u16>],
+) -> R<LoadedWorld> {
+    let mut doc = sf_map::MapDocument::load(map)?;
+    let rekinds = if seat_kinds.iter().any(Option::is_some) {
+        use sf_game::rts::substitute;
+        let r = substitute::rekind_seats(
+            &substitute::map_monuments(&doc),
+            &substitute::map_seats(&doc),
+            seat_kinds,
+        );
+        substitute::apply(&mut doc, &r);
+        r
+    } else {
+        Vec::new()
+    };
     let notes = catalogs.notes.clone();
     let grid = MapGrid::from_map_with(&doc, catalogs.footprints.as_ref())
         .map_err(|e| err(ErrorKind::Parse, format!("{}: {e}", map.display())))?;
@@ -817,6 +851,13 @@ pub fn build_world(map: &Path, catalogs: &Catalogs) -> R<LoadedWorld> {
         catalogs.rts.clone(),
         catalogs.footprints_shared.clone(),
     );
+    for r in &rekinds {
+        eprintln!(
+            "spellforce: note: the monument at ({}, {}) plays as {:#x} (was {:#x}, FACTION-02-4)",
+            r.x, r.y, r.to, r.from
+        );
+    }
+    world.rts.rekinds = rekinds;
     for note in &world.rts.map_notes {
         eprintln!("spellforce: note: {note}");
     }
@@ -905,7 +946,8 @@ pub(crate) fn mount_base_paks(install: &Path) -> R<sf_io::vfs::Vfs> {
 /// The paks with `set`'s trees mounted after them, read as `database` describes.
 fn art_with_set(install: &Path, set: &sf_mod::ModSet, database: &sf_data::Database) -> R<Art> {
     let vfs = mount_paks_with(install, Some(set))?;
-    Art::from_vfs(vfs, database)
+    // The mods' own files win over the curated conversion of the base game (MOD-02-56).
+    Art::from_vfs(vfs, database).map(|art| art.with_mods_root(Some(sf_mod::mods_root(install))))
 }
 
 /// [`open_art`] over a database that is already loaded.
@@ -1218,5 +1260,44 @@ mod mod_tests {
             "the creation screen's art reads the mod's sql_item.lua"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use sf_game::rts::construction::{building_flags, BuildingRecord};
+    use sf_game::{Cell, World};
+
+    /// A loaded save's buildings are drawn by their construction, finished or not; the scene
+    /// itself holds only the map's own buildings (RTS-01-22).
+    #[test]
+    fn a_players_building_is_no_part_of_the_loaded_scene() {
+        let mut world = World::new(sf_game::MapGrid::flat(64), sf_game::JobTable::default());
+        for (index, owner, flags) in [(1, 1, building_flags::COMPLETE), (2, 1, 0), (3, 0, 0)] {
+            let cell = Cell::new(10 * index, 10);
+            world.buildings.insert(
+                index,
+                sf_game::buildings::Building {
+                    cell,
+                    owner,
+                    kind: 4,
+                },
+            );
+            world.rts.records.insert(
+                index,
+                BuildingRecord {
+                    cell,
+                    owner,
+                    kind: 4,
+                    flags,
+                    ..BuildingRecord::default()
+                },
+            );
+        }
+        let cells: Vec<u16> = super::render_placements(&world)
+            .iter()
+            .map(|p| p.cell.x)
+            .collect();
+        assert_eq!(cells, [30]);
     }
 }

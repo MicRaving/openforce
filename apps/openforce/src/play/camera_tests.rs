@@ -10,7 +10,7 @@
 )]
 
 use super::super::*;
-use super::WalkPull;
+use super::{Pace, WalkPull};
 use sf_render::build_live_scene;
 
 const VIEWPORT: (u32, u32) = (1280, 720);
@@ -210,4 +210,38 @@ fn the_close_up_facing_turns_at_the_engines_rate() {
     );
     pull.forget_facing();
     assert_eq!(pull.face(2.0, 0.0), 2.0);
+}
+
+/// CAM-01-17: when the steady pace ends (a released key, a fight, another view) the body does not
+/// move by itself; what it was behind is given up as the avatar walks, with no rush, and never grows.
+#[test]
+fn the_end_of_the_steady_pace_moves_nothing_and_never_rushes() {
+    let mut pull = WalkPull::default();
+    let pace = Pace {
+        run: true,
+        left: f32::INFINITY,
+    };
+    let mut at = [0.0; 2];
+    for k in 0..600 {
+        let curve = [k as f32 * 0.04, 0.0];
+        let head = pull.follow(curve, curve);
+        at = pull.paced(head, 1.0 / 6.0, pace, None);
+    }
+    let mut curve = [599.0 * 0.04, 0.0];
+    let mut off = curve[0] - at[0];
+    assert!(off > 0.2, "{off} behind");
+    pull.end_pace();
+    let stood = pull.follow(curve, curve);
+    assert!((stood[0] - at[0]).abs() < 1e-5, "{stood:?} from {at:?}");
+    for _ in 0..60 {
+        curve[0] += 0.04;
+        let now = pull.follow(curve, curve);
+        assert!(
+            now[0] - at[0] <= 0.04 * 1.25 + 1e-5,
+            "a rush: {at:?} {now:?}"
+        );
+        assert!(curve[0] - now[0] <= off + 1e-5, "it fell back");
+        (at, off) = (now, curve[0] - now[0]);
+    }
+    assert!(off.abs() < 1e-5, "{off} left");
 }

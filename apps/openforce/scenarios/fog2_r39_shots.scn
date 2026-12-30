@@ -1,10 +1,17 @@
 # fog2_r39_shots: stills of the fog of war (I1, fog2-r39) in the strategic and the third-person
-# camera, for the before/after comparison, and the B7 hillside cliffs. An enemy hut stands 26
-# cells south of the hero and a goblin 22 cells east: both beyond the sight (20) and its
-# three-cell rim, so the fog cloaks them. Trees on unexplored ground are not drawn, those on
-# explored ground are. Ground the hero leaves keeps its light for 150 periods of 6 s (15 min of
-# game time) and then fades to the explored level; only then is the hut cloaked again
-# (0x00897B48, 0x00891E10). In the third-person camera the fog is off (0x007A5B80).
+# camera, for the before/after comparison, and the B7 hillside cliffs. The hero at (160, 294)
+# sees 80 cells around itself (FOG-01-AVATAR, 0x0089A40B step 0x21, 0x0089A8CD(pos, 0x50, 0xAF);
+# before round 26 the hut stood 26 cells away and the 20-cell race sight cloaked it). The enemy
+# hut (kind 4) is placed by the fixture at (233, 228) near the requested (236, 224): 98 cells
+# from the hero by its anchor and 91 by its nearest footprint cell (90 cells is the 80-cell
+# sight plus its three-cell rim and a margin), so the fog cloaks it. `setup alone` removes every
+# figure that is not the player's: the map's worker (slot 42, figure_human_worker_warm) that
+# lives at that spot attacked the enemy hut placed there (health 41 -> 25 in 10 s), so the site
+# has no fighters left and the hut stays at full health (41). Trees on unexplored ground are
+# not drawn, those on explored ground are. Ground the hero leaves keeps its light for 150
+# periods of 6 s (15 min of game time) and then fades to the explored level; only then is the
+# hut cloaked again (0x00897B48, 0x00891E10). In the third-person camera the fog is off
+# (0x007A5B80).
 set covers render
 set window 1280 720
 set autostart on
@@ -17,9 +24,9 @@ wait_until cutscene == false within 240s
 setup select_hero
 speed 1
 setup peace
-setup hero_at 190 297
-setup building 4 190 271 complete for 2
-setup spawn 161 212 297 0
+setup alone
+setup hero_at 160 294
+setup building 4 236 224 complete for 2
 key space
 # The farthest strategic zoom.
 wheel -1
@@ -31,44 +38,59 @@ wait 1s
 wheel -1
 wait 3s
 print fog
+# Cloaked: the map's ten buildings and the hut.
+expect fog.hidden_buildings == 11
 capture rts_start
 
-# The edge of the sight, north of the hero.
-pan_to cell 190 318
-wait 3s
-capture rts_edge
-
-# South: the hut is in the fog.
-pan_to cell 190 276
+# The edge of the 80-cell sight over LAND, to the east-north-east: along the ray at 330 degrees
+# from the hero the sight reaches its full 80 cells and land continues beyond; (221, 258),
+# 71 cells away, is lit along its rows, and (230, 253), 81 cells away, stands in the fog on open
+# ground (land runs on to (234, 251)).
+pan_to cell 221 258
 wait 3s
 print fog
+capture rts_edge
+pan_to cell 230 253
+wait 3s
+print fog
+capture rts_edge_out
+
+# North-east: the hut at 98 cells is in the fog (not drawn).
+pan_to cell 233 228
+wait 3s
+print fog
+expect fog.hidden_buildings == 11
 capture rts_hut_cloaked
 
-# The hero walks up: the hut comes into the light.
-rclick cell 190 286
-wait 12s
-pan_to cell 190 276
+# The hero comes nearer the hut ((210, 268), 46 cells from it): the hut comes into the light of
+# the 80-cell sight, unburnt.
+setup hero_at 210 268
+wait 1s
+pan_to cell 233 228
 wait 3s
 print fog
+expect fog.hidden_buildings <= 10
 capture rts_hut_seen
 
-# The hero goes back north: the hut's ground keeps its light for now, the hut stays drawn.
-setup hero_at 190 300
+# The hero goes back to the start ((160, 294), 98 cells from the hut, outside the 80-cell sight
+# and its rim): the hut's ground keeps its light for now, the hut stays drawn (level 0x40 up).
+setup hero_at 160 294
 wait 3s
-pan_to cell 190 280
+pan_to cell 233 228
 wait 3s
 print fog
+expect fog.hidden_buildings <= 10
 capture rts_hut_lingering
 
 # 16 minutes of game time later the light has faded to the explored level: the hut is cloaked.
 print tick
 speed 50
-# (eleven: the map's ten in the fog and the hut)
 wait_until fog.hidden_buildings >= 11 within 1300s
 print tick
 speed 1
 wait 3s
 print fog
+expect fog.hidden_buildings == 11
 capture rts_hut_remembered
 
 # The third-person camera: the fog is not drawn.

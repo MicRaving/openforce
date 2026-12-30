@@ -114,4 +114,90 @@ mod tests {
         assert_eq!(engine("kDrwWtMouth"), Some(20.0));
         assert_eq!(engine("kDrwWtThrow"), Some(21.0));
     }
+    /// LOADER-SMALL / 0x007D5070: the drawing library's 146 `kDrw*` / `RM_*` registrations all
+    /// reach the GDS state; the 66 names the tables lacked before are numbers (the zero-valued
+    /// ones included, which Lua 4.0 tests as true, not nil).
+    #[test]
+    fn the_drawing_library_constants_are_the_engines() {
+        for (name, value) in [
+            ("RM_INVERT", 4.0),
+            ("RM_SOLID", 0.0),
+            ("RM_TRANSPARENCY_ADD", 1.0),
+            ("RM_TRANSPARENCY_MIX", 2.0),
+            ("RM_TRANSPARENCY_MUL", 5.0),
+            ("RM_TRANSPARENCY_MULADD", 3.0),
+            ("kDrwAnimBack", 16.0),
+            ("kDrwAnimBoth", 102.0),
+            ("kDrwAnimDeathBlow", 107.0),
+            ("kDrwAnimDefault", 0.0),
+            ("kDrwAnimDual", 104.0),
+            ("kDrwAnimFish", 13.0),
+            ("kDrwAnimFront", 10.0),
+            ("kDrwAnimLeft", 100.0),
+            ("kDrwAnimMagic", 12.0),
+            ("kDrwAnimRetreat", 3.0),
+            ("kDrwAnimRight", 17.0),
+            ("kDrwAnimRoundHit", 106.0),
+            ("kDrwAnimRun", 2.0),
+            ("kDrwAnimScytheHit", 105.0),
+            ("kDrwAnimShield", 101.0),
+            ("kDrwAnimShoulder", 11.0),
+            ("kDrwAnimSpecial1", 4.0),
+            ("kDrwAnimSpecial2", 5.0),
+            ("kDrwAnimSpecial3", 6.0),
+            ("kDrwAnimSpecial4", 7.0),
+            ("kDrwAnimSpecial5", 8.0),
+            ("kDrwAnimSpecial6", 9.0),
+            ("kDrwAnimStaff", 103.0),
+            ("kDrwAnimTalk", 15.0),
+            ("kDrwAnimTalkIdle", 14.0),
+            ("kDrwAnimWar", 1.0),
+            ("kDrwBoneLeftFingertip", 10.0),
+            ("kDrwBoneRightFingertip", 9.0),
+            ("kDrwBuildingEffectBoar", 16.0),
+            ("kDrwBuildingEffectBuild", 2.0),
+            ("kDrwBuildingEffectCow", 14.0),
+            ("kDrwBuildingEffectDestroy", 4.0),
+            ("kDrwBuildingEffectFlag", 6.0),
+            ("kDrwBuildingEffectFlame", 0.0),
+            ("kDrwBuildingEffectFlameSound", 1.0),
+            ("kDrwBuildingEffectLight", 7.0),
+            ("kDrwBuildingEffectLightDarkelf", 13.0),
+            ("kDrwBuildingEffectLightDwarf", 9.0),
+            ("kDrwBuildingEffectLightElf", 10.0),
+            ("kDrwBuildingEffectLightHuman", 8.0),
+            ("kDrwBuildingEffectLightOrc", 12.0),
+            ("kDrwBuildingEffectLightTroll", 11.0),
+            ("kDrwBuildingEffectOccupied", 5.0),
+            ("kDrwBuildingEffectPig", 15.0),
+            ("kDrwBuildingEffectSmoke", 3.0),
+            ("kDrwCsTintTarget", 512.0),
+            ("kDrwIlluminationBar", 8.0),
+            ("kDrwIlluminationBuilding", 9.0),
+            ("kDrwIlluminationIndirect", 3.0),
+            ("kDrwIlluminationInhouse", 2.0),
+            ("kDrwIlluminationNormal", 0.0),
+            ("kDrwIlluminationOcean", 5.0),
+            ("kDrwIlluminationOutsideShadowed", 1.0),
+            ("kDrwIlluminationSelection", 7.0),
+            ("kDrwIlluminationSky", 4.0),
+            ("kDrwPlayOnce", 0.0),
+            ("kDrwPlayStretched", 4.0),
+            ("kDrwTrailConstant", 1.0),
+            ("kDrwTrailOff", 0.0),
+            ("kDrwTrailVariable", 2.0),
+        ] {
+            assert_eq!(engine(name), Some(value), "{name}");
+        }
+        assert_eq!(
+            GLOBAL
+                .iter()
+                .filter(|(_, _, p)| *p == crate::engine_consts::Package::Drw)
+                .count(),
+            146,
+            "every 0x007D5070 registration is a Drw constant"
+        );
+        assert_eq!(engine("kDrwPlayOnce"), Some(0.0));
+        assert_eq!(engine("RM_SOLID"), Some(0.0));
+    }
 }

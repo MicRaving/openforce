@@ -376,6 +376,7 @@ fn a_shipped_mesh_survives_the_gltf_container() {
                 .collect(),
             texture: sm.material_texture_name(),
             skin: Some(skin),
+            file: None,
         });
     }
     let hd = HdMesh {

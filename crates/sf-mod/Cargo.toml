@@ -42,6 +42,10 @@ sf-ai = { path = "../sf-ai" }
 # Reports are JSON by construction, exactly as `sf-data`'s dump is; serde_json is already a
 # workspace dependency used by sf-data and sfkit. No new external crate is added.
 serde_json = "1"
+# The transaction staging check (`txn`): a staged package's SHA-256 against the plan's
+# hash, streamed. Already a workspace dependency (sf-fetch, openforce-setup); no new crate
+# enters the lockfile, and none of it is network code.
+sha2 = "0.10"
 # A text overlay's `Str` field is CP1252 in the database (`sf-data`'s own encoding); this crate
 # encodes a value back to it. Already a workspace dependency (sf-data, sf-assets, sf-lua).
 encoding_rs = "0.8"

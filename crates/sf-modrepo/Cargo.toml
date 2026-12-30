@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-modrepo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The file formats and file-only core: manifests, the load list, package verify,
+# compatibility, the journal and recovery (layer 6).
+sf-mod = { path = "../sf-mod" }
+# The setup-side HTTPS transport (layer 0): bounded get, resumable verified download,
+# the local test server. The game never links this crate.
+sf-fetch = { path = "../sf-fetch" }
+# Streaming SHA-256 of a release's bytes (the outer hash the repository adds).
+sha2 = "0.10"
+# Minisign public keys are bare base64; the key id is read from the decoded bytes.
+base64 = "0.22"
+serde_json = "1"
+# `index.json.zst` decoding under the window and ratio guards (MODREPO-01-40..43).
+zstd = "0.14.3"
+# Signature verification only: zero dependencies, MIT (MODREPO-01-101, -102).
+minisign-verify = "0.3"
+
+[dev-dependencies]
+# Signing in tests only (the fixture repository's keys): never a dependency of the library.
+minisign = "0.11"
+
+# The free-space check before a download (MODREPO-01-111) asks the cache volume.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

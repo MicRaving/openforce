@@ -3,6 +3,7 @@
 # ring is max(1, select size) * 0.5 world units, 2.25 here; the first cut of the table
 # truncated the fraction). Hover and click.
 set covers render
+set retired suite243, covered elsewhere: same steps as world_ring_r63_4k only window 1920x1080 vs 3840x2160; expect rts.building!=null L30 held by 4k L30 with active goldens 01_tower_hover/02_tower_selected; r63
 set window 1920 1080
 set autostart on
 set speed 3

@@ -31,17 +31,29 @@
 //!    unstamped pack has: the packs the setup writes carry no tool version in their files.
 //!
 //! `openforce-setup --pack-info` prints the stamps of an install for its three packs.
+//!
+//! # Parts
+//!
+//! A pack larger than one Steam Workshop item is published as several `.ofpak` parts
+//! (`--pack-split`, [`split`]). Each part carries `<folder>/pack-part.json`: its number, how many
+//! there are, and the fingerprint of the whole pack. A part alone is never taken for the pack;
+//! together they are put into one `<folder>.ofpak` again, entry by entry as stored ([`join_parts`]).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sf_pack::Archive;
+use sf_pack::{Archive, ComposeEntry, PatchFile};
 
 use crate::sources::Asset;
 
 /// The stamp's file name.
 pub const STAMP_NAME: &str = "pack-info.json";
+/// The entry that makes an `.ofpak` one part of a pack, below the pack's folder.
+const PART_NAME: &str = "pack-part.json";
+/// The largest part [`split`] writes: under 2 GB, the size the Workshop is known to carry (the
+/// High Res Textures items are 2.12 GB each).
+pub const PART_BYTES: u64 = 1_900_000_000;
 
 /// Which pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,6 +152,9 @@ pub enum Origin {
         member: String,
         size: u64,
     },
+    /// The parts of one pack, in their order, and the whole pack's fingerprint they carried when
+    /// they were looked at ([`fingerprint`]).
+    Parts { set: String, files: Vec<PathBuf> },
 }
 
 impl Origin {
@@ -147,6 +162,10 @@ impl Origin {
     pub fn describe(&self) -> String {
         match self {
             Origin::File(p) => p.display().to_string(),
+            Origin::Parts { files, .. } => {
+                let names: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+                names.join("; ")
+            }
             Origin::SevenZ {
                 archive, member, ..
             }
@@ -522,6 +541,22 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 /// Check the files of a pack against the formats this build reads: the markers each format
 /// carries. `Err` says what is wrong.
 pub fn probe(archive: &Archive, kind: Kind) -> Result<(), String> {
+    if check_samples(archive, kind)? == 0 {
+        return Err(format!(
+            "the pack holds no {} files under {}/",
+            match kind {
+                Kind::TexturesHd => ".ktx2",
+                Kind::ModelsHd | Kind::ModelsHdExtreme => ".ofm",
+                Kind::Faces => ".facerig",
+            },
+            kind.folder()
+        ));
+    }
+    Ok(())
+}
+
+/// Check the first files of each format in a pack; how many of its main format were seen.
+fn check_samples(archive: &Archive, kind: Kind) -> Result<usize, String> {
     let folder = kind.folder();
     let found = match kind {
         Kind::TexturesHd => sample(archive, folder, ".ktx2", "texture", &|b| {
@@ -564,6 +599,9 @@ pub fn probe(archive: &Archive, kind: Kind) -> Result<(), String> {
             ofm
         }
         Kind::Faces => {
+            // Cut heads are version 3 (FACE-02-72): an unstamped pre-cut pack (version 1 or 2)
+            // passes the rig and lip markers but its heads do not fit the smooth model hosts.
+            sample(archive, folder, ".glb", "face head", &check_face_head)?;
             let rigs = sample(archive, folder, ".facerig", "face rig", &|b| {
                 let value: serde_json::Value =
                     serde_json::from_slice(b).map_err(|e| format!("not a face rig: {e}"))?;
@@ -585,29 +623,176 @@ pub fn probe(archive: &Archive, kind: Kind) -> Result<(), String> {
             rigs
         }
     };
-    if found == 0 {
-        return Err(format!(
-            "the pack holds no {} files under {folder}/",
-            match kind {
-                Kind::TexturesHd => ".ktx2",
-                Kind::ModelsHd | Kind::ModelsHdExtreme => ".ofm",
-                Kind::Faces => ".facerig",
-            }
-        ));
-    }
-    Ok(())
+    Ok(found)
 }
 
 /// The OpenForce model format's version (`sf_render::cooked_mesh`: `b"OFM1"`, `u16` 1, `u16` 0).
 const OFM_VERSION: u16 = 1;
+
+/// A face head `.glb` must carry the cut head contract this setup fits (FACE-02-72).
+fn check_face_head(bytes: &[u8]) -> Result<(), String> {
+    let word = |at: usize| -> Option<u32> {
+        bytes
+            .get(at..at.checked_add(4)?)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    if bytes.get(..4) != Some(b"glTF".as_slice()) || word(4) != Some(2) {
+        return Err("not a GLB version 2 file".to_string());
+    }
+    if word(16) != Some(0x4E4F_534A) {
+        return Err("the GLB holds no JSON chunk first".to_string());
+    }
+    let length = word(12).ok_or_else(|| "truncated GLB header".to_string())? as usize;
+    if length > 32 << 20 {
+        return Err("the GLB's JSON chunk is too large".to_string());
+    }
+    let json = bytes
+        .get(20..20usize.saturating_add(length))
+        .ok_or_else(|| "truncated GLB JSON chunk".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| format!("not a face head: {e}"))?;
+    let head = value
+        .pointer("/asset/extras/sf_face_head")
+        .ok_or_else(|| "not a face head (asset.extras.sf_face_head missing)".to_string())?;
+    let version = head.get("version").and_then(serde_json::Value::as_u64);
+    let fitted = sf_face::head_asset::HEAD_VERSION_CUT;
+    if version != Some(fitted) {
+        return Err(format!(
+            "head contract version {version:?}, this setup fits cut heads (version {fitted})"
+        ));
+    }
+    if head
+        .get("host")
+        .and_then(serde_json::Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err("the face head names no host".to_string());
+    }
+    Ok(())
+}
 
 /// What looking at a path found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
     /// The OpenForce packs it holds.
     pub packs: Vec<Pack>,
-    /// Why a pack in it was set aside (a failed probe).
+    /// Why a pack in it was set aside (a failed probe, a part that is missing).
     pub problems: Vec<String>,
+    /// The parts seen, before they are put together.
+    parts: Vec<PartFile>,
+}
+
+/// What a part says of itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PartInfo {
+    /// The whole pack's fingerprint: the same in every part of one upload.
+    set: String,
+    part: usize,
+    of: usize,
+}
+
+impl PartInfo {
+    fn parse(bytes: &[u8]) -> Option<PartInfo> {
+        let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        let number = |key: &str| usize::try_from(value.get(key)?.as_u64()?).ok();
+        let info = PartInfo {
+            set: value.get("set")?.as_str()?.to_string(),
+            part: number("part")?,
+            of: number("of")?,
+        };
+        (info.part >= 1 && info.part <= info.of && info.of <= 99).then_some(info)
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::json!({"format": 1, "set": self.set, "part": self.part, "of": self.of})
+            .to_string()
+    }
+}
+
+/// One part of a pack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PartFile {
+    kind: Kind,
+    path: PathBuf,
+    info: PartInfo,
+    stamp: Option<Stamp>,
+}
+
+fn part_entry(kind: Kind) -> String {
+    format!("{}/{PART_NAME}", kind.folder())
+}
+
+/// The fingerprint of a pack from its indexes: every entry's name, size and checksum.
+fn fingerprint(archives: &[Archive], kind: Kind) -> String {
+    let own = part_entry(kind);
+    let mut lines: Vec<String> = archives
+        .iter()
+        .flat_map(|a| a.entries())
+        .filter(|e| e.name != own)
+        .map(|e| format!("{}|{}|{:08x}\n", e.name, e.original_size, e.crc32))
+        .collect();
+    lines.sort();
+    let mut crc = sf_pack::format::Crc32::new();
+    for line in &lines {
+        crc.update(line.as_bytes());
+    }
+    format!("{}-{:08x}", lines.len(), crc.finish())
+}
+
+/// Put the parts a look found together: a pack of each kind whose parts are all there and of one
+/// upload, else the reason.
+fn assemble(found: &mut Found) {
+    for kind in Kind::ALL {
+        let mut parts: Vec<PartFile> = found
+            .parts
+            .iter()
+            .filter(|p| p.kind == kind)
+            .cloned()
+            .collect();
+        parts.sort_by_key(|p| p.info.part);
+        let Some(first) = parts.first().map(|p| p.info.clone()) else {
+            continue;
+        };
+        let label = kind.label();
+        if parts.iter().any(|p| p.info.set != first.set) {
+            found.problems.push(format!(
+                "the parts of the {label} pack are of different versions: let Steam finish its \
+                 update, or get all parts again"
+            ));
+            continue;
+        }
+        let missing: Vec<String> = (1..=first.of)
+            .filter(|n| !parts.iter().any(|p| p.info.part == *n))
+            .map(|n| n.to_string())
+            .collect();
+        if !missing.is_empty() {
+            found.problems.push(format!(
+                "the {label} pack has {} parts, and part {} is missing",
+                first.of,
+                missing.join(", ")
+            ));
+            continue;
+        }
+        parts.dedup_by_key(|p| p.info.part);
+        let opened: Result<Vec<Archive>, _> =
+            parts.iter().map(|p| Archive::open(&p.path)).collect();
+        let whole = opened.is_ok_and(|archives| fingerprint(&archives, kind) == first.set);
+        if !whole {
+            found.problems.push(format!(
+                "the parts of the {label} pack do not make the whole pack: get them again"
+            ));
+            continue;
+        }
+        found.packs.push(Pack {
+            kind,
+            stamp: parts.iter().find_map(|p| p.stamp.clone()),
+            origin: Origin::Parts {
+                set: first.set,
+                files: parts.into_iter().map(|p| p.path).collect(),
+            },
+        });
+    }
 }
 
 fn read_stamp_beside(dir: &Path, kind: Kind) -> Option<Stamp> {
@@ -636,12 +821,26 @@ fn from_ofpak(path: &Path, out: &mut Found) {
         // An .ofpak of another kind (a mod, the audio): not one of the three.
         return;
     };
+    let stamp = stamp_in(&archive, kind)
+        .or_else(|| path.parent().and_then(|dir| read_stamp_beside(dir, kind)));
+    if let Ok(bytes) = archive.read(&part_entry(kind)) {
+        // One part: alone it is no pack, however well its files read.
+        let info = PartInfo::parse(&bytes).ok_or("its part record cannot be read".to_string());
+        match check_samples(&archive, kind).and(info) {
+            Ok(info) => out.parts.push(PartFile {
+                kind,
+                path: path.to_path_buf(),
+                info,
+                stamp,
+            }),
+            Err(why) => out.problems.push(format!("{}: {why}", path.display())),
+        }
+        return;
+    }
     if let Err(why) = probe(&archive, kind) {
         out.problems.push(format!("{}: {why}", path.display()));
         return;
     }
-    let stamp = stamp_in(&archive, kind)
-        .or_else(|| path.parent().and_then(|dir| read_stamp_beside(dir, kind)));
     out.packs.push(Pack {
         kind,
         origin: Origin::File(path.to_path_buf()),
@@ -712,18 +911,20 @@ fn stamp_for(stamps: &[(Option<Kind>, Stamp)], kind: Kind) -> Option<Stamp> {
 /// High Res Textures `.7z`, a folder of images, a Workshop pack) finds nothing; an `Err` is a file
 /// that cannot be read at all.
 pub fn scan(path: &Path) -> Result<Found, String> {
-    let mut out = Found::default();
     if path.is_dir() {
-        from_dir(path, &mut out, 0);
-        return Ok(out);
+        return Ok(scan_dirs(&[path.to_path_buf()]));
     }
+    let mut out = Found::default();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
     match ext.as_str() {
-        "ofpak" => from_ofpak(path, &mut out),
+        "ofpak" => {
+            from_ofpak(path, &mut out);
+            assemble(&mut out);
+        }
         "7z" => {
             let archive = sevenz_rust::Archive::open(path)
                 .map_err(|e| format!("{}: not a .7z this setup can read: {e}", path.display()))?;
@@ -774,6 +975,17 @@ pub fn scan(path: &Path) -> Result<Found, String> {
         _ => {}
     }
     Ok(out)
+}
+
+/// Look at several folders together (the Workshop items of one pack): the packs in them, a pack in
+/// parts put together from all of them.
+pub fn scan_dirs(dirs: &[PathBuf]) -> Found {
+    let mut out = Found::default();
+    for dir in dirs {
+        from_dir(dir, &mut out, 0);
+    }
+    assemble(&mut out);
+    out
 }
 
 /// The pack of one kind in `found`, with the verdict on its stamp.
@@ -866,25 +1078,19 @@ pub fn place(
     let final_path = location.join(kind.file());
     let part = location.join(format!("{}.part", kind.file()));
     let _ = std::fs::remove_file(&part);
-    let written = {
-        let mut file = std::fs::File::create(&part)
-            .map_err(|e| io_err(&format!("create {}", part.display()), e))?;
-        let result = write_pack(pack, &mut file, cancel, progress);
-        match result {
-            Ok(Some(n)) => {
-                file.flush().map_err(|e| io_err("flush", e))?;
-                n
-            }
-            Ok(None) => {
-                drop(file);
-                let _ = std::fs::remove_file(&part);
-                return Ok(Outcome::Stopped);
-            }
-            Err(e) => {
-                drop(file);
-                let _ = std::fs::remove_file(&part);
-                return Err(e);
-            }
+    let result = match &pack.origin {
+        Origin::Parts { set, files } => join_parts(files, set, kind, &part, cancel, progress),
+        _ => write_file(pack, &part, cancel, progress),
+    };
+    let written = match result {
+        Ok(Some(n)) => n,
+        Ok(None) => {
+            let _ = std::fs::remove_file(&part);
+            return Ok(Outcome::Stopped);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
         }
     };
     let (entries, inner) = match verify_placed(&part, kind) {
@@ -919,6 +1125,260 @@ pub fn place(
     }))
 }
 
+/// Write a pack that is one file (or a member of an archive) to `to`.
+fn write_file(
+    pack: &Pack,
+    to: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f64, String),
+) -> Result<Option<u64>, String> {
+    let mut file =
+        std::fs::File::create(to).map_err(|e| io_err(&format!("create {}", to.display()), e))?;
+    let written = write_pack(pack, &mut file, cancel, progress)?;
+    file.flush().map_err(|e| io_err("flush", e))?;
+    Ok(written)
+}
+
+/// Copy `entries` into a new pack at `to`, each as it is stored; `total` payload bytes. `None`: the
+/// player stopped it.
+fn compose(
+    entries: &[ComposeEntry],
+    to: &Path,
+    total: u64,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f64, String),
+) -> Result<Option<u64>, String> {
+    let mut done = 0u64;
+    let written = sf_pack::compose_archive(entries, to, &mut |n| {
+        // The check after the copy counts too; the bar waits at its end for it.
+        done = done.saturating_add(n).min(total);
+        progress(
+            done as f64 / total.max(1) as f64,
+            format!(
+                "{:.2} of {:.2} GiB",
+                done as f64 / f64::from(1u32 << 30),
+                total as f64 / f64::from(1u32 << 30)
+            ),
+        );
+        !cancel.load(Ordering::Relaxed)
+    });
+    match written {
+        Ok(report) => Ok(Some(report.archive_bytes)),
+        Err(_) if cancel.load(Ordering::Relaxed) => Ok(None),
+        Err(e) => Err(io_err(&format!("write {}", to.display()), e)),
+    }
+}
+
+/// Open the parts of one pack again and compare them with `set`, the fingerprint they had when the
+/// row became ready: Steam may have put a newer part in place since. Each part must name the same
+/// pack and its own number, and all their entries together must give the fingerprint.
+fn open_parts(parts: &[PathBuf], set: &str, kind: Kind) -> Result<Vec<Archive>, String> {
+    let changed = || {
+        format!(
+            "the parts of the {} pack changed since they were looked at (Steam loads a newer \
+             version): nothing was replaced. Wait until the row is complete again, then press \
+             Install",
+            kind.label()
+        )
+    };
+    let mut archives = Vec::with_capacity(parts.len());
+    for (at, path) in parts.iter().enumerate() {
+        let archive = Archive::open(path).map_err(|e| format!("{} ({e})", changed()))?;
+        let info = archive
+            .read(&part_entry(kind))
+            .ok()
+            .and_then(|bytes| PartInfo::parse(&bytes));
+        let same = info.is_some_and(|i| i.set == set && i.part == at + 1 && i.of == parts.len());
+        if !same {
+            return Err(changed());
+        }
+        archives.push(archive);
+    }
+    if fingerprint(&archives, kind) != set {
+        return Err(changed());
+    }
+    Ok(archives)
+}
+
+/// Put the parts of one pack together into the pack at `to`. The parts are only read: they are
+/// Steam's files. They are compared with `set` before the copy and the joined pack after it, so a
+/// part Steam replaces at any moment never ends in a mixed pack.
+fn join_parts(
+    parts: &[PathBuf],
+    set: &str,
+    kind: Kind,
+    to: &Path,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f64, String),
+) -> Result<Option<u64>, String> {
+    let own = part_entry(kind);
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    for (path, archive) in parts.iter().zip(open_parts(parts, set, kind)?) {
+        for entry in archive.entries().iter().filter(|e| e.name != own) {
+            total = total.saturating_add(entry.stored_size);
+            entries.push(ComposeEntry::Copy {
+                name: entry.name.clone(),
+                pack: path.clone(),
+            });
+        }
+    }
+    let written = match compose(&entries, to, total, cancel, progress) {
+        Ok(Some(written)) => written,
+        Ok(None) => return Ok(None),
+        // A part replaced during the copy fails it: say that, not the copy's own words.
+        Err(e) => return Err(open_parts(parts, set, kind).err().unwrap_or(e)),
+    };
+    let joined = Archive::open(to).map_err(|e| io_err(&format!("open {}", to.display()), e))?;
+    if fingerprint(std::slice::from_ref(&joined), kind) != set {
+        let why = "the joined pack is not the whole pack: nothing was replaced".to_string();
+        return Err(open_parts(parts, set, kind).err().unwrap_or(why));
+    }
+    Ok(Some(written))
+}
+
+/// The part folders of an earlier split of `kind` in `out`, each with its files: all of them
+/// belong to the new split, or an old higher-numbered one would be uploaded with it. A folder is
+/// only taken for ours when it is empty or holds nothing but a part (it carries
+/// `pack-part.json`) and the pack's stamp; any other one is an error and nothing is touched.
+fn old_part_folders(out: &Path, kind: Kind) -> Result<Vec<(PathBuf, Vec<PathBuf>)>, String> {
+    let read = |dir: &Path| -> Result<Vec<PathBuf>, String> {
+        let failed = |e| io_err(&format!("read {}", dir.display()), e);
+        std::fs::read_dir(dir)
+            .map_err(failed)?
+            .map(|entry| entry.map(|e| e.path()).map_err(failed))
+            .collect()
+    };
+    let name_of = |path: &Path| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let is_part = |path: &Path| {
+        Archive::open(path)
+            .ok()
+            .and_then(|archive| archive.read(&part_entry(kind)).ok())
+            .is_some_and(|bytes| PartInfo::parse(&bytes).is_some())
+    };
+    if !out.is_dir() {
+        return Ok(Vec::new());
+    }
+    let prefix = format!("{}-part", kind.folder());
+    let mut folders = Vec::new();
+    for dir in read(out)? {
+        let name = name_of(&dir);
+        let number = name.strip_prefix(&prefix).unwrap_or("");
+        if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let files = read(&dir)?;
+        let stamp = format!("{}.{STAMP_NAME}", kind.folder());
+        let (stamps, parts): (Vec<&PathBuf>, Vec<&PathBuf>) =
+            files.iter().partition(|f| name_of(f) == stamp);
+        let ours = parts.iter().all(|f| is_part(f)) && (stamps.is_empty() || !parts.is_empty());
+        if !ours {
+            return Err(format!(
+                "{} holds files --pack-split did not write: move or delete that folder first, or \
+                 it would be uploaded with the new parts. Nothing was written",
+                dir.display()
+            ));
+        }
+        folders.push((dir, files));
+    }
+    Ok(folders)
+}
+
+/// `--pack-split PACK`: write `pack` as parts of at most `limit` bytes into
+/// `<out>/<folder>-part<N>/`, one folder per Workshop item, ready to upload. The stamp beside the
+/// pack goes into the first part's folder. The part folders of an earlier split go first
+/// ([`old_part_folders`]). The pack itself is only read. Returns the parts.
+pub fn split(pack: &Path, out: &Path, limit: u64) -> Result<Vec<PathBuf>, String> {
+    let archive = Archive::open(pack).map_err(|e| format!("{}: {e}", pack.display()))?;
+    let kind = kind_of_entries(&archive)
+        .ok_or_else(|| format!("{}: not one of the OpenForce packs", pack.display()))?;
+    probe(&archive, kind)?;
+    let own = part_entry(kind);
+    if archive.contains(&own) {
+        return Err(format!("{}: is a part already", pack.display()));
+    }
+    // What an entry costs beside its payload: its records in the pack's index and in the ZIP
+    // directory at the end, its name in each, the alignment.
+    let cost = |name: &str, stored: u64| stored + 512 + 4 * name.len() as u64;
+    // The header, the part record and the ends of both indexes.
+    let room = limit.saturating_sub(16_384);
+    let mut parts: Vec<(Vec<ComposeEntry>, u64, u64)> = Vec::new();
+    for entry in archive.entries() {
+        let bytes = cost(&entry.name, entry.stored_size);
+        if bytes > room {
+            return Err(format!("{} alone is larger than one part", entry.name));
+        }
+        if parts.last().is_none_or(|(_, used, _)| used + bytes > room) {
+            parts.push((Vec::new(), 0, 0));
+        }
+        if let Some((entries, used, payload)) = parts.last_mut() {
+            *used += bytes;
+            *payload += entry.stored_size;
+            entries.push(ComposeEntry::Copy {
+                name: entry.name.clone(),
+                pack: pack.to_path_buf(),
+            });
+        }
+    }
+    let set = fingerprint(std::slice::from_ref(&archive), kind);
+    let of = parts.len();
+    for (dir, files) in old_part_folders(out, kind)? {
+        for file in &files {
+            std::fs::remove_file(file)
+                .map_err(|e| io_err(&format!("delete {}", file.display()), e))?;
+        }
+        std::fs::remove_dir(&dir).map_err(|e| io_err(&format!("delete {}", dir.display()), e))?;
+    }
+    let mut written = Vec::new();
+    for (at, (mut entries, _, payload)) in parts.into_iter().enumerate() {
+        let part = at + 1;
+        let dir = out.join(format!("{}-part{part}", kind.folder()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| io_err(&format!("create {}", dir.display()), e))?;
+        let info = PartInfo {
+            set: set.clone(),
+            part,
+            of,
+        };
+        let note = out.join(format!("{}-part{part}.json", kind.folder()));
+        std::fs::write(&note, info.to_json())
+            .map_err(|e| io_err(&format!("write {}", note.display()), e))?;
+        entries.push(ComposeEntry::File(PatchFile::new(own.clone(), &note)));
+        let file = dir.join(format!(
+            "{}.part{part}.{}",
+            kind.folder(),
+            sf_pack::PACK_EXTENSION
+        ));
+        let result = compose(
+            &entries,
+            &file,
+            payload,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        );
+        let _ = std::fs::remove_file(&note);
+        let bytes = result?.unwrap_or(0);
+        if bytes > limit {
+            return Err(format!(
+                "{} is {bytes} bytes, more than {limit}",
+                file.display()
+            ));
+        }
+        written.push(file);
+    }
+    let beside = pack.parent().and_then(|dir| read_stamp_beside(dir, kind));
+    if let (Some(stamp), Some(first)) = (beside, written.first()) {
+        let to = stamp_beside(first, kind);
+        std::fs::write(&to, stamp.to_json(kind))
+            .map_err(|e| io_err(&format!("write {}", to.display()), e))?;
+    }
+    Ok(written)
+}
+
 /// The placed file must be the pack that was announced: readable, of this kind, probing well, and
 /// carrying no older stamp inside. Returns its entry count and its stamp.
 fn verify_placed(path: &Path, kind: Kind) -> Result<(usize, Option<Stamp>), String> {
@@ -944,14 +1404,23 @@ pub fn kept_from(
     archive: &Path,
     manifest: &crate::manifest::Manifest,
 ) -> Result<String, String> {
-    let name = archive.display().to_string();
+    kept_named(location, kind, &archive.display().to_string(), manifest)
+}
+
+/// [`kept_from`] for a source named by a text its record holds: a path, or a Workshop item's id.
+pub fn kept_named(
+    location: &Path,
+    kind: Kind,
+    name: &str,
+    manifest: &crate::manifest::Manifest,
+) -> Result<String, String> {
     let Some(record) = manifest.stage(kind.stage_key()) else {
         return Err(format!(
             "{name} is gone, and the install holds no record of a {} pack placed from it",
             kind.label()
         ));
     };
-    if !record.sources.contains(&name) {
+    if !record.sources.contains(name) {
         return Err(format!(
             "{name} is gone, and the install's {} pack was not placed from it",
             kind.label()
@@ -983,6 +1452,7 @@ fn write_pack(
     progress: &dyn Fn(f64, String),
 ) -> Result<Option<u64>, String> {
     match &pack.origin {
+        Origin::Parts { .. } => Err("a pack in parts is put together, not copied".to_string()),
         Origin::File(path) => {
             let mut from = std::fs::File::open(path)
                 .map_err(|e| io_err(&format!("open {}", path.display()), e))?;
@@ -1108,6 +1578,25 @@ pub(crate) mod tests {
         .into_bytes()
     }
 
+    fn head_glb(version: u64) -> Vec<u8> {
+        let mut json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\",\"extras\":{{\"sf_face_head\":\
+             {{\"host\":\"figure_x\",\"version\":{version}}}}}}}}}"
+        )
+        .into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let mut out = b"glTF".to_vec();
+        out.extend_from_slice(&2u32.to_le_bytes());
+        let total = 12u32 + 8 + json.len() as u32;
+        out.extend_from_slice(&total.to_le_bytes());
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&json);
+        out
+    }
+
     /// The files of a pack, as a scratch install's own folder would hold them.
     fn files(kind: Kind) -> Vec<(String, Vec<u8>)> {
         let f = kind.folder();
@@ -1187,6 +1676,16 @@ pub(crate) mod tests {
         .into_bytes()
     }
 
+    /// The meshhd tool tag `offset` versions from the converter constant.
+    fn meshhd_tag(offset: i32) -> String {
+        let number: i32 = sf_meshhd::TOOL_VERSION
+            .split_whitespace()
+            .next_back()
+            .and_then(|v| v.parse().ok())
+            .expect("sf-meshhd TOOL_VERSION ends in a version number");
+        format!("sf-meshhd {}", number + offset)
+    }
+
     #[test]
     fn a_bare_ofpak_is_recognised_by_its_entries_not_its_name() {
         let dir = scratch("bare");
@@ -1217,16 +1716,166 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A pack in parts: a part alone is refused, all of them make the pack again, byte for byte in
+    /// every entry; parts of two uploads do not mix.
+    #[test]
+    fn a_pack_in_parts_is_put_together_again_and_a_part_alone_is_no_pack() {
+        let dir = scratch("parts");
+        // 60 files of 1000 bytes that do not compress.
+        let mut word = 7u32;
+        let extra: Vec<(String, Vec<u8>)> = (0..60)
+            .map(|i| {
+                let bytes = std::iter::repeat_with(|| {
+                    word = word.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (word >> 24) as u8
+                });
+                (format!("models_hd/x{i:02}.bin"), bytes.take(1000).collect())
+            })
+            .collect();
+        let pack = build_ofpak(&dir, Kind::ModelsHd, &extra);
+        write_stamp_beside(&pack, None).unwrap();
+        let limit = 60_000;
+        let parts = split(&pack, &dir.join("up"), limit).unwrap();
+        assert!(parts.len() >= 2, "{parts:?}");
+        for part in &parts {
+            assert!(std::fs::metadata(part).unwrap().len() <= limit);
+        }
+        let folder = |p: &PathBuf| p.parent().unwrap().to_path_buf();
+        let alone = scan(&parts[0]).unwrap();
+        assert!(alone.packs.is_empty());
+        assert!(alone.problems[0].contains("is missing"), "{alone:?}");
+
+        let dirs: Vec<PathBuf> = parts.iter().rev().map(folder).collect();
+        let found = scan_dirs(&dirs);
+        let (whole, verdict) = pick(&found, Kind::ModelsHd).unwrap();
+        assert_eq!(
+            verdict,
+            Verdict::Current,
+            "the stamp of part 1 is the pack's"
+        );
+        let install = dir.join("install");
+        let run = AtomicBool::new(false);
+        let Ok(Outcome::Placed(placed)) = place(whole, &install, &run, &|_, _| {}) else {
+            panic!("the parts were not placed")
+        };
+        let (old, new) = (
+            Archive::open(&pack).unwrap(),
+            Archive::open(&placed.path).unwrap(),
+        );
+        assert_eq!(old.entries().len(), new.entries().len());
+        for entry in old.entries() {
+            assert_eq!(old.read(&entry.name).ok(), new.read(&entry.name).ok());
+        }
+        assert!(parts.iter().all(|p| p.is_file()), "Steam's files stay");
+        // Stopped half way: nothing stays behind.
+        let stopped = place(whole, &dir.join("stop"), &AtomicBool::new(true), &|_, _| {});
+        assert!(matches!(stopped, Ok(Outcome::Stopped)));
+        assert_eq!(std::fs::read_dir(dir.join("stop")).unwrap().count(), 0);
+
+        // The first part of another upload beside the rest of this one.
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let newer = build_ofpak(&other, Kind::ModelsHd, &extra[1..]);
+        let newer = split(&newer, &other.join("up"), limit).unwrap();
+        let mut mixed: Vec<PathBuf> = parts[1..].iter().map(folder).collect();
+        mixed.push(folder(&newer[0]));
+        let found = scan_dirs(&mixed);
+        assert!(found.packs.is_empty());
+        assert!(found.problems[0].contains("different versions"));
+
+        // Steam replaces a part after the look: the installed pack stays as it is.
+        let before = std::fs::read(&placed.path).unwrap();
+        let refused = |pack: &Pack| {
+            let Err(why) = place(pack, &install, &run, &|_, _| {}) else {
+                panic!("a mixed pack was placed")
+            };
+            assert!(why.contains("nothing was replaced"), "{why}");
+            assert_eq!(std::fs::read(&placed.path).unwrap(), before);
+            assert_eq!(std::fs::read_dir(&install).unwrap().count(), 1);
+        };
+        // Every part replaced by a newer upload's: another fingerprint than the one looked at.
+        let Origin::Parts { files, .. } = &whole.origin else {
+            panic!("not a pack in parts")
+        };
+        let mut other_set = whole.clone();
+        other_set.origin = Origin::Parts {
+            set: "1-00000000".to_string(),
+            files: files.clone(),
+        };
+        refused(&other_set);
+        // A part that names the right pack and lacks an entry.
+        let kept = std::fs::read(&files[0]).unwrap();
+        let short = dir.join("short.ofpak");
+        let full = Archive::open(&files[0]).unwrap();
+        let entries: Vec<ComposeEntry> = full
+            .entries()
+            .iter()
+            .filter(|e| e.name != "models_hd/x00.bin")
+            .map(|e| ComposeEntry::Copy {
+                name: e.name.clone(),
+                pack: files[0].clone(),
+            })
+            .collect();
+        assert_eq!(entries.len() + 1, full.entries().len());
+        drop(full);
+        sf_pack::compose_archive(&entries, &short, &mut |_| true).unwrap();
+        std::fs::copy(&short, &files[0]).unwrap();
+        refused(whole);
+        // The first part of the newer upload.
+        std::fs::copy(&newer[0], &files[0]).unwrap();
+        refused(whole);
+        std::fs::write(&files[0], kept).unwrap();
+        assert!(place(whole, &install, &run, &|_, _| {}).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--pack-split` again: the old parts go, also the higher-numbered ones; a folder with
+    /// anything else in it stops the split before it writes or deletes.
+    #[test]
+    fn splitting_again_leaves_no_old_part_and_touches_no_foreign_folder() {
+        let dir = scratch("resplit");
+        let pack = build_ofpak(&dir, Kind::ModelsHd, &[]);
+        write_stamp_beside(&pack, None).unwrap();
+        let out = dir.join("up");
+        let first = split(&pack, &out, 1 << 20).unwrap();
+        assert_eq!(first.len(), 1);
+        // A third part of an earlier, larger split, and another pack's folder.
+        let old = out.join("models_hd-part3");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::copy(&first[0], old.join("models_hd.part3.ofpak")).unwrap();
+        let other = out.join("faces-part1");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(split(&pack, &out, 1 << 20).unwrap(), first);
+        assert!(!old.exists(), "it would have been uploaded");
+        assert!(other.join("notes.txt").is_file());
+
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("notes.txt"), b"mine").unwrap();
+        let before = std::fs::read(&first[0]).unwrap();
+        let why = split(&pack, &out, 1 << 20).unwrap_err();
+        assert!(why.contains("models_hd-part3"), "{why}");
+        assert!(old.join("notes.txt").is_file());
+        assert_eq!(std::fs::read(&first[0]).unwrap(), before);
+        // A whole pack is no part either.
+        std::fs::remove_file(old.join("notes.txt")).unwrap();
+        std::fs::copy(&pack, old.join("models_hd.ofpak")).unwrap();
+        assert!(split(&pack, &out, 1 << 20).is_err());
+        assert!(old.join("models_hd.ofpak").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_seven_z_with_the_three_packs_is_recognised_by_member_names() {
         let dir = scratch("seven");
         let tex = std::fs::read(build_ofpak(&dir, Kind::TexturesHd, &[])).unwrap();
         let mdl = std::fs::read(build_ofpak(&dir, Kind::ModelsHd, &[])).unwrap();
+        let current_stamp = stamp(Kind::ModelsHd, &meshhd_tag(0));
         let archive = seven_z(
             &dir,
             "OpenForce-download.7z",
             &[
-                ("pack-info.json", &stamp(Kind::ModelsHd, "sf-meshhd 10")),
+                ("pack-info.json", &current_stamp),
                 ("textures_hd.ofpak", &tex),
                 ("models_hd.ofpak", &mdl),
             ],
@@ -1261,7 +1910,7 @@ pub(crate) mod tests {
         assert!(written.stamp.is_some());
         // An older tool beside the pack is refused in the owner's words.
         let older = Stamp {
-            tool: "sf-meshhd 9".to_string(),
+            tool: meshhd_tag(-1),
             ..Stamp::default()
         };
         std::fs::write(
@@ -1284,7 +1933,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stale_stamp_is_refused_in_words_and_a_newer_one_too() {
         let older = Stamp {
-            tool: "sf-meshhd 9".to_string(),
+            tool: meshhd_tag(-1),
             ..Stamp::default()
         };
         let verdict = judge(Kind::ModelsHd, Some(&older));
@@ -1296,7 +1945,7 @@ pub(crate) mod tests {
             "{verdict:?}"
         );
         let newer = Stamp {
-            tool: "sf-meshhd 11".to_string(),
+            tool: meshhd_tag(1),
             ..Stamp::default()
         };
         assert!(matches!(
@@ -1455,6 +2104,40 @@ pub(crate) mod tests {
         let found = scan(&beside_dir).unwrap();
         assert_eq!(pick(&found, Kind::Faces).unwrap().1, Verdict::Current);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_faces_pack_must_hold_cut_heads_not_the_old_contract() {
+        let dir = scratch("faces-heads");
+        let old = build_ofpak(
+            &dir,
+            Kind::Faces,
+            &[(
+                "faces/heads/figure_x.glb".to_string(),
+                head_glb(sf_face::head_asset::HEAD_VERSION_CUT - 1),
+            )],
+        );
+        let found = scan(&old).unwrap();
+        assert!(found.packs.is_empty(), "{:?}", found.packs);
+        assert!(
+            found.problems[0].contains("head contract version")
+                && found.problems[0].contains("cut heads"),
+            "{:?}",
+            found.problems
+        );
+        let dir2 = scratch("faces-heads-cut");
+        let cut = build_ofpak(
+            &dir2,
+            Kind::Faces,
+            &[(
+                "faces/heads/figure_x.glb".to_string(),
+                head_glb(sf_face::head_asset::HEAD_VERSION_CUT),
+            )],
+        );
+        let found = scan(&cut).unwrap();
+        assert_eq!(found.packs.len(), 1, "{:?}", found.problems);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[test]

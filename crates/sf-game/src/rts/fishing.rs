@@ -165,7 +165,7 @@ impl World {
     /// ([`fisher_store`] within 25 of the hut, 100) or home (99).
     pub(crate) fn fisher_work(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
-        let (kind, race, owner, building) = (f.job.task, f.race, f.owner, f.building);
+        let kind = f.job.task;
         let step = if kind == task::MASTER_FISHER { 4 } else { 1 };
         let d = self.rts.workers.entry(index).or_default();
         d.phase = d.phase.saturating_add(step);
@@ -181,6 +181,20 @@ impl World {
             f.good = good::FISH;
         }
         self.hold_tools(index, FULL_NET_TOOL, 0);
+        if !self.fisher_carry(index) {
+            // Draft: the engine drops the job here (0x006F0EF0).
+            self.civilian_idle(index);
+        }
+    }
+
+    /// The fisher's walk with its catch (0x006DFB00): a store of its race ([`fisher_store`])
+    /// within 25 of the hut (100), else home (99) while the hut has life; `false` when there is
+    /// nowhere to go.
+    pub(crate) fn fisher_carry(&mut self, index: u16) -> bool {
+        let Some(f) = self.figure(index) else {
+            return false;
+        };
+        let (race, owner, building) = (f.race, f.owner, f.building);
         let hut = self.rts.records.get(&building).map(|r| r.cell);
         let store = hut.and_then(|c| {
             fisher_store(self.engine_race(race))
@@ -189,7 +203,7 @@ impl World {
         if let Some(store) = store {
             if self.walk_to_building(index, jobs::FISHER_WALK_TO_STORE, store) {
                 self.rts.workers.entry(index).or_default().deliver_to = store;
-                return;
+                return true;
             }
         }
         let alive = self
@@ -199,11 +213,10 @@ impl World {
             .is_some_and(|r| r.health != 0);
         if alive && self.walk_to_building(index, jobs::FISHER_WALK_HOME, building) {
             self.rts.workers.entry(index).or_default().deliver_to = building;
-            return;
+            return true;
         }
-        // Draft: the engine drops the job here (0x006F0EF0).
         self.rts.workers.entry(index).or_default().deliver_to = 0;
-        self.civilian_idle(index);
+        false
     }
 
     /// The drop (101, 0x006E95D0): a catch is delivered (the store or hut gets a load, the

@@ -27,18 +27,15 @@ setup reveal 70
 wait 1s
 print minimap
 expect minimap.explored > 1000
-# The owner's round-35 finding: an explored cell keeps its dots (before, an indicator vanished as
-# soon as its cell fell from seen-now to explored). The reveal lights the ground around the
-# monument, where the script's figures stand.
-expect minimap.dots.units >= 1
 capture explored
 
-# The whole map: the terrain as the overview shows it. Every figure is on an explored cell now,
-# so every dot shows (UI-01-47).
+# The whole map: the terrain as the overview shows it. The map is explored now, not seen: another
+# player's dots show only in sight (owner decision 2026-12-18, FOG-01), so far fewer than the
+# 50 figures the explored-only rule drew.
 setup reveal all
 wait 1s
 print minimap
-expect minimap.dots.units >= 50
+expect minimap.dots.units < 50
 capture all_explored
 
 # The camera turns: the mark turns with it (north stays up on the map).
@@ -52,3 +49,27 @@ hold left 0.8s
 wait 500ms
 print minimap
 capture panned
+
+# The dots follow the current sight (owner decision 2026-12-18): a goblin beside the hero is a
+# dot while the hero sees it (the red dot)...
+# `setup spawn` takes the first free ring cell around (69, 255), which is (69, 255) itself. The
+# start bindstone at (62, 249) has been the player's since the game's start (the 0x006BA730 ->
+# 0x00630340 hand-over, commit dbb657e0f), so the ownerless goblin's battle check takes the
+# stone scan 0x0075EDA1: its race 101 regards the held stone as hostile (0x0069B5E0 kind-3:
+# relation(101, 0) = -100) and arms job 8 WalkToAttackMonument toward the stone's nearest free
+# slot (63, 249). One second later its first diagonal path step is (68, 254). Before that
+# hand-over the ownerless stone was skipped (m.owner == 0) and the goblin simply idled one cell
+# north to (69, 254) through the AI idle stroll 0x0077E640, which is where the old [69,254]
+# expectation came from.
+setup spawn 161 69 255 0
+wait 1s
+print minimap
+expect minimap.dots.cells contains [68,254]
+capture enemy_in_sight
+
+# ...and gone once the hero leaves, though the goblin's cell stays explored (0x0089913F).
+setup hero_at 461 308
+wait 1s
+print minimap
+expect minimap.dots.cells lacks [68,254]
+capture enemy_out_of_sight

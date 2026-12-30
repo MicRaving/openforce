@@ -40,7 +40,9 @@ use sf_io::vfs::Vfs;
 use sf_lua::{LuaFn, State, Value};
 
 use crate::clip::Clip;
-use crate::mixer::{Bus, Mixer, MixerConfig, PlayRequest, SoundKey, StreamVolume, VoiceId};
+use crate::mixer::{
+    Bus, FedStreamId, Mixer, MixerConfig, PlayRequest, SoundKey, StreamVolume, VoiceId,
+};
 use crate::music::{Director, MusicIo, MusicState, StartSpec, TrackLoad};
 
 /// The sample cache's byte budget (the engine's cache trims to a byte count at `+0x8`,
@@ -300,6 +302,20 @@ fn is_compiled(bytes: &[u8]) -> bool {
     bytes.starts_with(&sf_lua::bytecode::SIGNATURE)
 }
 
+/// The globals the sound scripts ask for the add-ons: the sound system's constructor runs
+/// `SndAddonInstalled = 1` and `SndAddon2Installed = 1`, each only with its add-on installed
+/// (`0x005BDDD0`, words `+0x1A0`/`+0x1A4`). Without it the name stays unset: 0 is true in Lua 4.0.
+pub(crate) fn set_addon_globals(st: &mut State, flags: ScriptFlags) {
+    for (name, on) in [
+        ("SndAddonInstalled", flags.addon_installed),
+        ("SndAddon2Installed", flags.addon2_installed),
+    ] {
+        if on {
+            st.set_global(name, Value::num(1.0));
+        }
+    }
+}
+
 /// Run one compiled sound script and record its `Snd*` calls into `library`. The script branches on
 /// the add-on globals (`SndTracks.lua:42-48`), so they are set from `flags` first; a chunk that
 /// fails keeps whatever it recorded and logs the reason (one unsupported call must not cost the
@@ -313,9 +329,7 @@ fn run_compiled(
     let host = std::rc::Rc::new(std::cell::RefCell::new(std::mem::take(library)));
     let mut st = State::new();
     sf_lua::install(&mut st);
-    let flag = |on: bool| Value::num(if on { 1.0 } else { 0.0 });
-    st.set_global("SndAddonInstalled", flag(flags.addon_installed));
-    st.set_global("SndAddon2Installed", flag(flags.addon2_installed));
+    set_addon_globals(&mut st, flags);
     st.set_global(
         "ms",
         native("ms", |_, args| Ok(vec![Value::num(ms_of(args))])),
@@ -560,6 +574,10 @@ pub struct SoundSystem {
     /// The script's `random()` stream for the cue-file pick (`SndPlayDrw`, SOUND-01-1):
     /// presentation only, never the sim's RNG.
     pub(crate) picks: crate::music::SplitMix,
+    /// Varied sounds (ours, SOUND-01-48): the switch and the pitch draws' own stream, so the
+    /// file picks are the same with it on and off.
+    pub(crate) varied: bool,
+    pub(crate) pitches: crate::music::SplitMix,
     music: MusicDecoder,
     cues: CueDecoder,
     standard_camera: bool,
@@ -578,6 +596,70 @@ pub struct SoundSystem {
     device: Option<crate::watch::DeviceGuard>,
     /// What the output device did, as log lines the owner drains ([`SoundSystem::take_notes`]).
     notes: Vec<String>,
+}
+
+/// A handle to the game's mixer for feeding the cutscene's audio stream from the movie's own
+/// thread (video21): every call locks the mixer for the length of one push, never across a
+/// decode, so the device callback is never held up by the movie. It is what replaces the
+/// cutscene's own output device - one mixer, one clock, one device-loss path.
+#[derive(Clone)]
+pub struct MixerHandle {
+    mixer: Arc<Mutex<Mixer>>,
+}
+
+impl MixerHandle {
+    /// A handle over a mixer the caller owns (tests and tools that pull it themselves, e.g. the
+    /// offline mixer a scenario renders).
+    pub fn new(mixer: Arc<Mutex<Mixer>>) -> Self {
+        Self { mixer }
+    }
+
+    /// The mixer's rate, in frames a second.
+    pub fn rate(&self) -> u32 {
+        lock(&self.mixer).sample_rate()
+    }
+
+    /// Open a fed stream for interleaved `channels`-channel (1 or 2) frames at `source_rate`.
+    pub fn open_stream(&self, source_rate: u32, channels: u16) -> R<FedStreamId> {
+        lock(&self.mixer).open_fed_stream(source_rate, channels)
+    }
+
+    /// Push interleaved frames; the count taken. A short count means the ring is full (the
+    /// mixer has not pulled them yet): push the rest later.
+    pub fn push(&self, id: FedStreamId, samples: &[f32]) -> usize {
+        lock(&self.mixer).push_fed_stream(id, samples)
+    }
+
+    /// The stream's played position in seconds, or `None` once it is closed.
+    pub fn position_seconds(&self, id: FedStreamId) -> Option<f64> {
+        lock(&self.mixer).fed_stream_seconds(id)
+    }
+
+    /// The stream's played position in mixer frames, or `None` once it is closed.
+    pub fn position_frames(&self, id: FedStreamId) -> Option<u64> {
+        lock(&self.mixer).fed_stream_frames(id)
+    }
+
+    /// Move the stream forward to `position` (mixer frames) without playing what lies before it:
+    /// a movie's sound that comes up late. The position it stands at then.
+    pub fn skip_to(&self, id: FedStreamId, position: u64) -> Option<u64> {
+        lock(&self.mixer).skip_fed_stream(id, position)
+    }
+
+    /// The frames of the stream the device has pulled: 0 until it plays.
+    pub fn heard_frames(&self, id: FedStreamId) -> Option<u64> {
+        lock(&self.mixer).fed_stream_heard(id)
+    }
+
+    /// The stream's produced position in mixer frames (played or still in the ring).
+    pub fn pushed_frames(&self, id: FedStreamId) -> Option<u64> {
+        lock(&self.mixer).fed_stream_emitted(id)
+    }
+
+    /// Mark the stream done (the next render drops it).
+    pub fn close(&self, id: FedStreamId) {
+        lock(&self.mixer).close_fed_stream(id)
+    }
 }
 
 /// The engine's music duck (`0x00954BA0`, called from `CAppSound::Trigger` at `0x005BF7B9`-
@@ -727,6 +809,8 @@ impl SoundSystem {
             cache: Cache::default(),
             director: Director::new(library, seed),
             picks: crate::music::SplitMix(seed ^ 0x0000_534E_4450_4943),
+            varied: false,
+            pitches: crate::music::SplitMix(seed ^ 0x0000_5049_5443_4853),
             music,
             cues,
             standard_camera: false,
@@ -1051,6 +1135,20 @@ impl SoundSystem {
         looped: bool,
         atmo: bool,
     ) -> R<VoiceId> {
+        let request = self.world_request(kind, name, position, spatial, looped, atmo)?;
+        lock(&self.mixer).play(request)
+    }
+
+    /// The request [`SoundSystem::play_cue_at_voiced`] plays.
+    pub(crate) fn world_request(
+        &mut self,
+        kind: CueKind,
+        name: &str,
+        position: Vec3,
+        spatial: CueSpatial,
+        looped: bool,
+        atmo: bool,
+    ) -> R<PlayRequest> {
         if !position.is_finite() {
             return Err(
                 Error::new(ErrorKind::Schema).context("play_cue_at: position must be finite")
@@ -1064,7 +1162,7 @@ impl SoundSystem {
         // The cue's own `Atmo` field picks the channel (`0x005BE530`); a cue without it sounds on
         // the effects scale, a loop or not.
         request.bus = if atmo { Bus::Env } else { Bus::Sfx };
-        lock(&self.mixer).play(request)
+        Ok(request)
     }
 
     /// Play an already-decoded clip (UI beeps, generated sounds).
@@ -1096,6 +1194,11 @@ impl SoundSystem {
     pub fn set_listener_pose(&mut self, position: Vec3, forward: Vec3) -> R<()> {
         self.set_listener(Listener::new(position, forward, Vec3::new(0.0, 1.0, 0.0))?);
         Ok(())
+    }
+
+    /// Varied sounds (ours, SOUND-01-48): short repeating noises change their pitch slightly.
+    pub fn set_varied(&mut self, on: bool) {
+        self.varied = on;
     }
 
     /// The engine's `iCamStd` override (fall-off `10..70`), for cues started from now on.
@@ -1221,6 +1324,19 @@ impl SoundSystem {
         self.director.state_mut().events.push(event);
     }
 
+    /// The avatar's cell for the music (`SndSetAvatarPosition`, SOUND-01-28): recomputes
+    /// the region the director should play a location track for. The shell feeds it every
+    /// frame while a game runs, as `CAppSound::Trigger` calls `0x005BCEA0` per frame.
+    pub fn set_avatar_position(&mut self, x: i32, y: i32) {
+        self.director.set_avatar_position(x, y);
+    }
+
+    /// The region the avatar stands in, as its `(OpenerId, LoopId)` pair (the scenario
+    /// probe's `music.region`).
+    pub fn music_region(&self) -> Option<(u32, u32)> {
+        self.director.region()
+    }
+
     /// The track the director is playing (or about to).
     pub fn current_track(&self) -> Option<u32> {
         self.director.current_track()
@@ -1251,6 +1367,7 @@ impl SoundSystem {
             self.nanos = self.nanos.saturating_add(dt.as_nanos());
             self.now_ms = i64::try_from(self.nanos / 1_000_000).unwrap_or(i64::MAX);
         }
+        lock(&self.mixer).pass_locks(dt.as_secs_f32());
         #[cfg(feature = "device")]
         self.watch_device();
         if !pulled {
@@ -1292,6 +1409,14 @@ impl SoundSystem {
     #[cfg(feature = "device")]
     pub fn device_report(&self) -> Option<crate::device::DeviceReport> {
         self.device.as_ref().and_then(|guard| guard.report())
+    }
+
+    /// A handle to the mixer, for a movie's audio thread (video21): the cutscene's stream then
+    /// plays through the game's own mixer, clock and device-loss path.
+    pub fn mixer_handle(&self) -> MixerHandle {
+        MixerHandle {
+            mixer: Arc::clone(&self.mixer),
+        }
     }
 
     /// The voice counters (started, stolen, refused).

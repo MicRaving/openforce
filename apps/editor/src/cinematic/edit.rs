@@ -66,6 +66,10 @@ pub enum CinematicEdit {
         program: String,
         name: String,
     },
+    /// Define a copy of cutscene `cutscene`'s whole `CreateCutScene{…}` table under the fresh
+    /// name `name`, directly after it (the Duplicate command, EDAUD-18): the copy holds the
+    /// same steps, so an author changes a working scene instead of rebuilding one.
+    SceneCopy { cutscene: usize, name: String },
 }
 
 impl CinematicEdit {
@@ -87,6 +91,9 @@ impl CinematicEdit {
             }
             CinematicEdit::ProgramCopy { program, name, .. } => {
                 format!("{program} -> {name}")
+            }
+            CinematicEdit::SceneCopy { cutscene, name } => {
+                format!("cutscene {cutscene} -> {name}")
             }
         }
     }
@@ -293,6 +300,44 @@ pub fn apply(src: &[u8], edit: &CinematicEdit) -> Result<Vec<u8>, String> {
             patches.push((Span::new(at, 0), definition));
             apply_patches(src, patches)?
         }
+        CinematicEdit::SceneCopy { cutscene, name } => {
+            let scene = scene_of(&found, *cutscene)?;
+            let name = name.trim();
+            if name.is_empty() {
+                return Err("the copy needs a name".to_string());
+            }
+            if found
+                .iter()
+                .any(|other| other.name.eq_ignore_ascii_case(name))
+            {
+                return Err(format!("the script already defines a cutscene `{name}`"));
+            }
+            let literal = scene
+                .name_span
+                .ok_or_else(|| format!("'{}' spells no `Name` literal to copy", scene.name))?;
+            let table = src
+                .get(scene.span.start..scene.span.end)
+                .ok_or_else(|| "the scene's table is outside the file".to_string())?;
+            let at = literal.start - scene.span.start;
+            let until = literal.end - scene.span.start;
+            let mut copy = Vec::with_capacity(table.len() + name.len());
+            let (head, tail) = match (table.get(..at), table.get(until..)) {
+                (Some(head), Some(tail)) => (head, tail),
+                _ => return Err("the scene's name literal is outside its table".to_string()),
+            };
+            copy.extend_from_slice(head);
+            copy.extend_from_slice(format!("\"{name}\"").as_bytes());
+            copy.extend_from_slice(tail);
+            // The copy goes directly after its source, at the start of the next line.
+            let mut insert = scene.span.end.min(src.len());
+            while insert < src.len() && *src.get(insert).unwrap_or(&b' ') != b'\n' {
+                insert += 1;
+            }
+            let mut definition = Vec::with_capacity(copy.len() + 2);
+            definition.extend_from_slice(b"\n");
+            definition.extend_from_slice(&copy);
+            apply_patches(src, vec![(Span::new(insert, 0), definition)])?
+        }
     };
     verify(src, &out, edit)?;
     Ok(out)
@@ -359,6 +404,29 @@ pub fn write_copy(source: &Path, target: &Path, edit: &CinematicEdit) -> Result<
 fn verify(source: &[u8], out: &[u8], edit: &CinematicEdit) -> Result<(), String> {
     let before = cutscenes(source);
     let after = cutscenes(out);
+    // A copy adds a scene: exactly one more, named as asked, with the source's steps (EDAUD-18).
+    if let CinematicEdit::SceneCopy { cutscene, name } = edit {
+        if after.len() != before.len() + 1 {
+            return Err(format!(
+                "the copy changed the file's cutscene count ({} -> {})",
+                before.len(),
+                after.len()
+            ));
+        }
+        let source_scene = before
+            .get(*cutscene)
+            .ok_or_else(|| "the copied cutscene is gone".to_string())?;
+        let copy = after
+            .get(*cutscene + 1)
+            .ok_or_else(|| "the copy does not follow its source".to_string())?;
+        if !copy.name.eq_ignore_ascii_case(name.trim()) {
+            return Err(format!("the copy reads \"{}\"", copy.name));
+        }
+        if copy.steps.len() != source_scene.steps.len() {
+            return Err("the copy lost steps of its source".to_string());
+        }
+        return Ok(());
+    }
     if before.len() != after.len() {
         return Err(format!(
             "the edit changed the file's cutscene count ({} -> {})",
@@ -505,6 +573,7 @@ fn verify(source: &[u8], out: &[u8], edit: &CinematicEdit) -> Result<(), String>
                 ));
             }
         }
+        CinematicEdit::SceneCopy { .. } => {}
     }
     Ok(())
 }
@@ -1045,7 +1114,8 @@ CreateCutScene
             assert_eq!(
                 sites.get(&copy).map(|site| site.flights.len()),
                 sites.get(&name).map(|site| site.flights.len()),
-                "{users} scene(s) named `{name}`"
+                "{users} scene{} named `{name}`",
+                crate::ui::widgets::plural_suffix(users)
             );
         }
     }

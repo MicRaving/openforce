@@ -1,8 +1,11 @@
-# kathai_blocked_walk: Kathai's opening (campaign 3, platform 209) around the tick where the
-# scripted walk of the Kathai NPC 8590 meets the avatar (`Goto{119, 454, NpcId = 8590, Range = 3}`,
-# step [50] of n32470_CutszeneStart.lua; CUTSCENE-01-18). Figure 22 is that NPC in the headless
-# run (cutscene_campaign). Captures before the blocking moment, while the walk is refused and after:
-# the NPC must leave the run movie and stand (its job and cell are printed at each capture).
+# kathai_blocked_walk: Kathai's opening (campaign 3, platform 209) around the moment where the
+# scripted walk of Kathai NPC 8590 meets the avatar (`Goto{119, 454, NpcId = 8590, Range = 3}`,
+# step [50] of n32470_CutszeneStart.lua; CUTSCENE-01-18). The old finding (PATH-01-T5) was that the
+# walk stalled and the NPC ended idle in the wrong cell; round 51 (walk-r51, ae62b0f68) moved the
+# SCRIPT_GOTO mark into the live flag word, so with the current rule the avatar re-plans out of the
+# way and NPC 8590 reaches (119,454) at tick 173, idling at 181. The captures at ticks 150, 158 and
+# 200 keep the old moment; the only expect is that figure 22 exists, and all three captures are
+# pending (the two cutscene frames are not deterministic; the middle still does not show a block).
 set covers render,ui
 set window 1280 720
 set autostart on

@@ -24,6 +24,10 @@ pub(crate) mod kind {
 
 /// Object kinds that do not make a player a target: the bindstone and 0x309 (0x007708E0).
 const IGNORED_OBJECTS: [u16; 2] = [0x301, 0x309];
+
+/// The map object type of a creep camp's spawn object (0x0069AF70 keeps the type word 0x9ED as
+/// a home point of the multiplayer goals, AI-01-55 / AI-01-60).
+const SPAWN_CAMP_OBJECT: u16 = 0x9ED;
 /// The group size a goal starts with (0x0076ECE0, 0x00770600).
 const DEFAULT_GROUP_SIZE: u8 = 5;
 /// The scout's radius into its cell and around its targets (scout `+0x154`).
@@ -90,6 +94,9 @@ pub struct Defensive {
     pub last_attack: u64,
     /// Where a lookout last saw the enemy (`+0x106`, `+0x108`; (0, 0) = nowhere).
     pub alarm_at: Cell,
+    /// The stored enemy player slot (`+0x104`): vtable slot 21's answer (0 = none). Not in the
+    /// engine's save image; resolved again from the world while the goal is not yet ready.
+    pub enemy_player: u16,
 }
 
 impl Default for Defensive {
@@ -109,6 +116,7 @@ impl Default for Defensive {
             ready_since: 0,
             last_attack: 0,
             alarm_at: Cell::default(),
+            enemy_player: 0,
         }
     }
 }
@@ -159,6 +167,10 @@ pub struct Agressive {
     /// the ctor) and the word at `+0xBC` (4) (SAVE-01-T7).
     pub saved_byte: u8,
     pub saved_word: u32,
+    /// The stored enemy player slot (`+0xF8`): vtable slot 21's answer (0 = none), stored by
+    /// the init (0x00770CC0 / 0x00775D70 call slot 21) and asked again by the decision only
+    /// while the goal is not yet ready and the slot is not live.
+    pub enemy_player: u16,
 }
 
 impl Default for Agressive {
@@ -185,6 +197,7 @@ impl Default for Agressive {
             ready: false,
             saved_byte: 5,
             saved_word: 4,
+            enemy_player: 0,
         }
     }
 }
@@ -215,6 +228,7 @@ fn read_defensive(
     kind: GoalKind,
     clan: &mut Clan,
     size: u16,
+    mp_home: Option<Cell>,
 ) -> Defensive {
     let mut d = Defensive {
         range: Area {
@@ -224,6 +238,11 @@ fn read_defensive(
         ..Defensive::default()
     };
     clan.home = HomePoint::default();
+    // The multiplayer goal takes its home point from the map's spawn camps (0x00777A10 with
+    // 0x0076C990, AI-01-60) before it reads its table, and has none of the campaign's key.
+    if let Some(home) = mp_home {
+        clan.home.cell = home;
+    }
     // The multiplayer goal reads its file's table without the `Goal` check (AI-01-36).
     let Some(t) = table.filter(|t| kind == GoalKind::DefensiveMp || int(t, "Goal") == 5) else {
         return d;
@@ -271,13 +290,15 @@ fn read_defensive(
             };
         }
     }
-    let mut home = sub(t, "HomePoint")
-        .map(|h| (int(h, "x") as u16, int(h, "y") as u16))
-        .unwrap_or((0, 0));
-    if home == (0, 0) {
-        home = (size / 2, size / 2);
+    if mp_home.is_none() {
+        let mut home = sub(t, "HomePoint")
+            .map(|h| (int(h, "x") as u16, int(h, "y") as u16))
+            .unwrap_or((0, 0));
+        if home == (0, 0) {
+            home = (size / 2, size / 2);
+        }
+        clan.home.cell = Cell::new(home.0, home.1);
     }
-    clan.home.cell = Cell::new(home.0, home.1);
     let enemy = sub(t, "Enemy").map_or(0, |e| int(e, "Clan"));
     clan.enemy = if (1..=32).contains(&enemy) {
         enemy as u8
@@ -372,14 +393,15 @@ impl World {
                 goal.detail = GoalDetail::Nomadic { range };
             }
             GoalKind::Agressive | GoalKind::AgressiveMp => {
-                let a = self.read_agressive(table.as_ref(), kind, clan, size);
+                let a = self.read_agressive(id, table.as_ref(), kind, clan, size);
                 if let Some(p) = goal.groups.get_mut(&0) {
                     p.size = DEFAULT_GROUP_SIZE;
                 }
                 goal.detail = GoalDetail::Agressive(Box::new(a));
             }
             GoalKind::Defensive | GoalKind::DefensiveMp => {
-                let d = read_defensive(table.as_ref(), kind, clan, size);
+                let mp_home = (kind == GoalKind::DefensiveMp).then(|| self.mp_home_point(id, size));
+                let d = read_defensive(table.as_ref(), kind, clan, size, mp_home);
                 if let Some(p) = goal.groups.get_mut(&0) {
                     p.size = DEFAULT_GROUP_SIZE;
                 }
@@ -396,10 +418,31 @@ impl World {
         goal
     }
 
+    /// The home point of a multiplayer goal 7 / 8 clan (0x00775D70 / 0x00777A10 with 0x0076C990
+    /// -> 0x0069AF70, AI-01-55 / AI-01-60): the AI tool's homepoint list is every map object of
+    /// type 0x9ED (the creep camps' spawn object) in cell order, y outer then x inner; the clan's
+    /// entry is index `clan - 2`. An entry of (0, 0) or none logs "No Homepoint for clan %i" and
+    /// takes the map's middle (size / 2 on both axes). The shipped `AiFreeGame.lua` names no
+    /// HomePoint key: the list is the only source of these goals' home.
+    fn mp_home_point(&self, id: u8, size: u16) -> Cell {
+        let mut camps: Vec<Cell> = self
+            .map_objects
+            .iter()
+            .filter(|o| o.kind == SPAWN_CAMP_OBJECT)
+            .map(|o| o.cell)
+            .collect();
+        camps.sort_by_key(|c| (c.y, c.x));
+        match camps.get(usize::from(id.saturating_sub(2))) {
+            Some(&c) if c != Cell::default() => c,
+            _ => Cell::new(size / 2, size / 2),
+        }
+    }
+
     /// The Agressive goal's init from `Ai.lua` (0x00770CC0); a Defensive table is read with the
     /// keys the two share (AI-01-14, draft).
     fn read_agressive(
         &self,
+        id: u8,
         table: Option<&AiTable>,
         kind: GoalKind,
         clan: &mut Clan,
@@ -407,6 +450,10 @@ impl World {
     ) -> Agressive {
         let mut a = Agressive::default();
         clan.home = HomePoint::default();
+        let mp_home = (kind == GoalKind::AgressiveMp).then(|| self.mp_home_point(id, size));
+        if let Some(home) = mp_home {
+            clan.home.cell = home;
+        }
         // A campaign goal counts its table only when its `Goal` names it; the multiplayer goal
         // reads its file's table whatever it holds (AI-01-36).
         let Some(t) = table.filter(|t| kind == GoalKind::AgressiveMp || int(t, "Goal") == 4) else {
@@ -448,13 +495,15 @@ impl World {
         if home_range != 0 {
             clan.home.range = home_range.clamp(0, 255) as u8;
         }
-        let mut home = sub(t, "HomePoint")
-            .map(|h| (clamp_u16(int(h, "x")), clamp_u16(int(h, "y"))))
-            .unwrap_or((0, 0));
-        if home == (0, 0) {
-            home = (size / 2, size / 2);
+        if mp_home.is_none() {
+            let mut home = sub(t, "HomePoint")
+                .map(|h| (clamp_u16(int(h, "x")), clamp_u16(int(h, "y"))))
+                .unwrap_or((0, 0));
+            if home == (0, 0) {
+                home = (size / 2, size / 2);
+            }
+            clan.home.cell = Cell::new(home.0.min(size), home.1.min(size));
         }
-        clan.home.cell = Cell::new(home.0.min(size), home.1.min(size));
         let area = sub(t, "AreaRange").map(rect).and_then(|(x0, y0, x1, y1)| {
             let usable = (x0, y0, x1, y1) != (0, 0, 0, 0)
                 && x0 != x1
@@ -507,6 +556,12 @@ impl World {
         } else {
             PLAYER_CLAN
         };
+        // The Agressive init stores vtable slot 21's answer at +0xF8 right after reading the
+        // enemy clan (0x00770CC0 and 0x00775D70 both call it): 0 when a multiplayer team has no
+        // player with a special object yet; the decision asks again while the slot is not live
+        // and the goal is not ready. The Defensive init (0x00773B20 / 0x00777A10) calls no such
+        // slot; its stored word stays 0 until the first decision.
+        a.enemy_player = self.resolve_enemy_slot(clan.enemy, kind == GoalKind::AgressiveMp);
         a.random = self.ai.script.random;
         a.seed = clamp_u16(self.ai.script.random_seed);
         a
@@ -691,8 +746,14 @@ impl World {
             .is_some_and(|f| valid(f) && f.ai_flags & ai_flags::ALARMED != 0);
         let mut ready_due = false;
         if d.ready_since == 0 {
-            if self.enemy_ready(clan.enemy) {
-                d.ready_since = now;
+            let mp = clan.goal.kind == GoalKind::DefensiveMp;
+            match self.enemy_ready_stored(clan.enemy, mp, &mut d.enemy_player) {
+                None => {
+                    clan.goal.detail = GoalDetail::Defensive(d);
+                    return;
+                }
+                Some(true) => d.ready_since = now,
+                Some(false) => {}
             }
         } else {
             // The first attack leaves once the enemy has been ready longer than
@@ -766,8 +827,8 @@ impl World {
             return;
         }
         let mut activity = Activity::attack(view.enemy, d.range);
-        if let Activity::Attack { target: t, .. } = &mut activity {
-            *t = target;
+        if let Activity::Attack { preset, .. } = &mut activity {
+            *preset = target;
         }
         let id = self.make_group(goal, kind::ATTACK, size, activity);
         self.fill_wave(goal, id, size);
@@ -906,19 +967,41 @@ impl World {
         }
     }
 
-    /// Whether the enemy player is ready to be scouted and attacked (0x007708E0): an AI clan
-    /// always is; a player clan once a player of its team holds an object
-    /// ([`World::enemy_player`]'s object test, 0x006A27A0).
-    fn enemy_ready(&self, enemy: u8) -> bool {
+    /// Whether the enemy is ready to be scouted and attacked (0x007708E0 / 0x00773630 head),
+    /// against the goal's stored enemy player slot (`+0xF8` / `+0x104`): an AI clan below 28 is
+    /// ready at once; a player team needs the stored slot to be a live player whose
+    /// special-object list holds an object other than 0x301 / 0x309. While the stored slot is
+    /// not live the decision asks vtable slot 21 again and stores the answer; `None` is that
+    /// answer being no live player either (the decision returns at once). Once the slot is live
+    /// it is kept even when the player holds nothing - and once ready the callers never ask
+    /// again, so a player who loses the last monument stays the target.
+    fn enemy_ready_stored(&self, enemy: u8, mp: bool, slot: &mut u16) -> Option<bool> {
         if enemy < PLAYER_CLAN {
-            return true;
+            return Some(true);
         }
-        let Some(team) = enemy.checked_sub(PLAYER_CLAN) else {
-            return false;
+        if !self.player_slot_live(*slot) {
+            *slot = self.resolve_enemy_slot(enemy, mp);
+            if !self.player_slot_live(*slot) {
+                return None;
+            }
+        }
+        Some(self.player_holds_objects(*slot))
+    }
+
+    /// The enemy player a goal's wave acts for: the slot the goal stored (kept even after the
+    /// player's objects are gone), or, when no slot is stored (a goal made without its detail,
+    /// or a loaded Defensive goal, whose stored word is not in the engine's save image), the
+    /// slot 21 answer for the goal's kind.
+    pub(crate) fn goal_enemy_player(&self, goal: &Goal, enemy: u8) -> Option<u16> {
+        let stored = match &goal.detail {
+            GoalDetail::Agressive(a) => a.enemy_player,
+            GoalDetail::Defensive(d) => d.enemy_player,
+            _ => 0,
         };
-        self.team_players(team)
-            .into_iter()
-            .any(|p| self.player_holds_objects(p))
+        if stored != 0 {
+            return Some(stored);
+        }
+        self.enemy_player(enemy, goal.kind)
     }
 
     /// The players of team `team`, ascending (the engine walks its player slots in order), by
@@ -930,12 +1013,26 @@ impl World {
     /// and keeps its own default.
     fn team_players(&self, team: u8) -> Vec<u16> {
         let mut owners: std::collections::BTreeMap<u16, u8> = self.player_clans.clone();
-        owners.entry(super::CAMPAIGN_PLAYER).or_insert(0);
+        if !owners.contains_key(&super::CAMPAIGN_PLAYER)
+            && self.player_present(super::CAMPAIGN_PLAYER)
+        {
+            owners.insert(super::CAMPAIGN_PLAYER, 0);
+        }
         owners
             .into_iter()
             .filter(|&(o, byte)| o != 0 && byte == team)
             .map(|(o, _)| o)
             .collect()
+    }
+
+    /// Whether a player has anything of its own in the world (a figure or an object): the
+    /// seat of the campaign player (owner 1, team byte 0) when the lobby table does not name
+    /// it. A released campaign player has nothing left (its figures changed owner and its
+    /// objects are gone).
+    fn player_present(&self, owner: u16) -> bool {
+        self.figures()
+            .any(|(_, f)| !f.is_free() && f.owner == owner)
+            || self.rts.monuments.values().any(|m| m.owner == owner)
     }
 
     /// Whether a player holds an object the goals count (0x006A27A0's list, less the ignored
@@ -947,27 +1044,48 @@ impl World {
             .any(|m| m.owner == owner && !IGNORED_OBJECTS.contains(&m.kind))
     }
 
-    /// The player a goal's player clan names (vtable slot 21, 0x00775C80 / 0x00777920,
-    /// AI-01-36, MP-02-07): clan `0x1C + t` (`Player`, `Player2`, ... of `AiHelper.lua`) is the
-    /// **first player of team byte `t`** that holds an object. Ours, for a player of the team
-    /// with no object left: the first of them whose avatar lives (the wave still finds the
-    /// avatar, as before teams). `None` for an AI clan or a team nobody plays. Resolved at each
-    /// use, in player order (deterministic); the engine resolves at `InitByScript` and keeps the
-    /// id at goal `+0xF8` - with one human per team the two agree.
-    pub(crate) fn enemy_player(&self, enemy: u8) -> Option<u16> {
-        let team = enemy.checked_sub(PLAYER_CLAN)?;
-        let players = self.team_players(team);
-        players
-            .iter()
-            .copied()
-            .find(|&p| self.player_holds_objects(p))
-            .or_else(|| {
-                players.into_iter().find(|&p| {
-                    crate::experience::avatar_of(self, p)
-                        .and_then(|i| self.figure(i))
-                        .is_some_and(super::valid)
-                })
-            })
+    /// Whether a player holds any object of its special-object list (the player record's vector
+    /// at `+0x151`, 0x006A27A0 / GetMonumentList: the claimed monuments and owned bindstones).
+    /// The multiplayer goals' slot 21 (0x00775C80 / 0x00777920) reads only whether that list is
+    /// empty - no kind is filtered there, unlike the readiness test (0x007708E0 drops 0x301 and
+    /// 0x309).
+    fn player_owns_special_object(&self, owner: u16) -> bool {
+        self.rts.monuments.values().any(|m| m.owner == owner)
+    }
+
+    /// Whether a player slot is a live player for vtable slot 21: the player record's live
+    /// byte +10. Ours: a seat of the lobby's table (`player_clans`), or the campaign player
+    /// (owner 1, byte 0) while it has anything of its own in the world.
+    fn player_slot_live(&self, slot: u16) -> bool {
+        if slot == 0 || slot >= 200 {
+            return false;
+        }
+        self.player_clans.contains_key(&slot)
+            || slot == super::CAMPAIGN_PLAYER && self.player_present(slot)
+    }
+
+    /// Vtable slot 21 of a goal (the player a player-clan enemy names), without the stored
+    /// value: clan `0x1C + t` (`Player`, `Player2`, ... of `AiHelper.lua`) walks the player slots
+    /// of team byte `t` (`+0x14E`, 0xFF for slot 0) and takes the first live slot. The campaign
+    /// goals - Agressive 0x00770BF0, Defensive 0x007739B0 - have **no object test**; the
+    /// multiplayer goals - AgressiveMP 0x00775C80, DefensiveMP 0x00777920 - require the
+    /// player's special-object list not empty (0x006A27A0, any kind). 0 when none.
+    fn resolve_enemy_slot(&self, enemy: u8, mp: bool) -> u16 {
+        let Some(team) = enemy.checked_sub(PLAYER_CLAN) else {
+            return 0;
+        };
+        self.team_players(team)
+            .into_iter()
+            .find(|&p| self.player_slot_live(p) && (!mp || self.player_owns_special_object(p)))
+            .unwrap_or(0)
+    }
+
+    /// The slot 21 answer for a goal kind: [`Self::resolve_enemy_slot`] with the object test of
+    /// the multiplayer goals only. `None` for an AI clan or a team with no such player.
+    pub(crate) fn enemy_player(&self, enemy: u8, kind: GoalKind) -> Option<u16> {
+        let mp = matches!(kind, GoalKind::AgressiveMp | GoalKind::DefensiveMp);
+        let slot = self.resolve_enemy_slot(enemy, mp);
+        (slot != 0).then_some(slot)
     }
 
     /// Agressive (0x007708E0, AI-01-10).
@@ -978,7 +1096,10 @@ impl World {
             return;
         };
         if !a.ready {
-            a.ready = self.enemy_ready(clan.enemy);
+            let mp = clan.goal.kind == GoalKind::AgressiveMp;
+            if self.enemy_ready_stored(clan.enemy, mp, &mut a.enemy_player) == Some(true) {
+                a.ready = true;
+            }
         }
         if a.ready {
             let pool = clan.goal.pool;
@@ -1118,13 +1239,18 @@ impl World {
                 return;
             }
         }
+        // 0x00772AE0: with AttackGroupSize 0 the surplus above MinimalHomePointCrew leaves (none
+        // when the pool is not above it); with a non-zero size the wave leaves only when the
+        // surplus equals it exactly (a smaller surplus returns; a larger one falls past the
+        // launch test) - ai225 corrected the "at least" reading.
+        let surplus = pool_len.saturating_sub(a.min_crew);
         let size = if a.attack_size == 0 {
-            if pool_len <= a.min_crew {
+            if surplus == 0 {
                 return;
             }
-            pool_len - a.min_crew
+            surplus
         } else {
-            if pool_len.saturating_sub(a.min_crew) < a.attack_size {
+            if surplus != a.attack_size {
                 return;
             }
             a.attack_size

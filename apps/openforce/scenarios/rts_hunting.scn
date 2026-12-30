@@ -54,7 +54,8 @@ speed 1
 wait 2s
 capture hunter_out
 # SOUND (r51): the hunter's shot cue (`battle_fire_arrow`, the `sound =` of
-# `object_figure_init.lua`'s `kGdJobHunterHitTarget`) in the tick-by-tick sound log of the hunt.
+# `object_figure_init.lua`'s `kGdJobHunterHitTarget`) is watched in the tick-by-tick sound log of
+# the hunt; the watch writes the log, it is not asserted here (the scene checks the delivery).
 watch 600 sound.played
 speed 12
 wait_until rts.stock.food >= 10 within 400s

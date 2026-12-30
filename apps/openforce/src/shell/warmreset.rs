@@ -42,8 +42,8 @@ impl Shell {
         // A scenario's `set map` or a portal left a different map: the reset is for the run's
         // start map (the scenarios that name one are cold).
         crate::scenario::warm::begin_reset();
-        let built = self.build_game(None)?;
-        let total: f64 = built.phases.iter().map(|(_, ms)| *ms).sum();
+        let built = self.build_game(None, super::loading::LoadNotice::None)?;
+        let total = super::loading::clock_ms(&built.phases);
         self.note(format!(
             "warm reset: the map built again in {} phases, {:.0} ms",
             built.phases.len(),

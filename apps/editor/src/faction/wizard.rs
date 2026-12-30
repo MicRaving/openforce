@@ -161,8 +161,9 @@ fn plan_faction_now(doc: &TableDoc, request: &CreateFaction) -> Result<PlannedFa
         // The footprints are written as the loader's `outline_sets` overlays on Save
         // (`ScriptArtifacts`), so a copied building keeps the source's footprint.
         builder.report.warnings.push(format!(
-            "Save also writes {} ground outline(s) of the copied buildings",
-            builder.report.outline_rows.len()
+            "Save also writes {} ground outline{} of the copied buildings",
+            builder.report.outline_rows.len(),
+            crate::ui::widgets::plural_suffix(builder.report.outline_rows.len())
         ));
     }
     let mut artifacts = crate::faction::artifacts::ScriptArtifacts::capture(
@@ -315,6 +316,88 @@ pub fn add_building_from(
         warnings,
         artifacts,
     })
+}
+
+/// One research row added to a race's building from the game's library.
+#[derive(Clone, Debug)]
+pub struct AddedUpgrade {
+    pub step: String,
+}
+
+/// Copy one shipped research row (2036) onto `building` of `race` as a new row: its costs, time,
+/// icon mesh and descriptions are copied, its name text gets the copy suffix, and its extension
+/// row (2035) names the engine upgrade whose family and summon it plays (FACTION-01). One History
+/// step; a refusal changes nothing.
+pub fn add_upgrade_from(
+    doc: &mut TableDoc,
+    race: u8,
+    building: u16,
+    source: u16,
+) -> Result<AddedUpgrade, String> {
+    if !doc.row_exists(BUILDINGS, i64::from(building)) {
+        return Err(format!("there is no building {building}"));
+    }
+    if u8_field(doc, BUILDINGS, i64::from(building), "RaceID") != race {
+        return Err(format!(
+            "building {building} is not a building of race {race}"
+        ));
+    }
+    if !doc.row_exists(UPGRADES, i64::from(source)) {
+        return Err(format!("there is no research row {source} to add"));
+    }
+    let mut builder = Builder::new(doc);
+    let new = builder.allocate(UPGRADES, u16::MAX, true)?;
+    let new = u16::try_from(new).map_err(|_| "the new upgrade id is not a u16".to_string())?;
+    builder.copy_row(
+        UPGRADES,
+        i64::from(source),
+        i64::from(new),
+        |field, value| match field {
+            "BuildingID" => Some(Value::from(i64::from(building))),
+            _ => integer(value),
+        },
+        &["StringID"],
+        &["UIExtTTId"],
+        Some(" (copy)"),
+    )?;
+    let engine = if doc.row_exists(UPGRADE_EXTENSION, i64::from(source)) {
+        match u16_field(doc, UPGRADE_EXTENSION, i64::from(source), "EngineUpgrade") {
+            0 => source,
+            engine => engine,
+        }
+    } else {
+        source
+    };
+    builder.edits.rows.insert(
+        (UPGRADE_EXTENSION, i64::from(new)),
+        FieldEdits::from([
+            ("UpgradeID".to_string(), Value::from(i64::from(new))),
+            ("EngineUpgrade".to_string(), Value::from(i64::from(engine))),
+        ]),
+    );
+    let edits = builder.edits;
+    let mut preview = TableDoc::new(doc.baseline().clone());
+    preview
+        .merge_doc_edits(doc.doc_edits())
+        .map_err(|error| error.to_string())?;
+    preview
+        .merge_doc_edits(&edits)
+        .map_err(|error| error.to_string())?;
+    let name = doc.display_name(UPGRADES, i64::from(source));
+    let step = format!(
+        "race {race}: added research {} (#{new})",
+        if name.trim().is_empty() {
+            format!("#{source}")
+        } else {
+            name.trim().to_string()
+        }
+    );
+    doc.as_step(
+        crate::ui::history::Step::new(crate::ui::history::Owner::Faction, step.clone()),
+        |doc| doc.merge_doc_edits(&edits),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(AddedUpgrade { step })
 }
 
 /// Copy one shipped unit into `race`: its creature takes the race, the unit gets a fresh row, its
@@ -1031,8 +1114,9 @@ impl<'a> Builder<'a> {
         if starters.len() < 3 {
             // Fewer start roots is the data's shape, not an error: the kit takes what exists.
             self.report.warnings.push(format!(
-                "race {template} has {} start building(s) without a prerequisite, not three",
-                starters.len()
+                "race {template} has {} start building{} without a prerequisite, not three",
+                starters.len(),
+                crate::ui::widgets::plural_suffix(starters.len())
             ));
         }
         let rune = source_model
@@ -1305,19 +1389,32 @@ impl<'a> Builder<'a> {
         }
         if self.doc.resolve(TEXT, "Language").is_some() {
             for language in self.doc.languages() {
-                // A column whose code page lacks a letter of the English words gets no row.
-                if present.contains(&language)
-                    || sf_data::language::encode_text(&fallback, language).is_none()
-                {
+                // A column whose code page lacks a letter of the English words still gets its
+                // row (looks27): the letters that do not encode are written as '?', so the
+                // modder sees the language's row and corrects it, instead of the language going
+                // missing from the kit's names.
+                if present.contains(&language) {
                     continue;
                 }
+                let words = match sf_data::language::encode_text(&fallback, language) {
+                    Some(_) => fallback.clone(),
+                    None => {
+                        // The '?' write stays (looks27), but the modder hears about it now.
+                        self.report.warnings.push(unencodable_warning(
+                            &fallback,
+                            language,
+                            "copied as",
+                        ));
+                        sanitised_for(&fallback, language)
+                    }
+                };
                 let mut row = FieldEdits::new();
                 for field in self.doc.fields(TEXT) {
                     let value = match field.name {
                         "ID" => Value::from(i64::from(new)),
                         "Language" => Value::from(i64::from(language)),
                         name if name == text_field => {
-                            Value::String(copy_suffix(self.doc, &fallback, suffix, language))
+                            Value::String(copy_suffix(self.doc, &words, suffix, language))
                         }
                         _ => crate::dbedit::model::default_value(field.kind),
                     };
@@ -1359,12 +1456,24 @@ impl<'a> Builder<'a> {
         } else {
             "Text"
         };
-        // A language whose code page lacks a letter of the new name keeps no row.
+        // A language whose code page lacks a letter of the new name keeps no row — but the
+        // modder is told which languages dropped and which letters caused it, instead of the
+        // language going missing from the kit's names in silence.
+        let mut dropped: Vec<u8> = Vec::new();
         rows.retain(|row| {
             let language =
                 crate::dbedit::model::row_language(row).unwrap_or(sf_data::language::ENGLISH);
-            sf_data::language::encode_text(words, language).is_some()
+            let encodes = sf_data::language::encode_text(words, language).is_some();
+            if !encodes {
+                dropped.push(language);
+            }
+            encodes
         });
+        for language in &dropped {
+            self.report
+                .warnings
+                .push(unencodable_warning(words, *language, "kept no row for"));
+        }
         if rows.is_empty() {
             return Err(format!(
                 "no language of the text table can store the name '{words}'"
@@ -1635,6 +1744,42 @@ fn integer(value: &Value) -> Option<Value> {
     value.as_i64().map(Value::from)
 }
 
+/// The warning for a name a language's code page cannot hold: the letters that do not encode,
+/// named with the language. `faction/view.rs` draws `report.warnings` on the wizard's review.
+fn unencodable_warning(words: &str, language: u8, consequence: &str) -> String {
+    let name = sf_data::language::language(language)
+        .map_or_else(|| format!("language {language}"), |l| l.name.to_string());
+    let mut letters: Vec<char> = Vec::new();
+    for ch in words.chars() {
+        if !letters.contains(&ch)
+            && sf_data::language::encode_text(&ch.to_string(), language).is_none()
+        {
+            letters.push(ch);
+        }
+    }
+    let listed = letters
+        .iter()
+        .map(|ch| format!("'{ch}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("'{words}': the {name} code page has no {listed}, so it {consequence}")
+}
+
+/// The words with every character `language`'s code page cannot hold replaced by '?'
+/// (looks27): a name still gets its language's row for the modder to correct.
+fn sanitised_for(words: &str, language: u8) -> String {
+    words
+        .chars()
+        .map(|ch| {
+            if sf_data::language::encode_text(&ch.to_string(), language).is_some() {
+                ch
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
 fn copy_suffix(doc: &TableDoc, words: &str, suffix: &str, language: u8) -> String {
     let field = if doc.resolve(TEXT, "String").is_some() {
         doc.resolve(TEXT, "String")
@@ -1810,10 +1955,12 @@ mod tests {
             for (old, new) in &one.report.items {
                 assert_ne!(old, new);
             }
-            assert!(
-                one.checklist.is_complete(),
-                "race {source}: {:?}",
-                one.checklist.failures().collect::<Vec<_>>()
+            let failures: Vec<&str> = one.checklist.failures().map(|item| item.id).collect();
+            assert_eq!(
+                failures,
+                vec!["faction.names"],
+                "race {source}: the copied texts still carry '(copy)' until renamed; every other \
+                 check passes"
             );
             assert!(!one.report.outline_rows.is_empty());
             assert!(crate::dbedit::factions::validate(&doc).is_empty());
@@ -1867,7 +2014,16 @@ mod tests {
             CreateFaction::new(FactionTemplate::Copy(1), "Copyfolk".to_string(), None),
         )
         .unwrap();
-        assert!(created.checklist.is_complete());
+        // The copied texts still carry the wizard's `(copy)` suffix; the fixture is a playable
+        // kit, so every other check passes and the names check is the one reported.
+        assert_eq!(
+            created
+                .checklist
+                .failures()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec!["faction.names"]
+        );
         crate::dbedit::overlay::write_overlay(doc.doc_edits(), &moddir).unwrap();
         for (chunk, text) in
             crate::faction::artifacts::outline_overlays(&created.report.outline_rows)
@@ -1890,8 +2046,8 @@ mod tests {
         )
         .unwrap();
 
-        // The map: Coop_02_light, its human monument nearest the first start point re-kinded to
-        // the copy's monument (the 0x1E record `{x u16, y u16, ObjectID u16, ..}`).
+        // The map: Coop_02_light, its human monument nearest the first start point moved to
+        // the copy's monument kind (the 0x1E record `{x u16, y u16, ObjectID u16, ..}`).
         let monument = created.report.monument.unwrap();
         let source = corpus
             .join("map")
@@ -1942,8 +2098,265 @@ mod tests {
         );
     }
 
-    /// EDT-04 (round 25): a blank faction is the minimal kit — a small headquarters, one worker
-    /// rune with its creature and three start buildings — so it passes the worker, the building
+    /// The fixture of the `undead146_play` and `undead146_ai` game scenarios: the Undead example
+    /// (the committed recipe `examples/undead-faction/recipe.json` built against the player's
+    /// install by [`crate::faction::undead_example::build`], never committed) copied into a mods
+    /// root under `target/undead146/mods_undead146`, plus
+    /// two free-game map copies of `Coop_02_light` with the seat markers and nearest monuments
+    /// re-labelled for the Undead race (race 7) read from the example's own overlays.
+    /// Run: `cargo test -p editor --bin editor generate_undead_fixture -- --ignored`.
+    #[test]
+    #[ignore = "generator: writes target/undead146/mods_undead146 for the undead146 game scenarios"]
+    fn generate_undead_fixture() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS").map(std::path::PathBuf::from)
+        else {
+            println!("skip: SPELLFORCE_CORPUS is absent");
+            return;
+        };
+        let Some(install) = std::env::var_os("SPELLFORCE_INSTALL").map(std::path::PathBuf::from)
+        else {
+            println!("skip: SPELLFORCE_INSTALL is absent");
+            return;
+        };
+        let out =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/undead146/mods_undead146");
+        let _ = std::fs::remove_dir_all(&out);
+        let moddir = out.join("mod").join("undead");
+        crate::faction::undead_example::build(&install, &moddir).unwrap();
+        let _ = std::fs::remove_file(moddir.join("undead.sfedit"));
+        std::fs::write(
+            out.join("mods.json"),
+            r#"{ "mods": [ { "id": "undead", "path": "mod/undead" } ] }"#,
+        )
+        .unwrap();
+        let text_id = overlay_field(&moddir.join("data").join("2022.json"), 7, "StringID")
+            .expect("race 7 StringID") as u16;
+        let monument = overlay_field(&moddir.join("data").join("2037.json"), 7, "MonumentObject")
+            .expect("race 7 MonumentObject") as u16;
+        let source = corpus
+            .join("map")
+            .join("lanfreegame")
+            .join("Coop_02_light.map");
+        let mapdir = moddir.join("map").join("lanfreegame");
+        std::fs::create_dir_all(&mapdir).unwrap();
+        // The resource-rich start (seat 0, near stone and wood) carries the Undead race on both
+        // maps: the play map's human is that seat; the AI map moves the human to seat 1 and puts a
+        // computer player on seat 0.
+        for map_name in ["Mod_Undead_Play.map", "Mod_Undead_AI.map"] {
+            let mut map = sf_map::MapDocument::load(&source).unwrap();
+            let markers = map
+                .views
+                .lightmap
+                .as_ref()
+                .and_then(|l| l.markers.as_ref())
+                .cloned()
+                .unwrap();
+            let seats = markers.seats();
+            let chosen = *seats.first().expect("seat 0");
+            patch_map_label(
+                &mut map,
+                &markers,
+                chosen.x,
+                chosen.y,
+                chosen.label_id,
+                text_id,
+            );
+            let special = map
+                .views
+                .specials
+                .iter()
+                .filter(|s| (0x303..=0x308).contains(&s.object_id()))
+                .map(|s| (s.id_low, s.id_high, s.object_id()))
+                .min_by_key(|(x, y, _)| {
+                    u32::from(x.abs_diff(chosen.x)).pow(2) + u32::from(y.abs_diff(chosen.y)).pow(2)
+                })
+                .expect("a monument on the map");
+            patch_map_special(&mut map, special.0, special.1, special.2, monument);
+            println!(
+                "{map_name}: seat 0 at ({}, {}) label {} -> {text_id}; monument ({}, {}) kind {:#x} -> {monument:#x}",
+                chosen.x, chosen.y, chosen.label_id, special.0, special.1, special.2
+            );
+            std::fs::write(mapdir.join(map_name), map.encode()).unwrap();
+        }
+        println!(
+            "wrote {}: race 7 label text {text_id}, monument {monument:#x}",
+            out.display()
+        );
+    }
+
+    /// The fixture of the faction167 game scenarios (FACTION-02): the Undead example as the mod
+    /// `undead` (race 7, unchanged, built from the committed recipe against the install) and a
+    /// second race made from it with the editor's own copy
+    /// (`FactionTemplate::Copy(7)`, race 8 "Revenants", a monument kind of its own) as the mod
+    /// `revenant`, under `target/faction167/mods_faction167`. Neither ships a map: the scenarios
+    /// choose both races on the shipped free-game maps.
+    /// Run: `cargo test -p editor --bin editor generate_two_race_fixture -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "generator: writes target/faction167/mods_faction167 for the faction167 scenarios"]
+    fn generate_two_race_fixture() {
+        let Some(mut doc) = corpus_doc() else {
+            println!("skip: SPELLFORCE_INSTALL is absent or unreadable");
+            return;
+        };
+        let install = std::env::var_os("SPELLFORCE_INSTALL").map(std::path::PathBuf::from);
+        let out =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/faction167/mods_faction167");
+        let _ = std::fs::remove_dir_all(&out);
+        let undead = out.join("mod").join("undead");
+        crate::faction::undead_example::build(
+            install.as_deref().expect("SPELLFORCE_INSTALL is read"),
+            &undead,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(undead.join("undead.sfedit"));
+        let adopted = crate::dbedit::overlay::read_changes(&mut doc, &undead).unwrap();
+        assert!(adopted > 0, "the Undead overlays are read");
+        // The second mod's Lua art files start from the Undead's (the later mount shadows the
+        // whole file, so they must keep the Undead's rows beside the copy's).
+        let second = out.join("mod").join("revenant");
+        copy_fixture_dir(&undead.join("script"), &second.join("script")).unwrap();
+        let created = create_faction(
+            &mut doc,
+            CreateFaction::new(
+                FactionTemplate::Copy(7),
+                "Revenants".to_string(),
+                Some(undead.clone()),
+            ),
+        )
+        .unwrap();
+        println!(
+            "checklist failures: {:?}",
+            created
+                .checklist
+                .failures()
+                .map(|item| item.id)
+                .collect::<Vec<_>>()
+        );
+        crate::dbedit::overlay::write_overlay(doc.doc_edits(), &second).unwrap();
+        created.artifacts.write(&second).unwrap();
+        std::fs::write(
+            second.join("sfmod.json"),
+            r#"{ "id": "revenant", "name": "Revenants (a copy of the Undead)", "version": "0.1.0", "depends": ["undead"] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("mods.json"),
+            r#"{ "mods": [ { "id": "undead", "path": "mod/undead" }, { "id": "revenant", "path": "mod/revenant" } ] }"#,
+        )
+        .unwrap();
+        println!(
+            "wrote {}: race {} (from {:?}), monument {:?} (from {:?}), {} buildings, {} units, warnings {:?}",
+            out.display(),
+            created.report.race,
+            created.report.source,
+            created.report.monument,
+            created.report.source_monument,
+            created.report.buildings.len(),
+            created.report.units.len(),
+            created.report.warnings
+        );
+        assert_eq!(created.report.source, Some(7));
+        assert!(created.report.monument.is_some_and(|m| m != 0x1000));
+    }
+
+    fn copy_fixture_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let path = entry.path();
+            let target = to.join(entry.file_name());
+            if path.is_dir() {
+                copy_fixture_dir(&path, &target)?;
+            } else {
+                std::fs::copy(&path, &target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// One row's integer field in a project overlay (`data/<chunk>.json`).
+    fn overlay_field(path: &Path, key: i64, field: &str) -> Option<i64> {
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        value
+            .get("rows")?
+            .as_array()?
+            .iter()
+            .find(|row| row.get("key").and_then(|k| k.as_i64()) == Some(key))
+            .and_then(|row| row.get("fields")?.get(field)?.as_i64())
+    }
+
+    /// Rewrite one `0x35` marker's label id in the chunk's raw lightmap prefix.
+    fn patch_map_label(
+        map: &mut sf_map::MapDocument,
+        markers: &sf_map::LightmapPrefix,
+        x: u16,
+        y: u16,
+        old_label: u16,
+        new_label: u16,
+    ) {
+        let chunk = map
+            .chunks
+            .iter_mut()
+            .find(|c| c.base_id == 0x35)
+            .expect("lightmap chunk");
+        let payload = &mut chunk.payload;
+        let mut at = 0usize;
+        let mut found = false;
+        for group in &markers.groups {
+            at += 4;
+            for marker in group {
+                if !found && (marker.x, marker.y, marker.label_id) == (x, y, old_label) {
+                    payload[at + 4..at + 6].copy_from_slice(&new_label.to_le_bytes());
+                    found = true;
+                }
+                at += 6;
+                if markers.tagged {
+                    for _ in 0..2 {
+                        let len = u32::from_le_bytes([
+                            payload[at],
+                            payload[at + 1],
+                            payload[at + 2],
+                            payload[at + 3],
+                        ]) as usize;
+                        at += 4 + len * 2;
+                    }
+                }
+            }
+        }
+        assert!(
+            found,
+            "marker ({x},{y},{old_label}) not in the lightmap prefix"
+        );
+    }
+
+    /// Rewrite one `0x1E` special's object kind (the record `{x u16, y u16, ObjectID u16, ..}`).
+    fn patch_map_special(
+        map: &mut sf_map::MapDocument,
+        x: u16,
+        y: u16,
+        old_kind: u16,
+        new_kind: u16,
+    ) {
+        let chunk = map
+            .chunks
+            .iter_mut()
+            .find(|c| c.base_id == 0x1E)
+            .expect("specials chunk");
+        let needle: Vec<u8> = [x, y, old_kind]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let at = chunk
+            .payload
+            .windows(6)
+            .position(|w| w == needle.as_slice())
+            .expect("special record");
+        chunk.payload[at + 4..at + 6].copy_from_slice(&new_kind.to_le_bytes());
+    }
+
+    /// EDT-04 (round 25): a blank faction is the minimal kit - a small headquarters, one worker
+    /// rune with its creature and three start buildings - so it passes the worker, the building
     /// costs and the reachability checks and fails only the pieces a modder still adds.
     /// EDT-04's Review step: the plan is the real allocation on a preview document, so it names
     /// the ids the creation then writes and leaves the document untouched.
@@ -2061,7 +2474,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(created.checklist.items.len(), 12);
-        assert_eq!(created.checklist.passed, 7);
+        assert_eq!(created.checklist.passed, 6);
         let failed: BTreeSet<&str> = created.checklist.failures().map(|item| item.id).collect();
         assert_eq!(
             failed,
@@ -2070,6 +2483,7 @@ mod tests {
                 "faction.monument",
                 "faction.army",
                 "faction.start",
+                "faction.names",
                 "faction.icons",
             ])
         );
@@ -2131,5 +2545,83 @@ mod tests {
                 .unwrap()
                 .passed
         );
+    }
+
+    /// A name a code page cannot hold still gets its language's row (looks27): the letters that
+    /// do not encode are written as '?', the rest survive.
+    #[test]
+    fn a_name_a_code_page_cannot_hold_is_sanitised_not_dropped() {
+        // Cyrillic has no place in cp1252 (English, language 1); Latin letters do.
+        let words = "Nachtjaeger жж";
+        let out = sanitised_for(words, sf_data::language::ENGLISH);
+        assert_eq!(out, "Nachtjaeger ??");
+        // Every letter encodable: unchanged.
+        assert_eq!(
+            sanitised_for("Nachtjaeger", sf_data::language::ENGLISH),
+            "Nachtjaeger"
+        );
+    }
+
+    /// A name a code page cannot hold is not written or dropped in silence: the warning names
+    /// the language and the letters that do not encode (the review step draws the warnings, and
+    /// the rename path pushes the same lines).
+    #[test]
+    fn an_unencodable_name_warns_with_the_language_and_the_letters() {
+        let warning = unencodable_warning("Süßfrucht", 5, "keeps no row");
+        assert!(warning.contains("Russian"), "{warning}");
+        assert!(warning.contains("'ß'"), "{warning}");
+        assert!(warning.contains("'ü'"), "{warning}");
+        assert!(warning.contains("keeps no row"), "{warning}");
+        // 'o' encodes in cp1251, so it is not named as the cause.
+        assert!(!warning.contains("'o'"), "{warning}");
+
+        let Some(mut doc) = corpus_doc() else {
+            println!("skip: SPELLFORCE_INSTALL is absent or unreadable");
+            return;
+        };
+        // 'ß' and 'ü' have no place in cp1251 (Russian); cp1250 (Polish) holds them, so the
+        // copied race keeps six languages and the report says the one that dropped.
+        let created = create_faction(
+            &mut doc,
+            CreateFaction::new(FactionTemplate::Copy(1), "Süßfrucht".to_string(), None),
+        )
+        .unwrap();
+        let text = doc
+            .value_of(RACES, i64::from(created.report.race), "StringID")
+            .and_then(|value| value.as_i64())
+            .expect("the race names its text");
+        let text = u16::try_from(text).unwrap();
+        println!(
+            "probe doc-langs={:?} text-langs={:?}",
+            doc.languages(),
+            doc.text_languages(text)
+        );
+        // 'ß' and 'ü' have no place in cp1251 (Russian); cp1250 (Polish) holds both and keeps
+        // its row, and the creation's report says the one language that dropped.
+        let warned: Vec<&str> = created
+            .report
+            .warnings
+            .iter()
+            .filter(|warning| warning.contains("Süßfrucht"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(warned.len(), 1, "{:?}", created.report.warnings);
+        assert!(warned[0].contains("'ß'"), "{:?}", created.report.warnings);
+        assert!(warned[0].contains("'ü'"));
+        assert!(warned[0].contains("Russian"));
+        // The dropped language's row is gone; Polish's is there with the name.
+        for (language, words) in doc.text_languages(text) {
+            assert_ne!(language, 5, "Russian kept a row it cannot encode");
+            assert!(words.contains("Süßfrucht"), "{words}");
+        }
+        assert_eq!(
+            doc.text_languages(text)
+                .iter()
+                .find(|(language, _)| *language == 6)
+                .map(|(_, words)| words.as_str()),
+            Some("Süßfrucht"),
+            "Polish keeps its row"
+        );
+        assert!(doc.text_languages(text).len() >= 6);
     }
 }

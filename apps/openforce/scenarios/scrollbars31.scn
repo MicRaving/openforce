@@ -45,8 +45,9 @@ click cell 187 293
 wait 10f
 click rts BindPoints
 wait 10f
+# The row at the clicked stone's own cell is dropped (UI-01-377): fifteen rows remain.
 expect travel.open == true
-expect travel.count == 16
+expect travel.count == 15
 expect travel.scroll == 0
 capture bar_top
 
@@ -63,14 +64,14 @@ capture bar_wheel
 click canvas 678 430
 wait 5f
 print travel.scroll
-expect travel.scroll == 4
+expect travel.scroll == 3
 capture bar_page
 
 # The up arrow steps one row back.
 click canvas 675 280
 wait 5f
 print travel.scroll
-expect travel.scroll == 3
+expect travel.scroll == 2
 
 # The thumb drags the list: grabbed at its lower half and pulled to the groove's top, the first
 # row returns to the start; pulled down again it reaches the end.
@@ -82,7 +83,7 @@ capture bar_drag_top
 drag left canvas 678 380 to canvas 678 432
 wait 5f
 print travel.scroll
-expect travel.scroll == 4
+expect travel.scroll == 3
 capture bar_drag_end
 
 # Escape closes the window (the bar belongs to it).

@@ -14,9 +14,18 @@ print route.443.242.457.242.open
 print route.450.235.450.249.open
 print route.447.248.453.236.open
 print route.453.248.447.236.open
+# expect: the gate (object 2141, script 3308) stands closed before the flag; source: SCRIPT-02-12's
+# Leafshade case.
+expect object.450.242.kind == 2141
+expect object.450.242.script == 3308
+keep shut blockedcount.446.238.454.246
 setup flag Q18EinarToPortalFinal on
 wait 6s
 print object.450.242
+# expect: the flag opens it: kind 2162 and the leaf's footprint no longer blocks the cells;
+# source: SCRIPT-02-12, SCRIPT-02-06 (ChangeObject restamps the footprint).
+expect object.450.242.kind == 2162
+expect blockedcount.446.238.454.246 < %shut
 print route.445.246.455.238.open
 print route.445.238.455.246.open
 print route.443.242.457.242.open

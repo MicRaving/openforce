@@ -677,37 +677,48 @@ fn a_dslite_router_reports_no_address_and_that_is_not_a_parse_error() {
     }
 }
 
+/// How long a test download between two loopback sockets may wait for its own server thread to be
+/// scheduled: load-tolerant (the production default is `HTTP_MS`, 2 s), never a load flake.
+const TEST_HTTP_MS: u64 = 60_000;
+
 /// A fake IGD on a loopback port: it serves the recorded description (rewritten to its own
-/// port) and answers each SOAP action from `answers`. Returns the gateway, the log of the
-/// actions it was asked, and the stop handle.
-fn fake_igd(
-    answers: &'static [(&'static str, u16, &'static str)],
-) -> (
-    sf_net::upnp::Gateway,
-    std::sync::mpsc::Sender<()>,
-    std::thread::JoinHandle<Vec<String>>,
-) {
+/// port) and answers each SOAP action from `answers`. The accept loop is blocking and
+/// event-driven (no clock polling): `stop` sends its signal and connects to wake `accept`.
+struct FakeIgd {
+    gateway: sf_net::upnp::Gateway,
+    stop: std::sync::mpsc::Sender<()>,
+    handle: std::thread::JoinHandle<Vec<String>>,
+    port: u16,
+}
+
+impl FakeIgd {
+    fn stop(self) -> Vec<String> {
+        let _ = self.stop.send(());
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+        self.handle.join().expect("the fake gateway")
+    }
+}
+
+fn fake_igd(answers: &'static [(&'static str, u16, &'static str)]) -> FakeIgd {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
     let port = listener.local_addr().expect("addr").port();
-    listener.set_nonblocking(true).expect("non-blocking");
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let description = RECORDED_FRITZ_DESCRIPTION.to_string();
     let handle = std::thread::spawn(move || {
         let mut log = Vec::new();
         loop {
+            let (mut stream, _) = match listener.accept() {
+                Ok(conn) => conn,
+                Err(_) => break,
+            };
             if stopped.try_recv().is_ok() {
                 break;
             }
-            let (mut stream, _) = match listener.accept() {
-                Ok(conn) => conn,
-                Err(_) => {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                    continue;
-                }
-            };
+            // The request is written by the client right after connecting; this bounds only a
+            // broken peer, never a loaded machine's schedule.
             stream
-                .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(60)))
                 .expect("timeout");
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
@@ -757,8 +768,8 @@ fn fake_igd(
         }
         log
     });
-    (
-        sf_net::upnp::Gateway {
+    FakeIgd {
+        gateway: sf_net::upnp::Gateway {
             location: format!("http://127.0.0.1:{port}/desc.xml"),
             server: "fake IGD".to_string(),
             from: Some(
@@ -769,7 +780,8 @@ fn fake_igd(
         },
         stop,
         handle,
-    )
+        port,
+    }
 }
 
 const ADD_OK: &str = "<?xml version=\"1.0\"?><s:Envelope><s:Body><u:AddPortMappingResponse xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\"/></s:Body></s:Envelope>";
@@ -788,10 +800,14 @@ fn the_recorded_fritz_refusal_reaches_the_player_as_its_cause() {
         ("GetExternalIPAddress", 200, "<u:GetExternalIPAddressResponse><NewExternalIPAddress></NewExternalIPAddress></u:GetExternalIPAddressResponse>"),
         ("AddPortMapping", 500, RECORDED_FRITZ_403),
     ];
-    let (gateway, stop, handle) = fake_igd(ANSWERS);
-    let attempt = sf_net::upnp::map_at(&gateway, 25000, Ipv4Addr::new(192, 168, 178, 20));
-    let _ = stop.send(());
-    let log = handle.join().expect("the fake gateway");
+    let fake = fake_igd(ANSWERS);
+    let attempt = sf_net::upnp::map_at_with_timeout(
+        &fake.gateway,
+        25000,
+        Ipv4Addr::new(192, 168, 178, 20),
+        TEST_HTTP_MS,
+    );
+    let log = fake.stop();
     assert!(attempt.mapping.is_none(), "the router refused");
     assert!(
         log.contains(&"AddPortMapping".to_string()),
@@ -832,10 +848,14 @@ fn a_verified_mapping_is_read_back_and_a_later_failure_removes_it() {
 </u:GetSpecificPortMappingEntryResponse>"),
         ("DeletePortMapping", 200, DELETE_OK),
     ];
-    let (gateway, stop, handle) = fake_igd(ANSWERS);
-    let attempt = sf_net::upnp::map_at(&gateway, 25000, Ipv4Addr::new(192, 168, 178, 20));
-    let _ = stop.send(());
-    let log = handle.join().expect("the fake gateway");
+    let fake = fake_igd(ANSWERS);
+    let attempt = sf_net::upnp::map_at_with_timeout(
+        &fake.gateway,
+        25000,
+        Ipv4Addr::new(192, 168, 178, 20),
+        TEST_HTTP_MS,
+    );
+    let log = fake.stop();
     assert!(attempt.mapping.is_none());
     assert!(
         log.contains(&"DeletePortMapping".to_string()),
@@ -853,10 +873,14 @@ fn a_mapping_the_router_confirms_is_the_one_kept() {
         ("GetSpecificPortMappingEntry", 200, ENTRY_OURS),
         ("DeletePortMapping", 200, DELETE_OK),
     ];
-    let (gateway, stop, handle) = fake_igd(ANSWERS);
-    let attempt = sf_net::upnp::map_at(&gateway, 25000, Ipv4Addr::new(192, 168, 178, 20));
-    let _ = stop.send(());
-    let _ = handle.join().expect("the fake gateway");
+    let fake = fake_igd(ANSWERS);
+    let attempt = sf_net::upnp::map_at_with_timeout(
+        &fake.gateway,
+        25000,
+        Ipv4Addr::new(192, 168, 178, 20),
+        TEST_HTTP_MS,
+    );
+    let _log = fake.stop();
     let mapping = attempt.mapping.expect("the mapping is kept");
     assert_eq!(mapping.external, Some(Ipv4Addr::new(203, 0, 113, 9)));
     assert_eq!(mapping.external_port, 25000);

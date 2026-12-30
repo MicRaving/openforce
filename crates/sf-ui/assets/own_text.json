@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OpenForce's own texts (UI-01-R26-lang28): the labels the original's text table has no row for, in the languages the game ships. English is the key and the fallback. A mod or a player can correct any of them: ui/text/own_text.json in a mod, same shape, only the entries that change.",
+ "note": "OpenForce's own texts (UI-01-324): the labels the original's text table has no row for, in the languages the game ships. English is the key and the fallback. A mod or a player can correct any of them: ui/text/own_text.json in a mod, same shape, only the entries that change.",
  "texts": {
   "Controls": {
    "ger": "Steuerung",
@@ -150,6 +150,14 @@
    "rus": "HD-текстуры",
    "pol": "Tekstury HD"
   },
+  "Build menu": {
+   "ger": "Baumenü",
+   "fra": "Menu de construction",
+   "spa": "Menú de obras",
+   "ita": "Menu costruzioni",
+   "rus": "Меню построек",
+   "pol": "Menu budowy"
+  },
   "Global building menu": {
    "ger": "Globales Baumenü",
    "fra": "Menu de construction global",
@@ -211,7 +219,7 @@
    "fra": "Lisse les bords en escalier de l'image avec un passage de post-traitement léger après la scène. Désactivé dessine les bords de l'original.",
    "spa": "Suaviza los bordes escalonados de la imagen con un paso de posproceso ligero tras la escena. Desactivado dibuja los bordes del original.",
    "ita": "Leviga i bordi a scalini dell'immagine con un passaggio di post-elaborazione leggero dopo la scena. Disattivato disegna i bordi dell'originale.",
-   "rus": "Сглаживает ступенчатые края изображения дешёвым пост-проходом после сцены. Выкл. рисует края оригинала.",
+   "rus": "Сглаживает ступенчатые края изображения дешевым пост-проходом после сцены. Выкл. рисует края оригинала.",
    "pol": "Wygładza postrzępione krawędzie obrazu tanim przebiegiem po scenie. Wył. rysuje krawędzie oryginału."
   },
   "A contrast-adaptive mask that gives back the crispness the anti-aliasing takes from the original's magnified textures.": {
@@ -243,7 +251,7 @@
    "fra": "Bas supprime le niveau de détail le plus fin de chaque texture, Moyen affiche les textures d'origine, Haut les textures HD. Prend effet immédiatement ; les nouvelles textures se chargent pendant la partie.",
    "spa": "Bajo omite el nivel de detalle más fino de cada textura, Medio muestra las texturas originales, Alto las texturas HD. Surte efecto al instante; las texturas nuevas se cargan mientras el juego continúa.",
    "ita": "Basso toglie il livello di dettaglio più fine di ogni texture, Medio mostra le texture originali, Alto le texture HD. Ha effetto subito; le nuove texture si caricano mentre il gioco continua.",
-   "rus": "Низкое убирает самый мелкий уровень детализации каждой текстуры, среднее показывает исходные текстуры, высокое - HD-текстуры. Действует сразу; новые текстуры загружаются, пока игра идёт.",
+   "rus": "Низкое убирает самый мелкий уровень детализации каждой текстуры, среднее показывает исходные текстуры, высокое - HD-текстуры. Действует сразу; новые текстуры загружаются, пока игра идет.",
    "pol": "Niska pomija najdrobniejszy poziom szczegółów każdej tekstury, średnia pokazuje oryginalne tekstury, wysoka tekstury HD. Działa od razu; nowe tekstury ładują się w trakcie gry."
   },
   "The light well above white - a spell, a fire, the sun's glare - spreads as a soft glow. Takes effect at the next start.": {
@@ -416,30 +424,6 @@
    "rus": "Полоски здоровья",
    "pol": "Paski zdrowia"
   },
-  "Building collapse": {
-   "ger": "Gebäudeeinsturz",
-   "fra": "Effondrement",
-   "spa": "Derrumbe de edificios",
-   "ita": "Crollo degli edifici",
-   "rus": "Обрушение зданий",
-   "pol": "Zawalenie budynków"
-  },
-  "Classic (sink)": {
-   "ger": "Klassisch (Versinken)",
-   "fra": "Classique (affaissement)",
-   "spa": "Clásico (hundir)",
-   "ita": "Classico (affondare)",
-   "rus": "Классика (оседание)",
-   "pol": "Klasyczne (zapadanie)"
-  },
-  "Pieces": {
-   "ger": "Trümmer",
-   "fra": "Morceaux",
-   "spa": "Pedazos",
-   "ita": "Frammenti",
-   "rus": "Обломки",
-   "pol": "Odłamki"
-  },
   "Show where workers deliver": {
    "ger": "Abgabeort der Arbeiter zeigen",
    "fra": "Montrer où les ouvriers livrent",
@@ -526,6 +510,15 @@
    "rus": "Войска подтверждают атаку",
    "pol": "Jednostki potwierdzają atak"
   },
+  "Birds in the sky (restored)": {
+   "ger": "Vögel am Himmel (wiederhergestellt)",
+   "fra": "Oiseaux dans le ciel (restaurés)",
+   "spa": "Pájaros en el cielo (restaurados)",
+   "ita": "Uccelli nel cielo (ripristinati)",
+   "rus": "Птицы в небе (восстановлено)",
+   "pol": "Ptaki na niebie (przywrócone)",
+   "from": "1752 (Bird)"
+  },
   "Extended status icons": {
    "ger": "Erweiterte Statussymbole",
    "fra": "Icônes d'état étendues",
@@ -602,13 +595,21 @@
    "pol": "Głośność główna",
    "from": "26062 (Music Volume: the pattern Lautstärke / Volume / Volumen / Громкость / Głośność)"
   },
-  "Building destruction": {
-   "ger": "Gebäudezerstörung",
-   "fra": "Destruction des bâtiments",
-   "spa": "Destrucción de edificios",
-   "ita": "Distruzione edifici",
-   "rus": "Разрушение зданий",
-   "pol": "Niszczenie budynków"
+  "Dynamic buildings": {
+   "ger": "Dynamische Gebäude",
+   "fra": "Bâtiments dynamiques",
+   "spa": "Edificios dinámicos",
+   "ita": "Edifici dinamici",
+   "rus": "Динамичные здания",
+   "pol": "Dynamiczne budynki"
+  },
+  "On: buildings are put together part by part while they are built, and break into debris when they fall. Off: they rise from the ground and sink into it, as in the original.": {
+   "ger": "An: Gebäude werden beim Bau Teil für Teil zusammengesetzt und zerbrechen in Trümmer, wenn sie fallen. Aus: Sie steigen aus dem Boden und versinken darin, wie im Original.",
+   "fra": "Coché : les bâtiments sont assemblés pièce par pièce pendant leur construction et se brisent en débris quand ils tombent. Non coché : ils sortent du sol et s'y enfoncent, comme dans l'original.",
+   "spa": "Activado: los edificios se montan pieza a pieza mientras se construyen y se rompen en escombros al caer. Desactivado: surgen del suelo y se hunden en él, como en el original.",
+   "ita": "Attivato: gli edifici sono assemblati pezzo per pezzo durante la costruzione e si rompono in macerie quando cadono. Disattivato: emergono dal suolo e vi sprofondano, come nell'originale.",
+   "rus": "Включено: здания собираются по частям во время строительства и разваливаются на обломки при разрушении. Выключено: они поднимаются из земли и уходят в нее, как в оригинале.",
+   "pol": "Włączone: budynki są składane część po części podczas budowy i rozpadają się na gruzy, gdy się walą. Wyłączone: wyrastają z ziemi i zapadają się w nią, jak w oryginale."
   },
   "Classic sky": {
    "ger": "Klassischer Himmel",
@@ -762,6 +763,46 @@
    "ita": "Non registrate ({}):",
    "rus": "Не зарегистрировано ({}):",
    "pol": "Niezarejestrowane ({}):"
+  },
+  "Not converted": {
+   "ger": "Nicht konvertiert",
+   "fra": "Non converti",
+   "spa": "Sin convertir",
+   "ita": "Non convertito",
+   "rus": "Не конвертирован",
+   "pol": "Nie skonwertowany"
+  },
+  "{} is not converted for OpenForce: it uses its original files.": {
+   "ger": "{} ist nicht für OpenForce konvertiert: es nutzt seine Originaldateien.",
+   "fra": "{} n'est pas converti pour OpenForce : il utilise ses fichiers d'origine.",
+   "spa": "{} no está convertido para OpenForce: usa sus archivos originales.",
+   "ita": "{} non è convertito per OpenForce: usa i suoi file originali.",
+   "rus": "{} не конвертирован для OpenForce: используются его исходные файлы.",
+   "pol": "{} nie jest skonwertowany dla OpenForce: używa swoich oryginalnych plików."
+  },
+  "Convert it in the setup for HD textures and faster loading.": {
+   "ger": "Konvertiere es im Setup für HD-Texturen und schnelleres Laden.",
+   "fra": "Convertissez-le dans le setup pour des textures HD et un chargement plus rapide.",
+   "spa": "Conviértelo en el setup para texturas HD y una carga más rápida.",
+   "ita": "Convertilo nel setup per texture HD e un caricamento più rapido.",
+   "rus": "Конвертируйте его в установщике для HD-текстур и более быстрой загрузки.",
+   "pol": "Skonwertuj go w instalatorze, aby mieć tekstury HD i szybsze wczytywanie."
+  },
+  "An unconverted copy in mods\\{} is not used: this converted one is.": {
+   "ger": "Eine nicht konvertierte Kopie in mods\\{} wird nicht verwendet: diese konvertierte ist es.",
+   "fra": "Une copie non convertie dans mods\\{} n'est pas utilisée : cette version convertie l'est.",
+   "spa": "Una copia sin convertir en mods\\{} no se usa: esta convertida sí.",
+   "ita": "Una copia non convertita in mods\\{} non è usata: questa convertita sì.",
+   "rus": "Не конвертированная копия в mods\\{} не используется: используется эта конвертированная.",
+   "pol": "Nie skonwertowana kopia w mods\\{} nie jest używana: ta skonwertowana jest."
+  },
+  "Another copy in mods\\{} is not used: this one is.": {
+   "ger": "Eine weitere Kopie in mods\\{} wird nicht verwendet: diese hier ist es.",
+   "fra": "Une autre copie dans mods\\{} n'est pas utilisée : celle-ci l'est.",
+   "spa": "Otra copia en mods\\{} no se usa: esta sí.",
+   "ita": "Un'altra copia in mods\\{} non è usata: questa sì.",
+   "rus": "Другая копия в mods\\{} не используется: используется эта.",
+   "pol": "Inna kopia w mods\\{} nie jest używana: ta jest."
   },
   "... and {} more": {
    "ger": "... und {} weitere",
@@ -1729,7 +1770,7 @@
    "fra": "Suite...",
    "spa": "Más...",
    "ita": "Altro...",
-   "rus": "Ещё...",
+   "rus": "Еще...",
    "pol": "Więcej..."
   },
   "Join by direct IP": {
@@ -1809,7 +1850,7 @@
    "fra": "Ce PC est connecté en IPv6 : le code de connexion nécessite IPv4. Un joueur du même réseau local saisit l'adresse ci-dessus.",
    "spa": "Este PC se conecta por IPv6: el código de acceso necesita IPv4. Un jugador de la misma red local escribe la dirección de arriba.",
    "ita": "Questo PC usa IPv6: il codice di accesso richiede IPv4. Un giocatore nella stessa rete locale digita l'indirizzo qui sopra.",
-   "rus": "Этот ПК подключён по IPv6: коду подключения нужен IPv4. Игрок в той же локальной сети вводит адрес выше.",
+   "rus": "Этот ПК подключен по IPv6: коду подключения нужен IPv4. Игрок в той же локальной сети вводит адрес выше.",
    "pol": "Ten komputer łączy się przez IPv6: kod dołączenia wymaga IPv4. Gracz w tej samej sieci lokalnej wpisuje adres powyżej."
   },
   "no STUN server answered: internet play is unavailable; LAN and direct IP work": {
@@ -1833,7 +1874,7 @@
    "fra": "Le port redirigé fonctionne quand même.",
    "spa": "El puerto redirigido sigue funcionando.",
    "ita": "La porta inoltrata funziona comunque.",
-   "rus": "Перенаправленный порт всё равно работает.",
+   "rus": "Перенаправленный порт все равно работает.",
    "pol": "Przekierowany port nadal działa."
   },
   "Send the code: the joiner pastes it into Join at.": {
@@ -1933,12 +1974,20 @@
    "rus": "Сменить аватара",
    "pol": "Zmień awatara"
   },
+  "Race": {
+   "ger": "Rasse",
+   "fra": "Race",
+   "spa": "Raza",
+   "ita": "Razza",
+   "rus": "Раса",
+   "pol": "Rasa"
+  },
   "{} - not built yet": {
    "ger": "{} - noch nicht gebaut",
    "fra": "{} - pas encore disponible",
    "spa": "{} - aún no disponible",
    "ita": "{} - non ancora disponibile",
-   "rus": "{} - ещё не готово",
+   "rus": "{} - еще не готово",
    "pol": "{} - jeszcze niedostępne"
   },
   "your router keeps a separate mapping for every destination (symmetric NAT): the join code may not get through; use LAN play or direct IP": {
@@ -1946,7 +1995,7 @@
    "fra": "Votre routeur utilise une correspondance différente par destination (NAT symétrique) : le code de connexion risque de ne pas passer ; jouez en réseau local ou par IP.",
    "spa": "Tu router usa una asignación distinta para cada destino (NAT simétrico): puede que el código de acceso no pase; juega en red local o por IP.",
    "ita": "Il router usa una mappatura diversa per ogni destinazione (NAT simmetrico): il codice di accesso potrebbe non passare; gioca in LAN o tramite IP.",
-   "rus": "Маршрутизатор задаёт для каждого адресата свой порт (симметричный NAT): код подключения может не пройти; играйте по локальной сети или по IP.",
+   "rus": "Маршрутизатор задает для каждого адресата свой порт (симметричный NAT): код подключения может не пройти; играйте по локальной сети или по IP.",
    "pol": "Router używa osobnego mapowania dla każdego celu (symetryczny NAT): kod dołączenia może nie przejść; graj w sieci lokalnej albo przez IP."
   },
   "Anti-aliasing": {
@@ -2003,7 +2052,7 @@
    "fra": "Extrême : chaque lanterne et chaque feu éclaire le sol et les murs, les feux de camp et les torches projettent des ombres, le soleil et la lune des ombres nettes à proximité, le sol éclairé réchauffe ce qui l'entoure, la magie lumineuse et les maisons en feu éclairent de leur propre couleur, les lumières fortes se voient dans l'air, les flammes vacillent et l'exposition s'adapte comme un œil. Les ombres demandent « Ombres : élevées » ; la lumière renvoyée et l'exposition prennent effet au prochain lancement. Plus exigeant pour la carte graphique.",
    "spa": "Extremo: cada farol y cada fuego ilumina el suelo y las paredes, las hogueras y antorchas proyectan sombras, el sol y la luna sombras nítidas de cerca, el suelo iluminado templa lo que tiene al lado, la magia brillante y las casas en llamas dan luz de su propio color, las luces fuertes se ven en el aire, las llamas titilan y la exposición se adapta como un ojo. Las sombras requieren «Sombras: Alto»; la luz rebotada y la exposición empiezan al volver a abrir el juego. Exige más a la tarjeta gráfica.",
    "ita": "Estrema: ogni lanterna e ogni fuoco illumina il terreno e i muri, falò e torce proiettano ombre, sole e luna ombre nitide da vicino, il terreno illuminato scalda ciò che gli sta accanto, la magia luminosa e le case in fiamme danno luce del proprio colore, le luci forti si vedono nell'aria, le fiamme tremolano e l'esposizione si adatta come un occhio. Le ombre richiedono «Ombre: Elevate»; la luce riflessa e l'esposizione partono dal prossimo avvio del gioco. Richiede più potenza grafica.",
-   "rus": "Экстрим.: каждый фонарь и огонь освещает землю и стены, костры и факелы отбрасывают тени, солнце и луна — чёткие тени вблизи, освещённая земля подсвечивает то, что рядом, светящаяся магия и горящие дома дают свет своего цвета, яркие огни видны в воздухе, пламя мерцает, а экспозиция привыкает, как глаз. Для теней нужны «Тени: Высокие»; отражённый свет и экспозиция включаются при следующем запуске игры. Сильнее нагружает видеокарту.",
+   "rus": "Экстрим.: каждый фонарь и огонь освещает землю и стены, костры и факелы отбрасывают тени, солнце и луна — четкие тени вблизи, освещенная земля подсвечивает то, что рядом, светящаяся магия и горящие дома дают свет своего цвета, яркие огни видны в воздухе, пламя мерцает, а экспозиция привыкает, как глаз. Для теней нужны «Тени: Высокие»; отраженный свет и экспозиция включаются при следующем запуске игры. Сильнее нагружает видеокарту.",
    "pol": "Ekstremalne: każda latarnia i ogień oświetla ziemię i ściany, ogniska i pochodnie rzucają cienie, a słońce i księżyc ostre cienie w pobliżu, oświetlona ziemia ogrzewa to, co stoi obok, świecąca magia i płonące domy dają światło własnej barwy, silne światła widać w powietrzu, płomienie migoczą, a ekspozycja dostosowuje się jak oko. Cienie wymagają ustawienia „Cienie: Wysokie”; światło odbite i ekspozycja działają od następnego uruchomienia gry. Bardziej obciąża kartę graficzną."
   },
   "Expert...": {
@@ -2253,6 +2302,537 @@
    "ita": "Quanto brillano le finestre di notte. Solo illuminazione Estrema.",
    "rus": "Насколько ярко светятся окна ночью. Только при освещении «Экстрем.».",
    "pol": "Jak jasno świecą okna w nocy. Tylko oświetlenie Ekstremalne."
+  },
+  "Get more mods": {
+   "ger": "Mehr Mods holen",
+   "fra": "Plus de mods",
+   "spa": "Mas mods",
+   "ita": "Altri mod",
+   "rus": "Дополнительные моды",
+   "pol": "Wiecej modow"
+  },
+  "Get more campaigns": {
+   "ger": "Mehr Kampagnen holen",
+   "fra": "Plus de campagnes",
+   "spa": "Mas campanas",
+   "ita": "Altre campagne",
+   "rus": "Дополнительные кампании",
+   "pol": "Wiecej kampanii"
+  },
+  "Mod changes are ready": {
+   "ger": "Mod-Aenderungen sind bereit",
+   "fra": "Les modifications de mods sont pretes",
+   "spa": "Los cambios de mods estan listos",
+   "ita": "Le modifiche ai mod sono pronte",
+   "rus": "Изменения модов готовы",
+   "pol": "Zmiany modow sa gotowe"
+  },
+  "Restart now": {
+   "ger": "Jetzt neu starten",
+   "fra": "Redemarrer",
+   "spa": "Reiniciar ahora",
+   "ita": "Riavvia ora",
+   "rus": "Перезапустить",
+   "pol": "Uruchom ponownie"
+  },
+  "Later": {
+   "ger": "Spaeter",
+   "fra": "Plus tard",
+   "spa": "Despues",
+   "ita": "Dopo",
+   "rus": "Позже",
+   "pol": "Pozniej"
+  },
+  "New campaign available: {}": {
+   "ger": "Neue Kampagne verfuegbar: {}",
+   "fra": "Nouvelle campagne disponible : {}",
+   "spa": "Nueva campana disponible: {}",
+   "ita": "Nuova campagna disponibile: {}",
+   "rus": "Доступна новая кампания: {}",
+   "pol": "Nowa kampania dostepna: {}"
+  },
+  "The host plays with other mods": {
+   "ger": "Der Host spielt mit anderen Mods",
+   "fra": "L'hote joue avec d'autres mods",
+   "spa": "El anfitrion juega con otros mods",
+   "ita": "L'host gioca con altre mod",
+   "rus": "Хост играет с другими модами",
+   "pol": "Host gra z innymi modami"
+  },
+  "The game may go out of sync.": {
+   "ger": "Das Spiel kann auseinanderlaufen.",
+   "fra": "Le jeu peut se desynchroniser.",
+   "spa": "El juego puede desincronizarse.",
+   "ita": "Il gioco puo andare fuori sincrono.",
+   "rus": "Игра может рассинхронизироваться.",
+   "pol": "Gra moze sie rozsynchronizowac."
+  },
+  "Fix mods in setup": {
+   "ger": "Mods im Setup anpassen",
+   "fra": "Corriger les mods dans le setup",
+   "spa": "Arreglar mods en la configuracion",
+   "ita": "Sistema i mod nel setup",
+   "rus": "Исправить моды в настройке",
+   "pol": "Napraw mody w konfiguracji"
+  },
+  "Join anyway": {
+   "ger": "Trotzdem beitreten",
+   "fra": "Rejoindre quand meme",
+   "spa": "Unirse igualmente",
+   "ita": "Unisciti comunque",
+   "rus": "Все равно присоединиться",
+   "pol": "Dolacz mimo to"
+  },
+  "Back": {
+   "ger": "Zurueck",
+   "fra": "Retour",
+   "spa": "Atras",
+   "ita": "Indietro",
+   "rus": "Назад",
+   "pol": "Wstecz"
+  },
+  "Missing": {
+   "ger": "Fehlt",
+   "fra": "Manquant",
+   "spa": "Falta",
+   "ita": "Mancante",
+   "rus": "Отсутствует",
+   "pol": "Brakuje"
+  },
+  "Other version": {
+   "ger": "Andere Version",
+   "fra": "Autre version",
+   "spa": "Otra version",
+   "ita": "Altra versione",
+   "rus": "Другая версия",
+   "pol": "Inna wersja"
+  },
+  "Extra (will be switched off)": {
+   "ger": "Zusaetzlich (wird deaktiviert)",
+   "fra": "En trop (sera desactive)",
+   "spa": "Extra (se desactivara)",
+   "ita": "In piu (verra disattivato)",
+   "rus": "Лишний (будет отключен)",
+   "pol": "Dodatkowy (zostanie wylaczony)"
+  },
+  "Order differs": {
+   "ger": "Reihenfolge weicht ab",
+   "fra": "Ordre different",
+   "spa": "Orden distinto",
+   "ita": "Ordine diverso",
+   "rus": "Другой порядок",
+   "pol": "Inna kolejnosc"
+  },
+  "Not available: ask the host for it": {
+   "ger": "Nicht verfuegbar: beim Host fragen",
+   "fra": "Indisponible : demandez a l'hote",
+   "spa": "No disponible: pidelo al anfitrion",
+   "ita": "Non disponibile: chiedilo all'host",
+   "rus": "Недоступно: спросите хоста",
+   "pol": "Niedostepny: popros hosta"
+  },
+  "Your mods already match the host's.": {
+   "ger": "Deine Mods passen bereits zum Host.",
+   "fra": "Vos mods correspondent deja a ceux de l'hote.",
+   "spa": "Tus mods ya coinciden con los del anfitrion.",
+   "ita": "I tuoi mod sono gia come quelli dell'host.",
+   "rus": "Ваши моды уже совпадают с модами хоста.",
+   "pol": "Twoje mody juz pasuja do hosta."
+  },
+  "OpenForce Setup was not found": {
+   "ger": "OpenForce Setup wurde nicht gefunden",
+   "fra": "OpenForce Setup est introuvable",
+   "spa": "No se encontro OpenForce Setup",
+   "ita": "OpenForce Setup non trovato",
+   "rus": "OpenForce Setup не найден",
+   "pol": "Nie znaleziono OpenForce Setup"
+  },
+  "Formations fight on the way": {
+   "ger": "Formationen kämpfen unterwegs",
+   "fra": "Les formations combattent en route",
+   "spa": "Formaciones combaten en ruta",
+   "ita": "Le formazioni combattono in marcia",
+   "rus": "Отряды строем бьются в пути",
+   "pol": "Szyki walczą po drodze"
+  },
+  "Dissolve formation": {
+   "ger": "Formation auflösen",
+   "fra": "Dissoudre la formation",
+   "spa": "Disolver formación",
+   "ita": "Sciogli formazione",
+   "rus": "Распустить строй",
+   "pol": "Rozwiąż szyk"
+  },
+  "Extra hints": {
+   "ger": "Zusatzhinweise",
+   "fra": "Indications en plus",
+   "spa": "Pistas adicionales",
+   "ita": "Suggerimenti extra",
+   "rus": "Подсказки",
+   "pol": "Dodatkowe wskazówki"
+  },
+  "Next worker ready in {} s": {
+   "ger": "Nächster Arbeiter fertig in {} s",
+   "fra": "Prochain ouvrier prêt dans {} s",
+   "spa": "Próximo trabajador listo en {} s",
+   "ita": "Prossimo lavoratore pronto tra {} s",
+   "rus": "Следующий рабочий через {} с",
+   "pol": "Następny robotnik za {} s"
+  },
+  "A new worker takes {} s": {
+   "ger": "Ein neuer Arbeiter braucht {} s",
+   "fra": "Un nouvel ouvrier prend {} s",
+   "spa": "Un nuevo trabajador tarda {} s",
+   "ita": "Un nuovo lavoratore richiede {} s",
+   "rus": "Новый рабочий: {} с",
+   "pol": "Nowy robotnik: {} s"
+  },
+  "Each worker uses rune power, so workers made in a row take longer and longer.": {
+   "ger": "Jeder Arbeiter verbraucht Runenkraft, darum dauert jeder weitere in Folge länger.",
+   "fra": "Chaque ouvrier consomme du pouvoir runique : à la suite, ils prennent de plus en plus de temps.",
+   "spa": "Cada trabajador gasta poder rúnico: los pedidos seguidos tardan cada vez más.",
+   "ita": "Ogni lavoratore consuma potere runico: di seguito, ognuno richiede più tempo.",
+   "rus": "Каждый рабочий тратит силу рун, поэтому следующие подряд ждут все дольше.",
+   "pol": "Każdy robotnik zużywa moc run, więc kolejni z rzędu trwają coraz dłużej."
+  },
+  "Carries to {}: {} steps": {
+   "ger": "Trägt zu {}: {} Schritte",
+   "fra": "Porte vers {} : {} pas",
+   "spa": "Lleva a {}: {} pasos",
+   "ita": "Porta a {}: {} passi",
+   "rus": "Несет в {}: {} шагов",
+   "pol": "Niesie do {}: {} kroków"
+  },
+  "Right click: dissolve the formation.": {
+   "ger": "Rechtsklick: Formation auflösen.",
+   "fra": "Clic droit : dissoudre la formation.",
+   "spa": "Clic derecho: disolver la formación.",
+   "ita": "Clic destro: sciogli la formazione.",
+   "rus": "Правый щелчок: распустить строй.",
+   "pol": "Prawy klik: rozwiąż szyk."
+  },
+  "Numpad Plus": {
+   "ger": "Num +",
+   "fra": "Num +",
+   "spa": "Num +",
+   "ita": "Num +",
+   "rus": "Num +",
+   "pol": "Num +"
+  },
+  "Numpad Minus": {
+   "ger": "Num -",
+   "fra": "Num -",
+   "spa": "Num -",
+   "ita": "Num -",
+   "rus": "Num -",
+   "pol": "Num -"
+  },
+  "Numpad Star": {
+   "ger": "Num *",
+   "fra": "Num *",
+   "spa": "Num *",
+   "ita": "Num *",
+   "rus": "Num *",
+   "pol": "Num *"
+  },
+  "Game slower": {
+   "ger": "Spiel langsamer",
+   "fra": "Jeu plus lent",
+   "spa": "Juego más lento",
+   "ita": "Gioco più lento",
+   "rus": "Медленнее игра",
+   "pol": "Wolniejsza gra"
+  },
+  "Game faster": {
+   "ger": "Spiel schneller",
+   "fra": "Jeu plus rapide",
+   "spa": "Juego más rápido",
+   "ita": "Gioco più veloce",
+   "rus": "Быстрее игра",
+   "pol": "Szybsza gra"
+  },
+  "Normal game speed": {
+   "ger": "Normales Spieltempo",
+   "fra": "Vitesse normale",
+   "spa": "Velocidad normal",
+   "ita": "Velocità normale",
+   "rus": "Обычная скорость",
+   "pol": "Normalne tempo"
+  },
+  "Game speed: {}": {
+   "ger": "Spieltempo: {}",
+   "fra": "Vitesse du jeu : {}",
+   "spa": "Velocidad del juego: {}",
+   "ita": "Velocità di gioco: {}",
+   "rus": "Скорость игры: {}",
+   "pol": "Tempo gry: {}"
+  },
+  "The game speed is fixed in a network game": {
+   "ger": "Im Netzwerkspiel ist das Spieltempo fest",
+   "fra": "La vitesse est fixe en partie réseau",
+   "spa": "La velocidad es fija en una partida en red",
+   "ita": "In una partita in rete la velocità è fissa",
+   "rus": "В сетевой игре скорость не меняется",
+   "pol": "W grze sieciowej tempo jest stałe"
+  },
+  "Different options": {
+   "ger": "Andere Optionen",
+   "fra": "Options différentes",
+   "spa": "Opciones distintas",
+   "ita": "Opzioni diverse",
+   "rus": "Другие настройки",
+   "pol": "Inne opcje"
+  },
+  "unknown": {
+   "ger": "unbekannt",
+   "fra": "inconnue",
+   "spa": "desconocida",
+   "ita": "sconosciuta",
+   "rus": "неизвестно",
+   "pol": "nieznana"
+  },
+  "Set them alike in Options > Mods, then restart the game.": {
+   "ger": "Unter Optionen > Mods gleich einstellen, dann das Spiel neu starten.",
+   "fra": "Réglez-les à l'identique dans Options > Mods, puis relancez le jeu.",
+   "spa": "Ponlas iguales en Opciones > Mods y reinicia el juego.",
+   "ita": "Impostale uguali in Opzioni > Mod, poi riavvia il gioco.",
+   "rus": "Сделайте их одинаковыми в Настройки > Моды и перезапустите игру.",
+   "pol": "Ustaw je tak samo w Opcje > Mody i uruchom gre ponownie."
+  },
+  "Shows the next worker's time, how far gatherers carry goods and on which map a quest goes on.": {
+   "ger": "Zeigt die Zeit bis zum nächsten Arbeiter, die Tragweite der Sammler und auf welcher Karte eine Quest weitergeht.",
+   "fra": "Indique le délai du prochain ouvrier, la distance des récolteurs et la carte où une quête continue.",
+   "spa": "Muestra el tiempo del próximo trabajador, la distancia de los recolectores y en qué mapa sigue una misión.",
+   "ita": "Mostra il tempo del prossimo lavoratore, la distanza dei raccoglitori e su quale mappa prosegue una missione.",
+   "rus": "Время до следующего рабочего, путь сборщиков и карта, на которой продолжается задание.",
+   "pol": "Czas do następnego robotnika, droga zbieraczy i mapa, na której zadanie idzie dalej."
+  },
+  "Next step: {}": {
+   "ger": "Nächster Schritt: {}",
+   "fra": "Prochaine étape : {}",
+   "spa": "Siguiente paso: {}",
+   "ita": "Prossimo passo: {}",
+   "rus": "Следующий шаг: {}",
+   "pol": "Następny krok: {}"
+  },
+  "on this map": {
+   "ger": "auf dieser Karte",
+   "fra": "sur cette carte",
+   "spa": "en este mapa",
+   "ita": "in questa mappa",
+   "rus": "на этой карте",
+   "pol": "na tej mapie"
+  },
+  "Varied sounds": {
+   "ger": "Klangvielfalt",
+   "fra": "Sons variés",
+   "spa": "Sonidos variados",
+   "ita": "Suoni variati",
+   "rus": "Разнообразие звуков",
+   "pol": "Różnorodne dźwięki"
+  },
+  "Steps sound like the ground, and collapses, fires, animals and blows vary more.": {
+   "ger": "Schritte klingen je nach Boden; Einstürze, Feuer, Tiere und Schläge klingen abwechslungsreicher.",
+   "fra": "Les pas changent selon le sol ; effondrements, feux, animaux et coups sont plus variés.",
+   "spa": "Los pasos suenan según el suelo; derrumbes, fuegos, animales y golpes varían más.",
+   "ita": "I passi cambiano con il terreno; crolli, fuochi, animali e colpi sono più vari.",
+   "rus": "Шаги звучат по-разному на разной земле; обвалы, огонь, звери и удары разнообразнее.",
+   "pol": "Kroki brzmią zależnie od podłoża; zawalenia, ogień, zwierzęta i ciosy są bardziej różne."
+  },
+  "Traces on the ground": {
+   "ger": "Spuren am Boden",
+   "fra": "Traces au sol",
+   "spa": "Huellas en el suelo",
+   "ita": "Tracce sul terreno",
+   "rus": "Следы на земле",
+   "pol": "Ślady na ziemi"
+  },
+  "More varied figures": {
+   "ger": "Vielfältigere Figuren",
+   "fra": "Personnages plus variés",
+   "spa": "Figuras más variadas",
+   "ita": "Figure più varie",
+   "rus": "Разнообразие фигур",
+   "pol": "Różnorodne postacie"
+  },
+  "Figures of one kind differ a little in size, monsters and creatures also in shade and wear; many units have a second way to fall, and trolls gesture when they talk.": {
+   "ger": "Figuren einer Art unterscheiden sich etwas in der Größe, Monster und Kreaturen auch in Farbton und Abnutzung; viele Einheiten haben eine zweite Art zu fallen, und Trolle gestikulieren beim Reden.",
+   "fra": "Les personnages d'une même espèce diffèrent un peu par la taille, les monstres et créatures aussi par la teinte et l'usure ; beaucoup d'unités ont une seconde façon de tomber et les trolls gesticulent en parlant.",
+   "spa": "Las figuras de una misma especie difieren un poco en tamaño, los monstruos y criaturas también en tono y desgaste; muchas unidades tienen una segunda forma de caer y los trols gesticulan al hablar.",
+   "ita": "Le figure della stessa specie differiscono un po' per dimensione, mostri e creature anche per tinta e usura; molte unità hanno un secondo modo di cadere e i troll gesticolano quando parlano.",
+   "rus": "Фигуры одного вида немного различаются ростом, монстры и существа — также оттенком и износом; многие бойцы умеют падать и вторым способом, а тролли жестикулируют в разговоре.",
+   "pol": "Postacie jednego rodzaju różnią się nieco wzrostem, potwory i stworzenia także odcieniem i zużyciem; wiele jednostek ma drugi sposób upadania, a trolle gestykulują podczas rozmowy."
+  },
+  "Network": {
+   "ger": "Netzwerk",
+   "fra": "Réseau",
+   "spa": "Red",
+   "ita": "Rete",
+   "rus": "Сеть",
+   "pol": "Sieć"
+  },
+  "Single game": {
+   "ger": "Einzelspieler",
+   "fra": "Un joueur",
+   "spa": "Jugador individual",
+   "ita": "1 giocatore",
+   "rus": "Одиночная игра",
+   "pol": "Gra jednoosobowa",
+   "row": 28560
+  },
+  "Join at": {
+   "ger": "Beitreten bei",
+   "fra": "Rejoindre à",
+   "spa": "Unirse en",
+   "ita": "Unisciti a",
+   "rus": "Войти по адресу",
+   "pol": "Dołącz do",
+   "from": "18290 (Spiel beitreten / Rejoindre partie / Unirse a la partida / Unisciti a partita / Вступить в игру / Dołącz do gry)"
+  },
+  "Computer": {
+   "ger": "Computer",
+   "fra": "Ordinateur",
+   "spa": "Ordenador",
+   "ita": "Computer",
+   "rus": "Компьютер",
+   "pol": "Komputer"
+  },
+  "Closed": {
+   "ger": "Geschlossen",
+   "fra": "Fermé",
+   "spa": "Cerrado",
+   "ita": "Chiuso",
+   "rus": "Закрыто",
+   "pol": "Zamknięte",
+   "from": "4411 (Close: Schließen / Fermer / Cerrar / Chiudi / Закрыть / Zamknij)"
+  },
+  "(open)": {
+   "ger": "(offen)",
+   "fra": "(ouvert)",
+   "spa": "(abierto)",
+   "ita": "(aperto)",
+   "rus": "(открыто)",
+   "pol": "(otwarte)",
+   "from": "4410 (Open: Öffnen / Ouvrir / Abrir / Apri / Открыть / Otwórz)"
+  },
+  "Ready": {
+   "ger": "Bereit",
+   "fra": "Prêt",
+   "spa": "Listo",
+   "ita": "Pronto",
+   "rus": "Готов",
+   "pol": "Gotów",
+   "from": "18313 (READY: BEREIT / PRÊT / LISTO / Pronto / ГОТОВ / GOTÓW)"
+  },
+  "Not ready": {
+   "ger": "Nicht bereit",
+   "fra": "Pas prêt",
+   "spa": "No listo",
+   "ita": "Non pronto",
+   "rus": "Не готов",
+   "pol": "Niegotowy",
+   "from": "18314 (not ready: nicht bereit / pas prêt / no listo / Non pronto / не готов / niegotowy)"
+  },
+  "Chat": {
+   "ger": "Chat",
+   "fra": "Chat",
+   "spa": "Chat",
+   "ita": "Chat",
+   "rus": "Чат",
+   "pol": "Czat"
+  },
+  "Browse games": {
+   "ger": "Spiele suchen",
+   "fra": "Voir les parties",
+   "spa": "Buscar partidas",
+   "ita": "Cerca partite",
+   "rus": "Найти игры",
+   "pol": "Szukaj gier"
+  },
+  "Hosting": {
+   "ger": "Gastgeber",
+   "fra": "Hôte",
+   "spa": "Anfitrión",
+   "ita": "Host",
+   "rus": "Хозяин игры",
+   "pol": "Gospodarz"
+  },
+  "Joined": {
+   "ger": "Beigetreten",
+   "fra": "Connecté",
+   "spa": "Unido",
+   "ita": "Connesso",
+   "rus": "Подключен",
+   "pol": "Dołączono"
+  },
+  "Teams": {
+   "ger": "Teams",
+   "fra": "Équipes",
+   "spa": "Equipos",
+   "ita": "Squadre",
+   "rus": "Команды",
+   "pol": "Drużyny",
+   "from": "20737 (max. Anzahl Teams / Nombre max. d'équipes / Número máx. de equipos / Numero massimo di squadre / макс. число команд / maks. liczba drużyn)"
+  },
+  "Dark Side": {
+   "ger": "Dunkle Seite",
+   "fra": "Côté des ténèbres",
+   "spa": "Lado de la oscuridad",
+   "ita": "Lato Oscuro",
+   "rus": "Сторона Тьмы",
+   "pol": "Strona ciemności",
+   "from": "27517 (Northern Dark Side)"
+  },
+  "Light Side": {
+   "ger": "Helle Seite",
+   "fra": "Côté de la lumière",
+   "spa": "Lado de la luz",
+   "ita": "Lato Luminoso",
+   "rus": "Сторона Света",
+   "pol": "Strona światła",
+   "from": "27516 (Northern Light Side)"
+  },
+  "Questgiver Map": {
+   "ger": "Questgeberkarte",
+   "fra": "Carte Quête",
+   "spa": "Mapa de misiones",
+   "ita": "Mappa delle missioni",
+   "rus": "Карта от заказчика",
+   "pol": "Mapa Mistrza Poszukiwań",
+   "from": "41445, 41888 (the map's name; no Italian row)"
+  },
+  "The original's internet service is gone. This page lists the games on your local network; a game over the internet joins with the host's join code typed in the field, not from a list.": {
+   "ger": "Den Internetdienst des Originals gibt es nicht mehr. Diese Seite zeigt die Spiele im lokalen Netzwerk; einem Internetspiel tritt man mit dem Beitrittscode des Gastgebers im Feld oben bei.",
+   "fra": "Le service internet d'origine n'existe plus. Cette page liste les parties du réseau local ; une partie par internet se rejoint avec le code de l'hôte saisi dans le champ.",
+   "spa": "El servicio de internet del original ya no existe. Esta página muestra las partidas de la red local; a una partida por internet se entra con el código del anfitrión en el campo.",
+   "ita": "Il servizio internet originale non esiste più. Questa pagina elenca le partite della rete locale; a una partita via internet ci si unisce con il codice dell'host nel campo.",
+   "rus": "Интернет-сервиса оригинала больше нет. Здесь показаны игры локальной сети; к игре через интернет подключаются по коду хозяина, введенному в поле, а не из списка.",
+   "pol": "Usługa internetowa oryginału już nie istnieje. Ta strona pokazuje gry w sieci lokalnej; do gry przez internet dołącza się kodem gospodarza wpisanym w polu, a nie z listy."
+  },
+  "waiting for a player to take the open seat": {
+   "ger": "ein Platz ist noch frei",
+   "fra": "une place est encore libre",
+   "spa": "queda un puesto libre",
+   "ita": "un posto è ancora libero",
+   "rus": "одно место еще свободно",
+   "pol": "jedno miejsce jest jeszcze wolne"
+  },
+  "waiting for {}": {
+   "ger": "warte auf {}",
+   "fra": "en attente de {}",
+   "spa": "esperando a {}",
+   "ita": "in attesa di {}",
+   "rus": "ожидание: {}",
+   "pol": "oczekiwanie na: {}"
+  },
+  "Sta": {
+   "ger": "Aus",
+   "fra": "End",
+   "spa": "Res.",
+   "ita": "Cos",
+   "rus": "Стк",
+   "pol": "Wyt",
+   "from": "4402 (Ausdauer / Endurance / Resistencia / Costituzione / Стойкость / Wytrzymałość), 4535 (Aus)"
   }
  }
 }

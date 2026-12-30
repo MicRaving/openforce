@@ -3,8 +3,8 @@
 //!
 //! The engine's own chat is `CUiChat` (`0x009CD320` ctor, `0x009CD770` Init, INPUT-02-06): Enter
 //! opens it in a network game (`CUiMain` slot-141 handler `0x009EEC20`, channel 2 "all" with no
-//! Ctrl, channel 1 "team" with Ctrl), the typed line is sent on Enter, and the window keeps seven
-//! speaker slots (`0x009CDD00`). Its player list is `CUiPlayerList` (`0x00A54C20`, refreshed by
+//! Ctrl, channel 1 "team" with Ctrl), the typed line is sent on Enter, and the window keeps the
+//! last seven lines, each for 15 s (`0x009CDD00`, `0x009CE340`; UI-01-221). Its player list is `CUiPlayerList` (`0x00A54C20`, refreshed by
 //! `0x00A54E80`): a header and one line per player - the name in its alliance's colour,
 //! "(Defeated)", the ping and a count, with no race icon (MP-01-31) - and `L` toggles
 //! the window (INPUT-02-06, `0x009EFD50`).
@@ -34,9 +34,39 @@ fn holds_nothing(world: &sf_game::World, owner: u16) -> bool {
 const CHAT_ALL_LABEL: u16 = 0x1B27;
 const CHAT_TEAM_LABEL: u16 = 0x19A6;
 
-/// The most chat lines the HUD keeps (the engine's chat shows its last five; a few more are kept
-/// for the probe and a re-draw).
-pub(super) const CHAT_LINES: usize = 8;
+/// How long a chat line stays (0x009CE340: 0x3A98 ms since it came).
+const CHAT_LINE_LIFE: Duration = Duration::from_millis(15_000);
+
+/// The lines the chat window shows (UI-01-221): the last seven rows, a long message's rows each
+/// one of them, with the moment each came.
+#[derive(Debug, Default)]
+pub(super) struct ChatLines {
+    /// How many of the session's messages have been taken over.
+    taken: usize,
+    rows: std::collections::VecDeque<(String, Instant)>,
+}
+
+impl ChatLines {
+    /// Take over the messages after the ones already shown (`message(i)` for `i < count`) and
+    /// drop the rows whose time is up.
+    fn update(&mut self, count: usize, now: Instant, message: impl Fn(usize) -> Option<String>) {
+        for text in (self.taken.min(count)..count).filter_map(message) {
+            for row in sf_ui::freegame::wrap(&text, sf_ui::hud::CHAT_CHARS) {
+                self.rows.push_back((row, now));
+            }
+        }
+        self.taken = count;
+        while self.rows.len() > sf_ui::hud::CHAT_ROWS {
+            self.rows.pop_front();
+        }
+        self.rows
+            .retain(|(_, came)| now.saturating_duration_since(*came) < CHAT_LINE_LIFE);
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.rows.iter().map(|(row, _)| row.clone()).collect()
+    }
+}
 
 impl Game {
     /// The chat's keystrokes (INPUT-02-06): while the field is open every typed character goes
@@ -92,6 +122,10 @@ impl Game {
             pressed: true,
         } = event
         {
+            // The tutorial's box takes the key first: it is registered first (0x009E7550).
+            if !self.menu_open() && self.dismiss_info_text() {
+                return true;
+            }
             if self.session
                 && self.post_mortem.is_none()
                 && !self.in_cutscene()
@@ -141,8 +175,8 @@ impl Game {
         self.player_list
     }
 
-    /// Hand the session's chat and player list to the HUD: the last [`CHAT_LINES`] lines with
-    /// the speaker's name, the open input line, and - while the list is shown - one row per
+    /// Hand the session's chat and player list to the HUD: the lines of [`ChatLines`], each
+    /// message with its speaker's name, the open input line, and - while the list is shown - one row per
     /// player with its state.
     pub(super) fn feed_mp_hud(&mut self) {
         let Some(session) = self.mp.as_ref() else {
@@ -153,20 +187,16 @@ impl Game {
             .into_iter()
             .map(|(owner, name, _)| (owner, name))
             .collect();
-        let lines: Vec<String> = session
-            .chat()
-            .iter()
-            .rev()
-            .take(CHAT_LINES)
-            .rev()
-            .map(|(owner, text)| {
-                let name = names
-                    .get(owner)
-                    .cloned()
-                    .unwrap_or_else(|| format!("player {owner}"));
-                format!("{name}: {text}")
-            })
-            .collect();
+        let chat = session.chat();
+        self.chat_lines.update(chat.len(), Instant::now(), |i| {
+            let (owner, text) = chat.get(i)?;
+            let name = names
+                .get(owner)
+                .cloned()
+                .unwrap_or_else(|| format!("player {owner}"));
+            Some(format!("{name}: {text}"))
+        });
+        let lines = self.chat_lines.shown();
         let label = match self.chat_channel {
             ChatChannel::All => CHAT_ALL_LABEL,
             ChatChannel::Team => CHAT_TEAM_LABEL,
@@ -205,6 +235,31 @@ impl Game {
 mod tests {
     use super::*;
     use sf_game::figure::figure_flags::{DEAD, RESERVED_ONLY};
+
+    #[test]
+    fn the_chat_shows_the_last_seven_rows_for_fifteen_seconds() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let message = |i: usize| Some(format!("a: line {i}"));
+        let mut lines = ChatLines::default();
+        lines.update(2, at(0), message);
+        lines.update(2, at(5), message);
+        assert_eq!(lines.shown(), ["a: line 0", "a: line 1"], "taken once");
+        lines.update(9, at(10), message);
+        assert_eq!(lines.shown().len(), 7);
+        assert_eq!(lines.shown().first().map(String::as_str), Some("a: line 2"));
+        lines.update(10, at(14), message);
+        lines.update(10, at(25), message);
+        assert_eq!(lines.shown(), ["a: line 9"], "each row has its own time");
+        lines.update(10, at(29), message);
+        assert!(lines.shown().is_empty());
+        // A long message takes several rows.
+        lines.update(11, at(30), |_| Some("word ".repeat(40)));
+        assert_eq!(lines.shown().len(), 3);
+        // A new session's log starts over.
+        lines.update(1, at(60), message);
+        assert_eq!(lines.taken, 1);
+    }
 
     #[test]
     fn a_player_holds_nothing_without_an_object_and_a_living_figure() {

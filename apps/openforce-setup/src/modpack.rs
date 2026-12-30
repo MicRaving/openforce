@@ -24,7 +24,7 @@
 //!
 //! A pack that holds none of what its picker is for is refused with what it does hold.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sf_core::error::{Error, ErrorKind, R};
@@ -88,7 +88,9 @@ impl Origin {
         }
     }
 
-    /// A short folder-safe name for the staging folder.
+    /// A short folder-safe name for the staging folder. The download's name goes through the
+    /// one mod identity (`sf_mod::legacy::canonical_id`, MOD-02-51): 3.0 and 4.0 of one mod stage
+    /// in the same folder, so a second download resumes instead of starting a second copy.
     pub fn slug(&self, fallback: &str) -> String {
         let raw = match self {
             Origin::Workshop { item, .. } => format!("workshop-{item}"),
@@ -96,8 +98,8 @@ impl Origin {
                 name,
                 mod_id: Some(id),
                 ..
-            } => format!("nexus-{id}-{name}"),
-            Origin::Nexus { name, .. } => format!("nexus-{name}"),
+            } => format!("nexus-{id}-{}", sf_mod::legacy::canonical_id(name)),
+            Origin::Nexus { name, .. } => format!("nexus-{}", sf_mod::legacy::canonical_id(name)),
             Origin::Local => format!("local-{fallback}"),
         };
         let slug: String = raw
@@ -189,9 +191,41 @@ fn music_path(name: &str) -> String {
     }
 }
 
+/// Whether a member name stays inside the folder it is extracted under: every component a
+/// plain name, with `.` passed over (the same rule as `modconv::safe_member`). A `..`, a
+/// rooted path, a drive prefix (`C:` is a prefix component on Windows but a plain segment
+/// elsewhere, so it is refused by name too) or an empty name refuses the member before
+/// anything is written for it (audit 2026-12-12, "Model and music extraction from downloaded
+/// packs writes outside the target folder").
+fn member_is_safe(name: &str) -> bool {
+    let mut any = false;
+    for part in Path::new(&name.replace('\\', "/")).components() {
+        match part {
+            Component::Normal(segment) => {
+                any = true;
+                let bytes = segment.to_string_lossy();
+                let bytes = bytes.as_bytes();
+                if bytes.len() == 2
+                    && bytes.get(1) == Some(&b':')
+                    && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+                {
+                    return false;
+                }
+            }
+            Component::CurDir => {}
+            _ => return false,
+        }
+    }
+    any
+}
+
 fn classify(entries: &[String]) -> Contents {
     let mut contents = Contents::default();
     for entry in entries {
+        if !member_is_safe(entry) {
+            contents.other += 1;
+            continue;
+        }
         let ext = extension(entry);
         if IMAGE.contains(&ext.as_str()) {
             contents.textures += 1;
@@ -395,6 +429,11 @@ pub fn staging(location: &Path, pack: &Pack) -> PathBuf {
 /// Where one member goes for `kind`, relative to the destination root ([`staging`] for textures
 /// and models, the install location for music); `None`: not for this picker.
 pub fn destination(kind: Kind, entry: &str) -> Option<PathBuf> {
+    // The one central check: a member whose path leaves the extraction folder is refused for
+    // every picker, before any write. `extract_with` writes only what this returns.
+    if !member_is_safe(entry) {
+        return None;
+    }
     let ext = extension(entry);
     match kind {
         // A set's alternative art (its `Optional` folder) is not part of the set.
@@ -598,6 +637,106 @@ mod tests {
             destination(Kind::Music, "battle1.wav"),
             Some(PathBuf::from("sound").join("music/battle1.wav"))
         );
+    }
+
+    /// A zip of stored (uncompressed) members, written by hand the way `sf_pack::zip`'s own
+    /// test writes one.
+    fn zip_fixture(path: &Path, members: &[(&str, &[u8])]) {
+        const LOCAL: u32 = 0x0403_4b50;
+        const CENTRAL: u32 = 0x0201_4b50;
+        const EOCD: u32 = 0x0605_4b50;
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in members {
+            let offset = out.len() as u32;
+            out.extend_from_slice(&LOCAL.to_le_bytes());
+            out.extend_from_slice(&[20, 0, 0, 0]);
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+            central.extend_from_slice(&CENTRAL.to_le_bytes());
+            central.extend_from_slice(&[20, 0, 20, 0, 0, 0]);
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&[0; 8]);
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 12]);
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&EOCD.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(members.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(members.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn a_member_that_escapes_the_target_folder_is_refused() {
+        // The central check, for every picker.
+        assert_eq!(destination(Kind::Models, "mesh/../../../evil.msh"), None);
+        assert_eq!(destination(Kind::Models, "mesh/../evil.msh"), None);
+        assert_eq!(destination(Kind::Models, r"C:\mesh\evil.msh"), None);
+        assert_eq!(destination(Kind::Models, "/mesh/evil.msh"), None);
+        assert_eq!(destination(Kind::Music, "sound/../../evil.flac"), None);
+        assert_eq!(destination(Kind::Textures, "../evil.dds"), None);
+        assert_eq!(destination(Kind::Textures, r"C:\evil.dds"), None);
+        assert!(
+            destination(Kind::Models, "Mod/mesh/ok.msh").is_some(),
+            "an ordinary member still passes"
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("openforce-modpack-slip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("pack.zip");
+        zip_fixture(
+            &zip_path,
+            &[
+                ("Mod/mesh/good.msh", b"good model"),
+                ("mesh/../../../evil.msh", b"evil model"),
+                (r"C:\mesh\evil2.msh", b"evil model two"),
+                ("sound/music/good.flac", b"good music"),
+                ("sound/../../evil.flac", b"evil music"),
+            ],
+        );
+        let pack = identify(&zip_path).unwrap();
+        let root = dir.join("staging");
+        let cancel = AtomicBool::new(false);
+
+        let models = extract(&pack, Kind::Models, &root, &cancel, &|_, _| {}).unwrap();
+        assert_eq!(
+            models.written, 1,
+            "only the ordinary model member is written"
+        );
+        assert!(root.join("loose/mesh/good.msh").is_file());
+        let music = extract(&pack, Kind::Music, &root, &cancel, &|_, _| {}).unwrap();
+        assert_eq!(
+            music.written, 1,
+            "only the ordinary music member is written"
+        );
+        assert!(root.join("sound/music/good.flac").is_file());
+
+        // Nothing landed outside the extraction root: not beside it, not in it under an
+        // escaped name, and no drive-rooted copy.
+        assert!(!dir.join("evil.msh").exists());
+        assert!(!dir.join("evil.flac").exists());
+        assert!(!root.join("evil.msh").exists());
+        assert!(!root.join("evil.flac").exists());
+        assert!(!root.join("loose/mesh/evil2.msh").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

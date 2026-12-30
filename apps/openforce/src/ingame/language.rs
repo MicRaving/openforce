@@ -42,6 +42,9 @@ impl GameUi {
         if let Some(catalog) = spells {
             self.item_spell_tips = SpellTipper::new(db, strings, catalog, language).scroll_tips();
         }
+        // A language can ship its own pictures: the spell icons are read again.
+        self.forget_spell_icons();
+        self.hud.forget_small_pictures();
         // The bars read their tips when they are listed: list them again on the next frame.
         self.quick_seen = None;
         self.spell_row_shown = false;

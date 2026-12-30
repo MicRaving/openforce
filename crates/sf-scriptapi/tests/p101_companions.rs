@@ -131,14 +131,12 @@ fn lena_stays_with_the_avatar_after_two_rebirths() {
             .unwrap()
             .has_flag(sf_game::figure::figure_flags::DEAD));
         assert!(run.world.request_respawn(owner));
-        for _ in 0..600 {
+        // The bindstone holds the avatar for at most 1200 ticks (CAMPAIGN-01-16c).
+        for _ in 0..1_300 {
             step(&mut run, 1);
-            if !run
-                .world
-                .figure(run.avatar)
-                .unwrap()
-                .has_flag(sf_game::figure::figure_flags::DEAD)
-            {
+            if !run.world.figure(run.avatar).unwrap().has_flag(
+                sf_game::figure::figure_flags::DEAD | sf_game::figure::figure_flags::RESERVED_ONLY,
+            ) {
                 break;
             }
         }

@@ -26,18 +26,24 @@ setup peace
 # target resists the shot, and the review's own cast must land, not show "resisted").
 setup hero_level 8
 setup hero_at 197 293
+# The view centres on the cast spot so the ring wall stands next to the target. The 20 s hold
+# runs before the goblin exists: a monster spawned before it takes its Walk job away from the
+# circle (to 192,166), walks out of the hero's sight and the fog hides it from the click.
+pan_to cell 194 289
+wheel 3
+wait 20s
+expect hero.mana >= 30
 # A goblin in the open on the paved circle, a cell from the ring wall, so the ball passes
 # both in the camera's view and the wall catches the landing's light.
 setup spawn 783 194 289 0
 let m = nearest hostile
 setup hero_beside figure $m at 6
-key space
-wait 1s
-# The view centres on the cast spot so the ring wall stands next to the target.
 pan_to figure $m
-wheel 3
-wait 20s
-expect hero.mana >= 30
+wait 5f
+# The target still stands: a goblin that walked or died says so here, not as a click that misses
+# (LIGHT-DUSK-SCN).
+expect figure.$m.dead == false
+print pickmap.$m
 capture dusk_before_cast
 # Fire Ball: the flight carries its own pool over the ground on the way to the wall.
 click hud Command(0)

@@ -1,0 +1,34 @@
+# video159_end: the campaign intro movie played to its END in the window with its sound on
+# the game's one mixer (video21, SOUND-01-46). It never presses a key: the movie ends by
+# itself and the loading screen follows, so the whole audio track ran through the mixer (the
+# `video.av_*` prints are the drift probe: picture minus audio, in ms).
+#
+# It needs the sound: run it on the install path with --packed (a silent run skips it).
+# requires sound :: the movie's audio is the point; --packed keeps it
+set covers ui
+set window 1280 720
+set autostart on
+set intro on
+set timeout 3600
+set speed 4
+
+# The unattended start walks the menu, the pre-game screen and the creation screen itself
+# (no click on a button whose screen may have moved), then the campaign intro plays.
+wait_until phase == Video within 90s
+wait_until video.shown > 0 within 120s
+capture intro_first
+wait 10s
+capture intro_ten
+print video.av_offset_ms
+print video.av_max_abs_ms
+print video.audio.state
+print video.audio.ms
+expect phase == Video
+# No key: the movie ends by itself and the loading screen follows.
+wait_until phase == Loading within 3000s
+capture loading_after_movie
+# The whole movie's drift, after it ended (the probe keeps the last movie's numbers).
+print video.av_offset_ms
+print video.av_max_abs_ms
+print video.av_samples
+wait_until phase == InGame within 300s

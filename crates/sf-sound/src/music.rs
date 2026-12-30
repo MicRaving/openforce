@@ -188,6 +188,26 @@ impl Director {
         &mut self.state
     }
 
+    /// Tell the director where the avatar stands (`SndSetAvatarPosition`, called per frame
+    /// by `CAppSound::Trigger` through `0x005BCEA0`, SOUND-01-28): the region state becomes
+    /// the location region of the state's map containing the cell, with the +10-cell
+    /// hysteresis while the region's own opener or loop plays
+    /// ([`StreamLibrary::location_track`]). Outside every region the state has none, so the
+    /// plain track is the candidate again.
+    pub fn set_avatar_position(&mut self, x: i32, y: i32) {
+        let current = self.current.as_ref().map(|c| c.track);
+        self.state.region = self
+            .state
+            .map
+            .as_deref()
+            .and_then(|map| self.library.location_track(map, x, y, current));
+    }
+
+    /// The region the avatar stands in, as its `(OpenerId, LoopId)` pair.
+    pub fn region(&self) -> Option<(u32, u32)> {
+        self.state.region
+    }
+
     /// The track playing (or about to), if any.
     pub fn current_track(&self) -> Option<u32> {
         self.current.as_ref().map(|c| c.track)
@@ -215,7 +235,6 @@ impl Director {
             }
             self.idle_until_ms = None;
         }
-        let events = std::mem::take(&mut self.state.events);
         let current_track = self.current.as_ref().map(|c| c.track);
         let last_start = current_track
             .and_then(|t| self.library.track(t))
@@ -223,6 +242,9 @@ impl Director {
         let (pick, pick_interrupts) = if let Some((track, interrupts)) = self.pending.take() {
             (Some(track), interrupts)
         } else {
+            // Taken only by the look that uses them: a moment that falls while a piece is still
+            // decoding waits for the next look instead of being lost (SOUND-01-53).
+            let events = std::mem::take(&mut self.state.events);
             let input = SelectionInput {
                 game_running: self.state.game_running,
                 bink_running: self.state.bink_running,

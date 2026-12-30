@@ -73,7 +73,7 @@ use self::statistics::StatsUi;
 
 mod audio;
 mod creation;
-pub(crate) use creation::force_avatar_head;
+pub(crate) use creation::{force_avatar_head, id_list};
 mod cursor;
 mod custom;
 mod flow;
@@ -210,6 +210,24 @@ impl GameType {
         }
     }
 
+    /// The game kind a map file belongs to, from the folder it lies in: a mod's or the install's
+    /// `map/lanfreegame` is a free game, `map/campaign2` the Breath of Winter and `map/campaign3`
+    /// the Shadow of the Phoenix; anything else (the base campaign's `map/campaign`, a project's
+    /// own map) is the first campaign. Case and separator insensitive: the install mixes both.
+    pub fn from_map_path(path: &std::path::Path) -> GameType {
+        let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+        let in_dir = |dir: &str| text.contains(&format!("/{dir}/"));
+        if in_dir("lanfreegame") {
+            GameType::FreeGame
+        } else if in_dir("campaign2") {
+            GameType::BreathOfWinter
+        } else if in_dir("campaign3") {
+            GameType::ShadowOfThePhoenix
+        } else {
+            GameType::OrderOfDawn
+        }
+    }
+
     /// The loading screen's picture index (UI-01-22): the slot number, 0 for the kinds that
     /// are not slots.
     pub fn loading_index(self) -> u8 {
@@ -338,6 +356,84 @@ impl Phase {
 /// are excluded from the menu-click timings.
 pub const WARM_DONE: u8 = 5;
 
+/// The current thread's CPU time (user + kernel), when the platform offers it: the menu click
+/// budget measures the work a frame or event does, not the time the scheduler kept it off a busy
+/// machine (J6's note "20-85 ms is scheduling, not work"; flaky29). `None` falls back to wall time.
+fn thread_cpu_time() -> Option<Duration> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        extern "system" {
+            fn GetCurrentThread() -> *mut core::ffi::c_void;
+            fn GetThreadTimes(
+                thread: *mut core::ffi::c_void,
+                creation: *mut FileTime,
+                exit: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+        }
+        let (mut creation, mut exit, mut kernel, mut user) = (
+            FileTime { low: 0, high: 0 },
+            FileTime { low: 0, high: 0 },
+            FileTime { low: 0, high: 0 },
+            FileTime { low: 0, high: 0 },
+        );
+        let ok = unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        let count = |t: &FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
+        let ticks = count(&kernel).saturating_add(count(&user));
+        Some(Duration::from_nanos(ticks.saturating_mul(100)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            sec: i64,
+            nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clock: i32, out: *mut Timespec) -> i32;
+        }
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut ts = Timespec { sec: 0, nsec: 0 };
+        if unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) } != 0 {
+            return None;
+        }
+        Some(Duration::new(
+            u64::try_from(ts.sec).ok()?,
+            u32::try_from(ts.nsec).ok()?,
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Milliseconds of work since `started` and `cpu_start`: thread CPU time when the platform
+/// measures it, wall time otherwise.
+fn work_elapsed_ms(started: Instant, cpu_start: Option<Duration>) -> f64 {
+    match (thread_cpu_time(), cpu_start) {
+        (Some(now), Some(at)) => now.saturating_sub(at).as_secs_f64() * 1000.0,
+        _ => started.elapsed().as_secs_f64() * 1000.0,
+    }
+}
+
 /// Whether `phase` is one of the menu screens the J6 click-timing check watches.
 pub fn menu_phase(phase: Phase) -> bool {
     matches!(
@@ -395,6 +491,11 @@ pub struct ShellOptions {
     pub corpus: Option<PathBuf>,
     /// The map to start (default: Greyfell).
     pub map: Option<PathBuf>,
+    /// Start the full game on this map at once (`--start-map`, the editor's Play): the same load a
+    /// campaign or free-game start runs (the loading screen, the world, the map's Lua scripts, the
+    /// HUD and the in-game menu), without the menus. The game kind comes from the map's folder
+    /// ([`GameType::from_map_path`]).
+    pub start_map: Option<PathBuf>,
     pub audio: AudioMode,
     pub border_scroll: bool,
     /// OpenForce's settings file (`--config`; default `Documents\OpenForce\openforce.cfg`).
@@ -408,6 +509,9 @@ pub struct ShellOptions {
     pub art: bool,
     /// Start the campaign without waiting for a click (checks the window path unattended).
     pub autostart: bool,
+    /// Join a LAN host at start (`--join-lan <addr:port>`, MODREPO-01-149): the game boots,
+    /// opens the LAN join screen and connects to that address.
+    pub join_lan: Option<String>,
     /// The multiplayer lobby's options (MP-01-19): host, join, the scenario's seat and team
     /// choices ([lobby::MpOptions]).
     pub mp: lobby::MpOptions,
@@ -479,6 +583,10 @@ pub struct ShellOptions {
     pub cloak: bool,
 }
 
+/// The files named for a font face: the engine reads an installation's loose copy before its
+/// paks, and so does the corpus source ([`sf_ui::LooseOver`]).
+const FONT_SHEETS: &str = "font_fonttable_";
+
 /// The UI's art source: the unpacked corpus when the run has one (the lane fixtures and the
 /// golden captures), else the installation itself - its loose files first, then its paks
 /// ([`ui_art::InstallArt`]).
@@ -497,7 +605,12 @@ pub(super) fn ui_loader(install: &Path, corpus: Option<&Path>) -> AssetLoader {
     for line in sf_ui::mod_layout::register_all(|path| tree.read_virtual(path).ok()) {
         eprintln!("spellforce: mod ui layout: {line}");
     }
-    // A mod's corrections of OpenForce's own texts (`ui/text/own_text.json`, UI-01-R26-lang28).
+    // A mod's whole-UI document (`ui/screens.json`, `sf_ui::mod_ui`): the HUD's elements and
+    // scripted buttons. A mod without one changes nothing.
+    for line in sf_ui::mod_ui::register_all(|path| tree.read_virtual(path).ok()) {
+        eprintln!("spellforce: mod ui: {line}");
+    }
+    // A mod's corrections of OpenForce's own texts (`ui/text/own_text.json`, UI-01-324).
     for line in sf_ui::own_text::register_overrides(|path| tree.read_virtual(path).ok()) {
         eprintln!("spellforce: mod ui text: {line}");
     }
@@ -512,7 +625,11 @@ pub(super) fn shared_art(
     corpus: Option<&Path>,
 ) -> std::sync::Arc<dyn sf_ui::AssetSource + Send + Sync> {
     match corpus {
-        Some(root) => std::sync::Arc::new(DirSource::new(root)),
+        Some(root) => std::sync::Arc::new(sf_ui::LooseOver::new(
+            DirSource::new(root),
+            install,
+            FONT_SHEETS,
+        )),
         None => match ui_art::InstallArt::new(install) {
             Some(source) => std::sync::Arc::new(source),
             None => std::sync::Arc::new(DirSource::new(install)),
@@ -589,7 +706,7 @@ pub(super) fn art_loader(install: &Path, corpus: Option<&Path>) -> AssetLoader {
         .collect();
     let loader = match corpus {
         Some(root) => AssetLoader::new(sf_ui::OverlaySource::new(
-            DirSource::new(root),
+            sf_ui::LooseOver::new(DirSource::new(root), install, FONT_SHEETS),
             folders,
             FONTS_ONLY,
         )),
@@ -767,17 +884,21 @@ pub struct Shell {
     window_focused: bool,
     /// The speech line whose decode runs on the cue thread (PERF-01-FIRST-61).
     voice_pending: Option<String>,
+    /// The speech of the tutorial's box (UI-01-361), and its tag while it is decoded.
+    info_voice: Option<VoiceId>,
+    info_pending: Option<String>,
     /// The last voice counters logged under `OPENFORCE_PROFILE` (PERF-01-FIRST-61).
     voice_stats_logged: sf_sound::mixer::VoiceStats,
-    /// Track ids of the shipped fight music (SndTracks.lua), for the music director.
-    combat_music_track: Option<u32>,
-    battle_music_track: Option<u32>,
+    /// The fight track asked for and the tracks it is picked from (SOUND-01-52).
+    fight_music: sf_sound::variety::FightMusic,
     /// The `battle_*` cues of `DrwSound.lua`, for the fighting sounds (SOUND-01).
     battle_cues: CueTable,
     /// The names of the fighting sounds played (the smoke run reports them).
     battle_played: Vec<String>,
     /// Every cue the shell played, oldest first (the scenario log prints it).
     sounds_played: Vec<String>,
+    /// How often each footstep cue was asked for (SOUND-01-47), for the scenario log.
+    step_cues: BTreeMap<String, u32>,
     /// Footsteps played (counted, not logged: a walk repeats the same cue).
     steps_played: u32,
     /// Sound failures already printed, so a missing file is reported once by name.
@@ -815,6 +936,12 @@ pub struct Shell {
     /// The HD sheet cache of the HUD builds and what it was made for
     /// ([`Shell::ui_sheet_cache`]); the loading worker's shell shares it.
     ui_sheets: SheetsHeld,
+    /// Which scripts solve which quest, per mounted file set (HINTS-01-04).
+    quest_scan: sf_scriptapi::questmaps::SolveCache<(
+        std::path::PathBuf,
+        Option<std::path::PathBuf>,
+        String,
+    )>,
     /// The save the running game came from: it carries what the world does not model, so F5 can
     /// write the world back into it. A fresh game has none.
     session: Option<SaveSession>,
@@ -858,8 +985,13 @@ pub struct Shell {
     /// A movie that could not play for want of a converted pair and of ffmpeg: said on the HUD
     /// once the game is up (FEATURE-005), so a first run without either is not a silent skip.
     movie_notice: Option<String>,
+    /// The start menu has opened once in this run (the greeting's own latch, SOUND-01-56).
+    menu_greeted: bool,
     /// The intro while the Video state runs.
     intro: Option<crate::intro::Intro>,
+    /// The A/V offset of the last finished intro movie (mean, mean absolute, max absolute,
+    /// samples), so the drift probe still reads it after the movie ended.
+    last_video_av_offset: Option<(f64, f64, f64, u64)>,
     /// The last whole music second logged during a measuring run of the intro.
     music_logged: i64,
     /// The faces the full-window screens draw with, loaded for this window height.
@@ -916,6 +1048,9 @@ pub struct Shell {
     free_ui: Option<Box<FreeGameUi>>,
     /// The LAN lobby's network state (MP-01-19), while the free-game screen hosts or joins.
     pub(crate) lobby: Option<lobby::LobbyNet>,
+    /// A LAN refresh scan running on its own thread; the screen polls the channel each frame
+    /// instead of blocking the window thread while a loaded host takes its time to answer.
+    lan_refresh: Option<lobby::LanRefresh>,
     /// A checkpoint the shell is loading as a multiplayer session (MP-01-21): the session's
     /// socket and roster, the epoch the loaded world starts, and the file the bytes were
     /// written to (removed once the game runs).
@@ -929,14 +1064,28 @@ pub struct Shell {
     /// The Mods page and the phase it returns to.
     mods_ui: Option<ModsUi>,
     mods_return: Phase,
+    /// Boot recovery notes + hot-add notes, attached to every [`sf_mod::ModSet`] the shell builds
+    /// (`ModSet::notes()`, MODREPO-01-88).
+    mod_set_notes: Vec<String>,
+    /// The poll of `pending-apply.json` and the mod apply banner (MODREPO-01-121..-123).
+    mods_apply: crate::pending::ModsApply,
+    /// The mod apply banner's kept picture: (w, h, text, hot notice only, frame).
+    mods_banner_cache: Option<(
+        u32,
+        u32,
+        String,
+        bool,
+        std::sync::Arc<sf_render::gpu::Frame>,
+    )>,
+    /// The hot-add watcher: the state.json serial last seen, the mounted set (MODREPO-01-121).
+    hot: mods::HotMods,
+    /// The LAN mod warning screen (owner 2026-12-20, MODREPO-01-141), when it is up.
+    lanmods: Option<mods::LanModsUi>,
     free_maps: Vec<sf_ui::MapEntry>,
     free_dir: Option<PathBuf>,
     /// The folder of each free-game map that comes from a mod, by file stem (the install's maps live
     /// in ree_dir).
     free_map_dirs: std::collections::BTreeMap<String, PathBuf>,
-    /// The pre-load screen's "predefined" button was pressed in the free-game mode: the lobby
-    /// opens on the avatar choice (the `PDM_NN` heroes) before the map list (r60).
-    free_predefined_first: bool,
     free_start: Option<FreeStart>,
     free_outcome: Option<FreeOutcome>,
     /// The win test is armed once a hostile neutral was seen (ours, unverified).
@@ -994,6 +1143,12 @@ pub struct Shell {
     /// The pending banner's kept picture: (width, height, text, picture). One per window size and
     /// line, so a static menu uploads it once and never allocates a window-sized surface a frame.
     banner_cache: Option<(u32, u32, String, std::sync::Arc<sf_render::gpu::Frame>)>,
+    /// A message the main menu shows over its picture until the player clicks: the sentence
+    /// of an end-of-session save that failed (PLAY-01-12; the original posts its "Save failed..."
+    /// dialog there, `0x00599DB0` -> `0x005839B0`).
+    menu_notice: Option<String>,
+    /// The menu notice's kept picture: (width, height, text, picture), as the banner's.
+    menu_notice_cache: Option<(u32, u32, String, std::sync::Arc<sf_render::gpu::Frame>)>,
 }
 
 impl Shell {
@@ -1060,9 +1215,11 @@ impl Shell {
             sound_renders_off: false,
             window_focused: true,
             voice_pending: None,
+            info_voice: None,
+            info_pending: None,
             voice_stats_logged: sf_sound::mixer::VoiceStats::default(),
-            combat_music_track: None,
-            battle_music_track: None,
+            fight_music: sf_sound::variety::FightMusic::default(),
+            step_cues: BTreeMap::new(),
             battle_cues: CueTable::default(),
             battle_played: Vec::new(),
             sounds_played: Vec::new(),
@@ -1081,6 +1238,7 @@ impl Shell {
             async_load: false,
             load_job: None,
             ui_sheets: Default::default(),
+            quest_scan: Default::default(),
             session: None,
             travel: None,
             dumps: BTreeMap::new(),
@@ -1099,7 +1257,9 @@ impl Shell {
             extro_prefetch: None,
             intro_prefetch: None,
             movie_notice: None,
+            menu_greeted: false,
             intro: None,
+            last_video_av_offset: None,
             music_logged: -1,
             ui_fonts: None,
             loading_ui: None,
@@ -1122,16 +1282,21 @@ impl Shell {
             lang: language::LangState::default(),
             free_ui: None,
             lobby: None,
+            lan_refresh: None,
             mp_attach: None,
             mp_resume_me: None,
             mp_cards: std::collections::BTreeMap::new(),
             stats_ui: None,
             mods_ui: None,
             mods_return: Phase::MainMenu,
+            mod_set_notes: Vec::new(),
+            mods_apply: crate::pending::ModsApply::idle(),
+            mods_banner_cache: None,
+            hot: mods::HotMods::default(),
+            lanmods: None,
             free_maps: Vec::new(),
             free_dir: None,
             free_map_dirs: std::collections::BTreeMap::new(),
-            free_predefined_first: false,
             free_start: None,
             free_outcome: None,
             free_armed: false,
@@ -1157,6 +1322,8 @@ impl Shell {
             last_viewport: (1280, 720),
             pending: crate::pending::PendingUpdates::idle(),
             banner_cache: None,
+            menu_notice: None,
+            menu_notice_cache: None,
         }
     }
 
@@ -1178,6 +1345,22 @@ impl Shell {
     /// scenario that wants the movie on screen waits for this rather than for the phase.
     pub fn video_shown(&self) -> Option<u64> {
         self.intro.as_ref().map(crate::intro::Intro::shown)
+    }
+
+    /// The running intro movie's picture-to-audio offset so far, in milliseconds: the mean,
+    /// the mean absolute, the max absolute and the sample count (the drift probe), or the last
+    /// finished movie's once it ended; `None` when no movie has run.
+    pub fn video_av_offset(&self) -> Option<(f64, f64, f64, u64)> {
+        self.intro
+            .as_ref()
+            .map(crate::intro::Intro::av_offset_ms)
+            .or(self.last_video_av_offset)
+    }
+
+    /// The running intro movie's audio clock: its state (0 pending, 1 running, 2 ended, 3
+    /// none) and its position in milliseconds, or `None` when no movie runs.
+    pub fn video_audio_probe(&self) -> Option<(u8, u64)> {
+        self.intro.as_ref().map(crate::intro::Intro::audio_probe)
     }
 
     pub fn phase(&self) -> Phase {
@@ -1326,6 +1509,12 @@ impl Shell {
         self.sound.as_ref().and_then(SoundSystem::current_track)
     }
 
+    /// The location region the avatar stands in, `(OpenerId, LoopId)`, if any
+    /// (`SndSetAvatarPosition` + `SndGetLocationTrack`, SOUND-01-28).
+    pub fn music_region(&self) -> Option<(u32, u32)> {
+        self.sound.as_ref().and_then(SoundSystem::music_region)
+    }
+
     /// The fight music the combat status asks for (SndSetCombatStatus), as a name.
     pub fn fight_music(&self) -> Option<&'static str> {
         self.game
@@ -1336,11 +1525,7 @@ impl Shell {
 
     /// The track id the fight music asks for, from the shipped library.
     pub fn fight_music_track(&self) -> Option<u32> {
-        match self.game.as_deref().and_then(Game::combat_music) {
-            Some(sf_game::ai::CombatMusic::Combat) => self.combat_music_track,
-            Some(sf_game::ai::CombatMusic::Battle) => self.battle_music_track,
-            None => None,
-        }
+        self.game.as_ref().and(self.fight_music.track())
     }
 
     /// The sound failures reported so far, by name (a missing file is reported once).
@@ -1351,6 +1536,11 @@ impl Shell {
     /// How many footsteps played (they are counted, not logged).
     pub fn steps_played(&self) -> u32 {
         self.steps_played
+    }
+
+    /// How often each footstep cue was asked for (SOUND-01-47).
+    pub fn step_cues(&self) -> &BTreeMap<String, u32> {
+        &self.step_cues
     }
 
     fn note(&self, text: impl Into<String>) {
@@ -1457,6 +1647,7 @@ impl sf_render::VeilSource for Shell {
 impl LiveApp for Shell {
     fn event(&mut self, event: LiveEvent, viewport: (u32, u32)) {
         let started = Instant::now();
+        let cpu_start = thread_cpu_time();
         let before = self.phase;
         if matches!(event, LiveEvent::Button { pressed: false, .. }) {
             self.click_probe = ClickProbe {
@@ -1474,9 +1665,11 @@ impl LiveApp for Shell {
         }
         // The menu screens' worst event and frame times (J6's check): only once the boot
         // warm-up is over, and only while a menu screen is up on both sides of the event (a
-        // click that starts the credits movie is the movie's, not the menu's).
+        // click that starts the credits movie is the movie's, not the menu's). The budget
+        // counts thread CPU time: a loaded machine's scheduling pause is not our work.
         if self.warm_step >= WARM_DONE && menu_phase(before) && menu_phase(self.phase) {
-            self.menu_max_event_ms = self.menu_max_event_ms.max(ms);
+            let work = work_elapsed_ms(started, cpu_start);
+            self.menu_max_event_ms = self.menu_max_event_ms.max(work);
         }
         if crate::perf_probe::menu_timing() {
             eprintln!("menutime: event {event:?} in {before:?}: {ms:.2} ms");
@@ -1498,12 +1691,14 @@ impl LiveApp for Shell {
             crate::crash::end_after_device_loss(code);
         }
         let started = Instant::now();
+        let cpu_start = thread_cpu_time();
         // The warm-up frames themselves are excluded (the step advances inside `next_frame`).
         let warmed = self.warm_step >= WARM_DONE;
         self.replay_deferred();
         let mut frame = self.next_frame(viewport);
         self.add_menu_cursor(&mut frame);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let work = work_elapsed_ms(started, cpu_start);
         if let Some(at) = self.click_probe.at {
             // The frames of the second after a click: the worst, and the first one that shows the
             // phase the click led to.
@@ -1522,7 +1717,7 @@ impl LiveApp for Shell {
             }
         }
         if warmed && menu_phase(self.phase) {
-            self.menu_max_frame_ms = self.menu_max_frame_ms.max(ms);
+            self.menu_max_frame_ms = self.menu_max_frame_ms.max(work);
         }
         if warmed {
             // The last 90 frames' times (the scenario's selection stall check).
@@ -1669,6 +1864,38 @@ impl Shell {
         } = event
         {
             self.ctrl_down = pressed;
+        }
+        // The LAN mod warning screen (owner 2026-12-20) is modal over the menu or the join screen.
+        if self.lanmods.is_some() {
+            match event {
+                LiveEvent::Cursor { x, y } => {
+                    self.cursor = (x, y);
+                    self.lanmods_pointer(viewport, None);
+                }
+                LiveEvent::Button {
+                    button: LiveButton::Left,
+                    pressed,
+                } => self.lanmods_pointer(viewport, Some(pressed)),
+                LiveEvent::Key { key, pressed: true } => self.lanmods_key(key),
+                _ => {}
+            }
+            return;
+        }
+        // The mod apply banner (MODREPO-01-122, -123) sits over the menu and the pre-game screens.
+        if matches!(
+            self.phase,
+            Phase::MainMenu | Phase::FreeGame | Phase::PreGame
+        ) && self.mods_banner().is_some()
+        {
+            if let LiveEvent::Button {
+                button: LiveButton::Left,
+                pressed: true,
+            } = event
+            {
+                if self.mods_banner_press() {
+                    return;
+                }
+            }
         }
         match self.phase {
             Phase::Video => {
@@ -1954,7 +2181,7 @@ impl Shell {
             None => (Vec::new(), None),
         };
         let big = (std::mem::take(&mut frame.transforms), frame.effects.take());
-        let mut kept = frame.clone();
+        let mut kept = frame.kept();
         frame.transforms = big.0;
         frame.effects = big.1;
         transforms.clone_from(&frame.transforms);
@@ -1978,6 +2205,8 @@ impl Shell {
         self.last_viewport = viewport;
         // The updater's marker (the check's result) is looked for again twice a second.
         self.pending.poll();
+        // The mod apply marker and the hot-add watcher (MODREPO-01-121, -122).
+        self.poll_mods_runtime();
         // The screens the menu can open are built and rendered off the window thread (J6): take
         // what is finished, warm while the menu is up, and switch to a pending screen when its
         // build arrives.
@@ -2082,6 +2311,7 @@ impl Shell {
         }
         // A lobby opened from the screen's own controls pumps the same way (MP-01-19).
         if self.phase == Phase::FreeGame {
+            self.poll_lan_refresh();
             self.lobby_pump();
         }
         if self.options.autostart {
@@ -2340,7 +2570,7 @@ impl Shell {
                 }
                 if (change.is_some() && !cloaking) || bind.is_some() || dev.is_some() {
                     // The window keeps the last steady frame of this map under the thin bar.
-                    let mut frozen = frame.clone();
+                    let mut frozen = frame.kept();
                     if let Some(camera) = self.last_camera {
                         frozen.camera = camera;
                     }
@@ -2402,8 +2632,57 @@ impl Shell {
                 // The pending-update banner over the main menu and the free-game panel: one
                 // line, Later and Details, never a modal (owner 2026-11-28). The picture is
                 // built once per window size and line and handed over shared (uploaded once).
-                if matches!(self.phase, Phase::MainMenu | Phase::FreeGame) {
-                    if let Some(text) = self.pending.banner() {
+                // The save-failed message of a session's end sits over the menu in its place
+                // until the player clicks (PLAY-01-12).
+                if matches!(
+                    self.phase,
+                    Phase::MainMenu | Phase::FreeGame | Phase::PreGame
+                ) {
+                    let notice = if self.phase == Phase::MainMenu {
+                        self.menu_notice.clone()
+                    } else {
+                        None
+                    };
+                    if let Some(text) = notice {
+                        let fresh = self
+                            .menu_notice_cache
+                            .as_ref()
+                            .is_some_and(|(w, h, t, _)| (*w, *h) == viewport && *t == text);
+                        if !fresh {
+                            if let Some((_, fonts)) = self.ui_fonts.as_ref() {
+                                self.menu_notice_cache = menu::notice_frame(fonts, viewport, &text)
+                                    .map(|frame| (viewport.0, viewport.1, text.clone(), frame));
+                            }
+                        }
+                        if let Some((_, _, _, frame)) = self.menu_notice_cache.as_ref() {
+                            live.marks = Some(sf_render::MarksLayer::covering_shared(
+                                std::sync::Arc::clone(frame),
+                            ));
+                        }
+                    } else if let Some(text) = self.mods_banner() {
+                        let hot_only = self.mods_apply.is_hot_notice();
+                        let fresh =
+                            self.mods_banner_cache
+                                .as_ref()
+                                .is_some_and(|(w, h, t, hot, _)| {
+                                    (*w, *h) == viewport && *t == text && *hot == hot_only
+                                });
+                        if !fresh {
+                            if let Some((_, fonts)) = self.ui_fonts.as_ref() {
+                                self.mods_banner_cache = menu::mods_banner_frame(
+                                    fonts, viewport, &text, hot_only,
+                                )
+                                .map(|frame| {
+                                    (viewport.0, viewport.1, text.clone(), hot_only, frame)
+                                });
+                            }
+                        }
+                        if let Some((_, _, _, _, frame)) = self.mods_banner_cache.as_ref() {
+                            live.marks = Some(sf_render::MarksLayer::covering_shared(
+                                std::sync::Arc::clone(frame),
+                            ));
+                        }
+                    } else if let Some(text) = self.pending.banner() {
                         let fresh = self
                             .banner_cache
                             .as_ref()
@@ -2420,10 +2699,12 @@ impl Shell {
                             ));
                         }
                     }
-                } else if self.banner_cache.is_some() {
-                    // Off the menu the kept picture (up to 33 MB at 4K) is not needed; a return
-                    // to the menu builds it once more.
+                } else {
+                    // Off the menu the kept pictures (up to 33 MB at 4K) are not needed; a return
+                    // to the menu builds them once more.
                     self.banner_cache = None;
+                    self.mods_banner_cache = None;
+                    self.menu_notice_cache = None;
                 }
                 live
             }
@@ -2475,6 +2756,30 @@ impl Shell {
     /// How often a menu screen was built on the window thread (J6's structural check).
     pub fn menu_window_builds(&self) -> u32 {
         self.menu_window_builds
+    }
+
+    /// Whether the boot warm-up of the menu screens has finished (J6): before it, a click builds
+    /// its screen on the window thread and the timings are not counted. The boot frames
+    /// (`WARM_DONE`) are only when the workers were asked; a click series must also find every
+    /// installed campaign slot's screen, the pre-game list, the options dialog, the custom list
+    /// and the hero preview finished (menu_click_latency and addon_extro3 wait for this instead
+    /// of a fixed time).
+    pub fn menu_warm_done(&self) -> bool {
+        let all_slots = self.warm_screens.contains_key(&Some(0))
+            && self.boot.as_ref().is_none_or(|b| {
+                (!(b.addons.addon1 || b.addons.addon2) || self.warm_screens.contains_key(&Some(1)))
+                    && (!b.addons.addon2 || self.warm_screens.contains_key(&Some(2)))
+            });
+        self.warm_step >= WARM_DONE
+            && all_slots
+            && self.preview_job.is_none()
+            && (self.preview_cache.is_some() || self.preview_failed)
+            && self
+                .warm_creators
+                .contains_key(&(sf_ui::Campaign::OrderOfDawn, true))
+            && self.warm_pregame_list.is_some()
+            && self.options_ui.is_some()
+            && self.warm_custom.is_some()
     }
 
     /// Note a menu screen built on the window thread (J6's check; the warmer and the deferred

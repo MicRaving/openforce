@@ -4,6 +4,8 @@
 # captures are for looking at (no goldens). A figure takes no cast shadow any more: the hard, moving
 # patches the pauldron and cape threw on Rohen's sleeve, tunic and belt are gone. The grey strip under the
 # left pauldron while he talks is the undersleeve passing through the chainmail sleeve (open, see the spec).
+# owner-review: Rohen's sleeve, tunic and belt in the opening shots: no hard moving shadow patches
+# no check: moving shadow patches on clothing are only visible in the picture.
 set covers render
 set windowmode borderless
 set autostart on

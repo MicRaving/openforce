@@ -24,6 +24,7 @@ mod quarantine;
 mod relevance;
 mod rundirs;
 mod scenarios;
+mod setupshots;
 mod sf2_scenarios;
 mod testtargets;
 mod world_writes;
@@ -246,6 +247,33 @@ enum Cmd {
         #[arg(long, default_value = "release")]
         profile: String,
         /// Print which scenarios would play, and play nothing.
+        #[arg(long)]
+        list: bool,
+        /// Take the machine's GPU slots from a stuck run.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Play the setup's shots (apps/openforce-setup/shots) in the real setup window: its own
+    /// `--script` and `capture:` steps, the fixture repository served in-process, checked
+    /// against the approved references (`apps/openforce-setup/shots/golden`),
+    /// `docs/TESTING.md`, "Setup shots".
+    SetupShots {
+        /// Comma-separated shot names (default: all; a lane worktree must pass it).
+        #[arg(long)]
+        only: Option<String>,
+        /// Approve the last run's captures of these shots (comma-separated, or `all`).
+        #[arg(long)]
+        approve: Option<String>,
+        /// Do not play: compare (or approve) the captures of the last run.
+        #[arg(long)]
+        no_run: bool,
+        /// Do not compare the captures with the references (play only).
+        #[arg(long)]
+        no_golden: bool,
+        /// Build profile of the setup: dev (the default here; faster) or release.
+        #[arg(long, default_value = "dev")]
+        profile: String,
+        /// Print which shots would play, and play nothing.
         #[arg(long)]
         list: bool,
         /// Take the machine's GPU slots from a stuck run.
@@ -691,6 +719,32 @@ fn main() -> ExitCode {
             editor_scenarios::run(
                 &rust_root(),
                 editor_scenarios::Options {
+                    only: only.as_deref(),
+                    approve: approve.as_deref(),
+                    no_run,
+                    compare: !no_golden,
+                    profile,
+                    list,
+                    force,
+                },
+            )
+        }
+        Cmd::SetupShots {
+            only,
+            approve,
+            no_run,
+            no_golden,
+            profile,
+            list,
+            force,
+        } => {
+            let Some(profile) = scenarios::Profile::parse(&profile) else {
+                eprintln!("[setup-shots] unknown --profile '{profile}' (dev or release)");
+                return ExitCode::from(2);
+            };
+            setupshots::run(
+                &rust_root(),
+                setupshots::Options {
                     only: only.as_deref(),
                     approve: approve.as_deref(),
                     no_run,

@@ -1,0 +1,12 @@
+{
+  "schema": "openforce.sfedit.v1",
+  "mod_id": "leaked",
+  "display_name": "Leaked Fixture",
+  "version": "1.0.0",
+  "dependencies": [],
+  "content": [],
+  "session": {
+    "tab": "mod-settings",
+    "selection": ""
+  }
+}

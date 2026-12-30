@@ -33,8 +33,8 @@ wait 1s
 pan_to cell 187 293
 wheel 3
 wait 4s
-# The bind: the claim starts the MonumentBind burst on the stone.
-setup claim 1721 for 1
+# The bind (0x1F95) starts the MonumentBind burst on the stone.
+setup bindstone 1721 for 1
 clock 40
 wait 1f
 capture bind_burst_early

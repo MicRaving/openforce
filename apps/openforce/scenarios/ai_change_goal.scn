@@ -1,0 +1,53 @@
+# ai_change_goal: a script gives a creep camp another goal while the game runs (AI-01-15, 0x00757050).
+#
+# Twice, on a shipped coop map: first by the game's own script - GdsRtsCoopSpawnSystem.lua gives every
+# camp clan the attacking goal of a free game (7, AgressiveMp) ten seconds after the camp's first units -
+# and then by a small event of ours in the same script host (fixtures/scripts/change_goal_clan4.lua:
+# `ChangeGoal{Clan = 4, Goal = 8}`, DefensiveMp). Only the named clan changes. The camp keeps its units:
+# the new goal's pool takes them over.
+#
+# Run: cargo xtask scenarios --only ai_change_goal --profile dev
+set covers rts,script
+set window 1280 720
+set scripts on
+set timeout 900
+set speed 1
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+expect lobby.map == Coop_02_light
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+setup vip
+setup reveal all
+
+# The camp's first units make the clan; its goal is still the race's own.
+wait_until ai_goal.4 != 7 within 30s
+print ai_goal
+# The game's script, ten seconds later.
+wait_until ai_goal.4 == 7 within 60s
+wait_until ai_goal.3 == 7 within 5s
+print ai_goal
+print ai_clans
+
+# Our event.
+setup script_event apps/openforce/scenarios/fixtures/scripts/change_goal_clan4.lua
+wait_until ai_goal.4 == 8 within 5s
+expect ai_goal.3 == 7
+expect ai_goal.5 == 7
+print ai_goal
+print ai_clans
+# It stays: nothing sets it back.
+wait 12s
+expect ai_goal.4 == 8
+expect ai_goal.3 == 7

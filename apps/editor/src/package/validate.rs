@@ -23,6 +23,13 @@
 //!   load ([`sf_mod::LoadPlan`]; a problem is a warning, since the mod can still be exported), and
 //!   every other enabled mod whose overlays write the same row as this one is listed per mod. A
 //!   shared row is a **warning**: the later mod in the list wins, which is a decision for the author.
+//! * **Licence** (`sfmod.json` `licence`, MODREPO-01-37): a missing licence is a **warning** (it
+//!   blocks publishing, not exporting); a value that is not an SPDX expression is an **error**.
+//! * **Originals check** (plan section 10.1, D8; [`super::publish::check_originals_dir`]): when an
+//!   originals hash list is given (or found at `OPENFORCE_ORIGINALS_HASHES` /
+//!   `originals.sha256` in the editor's config folder), a mod file byte-identical to an original
+//!   game file, a converted output of an original, a whole-database `.cff`, or an edited derivative
+//!   at an original's or converted path is an **error**.
 //!
 //! An **error** blocks export. A warning or info does not.
 
@@ -32,6 +39,7 @@ use std::path::{Path, PathBuf};
 use sf_mod::{ModFiles, ModManifest, ModVersion, TextOverlay, OVERLAY_DIR};
 
 use super::export::{walk, walk_all};
+use super::publish;
 use crate::import::manifest::ImportManifest;
 use crate::project::Project;
 use crate::terrain::lint::{self, LintKind};
@@ -109,8 +117,28 @@ impl Report {
 }
 
 /// Check the mod a project file describes. `mods_root` is the folder that holds `mods.json`
-/// (the game's mount root), when the conflict check should run.
+/// (the game's mount root), when the conflict check should run. The originals hash list is the
+/// one configured for the editor's config folder (or `OPENFORCE_ORIGINALS_HASHES`); use
+/// [`validate_with`] to name one explicitly.
 pub fn validate(project_file: &Path, mods_root: Option<&Path>) -> Report {
+    let originals = publish::discovered_originals();
+    let converted = publish::discovered_converted();
+    validate_with(
+        project_file,
+        mods_root,
+        originals.as_deref(),
+        converted.as_deref(),
+    )
+}
+
+/// [`validate`] with the originals and converted-outputs hash lists named explicitly (either may
+/// be `None`: no copyright check runs then).
+pub fn validate_with(
+    project_file: &Path,
+    mods_root: Option<&Path>,
+    originals: Option<&Path>,
+    converted: Option<&Path>,
+) -> Report {
     let mut report = Report::default();
     let project = match Project::load(project_file) {
         Ok(project) => project,
@@ -154,10 +182,83 @@ pub fn validate(project_file: &Path, mods_root: Option<&Path>) -> Report {
     check_links(&dir, &mut report);
     check_imports(&dir, &mut report);
     check_scripts(&dir, &mut report);
+    check_licence(&dir, &mut report);
+    check_originals(&dir, originals, converted, &mut report);
     if let Some(root) = mods_root {
         check_conflicts(root, &id, &own, &mut report);
     }
     report
+}
+
+/// The licence check (MODREPO-01-37): a missing licence warns (it blocks publishing, not export);
+/// a value that is not an SPDX expression is an error.
+fn check_licence(dir: &Path, report: &mut Report) {
+    let Ok(Some(manifest)) = ModManifest::load(dir) else {
+        return;
+    };
+    let subject = sf_mod::MANIFEST_NAME;
+    let licence = manifest.licence.trim();
+    if licence.is_empty() {
+        report.push(
+            Severity::Warning,
+            subject,
+            "no licence set: add an SPDX licence (for example CC-BY-4.0) to publish to the mod repository",
+        );
+        return;
+    }
+    if let Some(why) = publish::licence_problem(licence) {
+        report.push(Severity::Error, subject, why);
+    }
+}
+
+/// The copyright guard (plan section 10.1): hashes only, never the files. A list that cannot be
+/// read is a warning (the check did not run); every finding is an error that blocks the export.
+fn check_originals(
+    dir: &Path,
+    originals: Option<&Path>,
+    converted: Option<&Path>,
+    report: &mut Report,
+) {
+    let Some(path) = originals else {
+        return;
+    };
+    let list = match publish::load_hashlist(path) {
+        Ok(list) => list,
+        Err(e) => {
+            report.push(
+                Severity::Warning,
+                "originals",
+                format!("the originals check did not run: {e}"),
+            );
+            return;
+        }
+    };
+    let converted_list = match converted {
+        Some(path) => match publish::load_hashlist(path) {
+            Ok(list) => Some(list),
+            Err(e) => {
+                report.push(
+                    Severity::Warning,
+                    "converted",
+                    format!("the converted-outputs check did not run: {e}"),
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    match publish::check_originals_dir(dir, &list, converted_list.as_ref()) {
+        Ok(findings) => {
+            for finding in findings {
+                report.push(Severity::Error, finding.path, finding.message);
+            }
+        }
+        Err(e) => report.push(
+            Severity::Warning,
+            "originals",
+            format!("the originals check did not finish: {e}"),
+        ),
+    }
 }
 
 /// The folder a project file sits in (`.` for a bare file name).
@@ -328,9 +429,10 @@ fn lint_map(path: &Path, rel: &str, report: &mut Report) {
             Severity::Warning,
             rel,
             format!(
-                "{} region(s) of passable ground no start point reaches (the first at ({}, {})); \
+                "{} region{} of passable ground no start point reaches (the first at ({}, {})); \
                  the Map tab's lint lists them all",
                 islands.len() + more,
+                crate::ui::widgets::plural_suffix(islands.len() + more),
                 first.cell.0,
                 first.cell.1
             ),
@@ -545,7 +647,10 @@ fn check_conflicts(root: &Path, id: &str, own: &[TextOverlay], report: &mut Repo
                 report.push(
                     Severity::Info,
                     other.id.as_str(),
-                    format!("sets {same} value(s) to the same value this mod sets; no conflict"),
+                    format!(
+                        "sets {same} value{} to the same value this mod sets; no conflict",
+                        crate::ui::widgets::plural_suffix(same)
+                    ),
                 );
             }
             continue;
@@ -563,9 +668,8 @@ fn check_conflicts(root: &Path, id: &str, own: &[TextOverlay], report: &mut Repo
         report.push(
             Severity::Warning,
             other.id.as_str(),
-            format!(
-                "sets {} value(s) this mod also sets to a different value ({}); the later mod in mods.json wins{same_note}",
-                differing.len(),
+            format!("sets {} value{} this mod also sets to a different value ({}); the later mod in mods.json wins{same_note}",
+                differing.len(), crate::ui::widgets::plural_suffix(differing.len()),
                 sample.join(", ")
             ),
         );
@@ -1044,6 +1148,92 @@ mod tests {
             map.jump,
             Some(Jump::MapFile(root.join("maps").join("tiny.map")))
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_licence_check_warns_when_missing_and_refuses_a_non_spdx_value() {
+        let project = project_with("licence", "demo", &[]);
+        let root = project.parent().expect("parent").to_path_buf();
+        let report = validate_with(&project, None, None, None);
+        assert!(!report.blocks_export());
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.subject == sf_mod::MANIFEST_NAME
+                && f.severity == Severity::Warning
+                && f.message.contains("no licence set")));
+
+        std::fs::write(
+            root.join("sfmod.json"),
+            br#"{"id":"demo","version":"1.0.0","licence":"CC-BY-4.0"}"#,
+        )
+        .expect("write");
+        let report = validate_with(&project, None, None, None);
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.message.contains("licence")),
+            "{:?}",
+            report.findings
+        );
+
+        std::fs::write(
+            root.join("sfmod.json"),
+            br#"{"id":"demo","version":"1.0.0","licence":"no licence!!"}"#,
+        )
+        .expect("write");
+        let report = validate_with(&project, None, None, None);
+        assert!(report.blocks_export());
+        assert!(report
+            .findings
+            .iter()
+            .any(|f| f.subject == sf_mod::MANIFEST_NAME
+                && f.severity == Severity::Error
+                && f.message.contains("SPDX")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Plan section 10.1: the validation refuses a mod file byte-identical to a fixture original
+    /// when an originals hash list is given, and passes a mod of its own files.
+    #[test]
+    fn the_originals_check_refuses_a_fixture_original_from_validation() {
+        let project = project_with("originals", "demo", &[("data/2026.json", overlay(3553))]);
+        let root = project.parent().expect("parent").to_path_buf();
+        let clean = validate_with(&project, None, None, None);
+        assert!(!clean
+            .findings
+            .iter()
+            .any(|f| f.message.contains("original")));
+
+        let original_bytes = b"ORIGINAL GAME FILE FIXTURE";
+        let hashlist = root
+            .parent()
+            .expect("parent")
+            .join("originals-fixture.sha256");
+        std::fs::write(
+            &hashlist,
+            format!(
+                "{}  texture/original.dds\n",
+                publish::sha256_hex(original_bytes)
+            ),
+        )
+        .expect("write");
+        std::fs::write(root.join("data").join("leaked.dds"), original_bytes).expect("write");
+        let report = validate_with(&project, None, Some(&hashlist), None);
+        assert!(report.blocks_export());
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.subject == "data/leaked.dds"
+                    && f.severity == Severity::Error
+                    && f.message.contains("texture/original.dds")),
+            "{:?}",
+            report.findings
+        );
+        let _ = std::fs::remove_file(&hashlist);
         let _ = std::fs::remove_dir_all(&root);
     }
 

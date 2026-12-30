@@ -99,12 +99,16 @@ impl Pool {
         Some(last.1)
     }
 
-    /// Whether the pool holds a unit of the melee class (class byte 51 and up: most units carry
-    /// 100) and one of the other class (under 51: the archers carry 40) (0x0070C9C4).
-    fn classes(&self) -> (bool, bool) {
-        let melee = self.0.iter().any(|&(t, _)| t >= 0x33);
-        let other = self.0.iter().any(|&(t, _)| t < 0x33);
-        (melee, other)
+    /// The two class counts of the pool (0x0070C9C4): units of the melee class (class byte 51
+    /// and up: most units carry 100) and units of the other class (under 51: the archers carry
+    /// 40), each clamped up to 1 as the engine clamps both counts (`0x00704F50(1, n)`).
+    fn counts(&self) -> (i32, i32) {
+        let melee = self.0.iter().filter(|&&(t, _)| t >= 0x33).count();
+        let other = self.0.iter().filter(|&&(t, _)| t < 0x33).count();
+        (
+            i32::try_from(melee).unwrap_or(0).max(1),
+            i32::try_from(other).unwrap_or(0).max(1),
+        )
     }
 }
 
@@ -216,7 +220,7 @@ pub fn circle(pool: &mut Pool, heading: Heading<'_>) -> Vec<Slot> {
         13..=24 => (n32 >> 1, n32 / 3),
         _ => (0, 0),
     };
-    let (melee, other) = pool.classes();
+    let (melee, other) = pool.counts();
     let inner = inner_count(melee, other, a, b);
     let mut placed = 0i32;
     // The number of inner rings: 8, then 12, 16 ... members.
@@ -264,19 +268,28 @@ pub fn circle(pool: &mut Pool, heading: Heading<'_>) -> Vec<Slot> {
     out
 }
 
-/// The members of the circle's inner part (0x0070CACB): the average of the two sizes, moved
-/// toward the larger one when only melee units are in the group and toward the smaller (doubled)
-/// when only the others are.
-fn inner_count(melee: bool, other: bool, a: i32, b: i32) -> i32 {
+/// The members of the circle's inner part (0x0070CACB, counts from 0x0070C9C4): the average of
+/// the two sizes, scaled by the count ratio of the larger class (`larger * 100 / smaller`, the
+/// smaller clamped up to 1 by `0x00704F40`) and moved toward that class's size — down toward
+/// `a` when the melee count is larger (never below `a`), up toward `b` when the other count is
+/// larger (never above `b`); equal counts take the average. The scaling rounds by 50/100, as
+/// the body's `(avg * scale + 50) / 100` reads; the engine's byte arithmetic is kept in the
+/// integer form, which agrees for the small sizes a formation has.
+fn inner_count(melee: i32, other: i32, a: i32, b: i32) -> i32 {
     let avg = (a + b) / 2;
     if melee == other {
         avg
-    } else if melee {
-        // Only melee units: the inner part is the larger size.
-        a
+    } else if other < melee {
+        let scale = melee * 100 / other.max(1);
+        let scaled = (avg * scale + 50) / 100;
+        if avg < scaled {
+            a
+        } else {
+            (avg - scaled).max(a)
+        }
     } else {
-        // Only the others: twice the average, at most the other size.
-        (avg + avg).min(b)
+        let scale = other * 100 / melee.max(1);
+        (avg + (avg * scale + 50) / 100).min(b)
     }
 }
 
@@ -443,6 +456,30 @@ mod tests {
         let p = rotate((0, 2 << 16), 90);
         assert_eq!(p, (-(2 << 16), 0));
         assert_eq!(rotate((5, 7), 0), (5, 7));
+    }
+
+    /// FORMATION-01-05 (0x0070CACB, counts 0x0070C9C4): the inner size compares the two class
+    /// counts, not their presence — equal counts give the mean of the bounds, a larger count
+    /// scales the mean by `larger * 100 / smaller` toward its own bound.
+    #[test]
+    fn the_inner_size_compares_the_two_counts() {
+        // Equal counts: the mean of 20 and 8.
+        assert_eq!(inner_count(3, 3, 20, 8), 14);
+        // Melee 5 against other 4: scale 125, scaled 18 over the mean 14, so the larger bound.
+        assert_eq!(inner_count(5, 4, 20, 8), 20);
+        // Other 5 against melee 4: the mean raised by the same 18, clamped to the smaller bound.
+        assert_eq!(inner_count(4, 5, 20, 8), 8);
+        // Near-equal counts (100 to 99): scale 100, scaled = the mean, so the clamp decides.
+        assert_eq!(inner_count(100, 99, 20, 8), 20);
+        assert_eq!(inner_count(99, 100, 20, 8), 8);
+        // One class only (the other count clamped up to 1): its own bound, as before.
+        assert_eq!(inner_count(5, 1, 6, 4), 6);
+        assert_eq!(inner_count(1, 5, 6, 4), 4);
+        // The pool counts classes (byte 51 and up is melee) and clamps an absent class to 1.
+        let mixed = Pool::new([(100u8, 1u16), (100, 2), (51, 3), (40, 4)]);
+        assert_eq!(mixed.counts(), (3, 1));
+        // The helper pool's class byte 0 is the other class: melee clamps up to 1.
+        assert_eq!(pool(2).counts(), (1, 2));
     }
 
     #[test]

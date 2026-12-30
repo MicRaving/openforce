@@ -91,8 +91,9 @@ impl MapTab {
     pub fn paint_line(&self) -> Option<String> {
         let ms = self.paint_ms?;
         Some(format!(
-            "{} ground cell(s) painted, the ground followed in {ms:.0} ms",
-            self.paint_cells
+            "{} ground cell{} painted, the ground followed in {ms:.0} ms",
+            self.paint_cells,
+            crate::ui::widgets::plural_suffix(self.paint_cells)
         ))
     }
 }
@@ -427,8 +428,14 @@ fn selection(
     if let Some(report) = terrain.scene_report.as_ref() {
         ui.label(
             egui::RichText::new(format!(
-                "{}² cells · {} ground(s) · {} water cell(s) · {} object(s) drawn",
-                report.side, report.grounds, report.water_cells, report.objects
+                "{}² cells · {} ground{} · {} water cell{} · {} object{} drawn",
+                report.side,
+                report.grounds,
+                crate::ui::widgets::plural_suffix(report.grounds),
+                report.water_cells,
+                crate::ui::widgets::plural_suffix(report.water_cells),
+                report.objects,
+                crate::ui::widgets::plural_suffix(report.objects)
             ))
             .small()
             .weak(),
@@ -723,6 +730,71 @@ pub fn overlays(
     out
 }
 
+/// The project's named map markers over the view (EDAUD-49): a ring of the marker's reach around
+/// its cell and its name above it, drawn like the measure tool's line — egui shapes over the
+/// viewport, gone with the frame, so a marker never becomes map data. Only the open map's own
+/// markers draw: a marker names its map by the campaign's platform row (`Campaign\001_liannon`).
+pub fn draw_markers(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    terrain: &TerrainEditor,
+    markers: &[crate::project::MapMarker],
+    source: Option<&std::path::Path>,
+) -> usize {
+    let Some(open) = source else {
+        return 0;
+    };
+    let open = open
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let theme = style::EMBER_FORGE;
+    let painter = ui.painter_at(rect);
+    let mut drawn = 0;
+    for marker in markers {
+        let named = marker.map.replace('\\', "/").to_ascii_lowercase();
+        if !open.ends_with(&format!("{named}.map")) {
+            continue;
+        }
+        let Some(at) = terrain_ui::cell_screen(terrain, marker.cell, rect) else {
+            continue;
+        };
+        // One cell's points on the ground at the marker's depth, from a neighbour cell on the
+        // same row; a fixed small ring when the neighbour is off the view (a close camera).
+        let cell_px = terrain_ui::cell_screen(
+            terrain,
+            (marker.cell.0.saturating_add(1), marker.cell.1),
+            rect,
+        )
+        .map(|next| next.distance(at))
+        .filter(|px| *px > 1.0)
+        .unwrap_or(8.0);
+        let reach = f32::from(marker.radius) * cell_px;
+        painter.circle_stroke(at, reach.max(6.0), egui::Stroke::new(2.0, theme.accent));
+        painter.circle_filled(at, 3.0, theme.accent);
+        let galley = painter.layout_no_wrap(
+            marker.name.clone(),
+            egui::FontId::proportional(12.0),
+            theme.text,
+        );
+        let box_rect = egui::Rect::from_min_size(
+            at - egui::vec2(galley.size().x / 2.0, reach.max(6.0) + 18.0),
+            galley.size(),
+        )
+        .expand(4.0);
+        painter.rect_filled(box_rect, 4.0, theme.scrim);
+        painter.rect_stroke(
+            box_rect,
+            4.0,
+            egui::Stroke::new(1.0, theme.line_strong),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(box_rect.min + egui::vec2(4.0, 4.0), galley, theme.text);
+        drawn += 1;
+    }
+    drawn
+}
+
 /// The one line the status chip shows: the active tool, the cell under the pointer and, while the
 /// measure tool is on, the measured distance.
 fn status_line(terrain: &TerrainEditor, place_state: &PlaceState) -> String {
@@ -788,7 +860,11 @@ fn draw_lint_marks(ui: &egui::Ui, rect: egui::Rect, terrain: &TerrainEditor) {
     painter.text(
         rect.left_bottom() + egui::vec2(OVERLAY_MARGIN, -OVERLAY_MARGIN - 18.0),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} lint mark(s)", report.issues.len().min(128)),
+        format!(
+            "{} lint mark{}",
+            report.issues.len().min(128),
+            crate::ui::widgets::plural_suffix(report.issues.len().min(128))
+        ),
         egui::FontId::proportional(11.0),
         theme.warn,
     );
@@ -925,6 +1001,43 @@ pub fn drop_dragged(ctx: &egui::Context, place_state: &mut PlaceState, map: &mut
 mod tests {
     use super::*;
     use crate::place::PlaceState;
+
+    /// EDAUD-49: the project's markers draw over the open map — a ring of the
+    /// marker's reach, a dot and the name — and a marker of another map draws
+    /// nothing here.
+    #[test]
+    fn the_project_markers_draw_over_their_own_map() {
+        let dir = std::env::temp_dir().join(format!("map-tab-markers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let map_dir = dir.join("Campaign");
+        std::fs::create_dir_all(&map_dir).unwrap();
+        let path = map_dir.join("001_liannon.map");
+        std::fs::write(&path, crate::place::model::tests_support::sample_map()).unwrap();
+        let mut terrain = TerrainEditor::new();
+        terrain.open(&path).expect("the map opens");
+        let markers = vec![
+            crate::project::MapMarker {
+                name: "The old bridge".to_string(),
+                map: "Campaign\\001_liannon".to_string(),
+                cell: (4, 4),
+                radius: 2,
+            },
+            crate::project::MapMarker {
+                name: "Another map's place".to_string(),
+                map: "Campaign\\002_elsewhere".to_string(),
+                cell: (8, 8),
+                radius: 4,
+            },
+        ];
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let context = egui::Context::default();
+        let mut drawn = 0;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            drawn = draw_markers(ui, rect, &terrain, &markers, Some(&path));
+        });
+        output.textures_delta.clear();
+        assert_eq!(drawn, 1, "only the open map's own marker draws");
+    }
 
     /// A click on the minimap names the cell under it, and the camera jump is that cell rounded
     /// and kept inside the map (the minimap's click mapping).
@@ -1168,7 +1281,7 @@ mod tests {
         tab.paint_cells = 12;
         assert_eq!(
             tab.paint_line().as_deref(),
-            Some("12 ground cell(s) painted, the ground followed in 210 ms")
+            Some("12 ground cells painted, the ground followed in 210 ms")
         );
     }
 

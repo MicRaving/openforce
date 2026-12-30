@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A small ZIP reader: the central directory (with the ZIP64 records a large pack needs), stored
-//! and deflated members, read from the file without loading it whole. It serves the setup's mod
-//! packs and the packaging tool's pinned tool download.
+//! A small ZIP reader: the central directory (with the ZIP64 records a large pack needs), stored,
+//! deflated and zstd members, read from the file without loading it whole. It serves the setup's
+//! mod packs, the packaging tool's pinned tool download, and this crate's own packs, whose ZIP
+//! side (`crate::polyglot`) a ZIP reader finds behind the OFPACK prefix.
 //!
 //! Only what those archives use is read: a member compressed another way (bzip2, LZMA, an
 //! encrypted member) is refused by name, never guessed at.
@@ -32,7 +33,7 @@ const MAX_MEMBER: u64 = 1 << 31;
 pub struct Member {
     /// The stored name, `/`-separated.
     pub name: String,
-    /// 0 stored, 8 deflated; anything else is refused when read.
+    /// 0 stored, 8 deflated, 93 zstd; anything else is refused when read.
     pub method: u16,
     pub compressed: u64,
     pub size: u64,
@@ -200,8 +201,29 @@ impl Zip {
                     .map_err(|e| bad(format!("{}: inflate: {e}", member.name)))?;
                 Ok(out)
             }
+            93 => {
+                // One zstd frame, decompressed into the member's recorded size (bounded above
+                // by MAX_MEMBER): a frame that disagrees is corrupt, never a guess.
+                let cap = usize::try_from(member.size).map_err(|_| {
+                    bad(format!(
+                        "{}: size {} is not a memory size",
+                        member.name, member.size
+                    ))
+                })?;
+                let out = zstd::bulk::decompress(&raw, cap)
+                    .map_err(|e| bad(format!("{}: zstd: {e}", member.name)))?;
+                if out.len() as u64 != member.size {
+                    return Err(bad(format!(
+                        "{}: {} bytes inflated, {} recorded",
+                        member.name,
+                        out.len(),
+                        member.size
+                    )));
+                }
+                Ok(out)
+            }
             other => Err(Error::new(ErrorKind::Unsupported).context(format!(
-                "{}: compression method {other} is not read (stored and deflate are)",
+                "{}: compression method {other} is not read (stored, deflate and zstd are)",
                 member.name
             ))),
         }

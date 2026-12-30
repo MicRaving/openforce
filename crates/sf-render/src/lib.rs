@@ -36,15 +36,19 @@
 
 pub mod ambient;
 pub mod anim;
+pub mod anim_events;
 pub mod ao;
 pub mod art;
+pub mod birds;
 pub mod black_sheet;
 pub mod bloom;
 pub mod building_effects;
 pub mod building_flag;
+pub mod buildup;
 pub mod camera;
 pub mod camera_path;
 pub mod capture;
+pub mod carried_clip;
 pub mod classic;
 pub mod cloth;
 pub mod clouds;
@@ -63,27 +67,34 @@ pub mod face_morph;
 pub mod figure_anim;
 pub mod figure_colour;
 pub mod figure_fx;
+pub mod figure_look;
 pub mod figure_model;
 pub mod figure_motion;
 pub mod fluid;
 pub mod fogveil;
 pub mod font;
+pub mod foot_shapes;
 pub mod gpu;
 pub mod ground_array;
 pub mod ground_bake;
 pub mod ground_bc7;
+pub mod ground_marks;
 pub mod ground_normals;
 pub mod hd_models;
 pub mod hero_preview;
 pub mod hud;
+pub mod lake_wave;
 pub mod layer_fix;
 pub mod lighting;
 pub mod live;
 pub mod live_window;
 pub mod marks;
 pub mod math;
+pub mod mip_fill;
 pub mod monument;
 pub mod motion_spline;
+mod movie_consts;
+pub mod movie_library;
 pub mod objects;
 pub mod orchestra;
 pub mod panel;
@@ -143,9 +154,9 @@ pub use cutscene::CutsceneCue;
 pub use error::{err, path_err, Error, ErrorKind, RenderError, R};
 pub use figure_anim::{
     blend_seconds, clip_for_cast, clip_for_job, clip_time, ease_heading, heading_of_direction,
-    idle_special_sound, idle_variant, is_civilian, job_loop_sound, job_work_sound, low_life_walk,
-    nothing_clip, ranged_release_sound, smith_work_sound, CastChain, ClipClock, ClipKind,
-    Crossfade, Grip, JobLoopSound, MovieChoice, MovieSeeds, WorkJobSound,
+    idle_special_sound, idle_variant, job_loop_sound, job_work_sound, low_life_walk, nothing_clip,
+    ranged_release_sound, smith_work_sound, CastChain, ClipClock, ClipKind, Crossfade, Grip,
+    IdlePick, JobLoopSound, MovieChoice, MovieSeeds, WorkJobSound,
 };
 pub use figure_model::{rest_point, BoneLookup, FigureModel, RestPose};
 pub use font::{BarRow, FontTable, Glyph, InkBox, TextMetrics};
@@ -175,10 +186,10 @@ pub use live::{
 };
 pub use live_window::{
     forget_temporal_state_before_next_frame, frame_log_app, frame_tick_budget, hand_over_to_player,
-    hardware_cursor, hdr_setting, late_poses, request_window, run_live, scenario_camera,
-    set_frame_tick_budget, set_hdr, set_late_poses, set_scenario_view, thumbnail_before_ui,
-    window_request, CursorImage, ImagePatch, LiveApp, LiveButton, LiveEvent, LiveFrame, LiveKey,
-    LiveReport, PointerLock, VeilSource, WindowMode, WindowRequest,
+    hardware_cursor, hdr_setting, late_poses, request_window, resize_harness_window, run_live,
+    scenario_camera, set_frame_tick_budget, set_hdr, set_late_poses, set_scenario_view,
+    thumbnail_before_ui, window_request, CursorImage, ImagePatch, LiveApp, LiveButton, LiveEvent,
+    LiveFrame, LiveKey, LiveReport, PointerLock, VeilSource, WindowMode, WindowRequest,
 };
 pub use math::{Mat4, Quat, Vec3};
 pub use motion_spline::{

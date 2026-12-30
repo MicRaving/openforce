@@ -1,0 +1,341 @@
+# dust191_review: the ground click's dust puff to judge live, borderless at the monitor's resolution,
+# High light, real time (EFFECT-02-16..18). On grass, sand and snowy ground: ten right clicks with
+# the hero at the normal play zoom, ten with a worker selected, then five close up; one every 2 s.
+# What to look at: every click raises a short puff of brown dust with a few stones over a dark
+# patch that lies on the ground, gone after one second; the same whoever is selected.
+set covers render
+set windowmode borderless
+set hour 10
+set lighting modern
+set autostart on
+set speed 1
+set timeout 2400
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+weather clear
+
+# Grass: the hero, normal play zoom, ten clicks.
+setup hero_at 190 297
+setup select_hero
+pan_to cell 180 295
+wait 2s
+rclick cell 180 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Grass: the same with a worker selected.
+setup worker 1 1 184 292
+wait 1s
+pan_to cell 180 295
+click nearest worker
+wait 0.5s
+expect selection.len == 1
+rclick cell 180 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 297
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 178 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 182 293
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Grass: close, the hero.
+setup hero_at 190 297
+setup select_hero
+wheel 1
+wheel 1
+pan_to cell 180 295
+wait 1s
+rclick cell 180 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 181 295
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 181 296
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 180 296
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 179 296
+expect rts.click_dust_count >= 1
+wait 1.8s
+wheel -1
+wheel -1
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 400s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 400s
+wait_until cutscene == false within 400s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+
+# Sand: the hero, normal play zoom, ten clicks.
+setup hero_at 123 448
+setup select_hero
+pan_to cell 117 447
+wait 2s
+rclick cell 117 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Sand: the same with a worker selected.
+setup worker 1 1 119 445
+wait 1s
+pan_to cell 117 447
+click nearest worker
+wait 0.5s
+expect selection.len == 1
+rclick cell 117 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 449
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 115 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 119 445
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Sand: close, the hero.
+setup hero_at 123 448
+setup select_hero
+wheel 1
+wheel 1
+pan_to cell 117 447
+wait 1s
+rclick cell 117 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 118 447
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 118 448
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 117 448
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 116 448
+expect rts.click_dust_count >= 1
+wait 1.8s
+wheel -1
+wheel -1
+
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem == 006_icegate_marsh within 400s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 400s
+wait_until cutscene == false within 400s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+
+# Snow: the hero, normal play zoom, ten clicks.
+setup hero_at 265 163
+setup select_hero
+pan_to cell 260 162
+wait 2s
+rclick cell 260 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Snow: the same with a worker selected.
+setup worker 1 1 262 160
+wait 1s
+pan_to cell 260 162
+click nearest worker
+wait 0.5s
+expect selection.len == 1
+rclick cell 260 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 164
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 258 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 262 160
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+
+# Snow: close, the hero.
+setup hero_at 265 163
+setup select_hero
+wheel 1
+wheel 1
+pan_to cell 260 162
+wait 1s
+rclick cell 260 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 261 162
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 261 163
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 260 163
+expect rts.click_dust_count >= 1
+wait 1.8s
+rclick cell 259 163
+expect rts.click_dust_count >= 1
+wait 1.8s
+wheel -1
+wheel -1

@@ -1,0 +1,31 @@
+# modsget_button (MODREPO-01-124, -150): the Mods tab's new "Get more mods" button and the Custom
+# Campaigns screen's "Get more campaigns" button start the setup programme detached, with the
+# browser arguments; `OPENFORCE_SETUP_DRYRUN` records the command line instead of starting it.
+# The game stays offline and keeps running.
+# env OPENFORCE_SETUP_DRYRUN=../../../target/modrepo/modsget_dryrun.txt
+set covers ui
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 15s
+click options mode 4
+wait_until options.mode == 4 within 5s
+move button Options
+wait 5f
+capture mods_page
+click options getmore
+wait 2f
+expect mods_runtime.setup_dryrun contains "--mods --browse"
+expect mods_runtime.setup_dryrun contains "--location"
+click options back
+wait_until phase == MainMenu within 15s
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+wait 5f
+capture custom_campaigns
+click button GetMore
+wait 2f
+expect mods_runtime.setup_dryrun contains "--browse --filter kind=campaign"
+expect errors.total == 0

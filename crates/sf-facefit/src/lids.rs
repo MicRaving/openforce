@@ -31,8 +31,10 @@ use std::collections::BTreeMap;
 use sf_face::overrides::EyeballEdit;
 use sf_face::v3::{self, V3};
 
+use crate::features;
 use crate::fit::Fit;
 use crate::ict::{boundary_loops, rings_from, Part, Template};
+use crate::slant::{LidMap, Opening};
 use crate::solve::{apply_similarity, similarity};
 use crate::surface::{orient, vertex_normals, TriGrid};
 
@@ -266,6 +268,9 @@ pub struct EyeRegion {
     pub fade: usize,
     /// The share of the blink baked into the rest pose.
     pub rest_closure: f32,
+    /// How far the lids are turned to the painted slant (radians, the outer corner up) and drawn
+    /// out in length and height ([`crate::slant`]; 0, 0 and 0 on a head without one).
+    pub slant: [f32; 3],
 }
 
 /// The parts that belong to eye `k` (0 = ICT's left) besides the skin around it.
@@ -311,6 +316,7 @@ pub fn rigid_eye_regions(
     forward: V3,
     up: V3,
     side: V3,
+    slant: Option<&Opening>,
 ) -> [EyeRegion; 2] {
     let hw = fit.head_width;
     let mut out = [EyeRegion::default(); 2];
@@ -415,9 +421,20 @@ pub fn rigid_eye_regions(
         // Where the template's eyeball centre lands under the best match.
         let mut target = v3::add(b_mean, v3::scale(v3::sub(centre, a_mean), s));
         // Onto the painted eye, in the face plane.
-        let painted =
-            fit.eyes.iter().map(|e| e.position).min_by(|a, b| {
-                v3::len(v3::sub(*a, target)).total_cmp(&v3::len(v3::sub(*b, target)))
+        let painted = fit
+            .eyes
+            .iter()
+            .min_by(|a, b| {
+                v3::len(v3::sub(a.position, target))
+                    .total_cmp(&v3::len(v3::sub(b.position, target)))
+            })
+            .map(|e| {
+                let lift = if e.paired {
+                    features::PAIR_LIFT * hw
+                } else {
+                    0.0
+                };
+                v3::add(e.position, v3::scale(up, lift))
             });
         if let Some(p) = painted.filter(|_| std::env::var_os("NO_ALIGN").is_none()) {
             let d = v3::sub(p, target);
@@ -430,6 +447,20 @@ pub fn rigid_eye_regions(
                 out[k].shift = v3::len(shift) / hw;
             }
         }
+        // The painted slant (FACE-02-64): the unit's lids go round the eyeball to the painted
+        // corners.
+        let map = slant.map(|o| {
+            let loop_points: Vec<V3> = opening
+                .iter()
+                .filter_map(|v| fit.identity.get(*v as usize))
+                .map(|p| v3::add(target, v3::scale(v3::sub(*p, centre), s)))
+                .collect();
+            LidMap::onto(o, &loop_points, target, [forward, up, side], hw)
+        });
+        if let Some(m) = &map {
+            out[k].slant = [m.tilt, m.longer, m.taller];
+        }
+        let eye_up = map.map_or(up, |m| m.eye_up());
         let rigid = |y: V3| v3::add(target, v3::scale(v3::sub(y, centre), s));
         let mut bend = 0.0f32;
         for v in &core {
@@ -463,6 +494,47 @@ pub fn rigid_eye_regions(
             } else {
                 out[k].fade += 1;
             }
+        }
+        if let Some(m) = &map {
+            // How far a vertex goes along: by its distance from the opening, in its widths; not
+            // past the middle between the two eyes.
+            let points = |l: &[u32]| -> Vec<V3> {
+                l.iter()
+                    .filter_map(|v| fit.identity.get(*v as usize))
+                    .copied()
+                    .collect()
+            };
+            let rim_points = points(opening);
+            let other_ball = if k == 0 {
+                Part::EyeballR
+            } else {
+                Part::EyeballL
+            };
+            let other: Vec<V3> = (0..n)
+                .filter(|v| Part::of_vertex(*v as u32) == other_ball)
+                .map(|v| fit.identity[v])
+                .collect();
+            let other = eyeball_centre(&other, forward);
+            let between = v3::len(v3::sub(other, centre)).max(1e-6);
+            let toward = v3::scale(v3::sub(other, centre), 1.0 / between);
+            let far: Vec<f32> = (0..n)
+                .map(|v| match Part::of_vertex(v as u32) {
+                    p if p == ball_part => f32::MAX,
+                    p if eye_part(k, p) => 0.0,
+                    Part::Skin if planar(fit.identity[v]) < 2.0 => rim_points
+                        .iter()
+                        .map(|q| v3::len(v3::sub(fit.identity[v], *q)) / width)
+                        .fold(f32::MAX, f32::min),
+                    _ => f32::MAX,
+                })
+                .collect();
+            let hold: Vec<f32> = (0..n)
+                .map(|v| {
+                    let along = v3::dot(v3::sub(fit.identity[v], centre), toward) / between;
+                    rim(v) * (1.0 - v3::smoothstep(0.32, 0.46, along))
+                })
+                .collect();
+            m.turn(fit, shapes, opening, &far, &hold);
         }
         // The rest closure: this eye's own blink (the one that moves its core most), a share
         // of it baked into the rest pose, the rest of it left to the shape, so `eyeBlink` 1
@@ -498,7 +570,7 @@ pub fn rigid_eye_regions(
                 let Some(r) = rest.get(v) else {
                     continue;
                 };
-                let height = v3::dot(v3::sub(fit.positions[v], target), up) / width;
+                let height = v3::dot(v3::sub(fit.positions[v], target), eye_up) / width;
                 let upper = v3::smoothstep(-0.05, 0.05, height);
                 *x = v3::sub(*x, v3::scale(*r, 2.0 * upper / LOOK_UP_FULL));
             }

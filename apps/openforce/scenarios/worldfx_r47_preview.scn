@@ -2,13 +2,15 @@
 # effects for the owner's eye.
 #
 #   1. the bindstone: the data's one purple light on the stone, then the bind - the engine's
-#      MonumentBind burst (the pale-yellow stars) plays once and the stone goes back to its one
-#      light (RENDER-02-LIGHTING 10.3);
-#   2. the shine-through: figure pairs - the own green, the neutral yellow, the enemy red -
-#      each front figure hiding the back one's lower body (RENDER-02-LIGHTING 10.4);
+#      MonumentBind (the pale-yellow stars) plays and stays on the stone for as long as the
+#      player holds it (RENDER-02-LIGHTING 10.3, round 65; bindclaim_r65);
+#   2. the shine-through: figure pairs - the own green, the neutral yellow - each front figure
+#      hiding the back one's lower body (RENDER-02-LIGHTING 10.4). Goblins do not stand in line
+#      for 25 s: the enemy's red is `shinethrough_r47`'s capture;
 #   3. the hover rings: a building under the pointer takes the thin ring, a figure keeps its
 #      own (UI-01, worldfx-r47);
 #   4. an injured building's wide health bar while a goblin chops the forge (UI-01).
+# owner-review: bind effect, shine-through colours, hover rings, building health bar and burn
 set covers render
 set windowmode borderless
 set autostart on
@@ -32,41 +34,46 @@ wheel 3
 # night: the stone's one light
 hour 22
 wait 20s
-setup claim 1721 for 1
+# expect: the bindstone's own effect is not drawn; source: header (state 1)
+expect render.effects.named contains Bindstone
+setup bindstone 1721 for 1
 wait 8s
-# the burst is over: the stone back at its one light
+# expect: the claim did not draw the bind effect; source: header (state 1); bindclaim_r65.scn
+expect render.effects.named contains MonumentBind
 wait 20s
+# expect: the held stone lost its bind effect; source: RENDER-02-LIGHTING 10.3 (round 65)
+expect render.effects.named contains MonumentBind
 
-# 2. The shine-through pairs.
+# 2. The shine-through pairs, by day.
+hour 12
+setup vip
 setup hero_at 190 290
 setup spawn 475 190 297 1
 setup spawn 475 190 295 1
 setup spawn 475 190 283 0
 setup spawn 475 190 281 0
-setup spawn 161 190 293 2
-setup spawn 161 190 291 2
 key space
 wait 2s
-pan_to cell 190 295
-wheel 2
-wheel 2
+pan_to cell 191 299
 wheel 2
 # the own pair, close: the hidden parts take the green
 wait 25s
+capture shine_own
+# the other pair: the view scrolls from the usual height, then goes close again
+wheel -2
 pan_to cell 190 283
+wheel 2
 wait 25s
+capture shine_neutral
+wheel -2
 
 # 3. The hover rings: the forge and a figure under the pointer.
 setup building 75 190 284 complete
 pan_to cell 190 287
-wheel -2
-wheel -2
-wheel -2
-wheel 1
-wheel 1
-wait 5s
+wait 2s
 move cell 190 284
 wait 25s
+capture ring_building
 move cell 190 297
 wait 25s
 
@@ -74,3 +81,4 @@ wait 25s
 setup spawn 161 191 290 2
 setup order_attack 2 building 75
 wait 40s
+capture forge_attacked

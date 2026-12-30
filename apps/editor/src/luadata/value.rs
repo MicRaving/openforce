@@ -190,6 +190,22 @@ impl Table {
     }
 }
 
+/// A `sql_object.lua` row's `mesh` list, in order, as the stems a drawing names: the row's
+/// `mesh` table's indexed values (one stem a row), else its single `mesh` string — empty when
+/// the row carries neither (the shipped rows' `<...>` placeholders included).
+pub(crate) fn row_meshes(row: &Table) -> Vec<String> {
+    if let Some(list) = row.field_table("mesh") {
+        list.indexed()
+            .into_iter()
+            .filter_map(|(_, value)| value.as_str().map(str::to_string))
+            .collect()
+    } else {
+        row.field_str("mesh")
+            .map(|stem| vec![stem.to_string()])
+            .unwrap_or_default()
+    }
+}
+
 /// Read a chunk that returns one table (`return { ... }`) into the plain tree.
 ///
 /// The chunk runs in the project's Lua 4.0 runtime, so the reader accepts everything the
@@ -512,7 +528,11 @@ mod tests {
             files += 1;
             rows += table.len();
         }
-        println!("{files} sql_*.lua file(s), {rows} row(s) round-trip");
+        println!(
+            "{files} sql_*.lua file{}, {rows} row{} round-trip",
+            crate::ui::widgets::plural_suffix(files),
+            crate::ui::widgets::plural_suffix(rows)
+        );
         assert_eq!(files, paths.len());
         assert!(files >= 9, "the tree has the nine sql_*.lua exports");
     }

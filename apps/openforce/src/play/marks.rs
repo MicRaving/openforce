@@ -5,6 +5,37 @@ use super::*;
 
 /// The HUD face the damage numbers are set in: the plain face the HUD's labels use (draft).
 pub(super) const FLOATER_FACE: u8 = 6;
+/// The speed note's middle, in thousandths of the window's height (below the top bar).
+const SPEED_NOTE_PERMILLE: u32 = 95;
+/// The gold of the game's titles.
+const SPEED_NOTE_COLOUR: [u8; 3] = [255, 214, 120];
+
+/// The kinds of thing a name stands over ([`sf_render::marks::Label::entity`]).
+pub(super) const NAME_FIGURE: u8 = 0;
+pub(super) const NAME_BUILDING: u8 = 1;
+pub(super) const NAME_MONUMENT: u8 = 2;
+const NAME_PORTAL: u8 = 3;
+pub(super) const NAME_DEPOSIT: u8 = 4;
+/// The nameless ones the pointer rings: a chest, a talk object, a place of the build queue.
+const NAME_CHEST: u8 = 5;
+const NAME_TALK: u8 = 6;
+const NAME_QUEUE: u8 = 7;
+
+/// The id of a mark that stands on a cell.
+fn cell_id(cell: Cell) -> u32 {
+    u32::from(cell.x) << 16 | u32::from(cell.y)
+}
+
+/// The highlight list's entity of a deposit or portal.
+fn object_entity(object: SelectedObject) -> sf_render::marks::Entity {
+    match object {
+        SelectedObject::Resource(id) => (NAME_DEPOSIT, id.into()),
+        SelectedObject::Portal(i) => (NAME_PORTAL, u32::try_from(i).unwrap_or(u32::MAX)),
+    }
+}
+
+/// A frame long enough that every name has faded in or out (a picture taken outside the loop).
+pub(super) const SETTLED: f32 = 1.0e6;
 
 /// The ring around a world object (a monument, deposit or portal): the original's mouse-over
 /// effect, radius `max(1, select size) * 0.5` (0x00887F30; the size comes from
@@ -16,6 +47,39 @@ fn object_circle(kind: u16, cell: Cell, hover: bool) -> sf_render::marks::Circle
         radius: sf_render::objects::select_ring_radius(kind),
         side: sf_render::marks::Side::Object,
         hover,
+    }
+}
+
+/// The opacity of the marks the last frame drew under the pointer, in thousandths of the full one.
+#[derive(Clone, Debug, Default)]
+pub struct HighlightMarks {
+    /// Kind, id and opacity of every hover ring, and the alpha the scene draws it with.
+    pub rings: Vec<(u8, u32, u32, u8)>,
+    /// Slot and opacity of every bar the pointer brought and the level shows.
+    pub bars: Vec<(u32, u32)>,
+    /// Every name and its ink.
+    pub names: Vec<(String, u32)>,
+}
+
+impl HighlightMarks {
+    fn of(marks: &sf_render::marks::Marks) -> HighlightMarks {
+        let share = |live: f32| (live * 1000.0).round() as u32;
+        let drawn = marks.scene_rings();
+        HighlightMarks {
+            rings: (marks.rings.iter().zip(&drawn))
+                .filter(|(r, _)| r.circle.hover)
+                .filter_map(|(r, d)| {
+                    let (kind, id) = r.entity?;
+                    Some((kind, id, share(r.live), d.rgba[3]))
+                })
+                .collect(),
+            bars: (marks.bars.iter().filter(|b| b.hover && marks.gate.shows(b)))
+                .filter_map(|b| Some((b.entity?.1, share(b.live))))
+                .collect(),
+            names: (marks.labels.iter())
+                .map(|l| (l.text.clone(), share(l.live)))
+                .collect(),
+        }
     }
 }
 
@@ -66,7 +130,7 @@ impl Game {
 
     /// The ring category of a monument or bindstone under the pointer or selected: category 9,
     /// the steady blue of the `Selectable` cursor behaviour (`0x00A3AA30` answers 9 for a map
-    /// object, `0x00A3B4F0` accepts of the map objects only a monument; UI-01-R26-rings29-1,
+    /// object, `0x00A3B4F0` accepts of the map objects only a monument; UI-01-331,
     /// UI-01-294). The owner's own stone keeps the blue (owner 2026-12-06: "Claimed monuments
     /// and bindstones should still have their blue circle"): its ring is the pointer's, not the
     /// selection list's own-monument category 1 (`0x009A1D80`, whose green we do not draw here).
@@ -119,8 +183,21 @@ impl Game {
             .collect()
     }
 
+    /// Whether each of [`Game::hover_ring_sides`]'s rings pulses (ringpulse).
+    pub fn hover_ring_pulses(&self) -> Vec<bool> {
+        let marks = self.build_marks(self.viewport);
+        marks
+            .rings
+            .iter()
+            .map(|f| &f.circle)
+            .chain(&marks.circles)
+            .filter(|c| c.hover)
+            .map(|c| c.side.pulses())
+            .collect()
+    }
+
     /// The talk object whose hover ring this frame draws (its kind and anchor cell; the probe
-    /// `rts.hover_object`, UI-01-R26-rings29-1).
+    /// `rts.hover_object`, UI-01-331).
     pub fn hovered_map_object(&self) -> Option<(u16, sf_game::Cell)> {
         self.hovered_talk_object(self.viewport)
     }
@@ -129,25 +206,30 @@ impl Game {
     /// position, 0.1 above the ground there (0x00887F30, UI-01-299).
     pub(super) fn object_ring_mark(
         &self,
+        entity: sf_render::marks::Entity,
         circle: sf_render::marks::Circle,
     ) -> sf_render::marks::SceneRing {
-        self.level_ring(circle, sf_render::effects::ring::RING_LIFT)
+        self.level_ring(entity, circle, sf_render::effects::ring::RING_LIFT)
     }
 
     /// A building's: the same torus 0.65 above the ground (the entry's kind byte 2).
     pub(super) fn building_ring_mark(
         &self,
+        entity: sf_render::marks::Entity,
         circle: sf_render::marks::Circle,
     ) -> sf_render::marks::SceneRing {
-        self.level_ring(circle, sf_render::effects::ring::BUILDING_RING_LIFT)
+        self.level_ring(entity, circle, sf_render::effects::ring::BUILDING_RING_LIFT)
     }
 
     fn level_ring(
         &self,
+        entity: sf_render::marks::Entity,
         circle: sf_render::marks::Circle,
         lift: f32,
     ) -> sf_render::marks::SceneRing {
         sf_render::marks::SceneRing {
+            entity: Some(entity),
+            live: 1.0,
             circle,
             ground: self.live.heights.world_height(circle.at[0], circle.at[1]),
             lift,
@@ -249,6 +331,9 @@ impl Game {
             side: self.side_of(f),
             reason,
             half: sf_render::marks::BAR_HALF_FIGURE,
+            entity: Some((NAME_FIGURE, slot.into())),
+            hover: false,
+            live: 1.0,
         }
     }
 
@@ -292,6 +377,8 @@ impl Game {
             with_bar.insert(slot);
             let (x, y, ground) = self.drawn_at(slot, f);
             marks.rings.push(SceneRing {
+                entity: Some((NAME_FIGURE, slot.into())),
+                live: 1.0,
                 lift: sf_render::effects::ring::RING_LIFT,
                 circle: Circle {
                     at: [x, y],
@@ -304,7 +391,10 @@ impl Game {
                 },
                 ground,
             });
-            marks.bars.push(self.bar_of(slot, f, BarReason::Selected));
+            let bar = self.bar_of(slot, f, BarReason::Selected);
+            // A wounded or fighting figure's bar shows without the pointer: that one stays.
+            let hover = is_hover && bar.ratio >= 1.0 && !self.fx.last_fight.contains_key(&slot);
+            marks.bars.push(sf_render::marks::Bar { hover, ..bar });
         }
         for slot in self.fx.last_fight.keys() {
             if with_bar.contains(slot) {
@@ -373,6 +463,9 @@ impl Game {
                     .copied()
                     .fold(0.0f32, f32::max)
                     .max(sf_render::marks::BAR_HALF_FIGURE),
+                entity: Some((NAME_BUILDING, (*id).into())),
+                hover: false,
+                live: 1.0,
             });
         }
         let now = self.sim_tick();
@@ -391,10 +484,27 @@ impl Game {
                 text: n.text.clone(),
                 age: now.saturating_sub(n.born) as f32 / feedback::FLOATER_TICKS as f32,
                 colour: feedback::floater_colour(&n.text, n.own_target),
+                rise: sf_render::marks::DAMAGE_RISE,
+                fades: true,
             });
         }
+        // The loads the workers delivered (UI-01-360): the number stands where it was born.
+        if hit_info != 0 {
+            let at = now as f64 + f64::from(self.fixed.alpha());
+            let eye = self.view.eye.to_array();
+            for d in self.fx.deliveries.shown(at, eye) {
+                marks.floaters.push(Floater {
+                    at: d.at,
+                    text: d.amount.to_string(),
+                    age: d.age(at),
+                    colour: feedback::DELIVERY_COLOUR,
+                    rise: feedback::DELIVERY_RISE,
+                    fades: false,
+                });
+            }
+        }
         // One pointer, one hover ring: the original marks the single candidate a cursor
-        // behaviour accepted (0x00A3F050, UI-01-R26-rings29-1). A chest under the pointer is that
+        // behaviour accepted (0x00A3F050, UI-01-331). A chest under the pointer is that
         // candidate, so no object or building near the ground behind it takes a second ring.
         let chest = self.hovered_chest(viewport);
         if let Some(index) = chest {
@@ -404,19 +514,24 @@ impl Game {
             // behaviour's, which is asked before the loot one (the list of 0x00A3C350): the
             // talk blue. Else green when the hero may open it now, red when not.
             if let Some(chest) = self.ui.as_ref().and_then(|ui| ui.chests().get(index)) {
+                // The categories the cursor behaviours answer (UI-01-331, ringpulse): talk is
+                // the base slot's word 2, the blue pulse (10); the loot behaviour answers the
+                // green pulse (2) when its test passes and the steady red (7) when it refuses
+                // (0x00A3A9C0).
                 let side = if self.chest_dialog_object(index).is_some() {
-                    sf_render::marks::Side::Object
+                    sf_render::marks::Side::PulseBlue
                 } else if looting::chest_openable(&self.world, self.hero, chest.cell) {
-                    sf_render::marks::Side::Own
+                    sf_render::marks::Side::PulseGreen
                 } else {
                     sf_render::marks::Side::Hostile
                 };
-                marks
-                    .rings
-                    .push(self.object_ring_mark(sf_render::marks::Circle {
+                marks.rings.push(self.object_ring_mark(
+                    (NAME_CHEST, cell_id(chest.cell)),
+                    sf_render::marks::Circle {
                         side,
                         ..object_circle(chest.object, chest.cell, true)
-                    }));
+                    },
+                ));
             }
         }
         // The hovered lootable corpse takes the chest's ring (r63, UNIMPLEMENTED "corpse
@@ -434,6 +549,8 @@ impl Game {
             if let Some(f) = corpse {
                 let (x, y, ground) = self.drawn_at(slot, f);
                 marks.rings.push(SceneRing {
+                    entity: Some((NAME_FIGURE, slot.into())),
+                    live: 1.0,
                     lift: sf_render::effects::ring::RING_LIFT,
                     circle: Circle {
                         at: [x, y],
@@ -453,36 +570,38 @@ impl Game {
         // under the pointer (the original's mouse-over effect, 0x00887F30, sized by the object's
         // select size; UI-01-43, RTS-01-18).
         let mut selected_objects: Vec<SelectedObject> = Vec::new();
-        if let Some(m) = self
+        if let Some((id, m)) = self
             .rts
             .monument
-            .and_then(|m| self.world.rts.monuments.get(&m).cloned())
+            .and_then(|id| Some((id, self.world.rts.monuments.get(&id)?)))
         {
-            marks
-                .rings
-                .push(self.object_ring_mark(sf_render::marks::Circle {
+            marks.rings.push(self.object_ring_mark(
+                (NAME_MONUMENT, id.into()),
+                sf_render::marks::Circle {
                     side: self.side_of_monument(m.owner),
                     ..object_circle(self.world.engine_monument(m.kind), m.cell, false)
-                }));
+                },
+            ));
         }
         if let Some(object) = self.rts.object {
             selected_objects.push(object);
             if let Some((kind, cell)) = self.object_kind_cell(object) {
-                marks.rings.push(self.object_ring_mark(object_circle(
-                    self.world.engine_monument(kind),
-                    cell,
-                    false,
-                )));
+                marks.rings.push(self.object_ring_mark(
+                    object_entity(object),
+                    object_circle(self.world.engine_monument(kind), cell, false),
+                ));
             }
         }
         if let Some(object) = self.hovered_object(viewport).filter(|_| chest.is_none()) {
             if !selected_objects.contains(&object) {
                 if let Some((kind, cell)) = self.object_kind_cell(object) {
-                    marks.rings.push(self.object_ring_mark(object_circle(
-                        self.world.engine_monument(kind),
-                        cell,
-                        true,
-                    )));
+                    marks.rings.push(self.object_ring_mark(
+                        object_entity(object),
+                        sf_render::marks::Circle {
+                            side: self.hovered_object_side(object, kind),
+                            ..object_circle(self.world.engine_monument(kind), cell, true)
+                        },
+                    ));
                 }
             }
         }
@@ -515,48 +634,65 @@ impl Game {
                             self.world.engine_building(record.kind),
                         ));
                         let side = self.side_of_building(record.owner, record.race);
-                        marks.rings.push(self.building_ring_mark(Circle {
-                            at,
-                            radius,
-                            side,
-                            hover: true,
-                        }));
+                        marks.rings.push(self.building_ring_mark(
+                            (NAME_BUILDING, building.into()),
+                            Circle {
+                                at,
+                                radius,
+                                side,
+                                hover: true,
+                            },
+                        ));
                     }
                 }
-            } else if let Some((kind, cell, side)) = self.hovered_stone(viewport) {
-                marks
-                    .rings
-                    .push(self.object_ring_mark(sf_render::marks::Circle {
+            } else if let Some((id, kind, cell, side)) = self.hovered_stone(viewport) {
+                marks.rings.push(self.object_ring_mark(
+                    (NAME_MONUMENT, id.into()),
+                    sf_render::marks::Circle {
                         side,
                         ..object_circle(kind, cell, true)
-                    }));
+                    },
+                ));
             } else if let Some((kind, cell)) = self.hovered_talk_object(viewport) {
-                marks.rings.push(self.object_ring_mark(object_circle(
-                    self.world.engine_monument(kind),
-                    cell,
-                    true,
-                )));
+                // The talk behaviour's category: the blue pulse (10, ringpulse).
+                marks.rings.push(self.object_ring_mark(
+                    (NAME_TALK, cell_id(cell)),
+                    sf_render::marks::Circle {
+                        side: sf_render::marks::Side::PulseBlue,
+                        ..object_circle(self.world.engine_monument(kind), cell, true)
+                    },
+                ));
             }
         }
         // The queue place under the pointer in the build menu: its ghost or site wears the
         // building's mouse-over ring (ours, bqueue21).
         if let Some((kind, cell, angle)) = self.queue_hover_target() {
             let at = self.building_ring_at(kind, cell, angle);
-            marks.rings.push(self.building_ring_mark(Circle {
-                at,
-                radius: sf_render::objects::building_select_ring_radius(u16::from(kind)),
-                side: sf_render::marks::Side::Own,
-                hover: true,
-            }));
+            marks.rings.push(self.building_ring_mark(
+                (NAME_QUEUE, cell_id(cell)),
+                Circle {
+                    at,
+                    radius: sf_render::objects::building_select_ring_radius(u16::from(kind)),
+                    side: sf_render::marks::Side::Own,
+                    hover: true,
+                },
+            ));
         }
+        marks.labels.extend(self.hover_label(viewport));
         marks.rect = self.drag_rect(viewport);
+        // The pulsing categories run at the drawn game time (ringpulse): the sim's tick plus
+        // the renderer's share of the next one, so a paused game holds its pulse.
+        // Taken modulo ten loops so the f32 keeps its precision late in a long game.
+        let seconds = (self.sim_tick() as f64 + f64::from(self.fixed.alpha()))
+            / f64::from(sf_game::TICKS_PER_SECOND);
+        marks.pulse_time = (seconds % (10.0 * f64::from(sf_render::marks::PULSE_PERIOD))) as f32;
         self.rts_marks(&mut marks);
         self.order_trails(&mut marks);
         marks
     }
 
     /// The monument or bindstone under the pointer (the click's own pick, `stone_under`), its
-    /// kind, anchor cell and ring side, when no figure, deposit, portal or building is (O5-13,
+    /// id, kind, anchor cell and ring side, when no figure, deposit, portal or building is (O5-13,
     /// UI-01-171). The original's mouse-over list gives a picked monument (0x301, 0x303..0x309)
     /// its owner's category - 1 the player's own, 5 an owner the player is hostile to, 9 any
     /// other or none (0x009A1D80) - and the ring draw skips only 0 and 12 (0x00887F30), so every
@@ -565,7 +701,7 @@ impl Game {
     fn hovered_stone(
         &self,
         viewport: (u32, u32),
-    ) -> Option<(u16, sf_game::Cell, sf_render::marks::Side)> {
+    ) -> Option<(u16, u16, sf_game::Cell, sf_render::marks::Side)> {
         if self.right.is_some() || self.middle_down || self.in_cutscene() {
             return None;
         }
@@ -585,7 +721,131 @@ impl Game {
         if !self.cloak_shows_object(m.cell) {
             return None;
         }
-        Some((m.kind, m.cell, self.side_of_monument(m.owner)))
+        Some((id, m.kind, m.cell, self.side_of_monument(m.owner)))
+    }
+
+    /// The name over what the pointer marks (0x00A3F050 -> 0x00886770, drawn by 0x00888B50;
+    /// UI-01-339): a figure's, a building's, a monument's, a portal's, and a deposit's with what
+    /// its cluster holds. A chest, a talk object and a tree have none.
+    pub(super) fn hover_label(&self, viewport: (u32, u32)) -> Option<sf_render::marks::Label> {
+        use super::pickrule::Picked;
+        let ui = self.ui.as_ref()?;
+        if self.right.is_some()
+            || self.middle_down
+            || self.in_cutscene()
+            || ui.pointer_over_ui()
+            || ui.dialog_open()
+            || self.drag_rect(viewport).is_some()
+        {
+            return None;
+        }
+        let over = |entity, [x, y]: [f32; 2], ground: f32, height: f32, text: String| {
+            (!text.is_empty()).then_some(sf_render::marks::Label {
+                entity,
+                fades: matches!(entity.0, NAME_FIGURE | NAME_BUILDING | NAME_MONUMENT),
+                live: 1.0,
+                at: [x, y, ground + height + sf_render::marks::LABEL_LIFT],
+                text,
+            })
+        };
+        if let Some(slot) = self.hover {
+            let f = self.figure(slot).filter(|f| self.drawn(slot, f))?;
+            let (x, y, ground) = self.drawn_at(slot, f);
+            let name = ui.name_of_figure(&self.world, slot, self.hero)?;
+            let entity = (NAME_FIGURE, slot.into());
+            return over(entity, [x, y], ground, self.head_of(slot), name);
+        }
+        if self.hovered_chest(viewport).is_some() {
+            return None;
+        }
+        let cursor = self.cursor?;
+        let picked = self.select_pick(cursor, viewport);
+        let cell = self.cell_under(cursor, viewport)?;
+        let building = match picked {
+            Some(Picked::Building(b)) => Some(b),
+            Some(_) => None,
+            None => self.world.building_at(cell),
+        };
+        let record = building.and_then(|b| Some((b, self.world.rts.records.get(&b)?)));
+        if let Some((b, r)) = record {
+            // The engine names no building without an owner (record +8).
+            if r.owner == 0 || !self.cloak_shows_building(r.cell) {
+                return None;
+            }
+            let at = self.building_ring_at(r.kind, r.cell, r.angle);
+            return over(
+                (NAME_BUILDING, b.into()),
+                at,
+                self.live.heights.world_height(at[0], at[1]),
+                self.building_height(r.kind),
+                self.rts.texts.building(r.kind),
+            );
+        }
+        let texts = &self.rts.texts;
+        let (entity, kind, cell, name) = match self.hovered_object(viewport) {
+            Some(SelectedObject::Resource(id)) => {
+                let o = self.world.rts.objects.resources.get(&id)?;
+                let sum = self.world.rts.objects.cluster_amount(id)?;
+                if sum == 0 {
+                    return None;
+                }
+                let name = texts.objects.get(&o.kind)?;
+                let entity = object_entity(SelectedObject::Resource(id));
+                (entity, o.kind, o.cell, format!("{name} ({sum})"))
+            }
+            Some(SelectedObject::Portal(i)) => {
+                let p = self.world.portals.get(i)?;
+                let name = texts.portals.get(&p.portal_id)?.clone();
+                let entity = object_entity(SelectedObject::Portal(i));
+                (entity, sf_game::objects::PORTAL_OBJECT, p.cell, name)
+            }
+            None => {
+                let id = self.stone_under(cell)?;
+                let m = self.world.rts.monuments.get(&id)?;
+                if !self.cloak_shows_object(m.cell) {
+                    return None;
+                }
+                let entity = (NAME_MONUMENT, id.into());
+                (entity, m.kind, m.cell, texts.objects.get(&m.kind)?.clone())
+            }
+        };
+        let size = sf_render::std_camera::CELL_SIZE;
+        let at = [f32::from(cell.x) * size, f32::from(cell.y) * size];
+        over(
+            entity,
+            at,
+            self.live.heights.world_height(at[0], at[1]),
+            self.object_model_height(kind, cell),
+            name,
+        )
+    }
+
+    /// The box of a name in the window, a little widened so that a walking figure's name does not
+    /// move the pointer's box every frame.
+    pub(super) fn label_box(
+        &mut self,
+        label: &sf_render::marks::Label,
+        viewport: (u32, u32),
+    ) -> Option<sf_render::hud::Rect> {
+        const STEP: i32 = 8;
+        let (_, face) = self.ui.as_mut()?.world_faces(viewport.1, FLOATER_FACE);
+        let r = label.rect(&self.view, face?, viewport)?;
+        let far = |at: i32, len: u32| at.saturating_add(i32::try_from(len).unwrap_or(0));
+        let down = |n: i32| n.div_euclid(STEP) * STEP;
+        let up = |n: i32| down(n + STEP - 1);
+        let (x, y) = (down(r.x), down(r.y));
+        let side = |n: i32| u32::try_from(n).unwrap_or(0);
+        Some(sf_render::hud::Rect::new(
+            x,
+            y,
+            side(up(far(r.x, r.w)) - x),
+            side(up(far(r.y, r.h)) - y),
+        ))
+    }
+
+    /// The name this frame draws over what the pointer marks (the probe `rts.hover_label`).
+    pub fn hover_label_text(&self) -> Option<String> {
+        self.hover_label(self.viewport).map(|l| l.text)
     }
 
     /// The talk object under the pointer (a gravestone or cave with a script dialog), its kind
@@ -594,7 +854,7 @@ impl Game {
     /// (the hover consumer 0x00A3F050 over the choose 0x00A3E630); of the map objects that carry
     /// no resource, portal, monument or loot, only the talk behaviour takes one, and it asks the
     /// object's dialog bit (0x0069A020). A fence, a rock or any other prop is accepted by none
-    /// and gets no ring (UI-01-R26-rings29-1).
+    /// and gets no ring (UI-01-331).
     fn hovered_talk_object(&self, viewport: (u32, u32)) -> Option<(u16, sf_game::Cell)> {
         if self.right.is_some() || self.middle_down || self.in_cutscene() {
             return None;
@@ -612,7 +872,44 @@ impl Game {
         if !self.cloak_shows_object(object.cell) {
             return None;
         }
+        // The talk validator's sector test (0x0069A020, ringpulse): the avatar's walk sector is
+        // the object's, or the object's cell has none (a blocked anchor). Its 7-step distance
+        // (octile steps < 8) is skipped while the player record's flag mask 4 (+0x131) stands,
+        // which every claimed player slot gets (0x006A17B0) and no shipped path clears
+        // (0x00756DB0): a talk object rings at any distance, as ours did.
+        let sector = self.world.grid.sector(object.cell);
+        if sector != 0 {
+            let avatar = self.figure(self.hero)?;
+            if self.world.grid.sector(avatar.cell) != sector {
+                return None;
+            }
+        }
         Some((object.kind, object.cell))
+    }
+
+    /// The category of a hovered deposit's or portal's ring (UI-01-331, ringpulse): the portal
+    /// walk (0x00A3B560) and a gathering behaviour over its own resource range with a worker
+    /// in the selection (0x00A3B3A0, selection mask 1: CutTree 0x200..0x2FF, CrushStone
+    /// 0x100..0x1FF, CollectIron 0x600..0x67F) answer the blue pulse (category 10). A deposit no
+    /// gathering behaviour takes keeps our steady blue: the original rings it not at all, ours
+    /// keeps the owner's deposit ring (UI-01-43).
+    fn hovered_object_side(&self, object: SelectedObject, kind: u16) -> sf_render::marks::Side {
+        use sf_render::marks::Side;
+        match object {
+            SelectedObject::Portal(_) => Side::PulseBlue,
+            SelectedObject::Resource(id) => {
+                let deposit = self.world.rts.objects.resources.get(&id);
+                // A tree below cutting size or without a take left takes no cut-tree behaviour
+                // (0x006F8AFF), so its ring stays the steady blue.
+                let gathered = matches!(kind, 0x100..=0x2FF | 0x600..=0x67F)
+                    && deposit.is_none_or(|o| o.takes_gather_order());
+                if gathered && !self.selected_workers().is_empty() {
+                    Side::PulseBlue
+                } else {
+                    Side::Object
+                }
+            }
+        }
     }
 
     /// The one ring the selected building draws (the selection ring of `rts_marks`): its kind,
@@ -868,10 +1165,85 @@ impl Game {
         }
     }
 
+    /// Puts a highlight on its way out where its entity stands now; false when the entity is gone
+    /// (0x00888790 drops the entry of a figure or a building without its record at once).
+    fn keep_highlight(&self, e: &mut sf_render::marks::Highlight) -> bool {
+        let (kind, id) = e.entity;
+        let id = u16::try_from(id).ok();
+        match kind {
+            NAME_FIGURE => {
+                let Some((slot, f)) = id
+                    .and_then(|s| Some((s, self.figure(s)?)))
+                    .filter(|(s, f)| self.drawn(*s, f))
+                else {
+                    return false;
+                };
+                let (x, y, ground) = self.drawn_at(slot, f);
+                if let Some(ring) = &mut e.ring {
+                    ring.circle.at = [x, y];
+                    ring.ground = ground;
+                }
+                if let Some(bar) = &mut e.bar {
+                    *bar = sf_render::marks::Bar {
+                        hover: true,
+                        ..self.bar_of(slot, f, bar.reason)
+                    };
+                }
+                if let Some(label) = &mut e.label {
+                    let top = ground + self.head_of(slot);
+                    label.at = [x, y, top + sf_render::marks::LABEL_LIFT];
+                }
+                true
+            }
+            NAME_BUILDING => id.is_some_and(|b| self.world.rts.records.contains_key(&b)),
+            _ => true,
+        }
+    }
+
+    /// What the last frame drew of the marks that fade (the probe `rts.hover_fade`).
+    pub fn highlight_marks(&self) -> &HighlightMarks {
+        &self.highlight_marks
+    }
+
+    /// The green number over a worker that delivered goods (UI-01-360): only on a cell the player
+    /// sees when the goods arrive (0x007A7020 asks the worker's cell).
+    pub(super) fn note_deliveries(&mut self, rts: &[sf_game::rts::RtsEvent]) {
+        let born = self.sim_tick() as f64;
+        let pace = f64::from(self.speed_now);
+        for event in rts {
+            let sf_game::rts::RtsEvent::Delivered { figure, amount, .. } = event else {
+                continue;
+            };
+            let Some(f) = self.figure(*figure) else {
+                continue;
+            };
+            if f.is_free() || !self.seen_by_player(*figure) {
+                continue;
+            }
+            let (x, y, ground) = self.drawn_at(*figure, f);
+            self.fx.deliveries.add([x, y, ground], *amount, born, pace);
+        }
+        self.fx.deliveries.expire(born);
+    }
+
+    /// The numbers of the deliveries on screen now (the scenarios ask).
+    pub fn delivery_numbers(&self) -> Vec<u32> {
+        if self.settings.int("Graphic", "ShowHitInfo", 3) == 0 {
+            return Vec::new();
+        }
+        let at = self.sim_tick() as f64 + f64::from(self.fixed.alpha());
+        self.fx
+            .deliveries
+            .shown(at, self.view.eye.to_array())
+            .map(|d| d.amount)
+            .collect()
+    }
+
     /// The marks drawn into a window-sized overlay; `None` when there is nothing to mark.
     pub(super) fn marks_overlay(
         &mut self,
         viewport: (u32, u32),
+        dt: f32,
     ) -> Option<sf_render::marks::Overlay> {
         self.scene_rings.clear();
         // Nor while a scenario's `view` step pins the capture camera: the marks project with the
@@ -879,24 +1251,49 @@ impl Game {
         // bar would float where the game camera would show its figure (`collapse_classic_r60`:
         // the squad's rings in the mist, the squad itself drawn elsewhere by the pinned camera).
         if self.in_cutscene() || crate::scenario::view().is_some() {
+            self.highlights.clear();
             return None;
         }
-        let marks = self.build_marks(viewport);
+        let mut marks = self.build_marks(viewport);
+        let mut highlights = std::mem::take(&mut self.highlights);
+        highlights.step(&mut marks, dt, |e| self.keep_highlight(e));
+        self.highlights = highlights;
+        self.highlight_marks = HighlightMarks::of(&marks);
         // The figures' rings go into the frame's scene pass (the caller adds them to the
         // effect batch); the overlay draws the rest.
         self.scene_rings = marks.scene_rings();
         crate::perf_probe::lap("marks_build");
-        if marks.is_empty() {
+        // The game speed's note while it is not 1x (CORE-01-15): under the top bar, in
+        // the middle, part of this picture so the HUD lies over it.
+        let note = (self.speed_now != 1.0).then(|| {
+            sf_ui::own_text::tr_with(sf_ui::game_speed::LABEL, &speed::label(self.speed_now))
+        });
+        if marks.is_empty() && note.is_none() {
             return None;
         }
-        let face = self
+        let (face, label_face) = self
             .ui
             .as_mut()
-            .and_then(|ui| ui.hud_face(viewport.1, FLOATER_FACE));
+            .map_or((None, None), |ui| ui.world_faces(viewport.1, FLOATER_FACE));
         let mut overlay = sf_render::marks::Overlay::new(viewport.0, viewport.1);
         crate::perf_probe::lap("marks_new");
-        marks.draw(&self.view, &self.live.heights, &mut overlay, face);
+        marks.draw_timed(
+            &self.view,
+            &self.live.heights,
+            &mut overlay,
+            face,
+            label_face,
+        );
         crate::perf_probe::lap("marks_draw");
+        if let (Some(note), Some(face)) = (note.as_deref(), face) {
+            let width = i32::try_from(face.text_width(note)).unwrap_or(0);
+            let left = (i32::try_from(viewport.0).unwrap_or(0) - width) / 2;
+            let y = i32::try_from(viewport.1 * SPEED_NOTE_PERMILLE / 1000).unwrap_or(0);
+            // A dark copy behind it, one step down and right, keeps it readable on bright ground.
+            let step = i32::try_from(viewport.1 / 720).unwrap_or(1).max(1);
+            overlay.text_left(face, note, left + step, y + step, [0, 0, 0]);
+            overlay.text_left(face, note, left, y, SPEED_NOTE_COLOUR);
+        }
         Some(overlay)
     }
 

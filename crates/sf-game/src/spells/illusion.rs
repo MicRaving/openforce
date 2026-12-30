@@ -5,7 +5,7 @@
 // src/internal/handlers/sf_spelleffect_handlers.cpp: the Self Illusion effect (how a copy of the
 // caster is made).
 
-use super::{alive, key, ms_to_ticks, slot_flags, HAS_SPELLS};
+use super::{alive, key, ms_to_ticks, slot_flags, SpellTarget, HAS_SPELLS};
 use crate::effects::{kind as fx, EffectAt};
 use crate::figure::figure_flags;
 use crate::job::JobId;
@@ -172,15 +172,18 @@ impl World {
         self.set_to_do(index, every, false);
     }
 
-    /// Self Illusion (SFSF `effect_self_illusion`, 0x007463C0) and Mirage (0x00740920).
+    /// Self Illusion (0x007463C0) and Mirage (0x00740920).
     ///
-    /// The first run makes copies of the caster beside it: Self Illusion `Params[0]` less those
-    /// it already has, Mirage one. A copy has the caster's base attributes, its stamina (and for
-    /// Self Illusion its armour) at `Params[1]` % (Mirage `Params[0]` %), the caster's equipment
-    /// and owner, the ILLUSION flag, the caster as master, the pet's idle and task, an endless hit
-    /// record, and carries the spell; a Self Illusion copy deals no weapon damage. Then every
-    /// `Params[2]` ms (Mirage `Params[1]`) the caster pays `Params[3]` (Mirage `Params[2]`) mana;
-    /// when it cannot, every copy shows a hit and takes 0x7FFF.
+    /// Self Illusion's first run makes `Params[0]` copies less the living illusions the caster's
+    /// owner already has (none left to make ends the spell), each with `Params[1]` % of the
+    /// caster's stamina and no weapon damage. The body never links a copy to the spell, and its
+    /// second run, `Params[2]` ms later, looks for copies that carry it: it finds none, takes no
+    /// mana and ends. The copies stay until they are killed.
+    ///
+    /// Mirage makes one copy with `Params[0]` % stamina and the caster's weapon damage, and the
+    /// spell then stands on the copy, which is its target from then on. Every `Params[1]` ms the
+    /// caster pays `Params[2]` mana; when it cannot, the copy shows a hit and takes 0x7FFF from
+    /// nobody (source 0).
     pub(super) fn illusion(&mut self, index: u16, mirage: bool) {
         let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
             return;
@@ -190,67 +193,78 @@ impl World {
             self.spell_done(index);
             return;
         };
-        if slot.target.kind != 1 || !self.figure(caster).is_some_and(alive) {
+        if slot.target.kind != 1 {
             self.spell_done(index);
             return;
         }
-        let (scale, interval, cost) = if mirage {
-            (row.param(0), row.param(1), row.param(2))
-        } else {
-            (row.param(1), row.param(2), row.param(3))
-        };
-        let every = u16::try_from(ms_to_ticks(interval)).unwrap_or(u16::MAX);
-        let copies: Vec<u16> = self
-            .handlers
-            .spell_table
-            .holders(index)
-            .into_iter()
-            .filter(|f| {
-                self.figure(*f)
-                    .is_some_and(|c| alive(c) && c.flags & ILLUSION != 0 && c.master == caster)
-            })
-            .collect();
-        if self.add_key(index, key::AUX_TICKS, 1) == 1 {
-            let wanted = if mirage { 1 } else { row.param(0) };
-            let missing = wanted.saturating_sub(copies.len() as u32).min(64);
-            let mut made = 0;
-            for _ in 0..missing {
-                if self.make_illusion(index, caster, scale, !mirage).is_some() {
-                    made += 1;
+        let first = self.add_key(index, key::AUX_TICKS, 1) == 1;
+        if mirage {
+            let every = u16::try_from(ms_to_ticks(row.param(1))).unwrap_or(u16::MAX);
+            if first {
+                if self
+                    .make_illusion(index, caster, row.param(0), true)
+                    .is_none()
+                {
+                    self.spell_done(index);
+                    return;
+                }
+                self.set_to_do(index, every, false);
+                return;
+            }
+            let cost = row.param(2);
+            if u32::from(self.mana_now(caster)) >= cost {
+                self.change_mana_used(caster, (cost & 0xFFFF) as i32);
+                self.set_to_do(index, every, false);
+                return;
+            }
+            for copy in self.handlers.spell_table.holders(index) {
+                if self
+                    .figure(copy)
+                    .is_some_and(|c| alive(c) && c.flags & ILLUSION != 0)
+                {
+                    self.spell_effect(fx::SPELL_HIT_TARGET, &slot, copy, 25);
+                    self.deal_spell_damage(0, copy, 0x7FFF, false);
                 }
             }
-            if made == 0 && copies.is_empty() {
+            return;
+        }
+        if !first {
+            self.spell_done(index);
+            return;
+        }
+        let owner = self.figure(caster).map_or(0, |c| c.owner);
+        let there = self
+            .figures()
+            .filter(|(i, f)| {
+                *i != caster && alive(f) && f.owner == owner && f.flags & ILLUSION != 0
+            })
+            .count();
+        let missing = row
+            .param(0)
+            .saturating_sub(u32::try_from(there).unwrap_or(u32::MAX));
+        for _ in 0..missing.min(64) {
+            if self
+                .make_illusion(index, caster, row.param(1), false)
+                .is_none()
+            {
                 self.spell_done(index);
                 return;
             }
-            self.set_to_do(index, every, false);
-            self.note(&slot, caster, "illusions", i64::from(made), "Params[0]");
-            return;
         }
-        if copies.is_empty() {
+        if missing == 0 {
             self.spell_done(index);
             return;
         }
-        if u32::from(self.mana_now(caster)) >= cost {
-            self.change_mana_used(caster, (cost & 0xFFFF) as i32);
-            self.set_to_do(index, every, false);
-            return;
-        }
-        for c in copies {
-            self.spell_effect(fx::SPELL_HIT_TARGET, &slot, c, 25);
-            self.deal_spell_damage(caster, c, 0x7FFF, false);
-        }
-        self.spell_done(index);
+        let every = u16::try_from(ms_to_ticks(row.param(2))).unwrap_or(u16::MAX);
+        self.set_to_do(index, every, false);
+        self.note(&slot, caster, "illusions", i64::from(missing), "Params[0]");
     }
 
-    /// One copy of `caster` (0x00740920 / SFSF `effect_self_illusion`).
-    fn make_illusion(
-        &mut self,
-        index: u16,
-        caster: u16,
-        scale: u32,
-        harmless: bool,
-    ) -> Option<u16> {
+    /// One copy of `caster` beside it (0x00740920, 0x007463C0): its base attributes with
+    /// `scale` % of the stamina and no armour of its own, its equipment and weapon blocks. A
+    /// Mirage's (`mirage`) hits as the caster does and carries the spell; a Self Illusion's has no
+    /// weapon damage and carries nothing.
+    fn make_illusion(&mut self, index: u16, caster: u16, scale: u32, mirage: bool) -> Option<u16> {
         let source = self.figure(caster)?.clone();
         let cell = self.spawn_cell(source.cell, &[])?;
         let slot_index = self.free_slot()?;
@@ -268,17 +282,24 @@ impl World {
             a.equip = 0;
         }
         copy.stats.stamina.base = (u32::from(source.stats.stamina.base) * scale / 100) as u16;
-        if harmless {
-            copy.stats.armor.base = (u32::from(source.stats.armor.max()) * scale / 100) as u16;
+        // The creation record's armour word stays 0.
+        copy.stats.armor.base = 0;
+        if !mirage {
             copy.melee.min_damage = 0;
             copy.melee.max_damage = 0;
             copy.ranged.min_damage = 0;
             copy.ranged.max_damage = 0;
         }
+        if let Some(units) = self.units.clone() {
+            units.derive_life_mana(&mut copy, false);
+        }
         copy.job = crate::job::JobRecord::default();
         copy.next_job = crate::job::JobRecord::default();
         copy.previous_job = crate::job::JobRecord::default();
         self.insert(slot_index, copy);
+        // Of the caster's fifteen action slots only the weapon actions go over (type 10000 and
+        // up, both bodies): a copy casts nothing.
+        self.set_spellbook(slot_index, Vec::new());
         let dwell = self.jobs.dwell(PET_IDLE).max(1);
         if let Some(f) = self.figure_mut(slot_index) {
             f.job.id = PET_IDLE;
@@ -287,15 +308,22 @@ impl World {
             f.countdown = dwell;
             f.anim_length = dwell;
         }
+        if mirage {
+            // The slot's target becomes the copy (0x00740920 writes +0x65, +0x66 and +0x68).
+            self.link_spell(slot_index, index);
+            if let Some(s) = self.handlers.spell_table.get_mut(index) {
+                s.target = SpellTarget::figure(slot_index);
+            }
+        }
+        // Both ends of the hit record are the copy, in both bodies.
         let spell = self.handlers.spell_table.get(index).map_or(0, |s| s.spell);
         self.add_visual_effect(
             fx::SPELL_HIT_TARGET,
             spell,
-            EffectAt::Figure(caster),
+            EffectAt::Figure(slot_index),
             EffectAt::Figure(slot_index),
             0,
         );
-        self.link_spell(slot_index, index);
         Some(slot_index)
     }
 }

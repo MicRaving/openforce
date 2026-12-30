@@ -207,11 +207,10 @@ local Data = {
     assert_eq!(s.voice_channel(next), Some(0.25));
 }
 
-/// `0x00953F10`'s same-sound list: a cue fired by ten figures is one voice at the nearest
-/// distance. Two plays of one cue file reach the mixer with the same key and the second play at
-/// the same place is dropped (`SOUND-01-31`).
+/// `0x00953F10`'s same-sound lock: two plays of one cue file reach the mixer with the same key, so
+/// in one frame the farther one is dropped; the next frame lets it through (`SOUND-01-31`).
 #[test]
-fn two_plays_of_one_cue_file_are_held_to_one_voice() {
+fn a_farther_play_of_one_cue_file_waits_a_frame() {
     let table = sf_sound::CueTable::from_script(
         r#"local Data = { step = {File = "step_normal", Volume=0.7, FallOffMin=5, FallOffMax=60} }"#,
     );
@@ -223,12 +222,18 @@ fn two_plays_of_one_cue_file_are_held_to_one_voice() {
         .unwrap()
         .expect("the first step plays");
     let second = s
-        .play_script_cue(&table, "step", Vec3::new(4.0, 0.0, 0.0), false)
+        .play_script_cue(&table, "step", Vec3::new(5.0, 0.0, 0.0), false)
         .unwrap()
         .expect("the second play is answered with the silent sentinel");
     assert!(s.is_playing(first));
-    assert!(!s.is_playing(second), "the same sound is one voice");
+    assert!(!s.is_playing(second), "farther in the same frame");
     assert_eq!(s.voice_stats().suppressed, 1);
+    s.update(std::time::Duration::from_millis(16));
+    let next = s
+        .play_script_cue(&table, "step", Vec3::new(5.0, 0.0, 0.0), false)
+        .unwrap()
+        .expect("the next frame's play");
+    assert!(s.is_playing(next));
     // Past its own FallOffMax the cue is not played at all.
     let far = s
         .play_script_cue(&table, "step", Vec3::new(61.0, 0.0, 0.0), false)
@@ -310,6 +315,66 @@ fn combat_interrupts_the_plain_track_and_the_old_track_fades_out() {
     }
     assert_eq!(s.current_track(), Some(3));
     assert_eq!(s.voice_count(), 1, "the plain track faded out and stopped");
+}
+
+/// Region music (`SndSetAvatarPosition` -> `SndGetLocationTrack`, SOUND-01-28): feeding the
+/// avatar's cell inside a `SndDefineLocationTrack` circle makes the director play the
+/// region's opener; the +10-cell hysteresis keeps the region while its own track plays,
+/// and leaving every circle clears it. Here the circle is centre (100, 100), radius 20,
+/// opener 4, loop 5, on `map\x.map`.
+#[test]
+fn the_avatar_position_starts_the_region_track() {
+    let script = format!(
+        "{TYPES}\n{TRACKS}\n{}",
+        r#"
+SndAddTrackType{Name = "Location", Priority = 90, Interrupts = { "Plain" }}
+SndAddTrack{Id = 4, File = "region_opener.mp3", Type = "Location", Volume = 1}
+SndAddTrack{Id = 5, File = "region_loop.mp3", Type = "Location", Volume = 1}
+SndDefineLocationTrack{Map = "map\\x.map", X = 100, Y = 100, Radius = 20, OpenerId = 4, LoopId = 5}
+"#
+    );
+    let lib = StreamLibrary::from_scripts(&script, TRANSITIONS, ScriptFlags::platinum()).unwrap();
+    let mut s = SoundSystem::offline(SoundConfig::default(), Box::new(Tones), lib).unwrap();
+    {
+        let st = s.music_state_mut();
+        st.game_running = true;
+        st.map = Some("map\\x.map".to_string());
+    }
+    assert_eq!(s.music_region(), None, "no avatar position fed yet");
+
+    s.set_avatar_position(500, 500);
+    assert_eq!(s.music_region(), None, "outside every region");
+
+    s.set_avatar_position(100, 100);
+    assert_eq!(
+        s.music_region(),
+        Some((4, 5)),
+        "the avatar stands in the region"
+    );
+    let mut block = vec![0.0f32; 2 * 4410 / 2];
+    for _ in 0..40 {
+        s.update(Duration::from_millis(50));
+        s.render(&mut block);
+    }
+    assert_eq!(
+        s.current_track(),
+        Some(4),
+        "the region's opener starts (Location outranks Plain)"
+    );
+
+    // 25 cells from the centre: past the plain radius (20), inside the grown one (20 + 10).
+    s.set_avatar_position(125, 100);
+    assert_eq!(
+        s.music_region(),
+        Some((4, 5)),
+        "the hysteresis keeps the region 25 cells out while its opener plays"
+    );
+    s.set_avatar_position(135, 100);
+    assert_eq!(
+        s.music_region(),
+        None,
+        "35 cells out is past even the grown radius (20 + 10)"
+    );
 }
 
 /// Records which voice bank each avatar line was read from.
@@ -426,4 +491,101 @@ fn the_sample_cache_evicts_the_least_recently_used_over_its_budget() {
     s.set_sample_cache_bytes(0);
     let (clips, used, _, _) = s.cache_stats();
     assert_eq!((clips, used), (0, 0));
+}
+
+/// Item 7 of sound216 (SOUND-01-55): the order clicks answer once a click, so a player who gives a
+/// hundred orders a minute hears each one at its own level, never a sum; and what is asked for in
+/// one instant fills the engine's 2-D pool at most (`0x00954E40`).
+#[test]
+fn a_hundred_clicks_a_minute_are_no_louder_than_one() {
+    use sf_sound::UiCue;
+    let peak = |out: &[f32]| out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let rate = system().sample_rate() as usize;
+    // Six tenths of a second apart, as a hundred clicks a minute are.
+    let mut out = vec![0.0f32; rate * 6 / 10 * 2];
+    let mut one = system();
+    one.play_ui(UiCue::GotoSuccess).unwrap();
+    one.render(&mut out);
+    let single = peak(&out);
+    assert!(single > 0.0);
+    let mut many = system();
+    let mut loudest = 0.0f32;
+    for _ in 0..100 {
+        many.play_ui(UiCue::GotoSuccess).unwrap();
+        out.fill(0.0);
+        many.render(&mut out);
+        loudest = loudest.max(peak(&out));
+    }
+    assert!(
+        loudest <= single + 1e-4,
+        "a hundred clicks peak at {loudest}, one at {single}"
+    );
+    let mut burst = system();
+    let played = (0..100)
+        .filter(|_| burst.play_ui(UiCue::GotoSuccess).is_ok())
+        .count();
+    assert_eq!(played, burst.flat_voice_cap(), "a full pool drops the rest");
+}
+
+/// SOUND-01-53: a moment told to the music while a piece still decodes is not lost. The opener
+/// of a map that waits for its cutscene depends on it: that end falls into the first seconds.
+#[test]
+fn a_moment_told_while_a_piece_decodes_is_heard_afterwards() {
+    use sf_sound::music::{Director, MusicIo, StartSpec, TrackLoad};
+    use sf_sound::{MusicState, VoiceId};
+    struct Slow {
+        ready: bool,
+        started: Vec<u32>,
+        voices: SoundSystem,
+    }
+    impl MusicIo for Slow {
+        fn track_length_ms(&mut self, _: u32, _: &str) -> Option<i64> {
+            Some(600_000)
+        }
+        fn track_load(&mut self, _: u32, _: &str) -> TrackLoad {
+            if self.ready {
+                TrackLoad::Ready(600_000)
+            } else {
+                TrackLoad::Pending
+            }
+        }
+        fn start(&mut self, spec: &StartSpec) -> Option<VoiceId> {
+            self.started.push(spec.track);
+            self.voices.play_cue(CueKind::Sample, "voice").ok()
+        }
+        fn fade(&mut self, _: VoiceId, _: i64, _: i64, _: f32, _: bool) {}
+        fn is_playing(&self, _: VoiceId) -> bool {
+            true
+        }
+    }
+    const WAITING: &str = r#"
+SndAddTrackType{Name = "PlatformOpener", Priority = 114, Interrupts = { "PlatformPlain" }}
+SndAddTrackType{Name = "PlatformPlain", Priority = 20, Interrupts = {}}
+SndAddTrack{Id = 1, File = "opener.mp3", Type = "PlatformOpener", Volume = 1}
+SndAddTrack{Id = 2, File = "plain.mp3", Type = "PlatformPlain", Volume = 1}
+SndDefineMapPlain{Map = "map\\x.map", OpenerId = 1, PlainId = 2, OpenerWaitForCutscene = 1}
+"#;
+    let library = StreamLibrary::from_scripts(WAITING, "", ScriptFlags::platinum()).unwrap();
+    let mut director = Director::new(library, 1);
+    *director.state_mut() = MusicState {
+        game_running: true,
+        map: Some("map\\x.map".into()),
+        events: vec![MusicEvent::PlatformEntered],
+        ..MusicState::default()
+    };
+    let mut io = Slow {
+        ready: false,
+        started: Vec::new(),
+        voices: system(),
+    };
+    director.update(0, &mut io);
+    // The cutscene is over (or was skipped) while the plain piece still decodes.
+    director.state_mut().events.push(MusicEvent::CutsceneEnded);
+    director.update(100, &mut io);
+    assert!(io.started.is_empty());
+    io.ready = true;
+    for step in 2..200i64 {
+        director.update(step * 100, &mut io);
+    }
+    assert_eq!(io.started, [2, 1], "the plain piece, then the opener");
 }

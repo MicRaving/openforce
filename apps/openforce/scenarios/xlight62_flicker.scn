@@ -1,0 +1,344 @@
+# xlight62_flicker (lane xlight62; owner 2026-12-12: "shadows flicker and slightly glitch with the
+# modern light, High and Extreme"). A live clock (the temporal parts run as in play), Greyfell's
+# monument hill at noon, 1280 x 720, a fixed lighting level per sequence:
+#   s_hi_*  High, the camera still: 8 frames two frames apart;
+#   s_ex_*  Extreme, the camera still: the same;
+#   p_hi_*  High, a slow pan: the camera moves 0.01 units across per frame pair;
+#   p_ex_*  Extreme, the same pan;
+#   c_ex_*  Extreme, still, the contact shadows off; g_ex_*: the global illumination off;
+#   a_hi_*/a_ex_*  the slow pan across a border of the shadow anchor's cells (x = 128);
+#   pc_ex_*/pg_ex_*/pn_ex_*  the Extreme pan without contact shadows / GI / both;
+#   t_ex_*  Extreme, the camera still, the sun moving: the hour steps 0.01 (36 s of the day) per
+#           frame pair.
+# The probe (target/xlight62/flicker.py) measures the frame-to-frame luminance change in the
+# shadowed part of the picture; the captures themselves are not compared (a live clock).
+set covers render
+set retired a lane's measurement run (a live clock)
+set lighting extreme
+set window 1280 720
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 12
+set timeout 1200
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+wind 0 0 0
+setup hero_at 69 270
+key space
+wait 3s
+
+view 96.6,59.5,341.76,96.6,26.05,378.9
+xlight off
+wait 4s
+capture s_hi_0
+wait 2f
+capture s_hi_1
+wait 2f
+capture s_hi_2
+wait 2f
+capture s_hi_3
+wait 2f
+capture s_hi_4
+wait 2f
+capture s_hi_5
+wait 2f
+capture s_hi_6
+wait 2f
+capture s_hi_7
+xlight on
+wait 4s
+capture s_ex_0
+wait 2f
+capture s_ex_1
+wait 2f
+capture s_ex_2
+wait 2f
+capture s_ex_3
+wait 2f
+capture s_ex_4
+wait 2f
+capture s_ex_5
+wait 2f
+capture s_ex_6
+wait 2f
+capture s_ex_7
+
+xtune xgi.contact 0
+wait 3s
+capture c_ex_0
+wait 2f
+capture c_ex_1
+wait 2f
+capture c_ex_2
+wait 2f
+capture c_ex_3
+wait 2f
+capture c_ex_4
+wait 2f
+capture c_ex_5
+wait 2f
+xtune reset
+xtune xgi.gi 0
+wait 3s
+capture g_ex_0
+wait 2f
+capture g_ex_1
+wait 2f
+capture g_ex_2
+wait 2f
+capture g_ex_3
+wait 2f
+capture g_ex_4
+wait 2f
+capture g_ex_5
+wait 2f
+xtune reset
+
+xlight off
+wait 4s
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 2f
+capture p_hi_0
+view 96.61,59.5,341.76,96.61,26.05,378.9
+wait 2f
+capture p_hi_1
+view 96.62,59.5,341.76,96.62,26.05,378.9
+wait 2f
+capture p_hi_2
+view 96.63,59.5,341.76,96.63,26.05,378.9
+wait 2f
+capture p_hi_3
+view 96.64,59.5,341.76,96.64,26.05,378.9
+wait 2f
+capture p_hi_4
+view 96.65,59.5,341.76,96.65,26.05,378.9
+wait 2f
+capture p_hi_5
+view 96.66,59.5,341.76,96.66,26.05,378.9
+wait 2f
+capture p_hi_6
+view 96.67,59.5,341.76,96.67,26.05,378.9
+wait 2f
+capture p_hi_7
+xlight on
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 4s
+capture p_ex_0
+view 96.61,59.5,341.76,96.61,26.05,378.9
+wait 2f
+capture p_ex_1
+view 96.62,59.5,341.76,96.62,26.05,378.9
+wait 2f
+capture p_ex_2
+view 96.63,59.5,341.76,96.63,26.05,378.9
+wait 2f
+capture p_ex_3
+view 96.64,59.5,341.76,96.64,26.05,378.9
+wait 2f
+capture p_ex_4
+view 96.65,59.5,341.76,96.65,26.05,378.9
+wait 2f
+capture p_ex_5
+view 96.66,59.5,341.76,96.66,26.05,378.9
+wait 2f
+capture p_ex_6
+view 96.67,59.5,341.76,96.67,26.05,378.9
+wait 2f
+capture p_ex_7
+
+view 96.6,59.5,341.76,96.6,26.05,378.9
+wait 3s
+hour 12.00
+wait 2f
+capture t_ex_0
+hour 12.01
+wait 2f
+capture t_ex_1
+hour 12.02
+wait 2f
+capture t_ex_2
+hour 12.03
+wait 2f
+capture t_ex_3
+hour 12.04
+wait 2f
+capture t_ex_4
+hour 12.05
+wait 2f
+capture t_ex_5
+hour 12.06
+wait 2f
+capture t_ex_6
+hour 12.07
+wait 2f
+capture t_ex_7
+
+# a_hi/a_ex: the same pan across x = 128, a border of the shadow anchor's 64-unit cells.
+xlight off
+view 127.95,59.5,341.76,127.95,26.05,378.9
+wait 4s
+view 127.95,59.5,341.76,127.95,26.05,378.9
+wait 2f
+capture a_hi_0
+view 127.96,59.5,341.76,127.96,26.05,378.9
+wait 2f
+capture a_hi_1
+view 127.97,59.5,341.76,127.97,26.05,378.9
+wait 2f
+capture a_hi_2
+view 127.98,59.5,341.76,127.98,26.05,378.9
+wait 2f
+capture a_hi_3
+view 127.99,59.5,341.76,127.99,26.05,378.9
+wait 2f
+capture a_hi_4
+view 128.00,59.5,341.76,128.00,26.05,378.9
+wait 2f
+capture a_hi_5
+view 128.01,59.5,341.76,128.01,26.05,378.9
+wait 2f
+capture a_hi_6
+view 128.02,59.5,341.76,128.02,26.05,378.9
+wait 2f
+capture a_hi_7
+view 128.03,59.5,341.76,128.03,26.05,378.9
+wait 2f
+capture a_hi_8
+view 128.04,59.5,341.76,128.04,26.05,378.9
+wait 2f
+capture a_hi_9
+view 128.05,59.5,341.76,128.05,26.05,378.9
+wait 2f
+capture a_hi_10
+xlight on
+view 127.95,59.5,341.76,127.95,26.05,378.9
+wait 4s
+view 127.95,59.5,341.76,127.95,26.05,378.9
+wait 2f
+capture a_ex_0
+view 127.96,59.5,341.76,127.96,26.05,378.9
+wait 2f
+capture a_ex_1
+view 127.97,59.5,341.76,127.97,26.05,378.9
+wait 2f
+capture a_ex_2
+view 127.98,59.5,341.76,127.98,26.05,378.9
+wait 2f
+capture a_ex_3
+view 127.99,59.5,341.76,127.99,26.05,378.9
+wait 2f
+capture a_ex_4
+view 128.00,59.5,341.76,128.00,26.05,378.9
+wait 2f
+capture a_ex_5
+view 128.01,59.5,341.76,128.01,26.05,378.9
+wait 2f
+capture a_ex_6
+view 128.02,59.5,341.76,128.02,26.05,378.9
+wait 2f
+capture a_ex_7
+view 128.03,59.5,341.76,128.03,26.05,378.9
+wait 2f
+capture a_ex_8
+view 128.04,59.5,341.76,128.04,26.05,378.9
+wait 2f
+capture a_ex_9
+view 128.05,59.5,341.76,128.05,26.05,378.9
+wait 2f
+capture a_ex_10
+xlight on
+
+# pc_ex/pg_ex/pn_ex: the slow pan at Extreme with the contact shadows off, the global
+# illumination off, and both off (which part moves frame to frame under a moving camera).
+xtune xgi.contact 0
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 4s
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 2f
+capture pc_ex_0
+view 96.61,59.5,341.76,96.61,26.05,378.9
+wait 2f
+capture pc_ex_1
+view 96.62,59.5,341.76,96.62,26.05,378.9
+wait 2f
+capture pc_ex_2
+view 96.63,59.5,341.76,96.63,26.05,378.9
+wait 2f
+capture pc_ex_3
+view 96.64,59.5,341.76,96.64,26.05,378.9
+wait 2f
+capture pc_ex_4
+view 96.65,59.5,341.76,96.65,26.05,378.9
+wait 2f
+capture pc_ex_5
+view 96.66,59.5,341.76,96.66,26.05,378.9
+wait 2f
+capture pc_ex_6
+view 96.67,59.5,341.76,96.67,26.05,378.9
+wait 2f
+capture pc_ex_7
+xtune reset
+xtune xgi.gi 0
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 4s
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 2f
+capture pg_ex_0
+view 96.61,59.5,341.76,96.61,26.05,378.9
+wait 2f
+capture pg_ex_1
+view 96.62,59.5,341.76,96.62,26.05,378.9
+wait 2f
+capture pg_ex_2
+view 96.63,59.5,341.76,96.63,26.05,378.9
+wait 2f
+capture pg_ex_3
+view 96.64,59.5,341.76,96.64,26.05,378.9
+wait 2f
+capture pg_ex_4
+view 96.65,59.5,341.76,96.65,26.05,378.9
+wait 2f
+capture pg_ex_5
+view 96.66,59.5,341.76,96.66,26.05,378.9
+wait 2f
+capture pg_ex_6
+view 96.67,59.5,341.76,96.67,26.05,378.9
+wait 2f
+capture pg_ex_7
+xtune reset
+xtune xgi.contact 0
+xtune xgi.gi 0
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 4s
+view 96.60,59.5,341.76,96.60,26.05,378.9
+wait 2f
+capture pn_ex_0
+view 96.61,59.5,341.76,96.61,26.05,378.9
+wait 2f
+capture pn_ex_1
+view 96.62,59.5,341.76,96.62,26.05,378.9
+wait 2f
+capture pn_ex_2
+view 96.63,59.5,341.76,96.63,26.05,378.9
+wait 2f
+capture pn_ex_3
+view 96.64,59.5,341.76,96.64,26.05,378.9
+wait 2f
+capture pn_ex_4
+view 96.65,59.5,341.76,96.65,26.05,378.9
+wait 2f
+capture pn_ex_5
+view 96.66,59.5,341.76,96.66,26.05,378.9
+wait 2f
+capture pn_ex_6
+view 96.67,59.5,341.76,96.67,26.05,378.9
+wait 2f
+capture pn_ex_7
+xtune reset

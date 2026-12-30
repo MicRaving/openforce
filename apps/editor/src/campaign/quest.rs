@@ -387,6 +387,27 @@ impl QuestBook {
         id
     }
 
+    /// Duplicate the quest `id` (the Duplicate command, EDAUD-18): a copy under a fresh id,
+    /// named `<name> (copy)`, with the same objectives, reward and prerequisites. The copy has
+    /// no book texts of its own yet (`title_id`/`detail_id` 0); returns the new id.
+    pub fn duplicate_quest(&mut self, table: &BTreeSet<u32>, id: u32) -> Option<u32> {
+        let source = self.quests.iter().find(|q| q.id == id)?.clone();
+        let new_id = self.free_id(table);
+        let name = format!("{} (copy)", source.name);
+        self.quests.push(Quest {
+            id: new_id,
+            name,
+            description: source.description.clone(),
+            main: source.main,
+            prerequisites: source.prerequisites.clone(),
+            objectives: source.objectives.clone(),
+            reward: source.reward.clone(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        Some(new_id)
+    }
+
     /// Remove a quest; the quests that named it as a prerequisite lose that entry.
     pub fn remove_quest(&mut self, id: u32) -> bool {
         let before = self.quests.len();

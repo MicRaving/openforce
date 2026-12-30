@@ -879,6 +879,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&location);
     }
 
+    /// The real downloads of setupdl27: the pinned Real-ESRGAN tool and its upscale model, and the
+    /// pinned ICT-FaceKit commit's archive, fetched through the setup's own code into a scratch
+    /// folder under `target/` (never the owner's install). Every file goes through
+    /// [`download_checked`]'s exact length and SHA-256 checks; the tool is placed with its
+    /// licence, the model beside it with its notice, and the face template pack is verified by
+    /// unpacking it. Run with `--ignored --exact tools::tests::real_tools_download_through_the_setup`.
+    #[test]
+    #[ignore = "heavy: real downloads of Real-ESRGAN and ICT-FaceKit into target/setupdl27"]
+    fn real_tools_download_through_the_setup() {
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let scratch = target.join("setupdl27").join("scratch");
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let location = scratch.join("install");
+        let work = scratch.join("work");
+        let http = crate::update::UreqHttp;
+        let say = |line: &str| println!("{line}");
+        let tool = esrgan_for_platform().expect("this platform has a pinned Real-ESRGAN");
+        let done = ensure_upscaler(&http, &location, &work, &tool, &|_, _| {}, &say)
+            .expect("the pinned Real-ESRGAN archive downloads and verifies");
+        assert!(done && has_upscaler(&location));
+        let dir = location.join("tools/realesrgan");
+        assert!(dir.join("LICENSE.txt").is_file() && dir.join("SOURCE.txt").is_file());
+        let model = upscale_model();
+        let placed = ensure_models(&http, &location, &work, &model, &|_, _| {}, &say)
+            .expect("the pinned upscale model files download and verify");
+        assert!(placed && has_model(&location, &model));
+        let ict = ict_pin();
+        let faces_work = scratch.join("faces-work");
+        let pack = ensure_facekit(&http, &faces_work, &ict, &|_, _| {}, &say)
+            .expect("the pinned ICT-FaceKit archive downloads, verifies and packs")
+            .expect("the template pack was made");
+        let unpacked = faces_work.join("check");
+        let dir = sfkit::face_template::unpack_template(&pack, &unpacked)
+            .expect("the face template pack unpacks");
+        assert!(sfkit::face_template::is_template(&dir));
+        assert!(std::fs::metadata(&pack).is_ok_and(|m| m.len() > 0));
+        println!(
+            "pins verified: {} ({} bytes, {}) ; {} ({} bytes, {}) ; {} ({} bytes, {}) ; template {} ({} bytes)",
+            tool.pin.name,
+            tool.pin.bytes,
+            tool.pin.sha256,
+            model.files[0].name,
+            model.files[0].bytes,
+            model.files[0].sha256,
+            ict.pin.name,
+            ict.pin.bytes,
+            ict.pin.sha256,
+            sfkit::face_template::PACK_NAME,
+            std::fs::metadata(&pack).map(|m| m.len()).unwrap_or(0)
+        );
+        // Keep the scratch folder for the lane's report and for item 5's repair run.
+    }
+
     #[test]
     fn the_pins_are_the_pinned_ones() {
         assert_eq!(ICT_COMMIT.len(), 40);

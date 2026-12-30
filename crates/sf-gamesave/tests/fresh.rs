@@ -197,6 +197,54 @@ fn a_fresh_save_loads_back_into_an_equal_world() {
     assert_eq!(parsed.dump_names(), vec!["000_Greyfell.sav", "DB.sav"]);
 }
 
+/// SAVE-01-63/-81 (rules174): the avatar-type word (`+0xD2`) of a fresh save comes from the
+/// world (3/4/7 by campaign slot, 7 for an imported hero), the `0x817` page is keyed by it, and
+/// a load reads it back from the hero block.
+#[test]
+fn the_hero_blocks_avatar_type_word_is_written_and_read_back() {
+    let Some((env, doc)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let (mut world, hero) = fresh_world(&env, &doc);
+    world.avatar_type = 7;
+    let spec = spec(hero);
+    let inputs = FreshInputs {
+        world: &world,
+        doc: &doc,
+        database: Some(&env.database),
+        spec: &spec,
+    };
+    let bytes = build_save(&inputs, &Overrides::default()).unwrap();
+    let parsed = sf_save::SaveFile::parse(&bytes).unwrap();
+    let db = parsed.dump("DB.sav").unwrap();
+    let block = &db.chunk(0x07D0, 0).unwrap().payload;
+    assert_eq!(
+        i16::from_le_bytes([block[0xD2], block[0xD3]]),
+        7,
+        "the hero block's +0xD2 is the world's avatar type"
+    );
+    let page = &db
+        .chunk(sf_gamesave::dbpages::INDEX_CHUNK, 0)
+        .unwrap()
+        .payload;
+    assert_eq!(
+        u16::from_le_bytes([page[4], page[5]]),
+        7,
+        "the 0x817 page is keyed by the block's word"
+    );
+    let dir = std::env::temp_dir().join(format!("sf-gamesave-type-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Grarg~QUICKSAVE.sav");
+    std::fs::write(&file, &bytes).unwrap();
+    let corpus = env.corpus.clone();
+    let read_map = move |path: &str| std::fs::read(corpus.join(path.replace('\\', "/"))).ok();
+    let ctx = context(&env, &read_map);
+    let (loaded, _) = sf_gamesave::load_file(&file, &ctx).unwrap();
+    assert_eq!(loaded.avatar_type, 7, "the load reads the block's word");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// WORLD-01-6 / CORE-01-14: the bindstone option word is chunk 9's (bytes 11..15):
 /// a world with the bullets on saves it, loads it back and resaves the same bytes, and the same
 /// save with the word cleared - what every earlier build wrote - loads with them off.

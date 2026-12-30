@@ -898,7 +898,7 @@ pub fn teeth_band(host: &Host) -> Option<FangBand> {
 }
 
 /// The override names of the landmarks [`bare_painted_mouth`] moves.
-const MOUTH_LANDMARKS: [&str; 6] = [
+pub(crate) const MOUTH_LANDMARKS: [&str; 6] = [
     "mouth_centre",
     "upper_lip",
     "lower_lip",

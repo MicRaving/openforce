@@ -330,7 +330,7 @@ impl GameUi {
                 if let (Some(n), Some(s)) = (view.worn_names.get_mut(i), view.worn_stats.get_mut(i))
                 {
                     *n = self.item_name(item);
-                    *s = self.item_stats(item);
+                    *s = self.item_stats(item, None);
                 }
             }
         }
@@ -340,6 +340,8 @@ impl GameUi {
             Some(record) => &record.abilities[..],
             None => world.xp.abilities(f.owner).unwrap_or(&self.abilities),
         };
+        let user = ItemUser::of_figure(f, slots.to_vec(), self.equip_mode_of(world, subject));
+        view.equip_mode = user.equip_mode;
         // The new-ability picker greys a school once all its specialisations are learned: the
         // engine counts the school's learned specialisation lines and compares the count with
         // 0x00BFFD2E's entry (4, 4, 2, 3, 3, 3, 3; 0x009AA020, FIG-STAT-T10).
@@ -353,7 +355,7 @@ impl GameUi {
         for (i, item) in view.worn.into_iter().enumerate() {
             if item != 0 {
                 if let Some(s) = view.worn_stats.get_mut(i) {
-                    *s = self.item_stats_for(item, f.level, slots);
+                    *s = self.item_stats_for(item, &user);
                 }
             }
         }
@@ -370,7 +372,7 @@ impl GameUi {
                     e.item,
                     info.filter(|i| i.kind == 1).map(|i| i.kind2),
                 );
-                let stats = self.item_stats_for(e.item, f.level, slots);
+                let stats = self.item_stats_for(e.item, &user);
                 // A scroll shows the tooltip of the spell it installs (chunk 2013).
                 let spell_item = self
                     .units
@@ -381,7 +383,7 @@ impl GameUi {
                 let spell_stats = if spell_item == e.item {
                     stats.clone()
                 } else {
-                    self.item_stats_for(spell_item, f.level, slots)
+                    self.item_stats_for(spell_item, &user)
                 };
                 view.pages.entry(page).or_default().push(ItemRow {
                     index,
@@ -389,7 +391,7 @@ impl GameUi {
                     item: e.item,
                     count: e.count,
                     name: self.item_name(e.item),
-                    usable: self.can_use(e.item, f.level, slots),
+                    usable: self.can_use(e.item, &user),
                     wear,
                     stats: stats.clone(),
                     tip: self
@@ -399,12 +401,12 @@ impl GameUi {
                         .map(|mut t| {
                             // What the spell asks of the hero, each row marked ok or no.
                             if let Some(st) = &spell_stats {
-                                t.rows.extend(sf_ui::itemtip::requirement_rows(st));
+                                t.rows.extend(self.condition_row(st));
                             }
                             t
                         })
                         .or_else(|| self.rune_tip(e.item, self.rune_usable(world, f.owner, e.item)))
-                        .or_else(|| self.plan_tip(e.item)),
+                        .or_else(|| self.plan_tip(world, hero, e.item)),
                 });
             }
         }
@@ -429,6 +431,35 @@ impl GameUi {
                         .iter()
                         .any(|s| s[0] == a[0] && s[1] != 0 && s[2] > a[2] - 1))
         };
+        let avatar = world.avatar_of(f.owner) == Some(subject);
+        let ask_of = |school: u8, spec: u8, points: u8| -> Option<sf_ui::charwin::AbilityAsk> {
+            let xp = world.xp.catalog.as_ref().filter(|_| avatar)?;
+            let cap = xp.ability_max(f.level);
+            let next_cap_level = (points == cap).then(|| {
+                (f.level.saturating_add(1)..=u8::MAX)
+                    .find(|l| xp.ability_max_row(*l) != Some(cap))
+                    .unwrap_or(u8::MAX)
+            });
+            let attributes = xp
+                .ability_condition(school, points.saturating_add(1))
+                .map(|need| {
+                    sf_game::experience::ABILITY_ATTRIBUTES
+                        .iter()
+                        .map(|id| (*id, u16::from(need.get(*id)), f.stats.get(*id).base))
+                        .filter(|(_, need, _)| *need != 0)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let school_level = slots
+                .iter()
+                .find(|s| s[0] == school && s[1] == 0)
+                .map_or(0, |s| s[2]);
+            Some(sf_ui::charwin::AbilityAsk {
+                next_cap_level,
+                attributes,
+                school_leads: spec != 0 && points < school_level,
+            })
+        };
         let line_of = |school: u8, spec: u8| -> AbilityLine {
             let name = self.ability_names.get(school, spec);
             let owned = slots
@@ -443,8 +474,8 @@ impl GameUi {
                     sub: spec != 0,
                     slot,
                     ability: (school, spec),
-                    missing: raise.as_ref().map_or_else(Vec::new, |r| r.missing.clone()),
-                    school_need: raise.as_ref().and_then(|r| r.school),
+                    school: self.ability_names.get(school, 0),
+                    ask: ask_of(school, spec, a[2]),
                     blocked: raise.as_ref().is_none_or(|r| !r.allowed),
                     owned: true,
                     lowerable: lowerable(*a),
@@ -457,8 +488,8 @@ impl GameUi {
                     sub: spec != 0,
                     slot: usize::MAX,
                     ability: (school, spec),
-                    missing: learn.as_ref().map_or_else(Vec::new, |r| r.missing.clone()),
-                    school_need: learn.as_ref().and_then(|r| r.school),
+                    school: self.ability_names.get(school, 0),
+                    ask: None,
                     blocked: learn.is_none_or(|r| !r.allowed),
                     owned: false,
                     lowerable: false,
@@ -485,6 +516,7 @@ impl GameUi {
         // A predefined hero's points are the auto-set's: no arrows, no picker, no taking back
         // (ours: the down arrows are ours, UI-01-312).
         view.autoset_only = self.autoset_only;
+        view.tutorial = self.tutorial;
         if view.autoset_only {
             view.learn_open = false;
             for line in &mut view.abilities {
@@ -620,13 +652,18 @@ impl GameUi {
             ..CharView::default()
         };
         let slots: Vec<[u8; 3]> = record.abilities.to_vec();
+        let user = ItemUser {
+            level: record.level,
+            ..ItemUser::of_figure(&would_be, slots, self.equip_mode_at(world, owner, place))
+        };
+        view.equip_mode = user.equip_mode;
         for (i, item) in worn.iter().enumerate() {
             if let (Some(w), true) = (view.worn.get_mut(i), *item != 0) {
                 *w = *item;
                 if let (Some(n), Some(s)) = (view.worn_names.get_mut(i), view.worn_stats.get_mut(i))
                 {
                     *n = self.item_name(*item);
-                    *s = self.item_stats_for(*item, record.level, &slots);
+                    *s = self.item_stats_for(*item, &user);
                 }
             }
         }
@@ -644,7 +681,7 @@ impl GameUi {
                     e.item,
                     info.filter(|i| i.kind == 1).map(|i| i.kind2),
                 );
-                let stats = self.item_stats_for(e.item, record.level, &slots);
+                let stats = self.item_stats_for(e.item, &user);
                 let spell_item = self
                     .units
                     .as_ref()
@@ -654,7 +691,7 @@ impl GameUi {
                 let spell_stats = if spell_item == e.item {
                     stats.clone()
                 } else {
-                    self.item_stats_for(spell_item, record.level, &slots)
+                    self.item_stats_for(spell_item, &user)
                 };
                 view.pages.entry(page).or_default().push(ItemRow {
                     index,
@@ -662,7 +699,7 @@ impl GameUi {
                     item: e.item,
                     count: e.count,
                     name: self.item_name(e.item),
-                    usable: self.can_use(e.item, record.level, &slots),
+                    usable: self.can_use(e.item, &user),
                     wear,
                     stats: stats.clone(),
                     tip: self
@@ -671,12 +708,12 @@ impl GameUi {
                         .cloned()
                         .map(|mut t| {
                             if let Some(st) = &spell_stats {
-                                t.rows.extend(sf_ui::itemtip::requirement_rows(st));
+                                t.rows.extend(self.condition_row(st));
                             }
                             t
                         })
                         .or_else(|| self.rune_tip(e.item, self.rune_usable(world, owner, e.item)))
-                        .or_else(|| self.plan_tip(e.item)),
+                        .or_else(|| self.plan_tip(world, hero, e.item)),
                 });
             }
         }
@@ -694,8 +731,8 @@ impl GameUi {
                 sub: a[1] != 0,
                 slot,
                 ability: (a[0], a[1]),
-                missing: Vec::new(),
-                school_need: None,
+                school: self.ability_names.get(a[0], 0),
+                ask: None,
                 blocked: false,
                 owned: true,
                 // A waiting hero has no level-up points; nothing to take back here.
@@ -703,6 +740,7 @@ impl GameUi {
             })
             .collect();
         view.memory = world.spell_memory(owner, character);
+        view.hero_memory = character != 0;
         let board = world.heroes.board(owner);
         view.runeboard = sf_ui::charwin::RuneBoardView {
             heroes: board.heroes,
@@ -719,7 +757,10 @@ impl GameUi {
 
     /// An item's bonuses (chunk 2004) and weapon row (chunk 2015) for its tooltip; `None` when it
     /// has neither.
-    pub(super) fn item_stats(&self, item: u16) -> Option<ItemStats> {
+    ///
+    /// With a wearer the weapon carries the numbers of his blows (0x009D1D30's brackets) and its
+    /// effects their chance.
+    pub(super) fn item_stats(&self, item: u16, user: Option<&ItemUser>) -> Option<ItemStats> {
         let def = self.units.as_ref()?.item(item)?;
         let w = |id: AttributeId| i32::from(def.stats.get(id as usize).copied().unwrap_or(0));
         let stats = ItemStats {
@@ -749,8 +790,34 @@ impl GameUi {
             weapon: def.weapon.map(|wp| WeaponStats {
                 min: i32::from(wp.min_damage),
                 max: i32::from(wp.max_damage),
+                min_range: i32::from(wp.min_range),
+                max_range: i32::from(wp.max_range),
                 speed: i32::from(wp.speed),
+                scaled: user.map(|u| (u.damage(wp.min_damage), u.damage(wp.max_damage))),
             }),
+            two_handed: self
+                .units
+                .as_ref()
+                .and_then(|u| u.item_rules().row(item))
+                .is_some_and(|r| r.kind == 1 && r.kind2 == TWO_HANDED),
+            robe: self
+                .units
+                .as_ref()
+                .and_then(|u| u.item_rules().row(item))
+                .is_some_and(|r| r.kind == 1 && r.kind2 == super::tooltips::ROBE),
+            effects: def
+                .weapon
+                .and_then(|_| self.effect_texts.items.get(&item))
+                .into_iter()
+                .flatten()
+                .map(|e| sf_ui::itemtip::WeaponEffect {
+                    name: e.name.clone(),
+                    chance: user.map(|u| {
+                        sf_game::combat::enchant_chance(u.dexterity, u.intelligence, e.line)
+                    }),
+                    text: e.text.clone(),
+                })
+                .collect(),
             ..ItemStats::default()
         };
         (stats != ItemStats::default()).then_some(stats)
@@ -760,9 +827,14 @@ impl GameUi {
     /// ITEM-01-5: `sf-game`'s [`sf_game::items::ItemCatalog::requirements_met`]). Without the
     /// unit catalogue the table of chunk 2017 read at boot stands in, with every row an
     /// alternative.
-    pub(super) fn can_use(&self, item: u16, hero_level: u8, slots: &[[u8; 3]]) -> bool {
+    pub(super) fn can_use(&self, item: u16, user: &ItemUser) -> bool {
+        let (hero_level, slots) = (user.level, user.slots.as_slice());
         if let Some(units) = self.units.as_ref() {
-            return units.item_rules().requirements_met(item, hero_level, slots);
+            let rules = units.item_rules();
+            // The class gate of the hero path (0x009BCC30 -> 0x00668760) before the rows.
+            let kind2 = rules.row(item).map_or(0, |r| r.kind2);
+            return sf_game::items::creature_may_use(user.equip_mode, kind2)
+                && rules.requirements_met(item, hero_level, slots);
         }
         let Some(reqs) = self.item_reqs.get(&item) else {
             return true;
@@ -781,37 +853,10 @@ impl GameUi {
     /// An item's tooltip data for this hero: [`GameUi::item_stats`] plus what the item asks of
     /// its wearer (marked met or not) and the set it belongs to (ITEM-01-5, -6). `None` when the
     /// item has nothing to say.
-    pub(super) fn item_stats_for(
-        &self,
-        item: u16,
-        hero_level: u8,
-        slots: &[[u8; 3]],
-    ) -> Option<ItemStats> {
-        let mut stats = self.item_stats(item).unwrap_or_default();
+    pub(super) fn item_stats_for(&self, item: u16, user: &ItemUser) -> Option<ItemStats> {
+        let mut stats = self.item_stats(item, Some(user)).unwrap_or_default();
+        self.ask_conditions(item, Some(user), &mut stats);
         if let Some(rules) = self.units.as_ref().map(|u| u.item_rules()) {
-            let level_word = self
-                .window
-                .as_ref()
-                .map_or("Level", |w| w.level_word())
-                .to_string();
-            for r in rules.requirements(item) {
-                let met = if r.skill != 0 {
-                    slots
-                        .iter()
-                        .any(|a| a[0] == r.skill && a[1] == r.sub && a[2] >= r.level)
-                } else {
-                    hero_level >= r.level
-                };
-                let text = if r.skill != 0 {
-                    format!("{} {}", self.ability_names.get(r.skill, r.sub), r.level)
-                } else {
-                    format!("{level_word} {}", r.level)
-                };
-                stats.requires.push((text, met));
-            }
-            stats.requires_all = rules
-                .row(item)
-                .is_some_and(|i| i.flags & sf_game::items::flags::ALL_REQUIREMENTS != 0);
             if let Some(set) = rules.row(item).map(|i| i.set).filter(|s| *s != 0) {
                 if let Some(text) = self.set_texts.get(&set) {
                     stats.set = format!("{text} (3 pieces)");
@@ -819,6 +864,71 @@ impl GameUi {
             }
         }
         (stats != ItemStats::default()).then_some(stats)
+    }
+
+    /// Fill in what `item` asks of its user (chunk 2017 in the words of 0x009DA530); without a
+    /// user every entry counts as met.
+    pub(super) fn ask_conditions(&self, item: u16, user: Option<&ItemUser>, stats: &mut ItemStats) {
+        let Some(rules) = self.units.as_ref().map(|u| u.item_rules()) else {
+            return;
+        };
+        let rows: Vec<sf_ui::itemtip::Condition> = rules
+            .requirements(item)
+            .iter()
+            .map(|r| sf_ui::itemtip::Condition {
+                school: r.skill,
+                sub: r.sub,
+                level: r.level,
+                name: if r.skill == 0 {
+                    self.ui_word(0x1149)
+                } else {
+                    self.ability_names.get(r.skill, 0)
+                },
+                sub_name: if r.skill == 0 || r.sub == 0 {
+                    String::new()
+                } else {
+                    self.ability_names.get(r.skill, r.sub)
+                },
+                met: user.is_none_or(|u| {
+                    if r.skill == 0 {
+                        u.level >= r.level
+                    } else {
+                        u.slots
+                            .iter()
+                            .any(|a| a[0] == r.skill && a[1] == r.sub && a[2] >= r.level)
+                    }
+                }),
+            })
+            .collect();
+        stats.requires =
+            sf_ui::itemtip::condition_entries(&rows, &[self.ui_word(0x1993), self.ui_word(0x1992)]);
+        stats.requires_all = rules
+            .row(item)
+            .is_some_and(|i| i.flags & sf_game::items::flags::ALL_REQUIREMENTS != 0);
+    }
+
+    /// The Conditions line of an item (0x009D1D30, 0x009D77F0) in the install's words.
+    pub(super) fn condition_row(&self, stats: &ItemStats) -> Option<sf_ui::tooltip::StatRow> {
+        sf_ui::itemtip::condition_row(stats, &self.window.as_ref()?.tip_words())
+    }
+
+    /// The `EquipMode` of the creature on the owner's hero place `place` (0x009C06B0: the board
+    /// item's `CreoID`, then chunk 2005): 0 for an empty place or an unknown creature.
+    pub(super) fn equip_mode_at(&self, world: &World, owner: u16, place: u8) -> u8 {
+        let board = world.heroes.board(owner);
+        board
+            .heroes
+            .get(usize::from(place))
+            .and_then(|item| self.units.as_ref()?.item_rules().creature(*item))
+            .and_then(|creo| self.rune_catalog.as_ref()?.creatures.get(&creo))
+            .map_or(0, |c| c.equip_mode)
+    }
+
+    /// The same for a figure: the avatar (character 0) answers 1 and is never gated.
+    pub(super) fn equip_mode_of(&self, world: &World, figure: u16) -> u8 {
+        world
+            .hero_slot_of(figure)
+            .map_or(1, |(owner, place)| self.equip_mode_at(world, owner, place))
     }
 
     /// The rune-board place of the **waiting** hero the character pages show: the place the
@@ -1053,11 +1163,11 @@ impl GameUi {
                 return;
             }
             CharEvent::LearnPlan { item } => {
-                // A plan scroll found later goes onto the board (RTS-01-17).
+                // A plan scroll found later goes onto the board (RTS-01-17). The answer
+                // (0x1F4D, 0x009786C0) plays the sound: the board page's on a learned scroll,
+                // the error sound when the board holds the plan already.
                 self.pending
                     .push(sf_game::Command::LearnPlan { owner, item });
-                // A plan scroll is page 25: the answer plays `ui_default_drop.wav`.
-                self.page_cue(0x19);
                 self.touch_windows();
                 return;
             }
@@ -1109,29 +1219,11 @@ impl GameUi {
         match event {
             CharEvent::SortInventory => {
                 // The original's sort button (`<>btSort`, command 0x1FC7) sorts the page the
-                // item container shows and no other (0x0062A9C0); the order is ours (UI-01).
-                // The window computes it on a copy and the command carries the `(page, slot)`
-                // per entry.
-                let Some(shown) = self.sort_page() else {
-                    return;
-                };
-                let mut sorted = inv.clone();
-                sf_ui::charwin::sort_inventory(
-                    &mut sorted.entries,
-                    shown,
-                    page_of,
-                    |item| {
-                        catalog
-                            .as_ref()
-                            .and_then(|c| c.item(item))
-                            .map_or((0, 0), |row| (row.kind, row.kind2))
-                    },
-                    |item| self.item_names.get(&item).cloned().unwrap_or_default(),
-                );
-                let places: Vec<(u8, u16)> =
-                    sorted.entries.iter().map(|e| (e.page, e.slot)).collect();
-                self.pending
-                    .push(sf_game::Command::SortInventory { owner, places });
+                // item container shows and no other (0x0062A9C0, UI-01-372).
+                if let Some(places) = self.sorted_places(world, owner) {
+                    self.pending
+                        .push(sf_game::Command::SortInventory { owner, places });
+                }
             }
             CharEvent::MoveItem { index, slot } => {
                 // A bag cell to another: the answer's page is the item's own, and that page's
@@ -1146,6 +1238,7 @@ impl GameUi {
                 });
             }
             CharEvent::Destroy { index } => {
+                // Heard at the sim's answer (`Game::absorb_answers`, 0x00976BD0).
                 self.pending.push(sf_game::Command::DestroyItem {
                     owner,
                     index: u16::try_from(index).unwrap_or(u16::MAX),
@@ -1281,14 +1374,22 @@ impl GameUi {
         let Some((_, bust)) = self.inv_hero.as_ref() else {
             return;
         };
-        // The whole figure, feet to crown.
-        if let Some(bust) = bust.as_ref() {
+        // The whole figure through the engine's doll camera (UI-01-298); a body the fixed window
+        // does not take (no hero wears one) is framed whole.
+        if let (Some(bust), Some((_, _, w, h))) =
+            (bust.as_ref(), sf_ui::charwin::hero_area_of(page))
+        {
+            let view = if bust.window_class().hero {
+                sf_ui::bust::ENGINE_DOLL
+            } else {
+                INVENTORY_HERO_VIEW
+            };
             self.bust_worker.submit(
                 TAG_INV_HERO,
                 (epoch, px.0, px.1),
-                bust.clone(),
+                bust.clone().with_view(w, h),
                 px,
-                INVENTORY_HERO_VIEW,
+                view,
             );
             self.inv_pics_outstanding += 1;
         } else if let Some(w) = self.window.as_mut() {
@@ -1327,8 +1428,9 @@ impl GameUi {
     }
 }
 
-/// How much of the hero's height the equipment page's detail view frames: the whole figure with
-/// a little air (ours, deviation: the engine's framing for this view is unread).
+/// How much of its height a figure without the engine's fixed window shows in the character
+/// window's view: the whole of it with a little air (ours; every hero body takes
+/// [`sf_ui::bust::ENGINE_DOLL`]).
 pub(super) const INVENTORY_HERO_VIEW: f32 = 1.1;
 
 /// How much of a character's height the inventory's character buttons frame: the head (ours,

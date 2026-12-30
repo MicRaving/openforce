@@ -38,6 +38,21 @@ pub const SCROLL_PAGE: u8 = 0x19;
 /// The page offset of each starter-kit race `RaceN` (0x00B93C24).
 pub const KIT_RACE_PAGE: [u8; 6] = [0, 2, 1, 3, 4, 5];
 
+/// What [`World::learn_plan`] did with a plan scroll (the answer of 0x0062AB90 through
+/// `0x1F4D`; the client 0x009786C0 plays the page's sample on code 1, the error sound else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LearnPlan {
+    /// Code 1: the scroll was used up and the board item holds its place on `page`, the page
+    /// the answer names (its sample plays).
+    Learned { item: u16, page: u8 },
+    /// The board holds the plan already; the scroll stays. The body answers 0x13 for a building
+    /// plan (pages 0x1A..0x1F) and 4 for a unit plan (0x20..0x25); the client does the same on
+    /// both.
+    AlreadyHeld,
+    /// Ours: the item is no scroll the player holds, a move the original's window never sends.
+    Refused,
+}
+
 /// `ItemType1` of the plan items (`kGtItemCatUnitPlan` 6, `kGtItemCatBuildingPlan` 7, and the
 /// board entries 8 and 9).
 pub mod item_kind {
@@ -77,8 +92,17 @@ pub struct PlanTable {
 }
 
 impl PlanTable {
-    /// Read chunk 2003; `building_race` gives each building's engine race (2029 `RaceID`).
-    pub fn from_database(db: &Database, building_race: &dyn Fn(u8) -> Option<u8>) -> PlanTable {
+    /// Read chunk 2003; `building_race` gives each building's engine race (2029 `RaceID`) for a
+    /// building type that exists, else `None`; `unit_known` says whether a unit exists (2024).
+    ///
+    /// A board item whose building or unit does not exist is an orphan of removed shipped data
+    /// (building 105 `ui_oth_dummy`, building 35's elf item): it stays in `items` for an old
+    /// scroll, but it never claims the board slot of a building or unit a mod added under that id.
+    pub fn from_database(
+        db: &Database,
+        building_race: &dyn Fn(u8) -> Option<u8>,
+        unit_known: &dyn Fn(u16) -> bool,
+    ) -> PlanTable {
         let mut t = PlanTable::default();
         let Some(table) = db.table(2003) else {
             return t;
@@ -102,13 +126,15 @@ impl PlanTable {
             t.items.insert(item, PlanItem { target, kind, race });
             match (kind, target) {
                 (item_kind::BUILDING_BOARD, PlanTarget::Building(b)) => {
-                    t.board_building.entry(b).or_insert(item);
                     if let Some(engine) = building_race(b) {
+                        // A real building's board item: the later row (a mod's own item for the
+                        // new building) wins over an orphan shipped row for the same id.
+                        t.board_building.insert(b, item);
                         t.item_race.entry(engine).or_insert(race);
                     }
                 }
-                (item_kind::UNIT_BOARD, PlanTarget::Unit(u)) => {
-                    t.board_unit.entry(u).or_insert(item);
+                (item_kind::UNIT_BOARD, PlanTarget::Unit(u)) if unit_known(u) => {
+                    t.board_unit.insert(u, item);
                 }
                 _ => {}
             }
@@ -183,6 +209,21 @@ impl PlanKit {
 impl World {
     fn plan_table(&self) -> Option<&PlanTable> {
         self.rts.catalog.as_deref().map(|c| &c.plans)
+    }
+
+    /// The race of what a plan item unlocks: the building's (2029 `RaceID`), else the unit's
+    /// (its creature's `Race`). `None` for an item that unlocks nothing, race 0 for a building or
+    /// unit without a row (0x0062ED80).
+    pub fn plan_race(&self, item: u16) -> Option<u8> {
+        let catalog = self.rts.catalog.as_deref()?;
+        Some(match catalog.plans.items.get(&item)?.target {
+            PlanTarget::Building(b) => catalog.buildings.get(&b).map_or(0, |r| r.race),
+            PlanTarget::Unit(u) => self
+                .units
+                .as_ref()
+                .and_then(|c| c.unit(u))
+                .map_or(0, |d| d.race),
+        })
     }
 
     /// Put a starter kit's plans on the player's plan board (the game start, RTS-01-17).
@@ -271,47 +312,59 @@ impl World {
 
     /// Learn a plan scroll the player holds (page `0x19`): the scroll is used up and the board
     /// item of its building or unit goes onto its race's board page at the first free slot,
-    /// so the plan is offered at once. Draft: the engine's learn path (the UI action that turns a
-    /// found scroll into a board entry) was not found; the conversion is the one the kit's
-    /// scrolls undergo (RTS-01-17). Returns the board item, `None` when the item is no scroll
-    /// the player holds.
-    pub fn learn_plan(&mut self, player: u16, scroll: u16) -> Option<u16> {
-        let table = self.plan_table()?;
-        let plan = table.items.get(&scroll).copied()?;
+    /// so the plan is offered at once. The engine's equip command (0x1F4C, 0x0062AB90) looks
+    /// for the plan on the destination page first: when it is there, the scroll stays in the bag
+    /// and the client plays its error sound (0x009786C0).
+    pub fn learn_plan(&mut self, player: u16, scroll: u16) -> LearnPlan {
+        let Some(table) = self.plan_table() else {
+            return LearnPlan::Refused;
+        };
+        let Some(plan) = table.items.get(&scroll).copied() else {
+            return LearnPlan::Refused;
+        };
         let base = match plan.kind {
             item_kind::BUILDING_SCROLL => BUILDING_PLAN_PAGE,
             item_kind::UNIT_SCROLL => UNIT_PLAN_PAGE,
-            _ => return None,
+            _ => return LearnPlan::Refused,
         };
-        let board = table.board_item(scroll)?;
+        let Some(board) = table.board_item(scroll) else {
+            return LearnPlan::Refused;
+        };
         let shelf = self.plan_shelf(plan.race);
         let page = base + shelf.clamp(1, 6) - 1;
-        let mut bag = self.loot.inventory(player).cloned()?;
-        let at = bag
+        let Some(mut bag) = self.loot.inventory(player).cloned() else {
+            return LearnPlan::Refused;
+        };
+        let Some(at) = bag
             .entries
             .iter()
-            .position(|e| e.item == scroll && (e.page == SCROLL_PAGE || e.page == 0))?;
+            .position(|e| e.item == scroll && (e.page == SCROLL_PAGE || e.page == 0))
+        else {
+            return LearnPlan::Refused;
+        };
+        // 0x0062AB90: the board page holds the plan already, the scroll stays.
+        if bag
+            .entries
+            .iter()
+            .any(|e| e.page == page && e.item == board)
+        {
+            return LearnPlan::AlreadyHeld;
+        }
         if let Some(e) = bag.entries.get_mut(at) {
             e.count = e.count.saturating_sub(1);
         }
         bag.entries.retain(|e| e.count > 0 || e.item != scroll);
-        let held = bag
-            .entries
-            .iter()
-            .any(|e| e.page == page && e.item == board);
-        if !held {
-            let slot = (0..u16::MAX)
-                .find(|s| !bag.entries.iter().any(|e| e.page == page && e.slot == *s))
-                .unwrap_or(0);
-            bag.entries.push(InventoryEntry {
-                slot,
-                item: board,
-                count: 1,
-                page,
-            });
-        }
+        let slot = (0..u16::MAX)
+            .find(|s| !bag.entries.iter().any(|e| e.page == page && e.slot == *s))
+            .unwrap_or(0);
+        bag.entries.push(InventoryEntry {
+            slot,
+            item: board,
+            count: 1,
+            page,
+        });
         self.loot.set_inventory(player, bag);
-        Some(board)
+        LearnPlan::Learned { item: board, page }
     }
 
     /// The plan items a player holds on a page, by slot (`(slot, item)`).
@@ -429,7 +482,7 @@ impl World {
 
     /// The board page of a faction's board item (its engine race's shelf), `None` for any other
     /// item.
-    fn faction_plan_page(&self, item: u16) -> Option<u8> {
+    pub(crate) fn faction_plan_page(&self, item: u16) -> Option<u8> {
         let plan = self.plan_table()?.items.get(&item)?;
         if !self.is_faction_rune_race(plan.race) {
             return None;
@@ -553,9 +606,62 @@ mod tests {
         });
         w.loot.set_inventory(1, bag);
         assert!(w.building_plans(1, 1).is_empty());
-        assert_eq!(w.learn_plan(1, 279), Some(280));
+        let learned = LearnPlan::Learned {
+            item: 280,
+            page: BUILDING_PLAN_PAGE,
+        };
+        assert_eq!(w.learn_plan(1, 279), learned);
         assert_eq!(w.building_plans(1, 1), vec![4]);
-        assert_eq!(w.learn_plan(1, 279), None, "the scroll is used up");
+        assert_eq!(
+            w.learn_plan(1, 279),
+            LearnPlan::Refused,
+            "the scroll is used up"
+        );
+    }
+
+    /// 0x0062AB90's code 0x13 and 0x009786C0's error sound: a plan the board holds already
+    /// leaves the second scroll in the bag and the board as it was.
+    #[test]
+    fn a_plan_the_board_holds_already_keeps_the_scroll() {
+        let mut w = World::new(
+            crate::map::MapGrid::flat(16),
+            crate::job::JobTable::from_millis(&[]),
+        );
+        let catalog = crate::rts::RtsCatalog {
+            plans: table(),
+            ..crate::rts::RtsCatalog::default()
+        };
+        w.rts.catalog = Some(std::sync::Arc::new(catalog));
+        let mut bag = crate::loot::Inventory::default();
+        for slot in 0..2 {
+            bag.entries.push(InventoryEntry {
+                slot,
+                item: 279,
+                count: 1,
+                page: SCROLL_PAGE,
+            });
+        }
+        w.loot.set_inventory(1, bag);
+        let learned = LearnPlan::Learned {
+            item: 280,
+            page: BUILDING_PLAN_PAGE,
+        };
+        assert_eq!(w.learn_plan(1, 279), learned);
+        assert_eq!(w.building_plans(1, 1), vec![4]);
+        assert_eq!(w.learn_plan(1, 279), LearnPlan::AlreadyHeld);
+        let bag = w.loot.inventory(1).cloned().unwrap_or_default();
+        assert_eq!(
+            bag.entries
+                .iter()
+                .filter(|e| e.item == 279)
+                .map(|e| e.count)
+                .sum::<u16>(),
+            1,
+            "the second scroll stays"
+        );
+        assert_eq!(w.building_plans(1, 1), vec![4], "the board is unchanged");
+        assert_eq!(w.learn_plan(1, 1), LearnPlan::Refused, "not a scroll");
+        assert_eq!(w.learn_plan(1, 281), LearnPlan::Refused, "not held");
     }
 
     #[test]

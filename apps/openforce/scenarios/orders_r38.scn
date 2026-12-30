@@ -6,6 +6,8 @@
 #   H10  2. Patrol with Shift: three waypoints, the hero patrols them and back
 #   H10  3. Hold position: a goblin walks up; the hero fights it in reach and never steps
 #   D12  4. the quick bar: the avatar column and, once a hero is summoned, its column
+# owner-review: how Move, Attack, Patrol, Hold and the quick bar look and respond
+# no check: look and feel of the order tools; the header gives no value a run must reach.
 set covers render
 set window 1280 720
 set windowmode borderless

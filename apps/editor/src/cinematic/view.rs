@@ -40,6 +40,7 @@ use super::player::{self, PlayerState, SceneInput};
 use super::spline;
 use crate::campaign::data::CampaignData;
 use crate::ui::icons::Icon;
+use crate::ui::style;
 use crate::ui::widgets::{self, BadgeTone, ListRow};
 
 mod author;
@@ -56,6 +57,16 @@ const SELECTED: egui::Color32 = crate::ui::style::EMBER_FORGE.accent;
 const LOOK_LINE: egui::Color32 = crate::ui::style::EMBER_FORGE.mute;
 
 /// The Cinematics section's state.
+/// The cutscenes load's result (EDAUD-46): the section's state as the read started (the open
+/// cutscene and whether an authoring edit can be undone — what a read would replace; EDAUD-46
+/// review), the scripts' root, the discovered files, and the text-table read.
+pub type CutsceneLoad = (
+    (Option<(u32, String)>, bool),
+    PathBuf,
+    Vec<ScriptFile>,
+    Result<CampaignData, String>,
+);
+
 pub struct CinematicState {
     /// The install folder the form shows.
     install: String,
@@ -70,6 +81,8 @@ pub struct CinematicState {
     /// The cutscene scripts of the install.
     files: Vec<ScriptFile>,
     filter: String,
+    /// A Find command asked to focus the cutscene filter (EDAUD-29).
+    focus_search: bool,
     /// The open script: platform and file name.
     open: Option<(u32, String)>,
     /// The open script's bytes as read from the install (or the mod's copy) and its cutscenes.
@@ -123,6 +136,8 @@ pub struct CinematicState {
     zoom: f32,
     notice: Option<(bool, String)>,
     autoload: bool,
+    /// The cutscenes load running off the UI thread (EDAUD-46).
+    load_job: Option<crate::background::Job<CutsceneLoad>>,
     /// The scene view: the map, the transport and the camera objects (`docs/EDITOR-PLAN.md`
     /// M-E6's video player).
     pub player: PlayerState,
@@ -166,6 +181,8 @@ impl CinematicState {
             data_error: None,
             files: Vec::new(),
             filter: String::new(),
+            focus_search: false,
+            load_job: None,
             open: None,
             source: None,
             speech: std::cell::RefCell::new(None),
@@ -212,6 +229,31 @@ impl CinematicState {
     /// The install the scripts are read from, as typed (the `cutscene:` step reuses it).
     pub fn install(&self) -> &str {
         &self.install
+    }
+
+    /// The cutscene scripts the install lists, as the tree offers them.
+    pub fn cutscene_files(&self) -> &[parse::ScriptFile] {
+        &self.files
+    }
+
+    /// EDAUD-29: the Find command focuses the cutscene filter.
+    pub fn request_find(&mut self) {
+        self.focus_search = true;
+    }
+
+    /// Whether the timeline has a block selected (the Delete command can act).
+    pub fn has_selected_block(&self) -> bool {
+        !self.selected_slots().is_empty()
+    }
+
+    /// The free-fly camera's eye (a scenario probe that the camera keys did not move it).
+    pub fn free_fly_eye(&self) -> [f32; 3] {
+        self.player.free_fly_eye()
+    }
+
+    /// The cutscene filter text (a scenario probe that typing reached its field).
+    pub fn filter_text(&self) -> &str {
+        &self.filter
     }
 
     /// The mod folder the edits are written into.
@@ -279,15 +321,108 @@ impl CinematicState {
 
     /// Read the install: the cutscene scripts of every platform, and the text table for the
     /// lines' text (a database that cannot be read is a note, not a failure: the scripts' own
-    /// `String` stands in).
+    /// `String` stands in). The reads run off the UI thread (EDAUD-46).
     pub fn load(&mut self, install: &Path) {
         self.install = install.display().to_string();
-        self.lua_root = parse::lua_root(install);
-        self.files = parse::discover(&self.lua_root);
+        let folder = install.to_path_buf();
+        let mod_dir = self.mod_path();
+        let before = (self.open.clone(), self.can_undo());
+        self.load_job = Some(crate::background::Job::start(
+            "Loading the cutscenes",
+            move |report| {
+                report.step("reading GameData.cff");
+                let data = CampaignData::load(&folder, mod_dir.as_deref());
+                report.step("listing the cutscene scripts");
+                let lua_root = parse::lua_root(&folder);
+                let files = parse::discover(&lua_root);
+                (before, lua_root, files, data)
+            },
+        ));
+    }
+
+    /// Apply the cutscenes load's result when its thread has ended (EDAUD-46). A thread that
+    /// never started or died without a result clears the job and says so, and a result whose
+    /// section was edited while it read is refused (EDAUD-46 review): the read would replace
+    /// the open cutscene and its authoring.
+    pub fn follow_load(&mut self) {
+        let Some(job) = self.load_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.load_job = None;
+                self.notice = Some((
+                    true,
+                    format!("the cutscene read failed: {}", failure.describe()),
+                ));
+            }
+            crate::background::Polled::Done((before, lua_root, files, data)) => {
+                self.load_job = None;
+                if self.edited_while_reading(&before) {
+                    self.notice = Some((
+                        true,
+                        "the cutscene read is refused: the section was edited while it read; \
+                         load again to take the folder's scripts"
+                            .to_string(),
+                    ));
+                } else {
+                    self.apply_load(lua_root, files, data);
+                }
+            }
+        }
+    }
+
+    /// Wait for the load's thread and apply its result: the shell's scripted `cutscene:` (or
+    /// `cinematic:`) load uses this, so the run's next steps see the scripts (EDAUD-46). The
+    /// same refusal guards it (EDAUD-46 review).
+    pub fn follow_load_blocking(&mut self) {
+        let Some(job) = self.load_job.take() else {
+            return;
+        };
+        if let Some((before, lua_root, files, data)) = job.finish() {
+            if self.edited_while_reading(&before) {
+                self.notice = Some((
+                    true,
+                    "the cutscene read is refused: the section was edited while it read; \
+                     load again to take the folder's scripts"
+                        .to_string(),
+                ));
+            } else {
+                self.apply_load(lua_root, files, data);
+            }
+        }
+    }
+
+    /// Whether the section's state moved while a load read: the open cutscene or the
+    /// authoring's undoability changed (EDAUD-46 review).
+    fn edited_while_reading(&self, before: &(Option<(u32, String)>, bool)) -> bool {
+        before.0 != self.open || before.1 != self.can_undo()
+    }
+
+    pub fn cancel_load(&mut self) {
+        if let Some(job) = self.load_job.as_mut() {
+            job.cancel();
+        }
+        self.load_job = None;
+    }
+
+    /// The load the status bar names, with its progress (EDAUD-46).
+    pub fn load_job(&self) -> Option<&crate::background::Job<CutsceneLoad>> {
+        self.load_job.as_ref()
+    }
+
+    fn apply_load(
+        &mut self,
+        lua_root: PathBuf,
+        files: Vec<ScriptFile>,
+        data: Result<CampaignData, String>,
+    ) {
+        self.lua_root = lua_root;
+        self.files = files;
         self.data = None;
         self.data_error = None;
-        let mod_dir = self.mod_path();
-        match CampaignData::load(install, mod_dir.as_deref()) {
+        match data {
             Ok(data) => {
                 // One language setting (B8): a load keeps the language the editor shows.
                 self.data = Some(data);
@@ -297,8 +432,9 @@ impl CinematicState {
         self.notice = Some((
             false,
             format!(
-                "{} cutscene script(s) under {}",
+                "{} cutscene script{} under {}",
                 self.files.len(),
+                crate::ui::widgets::plural_suffix(self.files.len()),
                 self.lua_root.display()
             ),
         ));
@@ -402,13 +538,26 @@ impl CinematicState {
         self.notice = Some((
             false,
             format!(
-                "wrote {} ({}, {} cutscene(s) read back)",
+                "wrote {} ({}, {} cutscene{} read back)",
                 written.file.display(),
                 edit.summary(),
-                written.cutscenes
+                written.cutscenes,
+                crate::ui::widgets::plural_suffix(written.cutscenes)
             ),
         ));
         Ok(())
+    }
+
+    /// Duplicate the selected cutscene (the Duplicate command, EDAUD-18): a copy of its whole
+    /// table under the name `<name>Copy`, written into the mod's copy of the script.
+    pub fn duplicate_scene(&mut self) -> Result<(), String> {
+        let name = format!("{}Copy", self.scene().map_or("", |scene| &scene.name));
+        if name.is_empty() || name == "Copy" {
+            return Err("no cutscene is selected".to_string());
+        }
+        let cutscene = self.scene;
+        self.apply(&CinematicEdit::SceneCopy { cutscene, name })
+            .map(|_| ())
     }
 
     /// Re-read the open script from wherever it is now (the mod's copy after a write).
@@ -558,10 +707,11 @@ impl CinematicState {
                 self.notice = Some((
                     false,
                     format!(
-                        "wrote {} ({}, {} point(s) read back)",
+                        "wrote {} ({}, {} point{} read back)",
                         written.file.display(),
                         edit.summary(),
-                        written.points
+                        written.points,
+                        crate::ui::widgets::plural_suffix(written.points)
                     ),
                 ));
                 true
@@ -893,7 +1043,10 @@ impl CinematicState {
                     .and_then(|entry| entry.spline.as_ref())
                     .map_or(0, |spline| spline.points.len());
                 if index >= count {
-                    return Err(format!("`{reference}` has {count} point(s), not {index}"));
+                    return Err(format!(
+                        "`{reference}` has {count} point{}, not {index}",
+                        crate::ui::widgets::plural_suffix(count)
+                    ));
                 }
                 self.fill_point_form(&reference, index);
                 Ok(())
@@ -927,6 +1080,9 @@ impl CinematicState {
         if !text.contains('=') && (text.contains('\\') || text.contains('/') || text.contains(':'))
         {
             self.load(Path::new(text));
+            // The step's next lines (an `open=`) need the scripts: wait for the load's thread
+            // (EDAUD-46); the panel's Load button stays async.
+            self.follow_load_blocking();
             return Ok(());
         }
         self.apply_step(text)
@@ -1072,6 +1228,9 @@ impl CinematicState {
 /// The open-from-install entry point a `cinematic:INSTALL` script step calls.
 pub fn open_from_install(state: &mut CinematicState, install: &Path) {
     state.load(install);
+    // The step's follow-ups (an `open=`) need the scripts: wait for the load's thread
+    // (EDAUD-46); the panel's Load button stays async.
+    state.follow_load_blocking();
 }
 
 /// Open one cutscene script by platform and name (the `cutscene:PLATFORM/NAME` step).
@@ -1094,6 +1253,7 @@ pub fn open_cutscene(
 /// game and mod folders, so the section has no folder field of its own; the picture shows the
 /// scene's first camera frame as soon as a cutscene is picked.
 pub fn show(ui: &mut egui::Ui, state: &mut CinematicState) {
+    state.follow_load();
     if state.files.is_empty() && state.source.is_none() {
         state.autoload();
         if state.files.is_empty() && state.source.is_none() {
@@ -1121,7 +1281,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut CinematicState) {
             egui::vec2(260.0, size.y),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                let caption = format!("{} cutscene(s)", state.cutscenes.len());
+                let caption = format!(
+                    "{} cutscene{}",
+                    state.cutscenes.len(),
+                    crate::ui::widgets::plural_suffix(state.cutscenes.len())
+                );
                 widgets::pane_header(ui, Some(Icon::Cutscene), "Cutscenes", Some(&caption));
                 egui::ScrollArea::vertical()
                     .id_salt("cin_list")
@@ -1152,8 +1316,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut CinematicState) {
                 ui.separator();
                 let caption = state.timeline.as_ref().map(|timeline| {
                     format!(
-                        "{} track(s) · {:.1} s",
+                        "{} track{} · {:.1} s",
                         timeline.tracks.len(),
+                        crate::ui::widgets::plural_suffix(timeline.tracks.len()),
                         timeline.seconds
                     )
                 });
@@ -1190,13 +1355,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut CinematicState) {
 fn load_form(ui: &mut egui::Ui, state: &mut CinematicState) {
     ui.label("Load the game's cutscenes from the editor's game folder.");
     if state.install.trim().is_empty() {
-        ui.label(
-            RichText::new("No game folder yet: choose it in Settings (rail, bottom).")
-                .small()
-                .color(WEAK),
-        );
+        ui.label(RichText::new(style::NO_GAME_FOLDER).small().color(WEAK));
     }
-    if ui
+    let reading = state.load_job().map(|job| job.line());
+    if let Some(line) = reading {
+        // The read runs off the UI thread (EDAUD-46): the form names it and offers the Cancel
+        // that abandons the result.
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{line} — reading…"))
+                    .small()
+                    .color(WEAK),
+            );
+            if ui.button("Cancel").clicked() {
+                state.cancel_load();
+            }
+        });
+    } else if ui
         .add_enabled(
             !state.install.trim().is_empty(),
             egui::Button::new("Load cutscenes"),
@@ -1280,9 +1455,12 @@ fn header(ui: &mut egui::Ui, state: &mut CinematicState) {
         );
         if !file.is_empty() {
             ui.label(
-                RichText::new(format!("{file} · {seconds:.1} s · {steps} step(s)"))
-                    .small()
-                    .color(WEAK),
+                RichText::new(format!(
+                    "{file} · {seconds:.1} s · {}",
+                    crate::ui::widgets::plural(steps, "step", "steps")
+                ))
+                .small()
+                .color(WEAK),
             );
         }
         ui.separator();
@@ -1338,14 +1516,14 @@ fn header(ui: &mut egui::Ui, state: &mut CinematicState) {
 
 /// The left pane: the filter, the open script's cutscenes, then every cutscene script.
 fn list_pane(ui: &mut egui::Ui, state: &mut CinematicState) {
-    ui.add(
-        crate::ui::widgets::line_edit(&mut state.filter)
-            .hint_text("Filter cutscenes")
-            .desired_width(f32::INFINITY),
-    );
+    let filter_edit = crate::ui::widgets::search_field(ui, &mut state.filter, "Filter cutscenes");
+    if state.focus_search {
+        filter_edit.request_focus();
+        state.focus_search = false;
+    }
     ui.add_space(4.0);
-    let filter = state.filter.to_ascii_lowercase();
-    let matches = |text: &str| filter.is_empty() || text.to_ascii_lowercase().contains(&filter);
+    let filter = state.filter.trim().to_string();
+    let matches = move |text: &str| crate::ui::widgets::search_matches(&filter, text);
 
     ui.label(
         RichText::new(format!(
@@ -1360,7 +1538,11 @@ fn list_pane(ui: &mut egui::Ui, state: &mut CinematicState) {
         if !matches(&scene.name) {
             continue;
         }
-        let subtitle = format!("{:.1} s · {} step(s)", scene.seconds(), scene.steps.len());
+        let subtitle = format!(
+            "{:.1} s · {}",
+            scene.seconds(),
+            crate::ui::widgets::plural(scene.steps.len(), "step", "steps")
+        );
         let row = ListRow {
             icon: Some(Icon::Cutscene),
             title: scene.name.as_str(),
@@ -1395,13 +1577,18 @@ fn list_pane(ui: &mut egui::Ui, state: &mut CinematicState) {
         .files
         .iter()
         .filter(|file| {
-            filter.is_empty() || matches(&file.name) || file.platform.to_string().contains(&filter)
+            state.filter.trim().is_empty()
+                || matches(&file.name)
+                || crate::ui::widgets::search_matches(
+                    state.filter.trim(),
+                    &file.platform.to_string(),
+                )
         })
         .map(|file| (file.platform, file.name.clone(), file.cutscenes))
         .collect();
     egui::CollapsingHeader::new(format!("Scripts ({})", scripts.len()))
         .id_salt("cin_scripts")
-        .default_open(state.cutscenes.is_empty() || !filter.is_empty())
+        .default_open(state.cutscenes.is_empty() || !state.filter.trim().is_empty())
         .show(ui, |ui| {
             let mut open: Option<(u32, String)> = None;
             for (platform, name, cutscenes) in &scripts {
@@ -1409,7 +1596,10 @@ fn list_pane(ui: &mut egui::Ui, state: &mut CinematicState) {
                     .open
                     .as_ref()
                     .is_some_and(|(have, file)| have == platform && file == name);
-                let subtitle = format!("p{platform} · {cutscenes} cutscene(s)");
+                let subtitle = format!(
+                    "p{platform} · {cutscenes} cutscene{}",
+                    crate::ui::widgets::plural_suffix(*cutscenes)
+                );
                 let row = ListRow {
                     icon: Some(Icon::Scripts),
                     title: name.as_str(),
@@ -1924,8 +2114,9 @@ fn spline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
     if !spline.valid() {
         ui.label(
             RichText::new(format!(
-                "{} point(s): a flight needs four, so this flight flies nothing.",
-                spline.points.len()
+                "{} point{}: a flight needs four, so this flight flies nothing.",
+                spline.points.len(),
+                crate::ui::widgets::plural_suffix(spline.points.len())
             ))
             .small()
             .color(ERROR),
@@ -1934,9 +2125,10 @@ fn spline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
     if spline.unreadable_scripts() > 0 {
         ui.label(
             RichText::new(format!(
-                "{} point(s) carry a mini-program the engine's Lua cannot compile; the engine \
+                "{} point{} carry a mini-program the engine's Lua cannot compile; the engine \
                  runs nothing for those points.",
-                spline.unreadable_scripts()
+                spline.unreadable_scripts(),
+                crate::ui::widgets::plural_suffix(spline.unreadable_scripts())
             ))
             .small()
             .color(ERROR),
@@ -2501,9 +2693,11 @@ fn begin_panel(ui: &mut egui::Ui, state: &CinematicState) {
         return;
     };
     egui::CollapsingHeader::new(format!(
-        "Begin: {} condition(s), {} action(s)",
+        "Begin: {} condition{}, {} action{}",
         scene.begin_conditions.len(),
-        scene.begin_actions.len()
+        crate::ui::widgets::plural_suffix(scene.begin_conditions.len()),
+        scene.begin_actions.len(),
+        crate::ui::widgets::plural_suffix(scene.begin_actions.len())
     ))
     .id_salt("cin_begin")
     .default_open(false)
@@ -2754,6 +2948,7 @@ mod tests {
         // smoke test; the map is looked at in the windowed capture instead.
         state.player.set_auto_map(false);
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         assert!(
             !state.files.is_empty(),
             "the install's cutscene scripts are listed"
@@ -2820,6 +3015,7 @@ mod tests {
         };
         let mut state = CinematicState::new();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         state
             .open_script(63, "n0_CutsceneTheBeginning.lua")
             .expect("the Greyfell opening opens");
@@ -2874,6 +3070,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp mod folder");
         let mut state = CinematicState::new();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         state.set_mod_dir(Some(&dir));
         state
             .open_script(63, "n0_CutsceneTheBeginning.lua")
@@ -2979,5 +3176,68 @@ mod tests {
         let data = CampaignData::from_database(database, &install, Some(&mod_dir), Vec::new());
         assert_eq!(cutscene_maps(&files, Some(&data)), vec![63, 777]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-46 review: a cutscene read whose thread dies without a result (a panic included)
+    /// is never mistaken for one still running — the job is cleared and the section says why.
+    #[test]
+    fn a_panicking_cutscene_read_clears_its_job_and_says_so() {
+        let mut state = CinematicState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the cutscenes",
+            |_: &_| -> CutsceneLoad {
+                panic!("the cutscene read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the failed slot is cleared");
+        let (is_error, text) = state.notice.as_ref().expect("the section says why");
+        assert!(is_error);
+        assert!(text.contains("the cutscene read failed"), "{text}");
+        assert!(text.contains("panic"), "{text}");
+    }
+
+    /// EDAUD-46 review: an edit made while the cutscene read ran refuses the read's result —
+    /// the read would replace the cutscene the user opened meanwhile.
+    #[test]
+    fn a_cutscene_read_is_refused_when_the_section_was_edited_while_it_read() {
+        let mut state = CinematicState::new();
+        let before: (Option<(u32, String)>, bool) = (None, false);
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the cutscenes",
+            move |_: &_| -> CutsceneLoad {
+                (
+                    before,
+                    std::path::PathBuf::from("Z:/elsewhere"),
+                    Vec::new(),
+                    Err("nothing to read".to_string()),
+                )
+            },
+        ));
+        // An edit while it reads: a cutscene is opened (the open one is what the read would
+        // replace).
+        state.open = Some((63, "n0_CutsceneA.lua".to_string()));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the result was taken");
+        let (is_error, text) = state.notice.as_ref().expect("the section says why");
+        assert!(is_error);
+        assert!(text.contains("refused"), "{text}");
+        assert_eq!(
+            state.open.as_ref().map(|(_, name)| name.as_str()),
+            Some("n0_CutsceneA.lua"),
+            "the opened cutscene survives the refused read"
+        );
     }
 }

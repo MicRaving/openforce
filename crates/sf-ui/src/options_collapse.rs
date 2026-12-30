@@ -1,42 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `building_collapse` row of the options dialog (ours, DESTRUCT-01): how a fallen building
-//! goes. `Classic` is the engine's own look (the building sinks into the ground over its 6 s
-//! fall window, 0x0089D5D0); `Pieces` breaks it into the mesh's own parts that fall and rest
-//! (`sf_render::collapse`). **Pieces by default** (the owner's order of round 59); a drawing
-//! choice only, the sim, the saves and the replays never read it, and it applies at once.
+//! The "Dynamic buildings" row of the Graphics page (ours, DESTRUCT-01): how a building goes up
+//! and how it falls. Ticked (**the default**, owner 2026-12-25) it is put together part by part
+//! while workers build it (`sf_render::buildup`) and breaks into its own parts when it falls
+//! (`sf_render::collapse`); unticked it rises from the ground and sinks into it, the engine's own
+//! look (0x0089D5D0, RTS-01-22). A drawing choice only: the sim, the saves and the replays never
+//! read it, and it applies at once.
 //!
-//! The settings file stores the entry's index: `0` = classic, `1` = pieces.
+//! The key is the destruction row's of round 59, so a choice made before the two rows became one
+//! stays. `Graphic.BuildInParts` of a development build is read by nothing.
 
-use crate::options::{Honour, Kind, List, Spec};
+use crate::options::{Honour, Kind, Settings, Spec};
 
 /// The row's label id (ours; the engine's UI-2 table has no string for it).
-pub const LABEL_COLLAPSE: u16 = 0xF0C8;
-/// The "classic" entry's label.
-pub const LABEL_CLASSIC: u16 = 0xF0C9;
-/// The "pieces" entry's label.
-pub const LABEL_PIECES: u16 = 0xF0CA;
-/// The row's text.
-pub const TEXT: &str = "Building collapse";
+pub const LABEL: u16 = 0xF0E6;
+/// The label's text.
+pub const TEXT: &str = "Dynamic buildings";
+/// The tooltip: both looks.
+pub const TIP: &str = "On: buildings are put together part by part while they are built, and break into debris when they fall. Off: they rise from the ground and sink into it, as in the original.";
 /// The settings key: `[Graphic] BuildingCollapse`.
 pub const KEY: (&str, &str) = ("Graphic", "BuildingCollapse");
 
-/// The row on the old Enhancements page (mode 6, row 7, before the r70 reorder); the dialog shows
-/// it as the Graphics page's `BuildingCollapse` checkbox now, and this table keeps its default.
+/// The row: the Graphics page, slot 15.
 pub const SPEC: Spec = Spec {
-    mode: 6,
-    row: 7,
+    mode: 1,
+    row: 15,
     section: KEY.0,
     key: KEY.1,
-    label: LABEL_COLLAPSE,
+    label: LABEL,
     tip: 0,
-    kind: Kind::Choice(List::Collapse),
+    kind: Kind::Check,
     default: 1,
     honour: Honour::Now,
 };
 
-/// Whether a stored value means the pieces look (anything but classic).
-pub fn is_pieces(value: i32) -> bool {
-    value != 0
+/// Whether the settings ask for buildings in parts.
+pub fn enabled(settings: &Settings) -> bool {
+    settings.int(KEY.0, KEY.1, SPEC.default) != 0
 }
 
 #[cfg(test)]
@@ -44,14 +43,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classic_is_zero_and_everything_else_is_pieces() {
-        assert!(!is_pieces(0));
-        assert!(is_pieces(1));
-        assert!(is_pieces(7));
-    }
-
-    #[test]
-    fn the_default_is_pieces() {
-        assert!(is_pieces(SPEC.default));
+    fn on_by_default_and_an_older_files_choice_stays() {
+        assert!(enabled(&Settings::defaults()));
+        assert!(!enabled(&Settings::from_text(
+            "Graphic.BuildingCollapse = 0"
+        )));
+        // The key of the development builds changes nothing.
+        let old = "Graphic.BuildInParts = 0";
+        assert!(enabled(&Settings::from_text(old)));
     }
 }

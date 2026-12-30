@@ -16,7 +16,9 @@ capture menu
 # The Shadow of the Phoenix's pre-game screen (campaign slot 2): its first button is Import
 # Character (UI-01-84).
 click button StartCampaign(ShadowOfThePhoenix)
-wait_until phase == PreGame within 20s
+# A wall-clock budget (no sim time passes in the menu), so a loaded machine needs the 35 s of
+# import_own_save; `menu_click_latency` times the click.
+wait_until phase == PreGame within 35s
 wait 20f
 capture pregame_sotp
 

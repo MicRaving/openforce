@@ -218,11 +218,11 @@ fn tabs(ui: &mut egui::Ui, state: &mut DockState, model: &DockModel<'_>) -> Opti
 
 /// The History tab: the shared Undo/Redo and the project-wide list of named steps.
 ///
-/// A step is drawn as one line, `> Map   raise: 480 cell(s)`, the step that is the last applied one
+/// A step is drawn as one line, `> Map   raise: 480 cells`, the step that is the last applied one
 /// marked and accented; steps after the cursor (undone, redoable) are dim. A click jumps: the shell
 /// The History tab: the shared Undo/Redo and the project-wide list of named steps.
 ///
-/// A step is drawn as one line, `> Map   raise: 480 cell(s)`, the step that is the last applied one
+/// A step is drawn as one line, `> Map   raise: 480 cells`, the step that is the last applied one
 /// marked and accented; steps after the cursor (undone, redoable) are dim. A click jumps: the shell
 /// undoes down to that step or redoes up to it and shows the editor that owns it.
 fn history(ui: &mut egui::Ui, model: &DockModel<'_>, response: &mut DockResponse) {
@@ -529,7 +529,7 @@ mod tests {
     fn the_history_tab_lists_the_projects_named_steps() {
         let ctx = egui::Context::default();
         let mut history = History::new();
-        history.record(crate::ui::history::Owner::MapTerrain, "raise: 4 cell(s)");
+        history.record(crate::ui::history::Owner::MapTerrain, "raise: 4 cells");
         history.record(crate::ui::history::Owner::GameData, "cost 120 -> 100");
         let mut state = DockState {
             tab: DockTab::History,
@@ -564,19 +564,19 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("raise: 4 cell(s)"), "{text}");
+        assert!(text.contains("raise: 4 cells"), "{text}");
         assert!(text.contains("cost 120 -> 100"), "{text}");
     }
 
     #[test]
     fn a_history_line_marks_only_the_last_applied_step() {
         use crate::ui::history::{Owner, Step};
-        let step = Step::new(Owner::MapTerrain, "raise: 4 cell(s)");
+        let step = Step::new(Owner::MapTerrain, "raise: 4 cells");
         assert!(step_line(0, 1, &step).starts_with('>'));
         assert!(step_line(0, 2, &step).starts_with(' '));
         assert!(step_line(0, 0, &step).starts_with(' '), "not applied yet");
         assert!(step_line(0, 1, &step).contains("Map"));
-        assert!(step_line(0, 1, &step).contains("raise: 4 cell(s)"));
+        assert!(step_line(0, 1, &step).contains("raise: 4 cells"));
         let faction = Step::new(Owner::Faction, "Human Farm: hit points 900");
         assert!(step_line(2, 3, &faction).contains("Factions"));
     }

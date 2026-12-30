@@ -3,6 +3,7 @@
 
 use super::*;
 use sf_game::Command;
+use sf_render::figure_motion::{Pace, SteadyPace};
 
 /// Third person: how many cells ahead a held walk key aims the hero (draft).
 pub(super) const WALK_AHEAD_CELLS: f32 = 3.0;
@@ -126,20 +127,36 @@ fn step_left(me: &Figure) -> f32 {
     f32::from(me.countdown.saturating_sub(1)) / f32::from(me.anim_length.max(1))
 }
 
+/// The cells a walk has left to its target, at least; 0 when the figure does not walk to one.
+fn walk_left(me: &Figure) -> f32 {
+    if me.job.id != sf_game::JobId::GOTO {
+        return 0.0;
+    }
+    let cells = me
+        .cell
+        .x
+        .abs_diff(me.job.walk_to.0)
+        .max(me.cell.y.abs_diff(me.job.walk_to.1));
+    f32::from(cells) + step_left(me)
+}
+
+/// The steady pace of the close-up's avatar (CAM-01-17) while it walks to a target and no other
+/// order waits (a released key's Stop does). `open` is a held key's walk whose way ahead is not
+/// closed: its aim moves on, so it has no end.
+pub(super) fn steady_pace(me: &Figure, open: bool) -> Option<Pace> {
+    let walks = me.job.id == sf_game::JobId::GOTO
+        && me.next_job.flags & sf_game::job::job_flags::MANUAL_JOB_CHANGE == 0;
+    walks.then(|| Pace {
+        run: me.job.flags & sf_game::job::job_flags::RUN_MODE != 0,
+        left: if open { f32::INFINITY } else { walk_left(me) },
+    })
+}
+
 /// What a walk that is about to end at its target wants of the line's `wanted` point: no
 /// further from the curve than the walk's remaining ground allows, so the offset is used up on
 /// the way and is gone where the avatar stands.
 pub(super) fn near_the_end(me: &Figure, curve: [f32; 2], wanted: [f32; 2]) -> [f32; 2] {
-    let left = if me.job.id == sf_game::JobId::GOTO {
-        let cells = me
-            .cell
-            .x
-            .abs_diff(me.job.walk_to.0)
-            .max(me.cell.y.abs_diff(me.job.walk_to.1));
-        f32::from(cells) + step_left(me)
-    } else {
-        0.0
-    };
+    let left = walk_left(me);
     let (dx, dy) = (wanted[0] - curve[0], wanted[1] - curve[1]);
     let (off, allowed) = (dx.hypot(dy), WALK_END_PULL * left);
     if off <= allowed {
@@ -160,15 +177,39 @@ const WALK_PULL_RATE: f32 = 0.75;
 /// ground the curve covers: the body never moves sideways by itself, and a body that stands stays
 /// where it is drawn - after a released key up to a cell off its curve, until it walks again. A
 /// walk that ends by itself (a wall, the rim, a click's target) uses the offset up on the way.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct WalkPull {
     /// The curve's point at the last frame (cells); `None` after the avatar was placed.
     curve: Option<[f32; 2]>,
-    /// Drawn minus curve (cells).
+    /// The walk line's point minus the curve (cells).
     offset: [f32; 2],
+    /// The ground the curve moved in the last [`WalkPull::follow`] (cells).
+    moved: f32,
+    /// The steady pace the body follows that point at (CAM-01-17), and how far from it the body
+    /// is drawn for that (cells).
+    pace: SteadyPace,
+    behind: [f32; 2],
+    /// The point the last frame drew the body at (cells).
+    body: Option<[f32; 2]>,
     /// The heading the close-up draws the avatar with (radians); `None` before the first frame of
     /// the close-up.
     facing: Option<f32>,
+}
+
+/// The body's most ground per cell of the curve while an offset is given up with no line to go to
+/// (ours): straight sideways it is [`WALK_PULL_RATE`], from behind a quarter more pace, no rush.
+const WALK_UNHURRIED: f32 = 1.25;
+
+/// The part of an offset's `change` a frame may take while the curve moves by `step`, so the body
+/// covers no more than [`WALK_UNHURRIED`] times that ground.
+fn unhurried(step: [f32; 2], change: [f32; 2]) -> f32 {
+    let a = change[0] * change[0] + change[1] * change[1];
+    let b = step[0] * change[0] + step[1] * change[1];
+    let c = (step[0] * step[0] + step[1] * step[1]) * (WALK_UNHURRIED * WALK_UNHURRIED - 1.0);
+    if a <= f32::EPSILON {
+        return 1.0;
+    }
+    (((b * b + a * c).sqrt() - b) / a).clamp(0.0, 1.0)
 }
 
 impl WalkPull {
@@ -187,7 +228,7 @@ impl WalkPull {
     }
 
     /// The heading the last frame drew the close-up's avatar with.
-    pub(super) fn facing(self) -> Option<f32> {
+    pub(super) fn facing(&self) -> Option<f32> {
         self.facing
     }
 
@@ -199,36 +240,77 @@ impl WalkPull {
     /// This frame's drawn point, the curve being at `curve` and the walk line wanting `wanted`.
     pub(super) fn follow(&mut self, curve: [f32; 2], wanted: [f32; 2]) -> [f32; 2] {
         let want = [wanted[0] - curve[0], wanted[1] - curve[1]];
+        let step = self
+            .curve
+            .map_or([0.0; 2], |last| [curve[0] - last[0], curve[1] - last[1]]);
         let moved = self
             .curve
-            .map(|last| (curve[0] - last[0]).hypot(curve[1] - last[1]))
+            .map(|_| step[0].hypot(step[1]))
             // A figure the sim placed elsewhere is not walking there.
             .filter(|moved| *moved <= sf_render::figure_motion::TELEPORT);
         self.curve = Some(curve);
+        self.moved = moved.unwrap_or(0.0);
         match moved {
             Some(moved) => {
                 let change = [want[0] - self.offset[0], want[1] - self.offset[1]];
                 let (len, limit) = (change[0].hypot(change[1]), WALK_PULL_RATE * moved);
-                if len <= limit {
-                    self.offset = want;
-                } else {
-                    self.offset[0] += change[0] * limit / len;
-                    self.offset[1] += change[1] * limit / len;
+                let mut part = if len <= limit { 1.0 } else { limit / len };
+                if wanted == curve {
+                    part = part.min(unhurried(step, change));
                 }
+                self.offset[0] += change[0] * part;
+                self.offset[1] += change[1] * part;
             }
             None => self.offset = want,
         }
-        self.apply(curve)
+        [curve[0] + self.offset[0], curve[1] + self.offset[1]]
+    }
+
+    /// The steady pace is over (a released key, another order, another view): what the body is
+    /// behind is part of its offset from now on, which only shrinks and only while the avatar walks.
+    /// Called before [`WalkPull::follow`].
+    pub(super) fn end_pace(&mut self) {
+        self.offset[0] += self.behind[0];
+        self.offset[1] += self.behind[1];
+        self.behind = [0.0; 2];
+        self.pace = SteadyPace::default();
+    }
+
+    /// The point this frame draws the body at: the walk's point `head` ([`WalkPull::follow`]) at the
+    /// steady `pace` and on the walk's `line`, `ticks` after the last frame.
+    pub(super) fn paced(
+        &mut self,
+        head: [f32; 2],
+        ticks: f32,
+        pace: Pace,
+        line: Option<WalkGuide>,
+    ) -> [f32; 2] {
+        let mut at = self.pace.step(head, self.moved, ticks, pace);
+        if let Some(line) = line {
+            at = self.pace.bend(|p| line.project(p));
+        }
+        self.behind = [at[0] - head[0], at[1] - head[1]];
+        at
+    }
+
+    /// The body is drawn at `at`: the ground it covered since the last frame (cells).
+    pub(super) fn covered(&mut self, at: [f32; 2]) -> f32 {
+        let last = self.body.replace(at).unwrap_or(at);
+        (at[0] - last[0]).hypot(at[1] - last[1])
     }
 
     /// How far off its curve the body is drawn (cells).
-    pub(super) fn length(self) -> f32 {
-        self.offset[0].hypot(self.offset[1])
+    pub(super) fn length(&self) -> f32 {
+        let [x, y] = self.apply([0.0, 0.0]);
+        x.hypot(y)
     }
 
     /// The drawn point of the curve's point `at` as the last frame left the offset.
-    fn apply(self, at: [f32; 2]) -> [f32; 2] {
-        [at[0] + self.offset[0], at[1] + self.offset[1]]
+    fn apply(&self, at: [f32; 2]) -> [f32; 2] {
+        [
+            at[0] + self.offset[0] + self.behind[0],
+            at[1] + self.offset[1] + self.behind[1],
+        ]
     }
 }
 
@@ -415,9 +497,21 @@ impl Game {
         Some(f64::from(head[2]))
     }
 
+    /// The first frame after a dialog: the player's camera comes back as the engine's does, from
+    /// the entry step to its own (DIALOG-01-09).
+    pub(super) fn leave_dialog_camera(&mut self) {
+        if self.ui.as_ref().is_some_and(GameUi::dialog_open) {
+            return;
+        }
+        if let Some((eye, forward)) = self.dialog_eye.take() {
+            self.camera
+                .return_from_dialog(&self.live.heights, eye, forward);
+        }
+    }
+
     /// The cutscene or dialog camera's view this frame, when one owns it.
     pub(super) fn directed_view(&mut self) -> Option<View> {
-        let (eye, forward) = if self.director.scripted() {
+        let (eye, forward, view_angles) = if self.director.scripted() {
             let (tick, alpha) = (self.sim_tick(), self.fixed.alpha());
             let anchors: BTreeMap<i32, [f64; 3]> = self
                 .director_anchors()
@@ -426,8 +520,11 @@ impl Game {
                 .collect();
             // The followed figure's aim glides between its cells (round 41, CUTSCENE-01-19).
             let anchors = self.director.smooth_anchors(tick, alpha, &anchors);
-            self.director
-                .scripted_view(tick, alpha, &|id| anchors.get(&id).copied())?
+            let (eye, forward) = self
+                .director
+                .scripted_view(tick, alpha, &|id| anchors.get(&id).copied())?;
+            // The program's `SetViewAngles` lens (0x007E9CC0, CAM-01-08), applied to the shot.
+            (eye, forward, self.director.view_angles())
         } else {
             let listener = self.anchor(0)?;
             let listener_head = self
@@ -459,6 +556,7 @@ impl Game {
             // countershot for the option that cuts to the speaker's listener (DIALOG-01-20).
             // Each aims at its own talker's head bone (round 25, UIG-19).
             let original = CameraDirector::dialog_view_sized(listener, talker, talker_head)?;
+            self.dialog_eye = Some(original);
             let counter = CameraDirector::dialog_view_sized(talker, listener, listener_head);
             let hero_speaks = self
                 .ui
@@ -467,7 +565,9 @@ impl Game {
                 .and_then(|v| v.speaker)
                 .map(|s| s == sf_ui::Speaker::Hero);
             let now = self.sim_tick() as f64 + f64::from(self.fixed.alpha());
-            self.dialog_shots.pose(now, hero_speaks, original, counter)
+            let (eye, forward) = self.dialog_shots.pose(now, hero_speaks, original, counter);
+            // The dialog shot keeps the standard lens: only the scripted camera sets angles.
+            (eye, forward, None)
         };
         let right = forward
             .cross(Vec3::new(0.0, 0.0, 1.0))
@@ -478,6 +578,7 @@ impl Game {
             forward,
             right,
             up,
+            view_angles,
         })
     }
 
@@ -1003,10 +1104,10 @@ impl Game {
     }
 
     pub(super) fn centre_on_hero(&mut self) {
-        if let Some(f) = self.figure(self.hero) {
+        if let Some(cell) = self.hero_cell() {
             self.camera.target = [
-                f32::from(f.cell.x) * sf_render::std_camera::CELL_SIZE,
-                f32::from(f.cell.y) * sf_render::std_camera::CELL_SIZE,
+                f32::from(cell.x) * sf_render::std_camera::CELL_SIZE,
+                f32::from(cell.y) * sf_render::std_camera::CELL_SIZE,
             ];
         }
     }
@@ -1118,6 +1219,7 @@ impl Game {
     /// this game's avatar, the only figure the mode is entered on (CAM-01-11), and an avatar of
     /// the same record is what the handle names in a save of ours.
     pub fn restore_camera(&mut self, view: &sf_gamesave::camera::CameraSave) {
+        self.dialog_eye = None;
         match *view {
             sf_gamesave::camera::CameraSave::Standard {
                 target, yaw, step, ..

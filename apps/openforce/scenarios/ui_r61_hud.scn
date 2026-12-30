@@ -65,7 +65,7 @@ wait 1s
 capture worker_menu
 click rts QueueWorker
 click rts QueueWorker
-wait_until rts.workers >= 2 within 300s
+wait_until rts.workers >= 4 within 300s
 wait 1s
 capture worker_menu
 

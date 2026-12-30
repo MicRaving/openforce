@@ -170,13 +170,15 @@ fn place(
         } else {
             side.ilog2().saturating_sub(layer.width.ilog2())
         };
-        let slice = if layer.pixels_released() {
-            slices.get(layer.name.as_str()).copied().unwrap_or(0)
-        } else {
-            slices.entry(layer.name.as_str()).or_insert(count);
+        // One slice per file, whoever holds it: `count` grows only on a file's first
+        // sighting. A released layer seen first registers its file, so the held copy that
+        // writes the slice finds the same entry instead of allocating another slice (and
+        // the released layer never falls back to slice 0, which may hold another file).
+        let slice = *slices.entry(layer.name.as_str()).or_insert_with(|| {
+            let slice = count;
             count += 1;
-            count - 1
-        };
+            slice
+        });
         at.push((slice, first));
     }
     Stage {
@@ -778,6 +780,34 @@ mod tests {
         // An RGBA8 array (no BC on the device) stops at 1024 whatever the limit says.
         let stage = Stage::plan(&layers, false, 16384).unwrap();
         assert_eq!((stage.side, stage.form), (1024, None));
+    }
+
+    /// Two held layers drawing one file are one slice (`count` is the number of distinct
+    /// files, and the GPU texture is sized by it).
+    #[test]
+    fn two_held_layers_drawing_one_file_share_one_slice() {
+        let layers = [
+            blocks("a", 1024, PixelFormat::Bc7),
+            blocks("a", 1024, PixelFormat::Bc7),
+        ];
+        let stage = Stage::plan(&layers, true, 8192).unwrap();
+        assert_eq!(stage.count, 1);
+        assert_eq!(stage.place, vec![(0, 0), (0, 0)]);
+    }
+
+    /// A released layer seen before the held copy of its file aliases to that copy's slice
+    /// (the fill loop never writes a released layer, so it reads whatever its slice holds):
+    /// slice 0 belongs to the file between them here.
+    #[test]
+    fn a_released_layer_before_its_held_copy_reads_the_held_slice() {
+        let layers = [
+            released("b", 1024),
+            blocks("a", 1024, PixelFormat::Bc7),
+            blocks("b", 1024, PixelFormat::Bc7),
+        ];
+        let stage = Stage::plan(&layers, true, 8192).unwrap();
+        assert_eq!(stage.count, 2);
+        assert_eq!(stage.place, vec![(0, 0), (1, 0), (0, 0)]);
     }
 
     fn decode(format: PixelFormat, block: &[u8]) -> Vec<u8> {

@@ -1,0 +1,41 @@
+# apps/editor/scenarios/edsave148_link.scn - Linking a placed unit: the Campaign tab's link form
+# sends the modder to the Map tab's Story character field (EDAUD-22), and the map's one Save
+# writes the NPC id and the side together with its placements (EDAUD-03).
+#
+# The Quest template seeds a sample map with one unit at 32,32. The unit is selected on the map,
+# the Campaign tab's Link unit form is shown, and its button is pressed (`linkunit`):
+#   link_unit_selected - the unit selected on the map before the form.
+#   link_unit_form     - the form: one sentence and the button, no typed map path or cell.
+#   link_unit_map      - the Map tab after the button: the unit is still selected and its Story
+#                        character NPC field has the focus, so a typed id goes there and the
+#                        map's Save writes it.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only edsave148_link --profile dev --no-golden
+# Reference: golden/edsave148_link/ (PENDING: the lead approves the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edsave Link,@work/project,quest
+wait 5s
+saveproject
+map:@work/project/maps/edsave-link_sample.map
+wait 8s
+tab:Maps
+wait 2s
+place:select:32,32
+wait 1s
+capture link_unit_selected
+
+campaign:@install
+wait 5s
+quests:page=maps
+quests:chain=link
+wait 1s
+capture link_unit_form
+
+linkunit
+wait 1s
+capture link_unit_map
+expect tab == Maps
+probe status

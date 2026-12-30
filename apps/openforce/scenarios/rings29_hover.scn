@@ -1,4 +1,4 @@
-# rings29_hover (rings29; UI-01-R26-rings29-1): the owner's regression of 2026-12-02 - "chests go
+# rings29_hover (rings29; UI-01-331): the owner's regression of 2026-12-02 - "chests go
 # back and forth between red/green and blue, fences get blue selection circles". The original rings
 # what some cursor behaviour of the select tool accepts (0x00A3F050 -> 0x00A3E630), and a plain map
 # object is accepted by none. Greyfell: the chest at (166,224) with the large rock (object 859, a
@@ -24,8 +24,10 @@ setup select_hero
 setup peace
 setup reveal all
 
-# The chest out of the hero's reach: one ring, the red one.
-setup hero_at 168 229
+# The chest out of the hero's reach: one ring, the red one. Twelve steps east: the chest reach is
+# an octile distance below 8 (CHEST_REACH, scriptsnd119), so the old (168,229) - five steps -
+# opens it (render158).
+setup hero_at 178 226
 wait 2s
 pan_to cell 166 224
 wheel 8
@@ -42,6 +44,8 @@ wait 2s
 print rts.hover_rings
 expect rts.hover_rings.len == 1
 expect rts.hover_rings.0 == "Hostile"
+# The refused loot behaviour answers the steady red (category 7, ringpulse).
+expect rts.hover_ring_pulses.0 == false
 capture chest_far
 
 # The hero beside the chest: still one ring, now green.
@@ -58,6 +62,8 @@ wait 2s
 print rts.hover_rings
 expect rts.hover_rings.len == 1
 expect rts.hover_rings.0 == "Own"
+# The loot behaviour's green pulses (category 2, ringpulse).
+expect rts.hover_ring_pulses.0 == true
 capture chest_near
 
 # The rock, a decoration: no ring at all, neither hovered nor clicked.
@@ -105,4 +111,6 @@ print rts.hover_rings
 print rts.hover_object
 expect rts.hover_rings.len == 1
 expect rts.hover_rings.0 == "Object"
+# The talk behaviour's blue pulses (category 10, ringpulse).
+expect rts.hover_ring_pulses.0 == true
 capture gravestone

@@ -1,0 +1,10 @@
+# The same list a day later: it asks before it is used (N3).
+set window 1100 940
+set timeout 300s
+set:content=hide
+repo:refresh
+repo:wait:refresh
+wait:90
+repo:tab:handover
+wait:20
+capture:handover_stale

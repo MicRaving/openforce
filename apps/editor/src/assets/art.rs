@@ -54,11 +54,28 @@ pub struct FirstFrame {
     pub rgba: Vec<u8>,
 }
 
+/// What a raw `.bik` container's header says (edkit26): the tile's facts, read without decoding
+/// anything (Bink is transcoded, not decoded in-tree — `docs/DECISIONS.md` D7/D21a).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BikFacts {
+    pub width: u32,
+    pub height: u32,
+    pub frames: usize,
+    /// `n/d` fps as the header declares it.
+    pub fps: String,
+    /// Whole seconds, the header's frames / fps.
+    pub seconds: u64,
+    pub audio: bool,
+}
+
 /// What the thread decoded for one tile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Art {
     Waveform(Waveform),
     Movie(FirstFrame),
+    /// A raw `.bik`'s container facts: there is no picture to show until the setup's video step
+    /// converts the file, but the header's own numbers already say what the movie is.
+    Bik(BikFacts),
 }
 
 /// One decode request.
@@ -76,6 +93,8 @@ pub enum Job {
         origin: Origin,
         stem: String,
     },
+    /// Read a raw `.bik` entry and parse its container header (edkit26).
+    Bik { key: String, bytes: Vec<u8> },
 }
 
 /// One decoded answer.
@@ -191,6 +210,27 @@ pub fn movie_stream(origin: &Origin, stem: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// A raw `.bik`'s header facts (edkit26): the container is parsed, nothing is decoded — Bink is
+/// transcoded by the setup's video step, never decoded in-tree (`docs/DECISIONS.md` D7/D21a).
+pub fn bik_facts(bytes: &[u8]) -> Option<BikFacts> {
+    if bytes.len() > MAX_MOVIE_BYTES {
+        return None;
+    }
+    let bik = sf_io::bik::Bik::parse(bytes).ok()?;
+    let fps = format!("{}/{}", bik.fps_numerator(), bik.fps_denominator().max(1));
+    let seconds = (bik.frame_count() as f64 * f64::from(bik.fps_denominator().max(1))
+        / f64::from(bik.fps_numerator().max(1)))
+    .round() as u64;
+    Some(BikFacts {
+        width: bik.width(),
+        height: bik.height(),
+        frames: bik.frame_count(),
+        fps,
+        seconds,
+        audio: !bik.audio_tracks().is_empty(),
+    })
+}
+
 /// The decoding thread: one request at a time, its answers picked up by the frame.
 pub struct Decoder {
     tx: Sender<Job>,
@@ -217,6 +257,10 @@ impl Decoder {
                             art: movie_stream(&origin, &stem)
                                 .and_then(|stream| first_frame(&stream))
                                 .map(Art::Movie),
+                        },
+                        Job::Bik { key, bytes } => Done {
+                            key,
+                            art: bik_facts(&bytes).map(Art::Bik),
                         },
                     };
                     if answers.send(done).is_err() {
@@ -308,6 +352,15 @@ mod tests {
         let folder = std::env::temp_dir();
         assert!(matches!(movie_origin(&folder), Some(Origin::Dir(_))));
         assert!(movie_origin(std::path::Path::new("D:/nope.intro")).is_none());
+    }
+
+    /// A raw `.bik`'s tile facts (edkit26): the container is parsed, nothing is decoded. Bytes
+    /// that are not a Bink container are refused, not a panic.
+    #[test]
+    fn bik_facts_refuse_bytes_that_are_not_bink() {
+        assert!(bik_facts(b"not a bink file").is_none());
+        assert!(bik_facts(b"").is_none());
+        assert!(bik_facts(&[0u8; 64]).is_none());
     }
 
     /// A packed `videos.ofpak` with a converted pair whose video stream is a genuine H.264

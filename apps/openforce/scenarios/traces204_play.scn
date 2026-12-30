@@ -1,0 +1,132 @@
+# traces204_play: the normal play camera on the soldier's (475) and the ogre's (190) prints on
+# snow (006_icegate_marsh, rows 258 and 262) and sand (P209_Kathai, rows 443 and 445), the same
+# scenario run on the approved old print code (before, deaths209 boot) and the painted race
+# shapes (after): proves the new prints are as visible as the approved ones. Probe render.traces.
+set covers render
+set retired a review capture of footprint visibility, not a golden
+set map map/campaign/006_icegate_marsh.map
+set window 1920 1080
+set hour 9
+set lighting modern
+set autostart on
+set scripts off
+set speed 12
+set timeout 3600
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+wait 20s
+setup alone
+setup hero_at 308 257
+setup reveal all
+setup alone
+move px -100 -100
+pan_to cell 345 260
+wait 2s
+# Warm up the lane (a goblin walks it and is vanished) so the snow is seen the way the
+# footprint captures see it; its prints fade, then the empty ground is captured.
+setup spawn 783 349 259 1 1
+wait 1s
+setup select_own
+rclick cell 342 259
+wait 12s
+setup vanish 783
+move px -100 -100
+speed 12
+wait 100s
+speed 1
+wait 2s
+print render.traces
+expect render.traces.prints == 0
+capture play_snow_empty
+setup spawn 475 349 258 1 1
+wait 1s
+setup select_own
+rclick cell 342 258
+wait 12s
+setup vanish 475
+wait 1s
+setup spawn 190 349 262 1 1
+wait 1s
+setup select_own
+rclick cell 342 262
+wait 16s
+setup vanish 190
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 8
+capture play_snow_soldier_ogre
+# The same frame with the traces off: isolates every print for measurement without the scene
+# moving on (the weather/sun keep changing between the empty capture above and this one).
+traces off
+wait 2f
+capture play_snow_ground
+traces on
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+wait 20s
+setup alone
+setup hero_at 77 444
+setup reveal all
+setup alone
+move px -100 -100
+pan_to cell 117 444
+wait 2s
+setup spawn 783 119 444 1 1
+wait 1s
+setup select_own
+rclick cell 113 444
+wait 10s
+setup vanish 783
+move px -100 -100
+speed 12
+wait 60s
+speed 1
+wait 2s
+print render.traces
+expect render.traces.prints == 0
+capture play_sand_empty
+setup spawn 475 119 443 1 1
+wait 1s
+setup select_own
+rclick cell 113 443
+wait 10s
+setup vanish 475
+wait 1s
+setup spawn 190 119 445 1 1
+wait 1s
+setup select_own
+rclick cell 113 445
+wait 12s
+setup vanish 190
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 8
+capture play_sand_soldier_ogre
+traces off
+wait 2f
+capture play_sand_ground
+traces on

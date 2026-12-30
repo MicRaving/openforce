@@ -230,12 +230,14 @@ impl World {
         match left.len() {
             0 => {
                 self.formations.map.remove(&id);
+                self.formation_assaults.remove(&id);
             }
             1 => {
                 for last in left {
                     self.release_figure(last);
                 }
                 self.formations.map.remove(&id);
+                self.formation_assaults.remove(&id);
             }
             _ => {
                 if shape != kind::LOOSE && flags & flag::TEMPORARY == 0 {
@@ -252,6 +254,8 @@ impl World {
     /// dropped here: the engine keeps it, and the trigger lets go of it once the leader's leaf is
     /// no longer on it (0x00721B30).
     pub fn formation_walk(&mut self, id: u16, to: Cell, mode: u8) {
+        // A plain walk does not fight (FORMATION-01-07); the attack-move marks it again after.
+        self.formation_assaults.remove(&id);
         if let Some(f) = self.formations.get_mut(id) {
             f.target = (to.x, to.y);
             f.path = Default::default();
@@ -362,6 +366,10 @@ impl World {
             if !f.has_flag(flag::ACTIVE) && !self.lay_out(id) {
                 // A shape that cannot be laid out ends this tick's pass, as the engine's does.
                 break;
+            }
+            // A march that fights (ours, FORMATION-01-11): the leader waits for its members.
+            if self.formation_assault_waits(id) {
+                continue;
             }
             let Some(f) = self.formations.get_mut(id) else {
                 continue;
@@ -845,14 +853,68 @@ impl World {
     }
 
     /// Whether a member may be sent to `cell`: it lies on the map's inner part and no other
-    /// figure stands on it (0x0070C20F).
+    /// living figure stands on it (0x0070C20F). A dead figure frees its cell unless it is a
+    /// tower's shooter: the death cleanup 0x006FF4DA clears the cell's figure bit 0x10 for
+    /// every dead figure but the untargetable one (flag 0x20000, `0x006FED30`), which is the
+    /// bit 0x0070C20F reads through 0x006790E0.
     fn cell_is_free_for(&self, cell: Cell, fig: u16) -> bool {
         let size = self.grid.size();
         if cell.x == 0 || cell.y == 0 || cell.x + 1 >= size || cell.y + 1 >= size {
             return false;
         }
-        !self
-            .figures()
-            .any(|(i, other)| i != fig && !other.is_free() && other.cell == cell)
+        !self.figures().any(|(i, other)| {
+            i != fig
+                && !other.is_free()
+                && other.cell == cell
+                && (!other.has_flag(figure_flags::DEAD) || other.has_flag(figure_flags::TOWER))
+        })
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+    use crate::figure::Figure;
+    use crate::job::JobTable;
+    use crate::map::MapGrid;
+
+    #[test]
+    fn a_dead_figures_cell_is_free_but_a_towers_keeps_blocking() {
+        let mut w = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+        let at = |cell: Cell, flags: u32, owner: u16| Figure {
+            owner,
+            cell,
+            flags,
+            ..Figure::default()
+        };
+        w.insert(1, at(Cell::new(10, 10), 0, 1));
+        let mut dead = at(Cell::new(11, 10), figure_flags::DEAD, 0);
+        dead.job.id = JobId::DIE;
+        w.insert(2, dead);
+        let mut tower = at(
+            Cell::new(12, 10),
+            figure_flags::DEAD | figure_flags::TOWER,
+            0,
+        );
+        tower.job.id = JobId::DIE;
+        w.insert(3, tower);
+        assert!(
+            !w.cell_is_free_for(Cell::new(10, 10), 50),
+            "a live figure blocks"
+        );
+        assert!(
+            w.cell_is_free_for(Cell::new(11, 10), 50),
+            "the dead figure no longer blocks (0x006FF4DA clears the cell's 0x10)"
+        );
+        assert!(
+            !w.cell_is_free_for(Cell::new(12, 10), 50),
+            "the tower's shooter keeps its cell's 0x10 (0x006FED30)"
+        );
     }
 }

@@ -1,0 +1,9 @@
+{
+  "id": "leaked",
+  "name": "Leaked Fixture",
+  "version": "1.0.0",
+  "kind": "campaign",
+  "author": "Test Author",
+  "description": "A fixture whose data file is byte-identical to a fixture original.",
+  "licence": "CC-BY-4.0"
+}

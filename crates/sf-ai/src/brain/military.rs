@@ -806,7 +806,7 @@ fn sweep(
                 .memory
                 .buildings
                 .values()
-                .filter(|b| b.owner != 0 && b.owner != me)
+                .filter(|b| obs.enemy_clan(b.owner))
                 .map(|b| (1u8, b.cell));
             let trail = obs
                 .memory
@@ -950,12 +950,11 @@ fn march(
     }
     // At the target with nothing left to fight: buildings, then the next target.
     if dist(centre, target) <= 8 {
-        let me = obs.owner;
         let building = obs
             .memory
             .buildings
             .values()
-            .filter(|b| b.owner != 0 && b.owner != me && dist(b.cell, centre) <= 20)
+            .filter(|b| obs.enemy_clan(b.owner) && dist(b.cell, centre) <= 20)
             .min_by_key(|b| (dist(b.cell, centre), b.index));
         if let Some(b) = building {
             for u in army.iter().filter(|u| u.idle) {
@@ -1006,7 +1005,7 @@ fn march(
             .memory
             .monuments
             .values()
-            .any(|m| m.owner != 0 && m.owner != me && dist(m.cell, target) <= 12)
+            .any(|m| obs.enemy_clan(m.owner) && dist(m.cell, target) <= 12)
         {
             let since = match brain.hold {
                 Some((c, t)) if c == target => t,
@@ -1128,7 +1127,6 @@ pub fn scout(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Ve
         return;
     }
     // Drop the seats the seat has seen empty.
-    let me = obs.owner;
     let seen_empty: Vec<Cell> = brain
         .targets
         .iter()
@@ -1138,12 +1136,12 @@ pub fn scout(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Ve
             !obs.memory
                 .buildings
                 .values()
-                .any(|b| b.owner != 0 && b.owner != me && dist(b.cell, *t) <= 20)
+                .any(|b| obs.enemy_clan(b.owner) && dist(b.cell, *t) <= 20)
                 && !obs
                     .memory
                     .monuments
                     .values()
-                    .any(|m| m.owner != 0 && m.owner != me && dist(m.cell, *t) <= 20)
+                    .any(|m| obs.enemy_clan(m.owner) && dist(m.cell, *t) <= 20)
                 && !obs
                     .enemies
                     .iter()

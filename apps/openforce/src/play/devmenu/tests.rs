@@ -546,6 +546,12 @@ fn the_pointer_over_the_panel_is_the_menus_and_elsewhere_the_games() {
     assert!(!g.devmenu.open);
     assert_eq!(g.dev_menu_event(left(false)), None);
     assert_eq!(g.dev_menu_event(left(false)), Some(left(false)));
+    // Row 1's value box is the Time-of-day slider, and the click near its left edge pinned the
+    // process-wide dev hour at night (and the day to the frame clock). Put both back before the
+    // lock lets go: a later test that reads the game clock's day (sound_day, the lanterns) must
+    // not see this click's night (round 28, flock test).
+    crate::scenario::set_dev_hour(None);
+    sf_render::live_window::follow_game_day(false);
 }
 
 #[test]

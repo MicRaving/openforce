@@ -236,4 +236,40 @@ mod tests {
         assert!(source.read("../etc/passwd").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A legacy folder (the original's layout, no `sfmod.json`) is a mod too: its raw UI art
+    /// wins over the install's, through the same VFS mount (MOD-02-56).
+    #[test]
+    fn a_legacy_folders_file_wins_over_the_installs() {
+        if std::env::var_os("OPENFORCE_MODS_ROOT").is_some_and(|v| !v.is_empty()) {
+            eprintln!("skipped: OPENFORCE_MODS_ROOT names another set for this run");
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("openforce-uiart-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("texture")).unwrap();
+        let mut pack = sf_pack::PackWriter::new();
+        pack.add(sf_pack::EntryInput::new(
+            "texture/ui_frame.tga",
+            b"pack".to_vec(),
+        ));
+        std::fs::write(
+            dir.join(sf_assets::gamedata::BASE_PACK),
+            pack.finish().expect("the base pack writes"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("texture/ui_frame.tga"), b"install").unwrap();
+        // The original's layout: a wrapper folder, a game folder, no manifest at all.
+        let legacy = dir.join("mods/Legacy Pack/SpellForce Old 1.0/texture");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("ui_frame.tga"), b"legacy").unwrap();
+        let source = InstallArt::new(&dir).expect("the source opens");
+        assert_eq!(
+            source.read("texture/ui_frame.tga").as_deref(),
+            Some(&b"legacy"[..]),
+            "the legacy folder's file, not the install's loose one or its pack"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -7,6 +7,8 @@
 #    finding: the listener used to play the 15 s talkidle) - then the avatar speaks and the captain listens.
 #    The soldiers around stand in their idles.
 # Run with OPENFORCE_MOVIE_LOG=1 to print every variant drawn.
+# owner-review: talk animations of the speaker and the still legs of the listener
+# no check: talk and leg animation quality; no probe reads a bone.
 set covers render
 set windowmode borderless
 set autostart on

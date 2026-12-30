@@ -6,6 +6,7 @@
 #
 # No map carries both a town gate and a stone gate, so this is a scenario of its own; the bat runs
 # it after anim_r36.
+# owner-review: the stone gate's door leaf lowers smoothly into the ground
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -24,5 +25,9 @@ setup select_hero
 setup vip
 setup hero_at 160 144
 wait 3s
+# expect: the wall does not start closed, so nothing lowers; source: header (object 2142 closed)
+expect object.160.156.kind == 2142
 setup flag LiannonGateOpen on
 wait 30s
+# expect: LiannonGateOpen no longer opens the gate; source: header (2163 open)
+expect object.160.156.kind == 2163

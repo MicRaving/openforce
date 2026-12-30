@@ -128,7 +128,35 @@ pub struct DataState {
     tech: crate::faction::tech::TechState,
     /// Set by the step `family=all`; the shell switches the tab to Raw tables and clears it.
     all_tables_request: bool,
+    /// The database load running off the UI thread (EDAUD-46).
+    load_job: Option<crate::background::Job<DatabaseLoad>>,
+    /// The install a load last started for: the autoload does not restart it every frame.
+    load_tried: Option<PathBuf>,
+    /// The open document's revision as the running load started (`None` when there was none):
+    /// a result whose document moved meanwhile is refused (EDAUD-46 review).
+    revision_before: Option<u64>,
 }
+
+/// A database load's result, read on the load's thread (EDAUD-46): the install folder the read
+/// started for (the apply must use the folder of the documents, not the one typed since;
+/// EDAUD-46 review), the table document for the raw editor and the catalogue, and the spell
+/// view's own part.
+pub struct DatabaseLoad {
+    /// The install folder the read read.
+    pub folder: PathBuf,
+    /// The table document for the raw editor and the catalogue.
+    pub doc: Result<TableDoc, String>,
+    /// The spell view's part, when the tables read.
+    pub spells: Option<SpellLoad>,
+}
+
+/// The spell view's part of a database load, read on the load's thread: its own document, the
+/// book over it, and the effect library built over the thread's own art mount.
+type SpellLoad = (
+    TableDoc,
+    crate::spells::data::SpellBook,
+    Result<sf_render::effects::EffectLibrary, String>,
+);
 
 impl Default for DataState {
     fn default() -> Self {
@@ -161,24 +189,184 @@ impl DataState {
             art: None,
             tech: crate::faction::tech::TechState::default(),
             all_tables_request: false,
+            load_job: None,
+            load_tried: None,
+            revision_before: None,
         }
     }
 
-    /// Load `<install>/data/GameData.cff` into the table editor, the catalogue and the spell view.
+    /// Load `<install>/data/GameData.cff` into the table editor, the catalogue and the spell
+    /// view. The reads run off the UI thread (EDAUD-46): the job reads the database once for
+    /// the tables and once for the spell view, and builds the spell view's effect library on
+    /// the thread over its own art mount; the catalogue and the art handles are applied when
+    /// the read ends. The document's state as the load starts travels in the result, so an
+    /// edit made while it read refuses it (EDAUD-46 review).
     pub fn load(&mut self, install: &Path) {
         self.install = install.display().to_string();
         self.dbedit.set_install(install);
-        match TableDoc::load_install(install) {
-            Ok(doc) => {
-                self.set_doc(doc);
-                if let Err(e) = self.catalog.load_install(install) {
-                    self.notice = Some((true, format!("the catalogue: {e}")));
+        self.load_tried = Some(install.to_path_buf());
+        let folder = install.to_path_buf();
+        let revision_before = self.dbedit.doc.as_ref().map(TableDoc::revision);
+        self.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            move |report| {
+                report.step("reading GameData.cff");
+                let doc = match TableDoc::load_install(&folder) {
+                    Ok(doc) => doc,
+                    Err(e) => {
+                        return DatabaseLoad {
+                            folder,
+                            doc: Err(e),
+                            spells: None,
+                        }
+                    }
+                };
+                report.step("reading the spell book and the effect library");
+                let spells = TableDoc::load_install(&folder).ok().map(|spells_doc| {
+                    let book = crate::spells::data::SpellBook::load(spells_doc.baseline());
+                    // The library's read mount is the thread's own: it is dropped here, and the
+                    // preview's art opens on the UI when the result is applied.
+                    let library = match sf_render::Art::open(&folder, spells_doc.baseline()) {
+                        Ok(art) => {
+                            sf_render::effects::EffectLibrary::load(&|path: &str| art.read(path))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    };
+                    (spells_doc, book, library)
+                });
+                DatabaseLoad {
+                    folder,
+                    doc: Ok(doc),
+                    spells,
                 }
-                self.spells.load(install);
+            },
+        ));
+        self.revision_before = revision_before;
+    }
+
+    /// Apply the database load's result when its thread has ended (EDAUD-46): the document, the
+    /// catalogue and the spell view are set from the reads. A thread that never started or died
+    /// without a result (a panic included) clears the job and says so, and a result whose
+    /// document was edited while it read is refused (EDAUD-46 review).
+    pub fn follow_load(&mut self) {
+        let Some(job) = self.load_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.load_job = None;
+                self.revision_before = None;
+                self.notice = Some((
+                    true,
+                    format!("the database read failed: {}", failure.describe()),
+                ));
+            }
+            crate::background::Polled::Done(loaded) => {
+                self.load_job = None;
+                if self.dbedit.doc.as_ref().map(TableDoc::revision) != self.revision_before {
+                    self.revision_before = None;
+                    self.notice = Some((
+                        true,
+                        "the database read is refused: the document was edited while it read; \
+                         load again to take the folder's tables"
+                            .to_string(),
+                    ));
+                } else {
+                    self.revision_before = None;
+                    self.apply_load(loaded);
+                }
+            }
+        }
+    }
+
+    /// Wait for the load's thread and apply its result (EDAUD-46): the shell's scripted
+    /// `database:` step uses this, so the run's next steps see the document. The same refusal
+    /// guards it (EDAUD-46 review).
+    pub fn follow_load_blocking(&mut self) {
+        let Some(job) = self.load_job.take() else {
+            return;
+        };
+        let revision_before = self.revision_before.take();
+        if let Some(loaded) = job.finish() {
+            if self.dbedit.doc.as_ref().map(TableDoc::revision) != revision_before {
+                self.notice = Some((
+                    true,
+                    "the database read is refused: the document was edited while it read; \
+                     load again to take the folder's tables"
+                        .to_string(),
+                ));
+            } else {
+                self.apply_load(loaded);
+            }
+        }
+    }
+
+    fn apply_load(&mut self, loaded: DatabaseLoad) {
+        let DatabaseLoad {
+            folder,
+            doc,
+            spells,
+        } = loaded;
+        match doc {
+            Ok(doc) => {
+                // The documents came from the folder the read started for, not the one the
+                // form or the project names now (EDAUD-46 review).
+                let install = folder;
+                // The catalogue takes the same baseline (`use_install` replaces the
+                // `load_database` + duplicate read `set_doc` did).
+                self.set_doc(doc);
+                // The project folder a tab named while the read ran is adopted now: its
+                // tables could not be read into a document that did not exist yet (the
+                // autoload starts on a tab's prepare), so the adopt was deferred to here.
+                let mod_dir = self.dbedit.mod_dir().to_string();
+                if !mod_dir.is_empty() {
+                    self.dbedit.set_mod_dir(std::path::Path::new(&mod_dir));
+                }
+                if let Some(baseline) = self.dbedit.doc.as_ref().map(TableDoc::baseline) {
+                    self.catalog.use_install(&install, baseline);
+                }
+                if let Some((spells_doc, book, library)) = spells {
+                    // The art the spell view's preview keeps opens here: the UI owns it (its
+                    // streaming state is no Send, and `open_art` applies the graphics state).
+                    let art = crate::install::open_art(&install, spells_doc.baseline()).ok();
+                    self.spells.apply_loaded(
+                        &install,
+                        spells_doc,
+                        book,
+                        library,
+                        art.map(std::rc::Rc::new),
+                    );
+                }
                 self.notice = None;
             }
             Err(e) => self.notice = Some((true, e)),
         }
+    }
+
+    /// The load the status bar names, with its progress (EDAUD-46).
+    pub fn load_job(&self) -> Option<&crate::background::Job<DatabaseLoad>> {
+        self.load_job.as_ref()
+    }
+
+    /// The load's status line (the shell's bar); the job's result type is private.
+    pub fn load_job_line(&self) -> Option<String> {
+        self.load_job.as_ref().map(crate::background::Job::line)
+    }
+
+    pub fn cancel_load(&mut self) {
+        if let Some(job) = self.load_job.as_mut() {
+            job.cancel();
+        }
+        self.load_job = None;
+        self.revision_before = None;
+    }
+
+    /// The install an autoload already tried (or is reading): `load_database_if_needed` starts
+    /// a read only for a different install, so a failed or running load is not restarted every
+    /// frame (EDAUD-46).
+    pub fn load_tried(&self) -> Option<&Path> {
+        self.load_tried.as_deref()
     }
 
     /// Use an already loaded document (the catalogue is rebuilt from its baseline).
@@ -223,6 +411,28 @@ impl DataState {
     /// Whether a table or spell edit waits for Save.
     pub fn has_unsaved(&self) -> bool {
         self.dbedit.has_unsaved() || self.spells.has_unsaved()
+    }
+
+    /// EDAUD-29: the Find command focuses the data list's search field.
+    pub fn request_find(&mut self) {
+        self.catalog.request_find();
+    }
+
+    /// Whether the Data details state has a rename focus request (its scratch lives in dbedit).
+    pub fn focus_rename(&mut self) {
+        self.dbedit.focus_rename();
+    }
+
+    /// Whether the selected catalogue row has a name text the Rename command can focus.
+    pub fn can_rename_selected(&self) -> bool {
+        let (kind, Some(id)) = (self.kind(), self.selected) else {
+            return false;
+        };
+        self.dbedit.doc.as_ref().is_some_and(|doc| {
+            doc.value_of(kind.chunk(), i64::from(id), "StringID")
+                .and_then(|value| value.as_u64())
+                .is_some_and(|text_id| text_id != 0)
+        })
     }
 
     /// The chip on show.
@@ -733,6 +943,42 @@ impl DataState {
                 self.dbedit.bump();
                 self.select(kind, u16::try_from(new).map_err(|e| e.to_string())?)
             }
+            // `delete` (or `delete=CHUNK,KEY`): delete a row the mod added, with its child rows
+            // and its new name text - the details header's Delete row.
+            "delete" => {
+                let (chunk, key) = match value.is_empty() {
+                    true => {
+                        let id = self.selected.ok_or("data:delete needs a selected row")?;
+                        (self.kind().chunk(), i64::from(id))
+                    }
+                    false => parse_row_ref(value, "data:delete")?,
+                };
+                let doc = self.dbedit.doc.as_mut().ok_or("no database is loaded")?;
+                if !doc.delete_added_row(chunk, key) {
+                    return Err(format!(
+                        "data:delete: row {key} of table {chunk} is not a row the mod added"
+                    ));
+                }
+                self.dbedit.bump();
+                self.used_by = None;
+                Ok(())
+            }
+            // `reset` (or `reset=CHUNK,KEY`): put a row back to the game's values - the details
+            // header's Reset everything.
+            "reset" => {
+                let (chunk, key) = match value.is_empty() {
+                    true => {
+                        let id = self.selected.ok_or("data:reset needs a selected row")?;
+                        (self.kind().chunk(), i64::from(id))
+                    }
+                    false => parse_row_ref(value, "data:reset")?,
+                };
+                let doc = self.dbedit.doc.as_mut().ok_or("no database is loaded")?;
+                doc.reset_row(chunk, key);
+                self.dbedit.bump();
+                self.used_by = None;
+                Ok(())
+            }
             "rename" => {
                 let (kind, Some(id)) = (self.kind(), self.selected) else {
                     return Err("data:rename needs a selected row".to_string());
@@ -862,6 +1108,7 @@ fn bulk_text(value: &Value) -> String {
 
 /// Draw the Game data tab. Returns whether an edit was made.
 pub fn data_tab(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&PlacedSet>) -> bool {
+    state.follow_load();
     if state.dbedit.doc.is_none() {
         load_form(ui, state);
         return false;
@@ -872,6 +1119,19 @@ pub fn data_tab(ui: &mut egui::Ui, state: &mut DataState, placed: Option<&Placed
     }
     resolve_icons(&ui.ctx().clone(), state);
     edited
+}
+
+/// `CHUNK,KEY` of a data step that names one row (`data:delete=2024,117`).
+fn parse_row_ref(value: &str, step: &str) -> Result<(u16, i64), String> {
+    let (chunk, key) = value
+        .split_once(',')
+        .ok_or_else(|| format!("{step} needs CHUNK,KEY"))?;
+    let chunk: u16 = chunk
+        .trim()
+        .parse()
+        .map_err(|_| format!("{step}: bad chunk"))?;
+    let key: i64 = key.trim().parse().map_err(|_| format!("{step}: bad key"))?;
+    Ok((chunk, key))
 }
 
 /// `data:newfaction=blank[:NAME]` or `data:newfaction=SOURCE[:NAME]`.
@@ -949,14 +1209,24 @@ fn load_form(ui: &mut egui::Ui, state: &mut DataState) {
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new(if state.install.trim().is_empty() {
-                "No game folder yet: choose it in Settings (rail, bottom)".to_string()
+                crate::ui::style::NO_GAME_FOLDER.to_string()
             } else {
                 format!("Game folder: {}", state.install)
             })
             .small()
             .weak(),
         );
-        if ui
+        let reading = state.load_job().map(|job| job.line());
+        if let Some(line) = reading {
+            // The read is running off the UI thread (EDAUD-46): the form names it and offers
+            // the Cancel that abandons the result.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("{line} — reading…")).small());
+                if ui.button("Cancel").clicked() {
+                    state.cancel_load();
+                }
+            });
+        } else if ui
             .add_enabled(!state.install.trim().is_empty(), egui::Button::new("Load"))
             .on_disabled_hover_text("Choose the game folder in Settings first")
             .clicked()
@@ -1030,6 +1300,94 @@ mod tests {
         let mut state = DataState::new();
         state.set_doc(doc());
         state
+    }
+
+    /// EDAUD-46 review: a database read whose thread dies without a result (a panic included)
+    /// is never mistaken for one still running — the job is cleared and the section says why.
+    #[test]
+    fn a_panicking_database_read_clears_its_job_and_says_so() {
+        let mut state = DataState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            |_: &_| -> DatabaseLoad {
+                panic!("the database read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the failed slot is cleared");
+        let (_, text) = state.notice.as_ref().expect("the section says why");
+        assert!(text.contains("the database read failed"), "{text}");
+        assert!(text.contains("panic"), "{text}");
+    }
+
+    /// EDAUD-46 review: an edit made while the database read ran refuses the read's result —
+    /// applying would replace the edited document.
+    #[test]
+    fn a_database_read_is_refused_when_the_document_was_edited_while_it_read() {
+        let mut state = state();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            move |_: &_| DatabaseLoad {
+                folder: std::path::PathBuf::from("Z:/elsewhere"),
+                doc: Ok(doc()),
+                spells: None,
+            },
+        ));
+        // The revision the read started from is not the document's any more: an edit moved it.
+        state.revision_before = Some(u64::MAX);
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the result was taken");
+        let (_, text) = state.notice.as_ref().expect("the section says why");
+        assert!(text.contains("refused"), "{text}");
+        assert!(
+            state.dbedit.doc.is_some(),
+            "the edited document was not replaced"
+        );
+    }
+
+    /// EDAUD-46 review: the applied documents come from the folder the read started for, not
+    /// the one the form names at apply time — the catalogue is built over the carried folder.
+    #[test]
+    fn a_database_read_applies_the_folder_it_started_for() {
+        let mut state = state();
+        let revision = state.dbedit.doc.as_ref().map(TableDoc::revision);
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the database",
+            move |_: &_| DatabaseLoad {
+                folder: std::path::PathBuf::from("Z:/elsewhere"),
+                doc: Ok(doc()),
+                spells: None,
+            },
+        ));
+        state.revision_before = revision;
+        // The form names another folder by now; the apply still takes the carried one.
+        state.install = "Z:/typed-since".to_string();
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.dbedit.doc.is_some(), "a quiet section takes the read");
+        assert_eq!(
+            state.catalog.install(),
+            Some(std::path::Path::new("Z:/elsewhere")),
+            "the catalogue is built over the carried folder; notice {:?}",
+            state.notice
+        );
     }
 
     /// The chips are the five kinds with Heroes as the narrowed Units chip.

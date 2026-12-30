@@ -197,18 +197,28 @@ pub fn publish_target(project_file: &Path, mods_dir: &Path) -> Result<PathBuf, S
 }
 
 /// Publish the project's package into the game's mods folder as `<manifest id>.ofpak`, replacing
-/// the mod's own previous package. Other files in the folder are never touched.
-pub fn publish(
+/// the mod's own previous package. Other files in the folder are never touched. The cancel flag
+/// the writer checks before it replaces the target (EDAUD-46 review): the packed bytes land in
+/// a temporary file, and a cancelled publish removes it and replaces nothing — the game's own
+/// package survives.
+pub fn publish_cancelled(
     project_file: &Path,
     mods_dir: &Path,
     mods_root: Option<&Path>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Exported, String> {
     let target = publish_target(project_file, mods_dir)?;
     let name = target
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or_else(|| format!("{} is not a file name", target.display()))?;
-    export_as(project_file, mods_dir, Some(name), mods_root)
+    export_as_flagged(
+        project_file,
+        mods_dir,
+        Some(name),
+        mods_root,
+        Some(cancelled),
+    )
 }
 
 /// [`export`], with the package's name given (`name` is the file stem; `None` is
@@ -219,6 +229,19 @@ pub fn export_as(
     name: Option<&str>,
     mods_root: Option<&Path>,
 ) -> Result<Exported, String> {
+    export_as_flagged(project_file, out_dir, name, mods_root, None)
+}
+
+/// [`export_as`], with the cancel flag the writer checks before it replaces the target
+/// (EDAUD-46 review): the check sits between the staged write and the rename, so a cancelled
+/// export leaves the target exactly as it was.
+fn export_as_flagged(
+    project_file: &Path,
+    out_dir: &Path,
+    name: Option<&str>,
+    mods_root: Option<&Path>,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Exported, String> {
     let report = validate(project_file, mods_root);
     if report.blocks_export() {
         let errors: Vec<String> = report
@@ -228,8 +251,9 @@ pub fn export_as(
             .map(|f| format!("{}: {}", f.subject, f.message))
             .collect();
         return Err(format!(
-            "export refused, {} error(s): {}",
+            "export refused, {} error{}: {}",
             errors.len(),
+            crate::ui::widgets::plural_suffix(errors.len()),
             errors.join("; ")
         ));
     }
@@ -282,7 +306,14 @@ pub fn export_as(
     };
     let name = format!("{name}.{}", sf_mod::package::PACKAGE_EXTENSION);
     let path = out_dir.join(&name);
-    let staging = out_dir.join(format!("{name}.tmp"));
+    // Each export stages under its own name: a cancelled publish still packs to its end and then
+    // removes its file, which must not be the one a publish started since is writing.
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let staging = out_dir.join(format!(
+        "{name}.{}-{}.tmp",
+        std::process::id(),
+        STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::write(&staging, &bytes)
         .map_err(|e| format!("cannot write {}: {e}", staging.display()))?;
     // What this export wrote is checked end to end before it is handed out — the check an import
@@ -290,6 +321,12 @@ pub fn export_as(
     if let Err(e) = sf_mod::package::verify(&staging) {
         let _ = std::fs::remove_file(&staging);
         return Err(format!("the exported package does not check: {e}"));
+    }
+    // The cancel check sits here, between the staged write and the rename (EDAUD-46 review):
+    // a cancelled publish has replaced nothing, the target keeps its old bytes.
+    if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+        let _ = std::fs::remove_file(&staging);
+        return Err("the publish was cancelled before it wrote".to_string());
     }
     std::fs::rename(&staging, &path).map_err(|e| {
         let _ = std::fs::remove_file(&staging);
@@ -312,6 +349,20 @@ pub fn export_as(
 mod tests {
     use super::*;
     use crate::package::install::install;
+
+    /// The publish with no cancel asked: what the panel's job runs when nobody cancels.
+    fn publish(
+        project_file: &Path,
+        mods_dir: &Path,
+        mods_root: Option<&Path>,
+    ) -> Result<Exported, String> {
+        super::publish_cancelled(
+            project_file,
+            mods_dir,
+            mods_root,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+    }
 
     /// A synthetic mod folder with a project file, a manifest, a texture and a script.
     fn sample_mod(root: &Path) -> PathBuf {
@@ -429,6 +480,41 @@ mod tests {
         let again = publish(&project_file, &mods, None).expect("replace");
         assert_eq!(again.path, done.path);
         assert_eq!(std::fs::read_dir(&mods).expect("mods").count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// EDAUD-46 review: a cancelled publish stops before the final rename — the game's own
+    /// package keeps its bytes, and the temporary file the thread wrote is removed.
+    #[test]
+    fn a_cancelled_publish_replaces_nothing() {
+        use std::sync::atomic::AtomicBool;
+        let root = fresh("ofpak-publish-cancel");
+        let project_file = sample_mod(&root);
+        let mods = root.join("install").join("mods");
+        let done = publish(&project_file, &mods, None).expect("publish");
+        let before = std::fs::read(&done.path).expect("the published bytes");
+
+        let cancelled = AtomicBool::new(true);
+        let result = publish_cancelled(&project_file, &mods, None, &cancelled);
+        assert_eq!(
+            result.expect_err("a cancelled publish writes nothing"),
+            "the publish was cancelled before it wrote"
+        );
+        assert_eq!(
+            std::fs::read(&done.path).expect("the target survives"),
+            before,
+            "the target keeps its old bytes"
+        );
+        assert_eq!(
+            std::fs::read_dir(&mods).expect("mods").count(),
+            1,
+            "the temporary file is removed, nothing else is written"
+        );
+
+        // An unset flag publishes exactly as the plain publish does.
+        let cancelled = AtomicBool::new(false);
+        let again = publish_cancelled(&project_file, &mods, None, &cancelled).expect("publish");
+        assert_eq!(again.path, done.path);
         let _ = std::fs::remove_dir_all(&root);
     }
 

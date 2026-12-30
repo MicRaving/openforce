@@ -32,6 +32,8 @@ pub struct Paint<'a> {
     pub glyphs: &'a FontSet,
     /// Kept samples of the big skins (the in-game menu's dialog), when the caller has some.
     pub skin_cache: Option<&'a SkinCache>,
+    /// The HUD's kept small pictures ([`SkinCache::small_pictures`]), when it draws.
+    pub small: Option<&'a SkinCache>,
 }
 
 impl<'a> Paint<'a> {
@@ -43,6 +45,7 @@ impl<'a> Paint<'a> {
             layout: fonts,
             glyphs: fonts,
             skin_cache: None,
+            small: None,
         }
     }
 
@@ -59,12 +62,20 @@ impl<'a> Paint<'a> {
             layout,
             glyphs,
             skin_cache: None,
+            small: None,
         }
     }
 
     /// The same painter with the big skins' samples kept in cache (menuperf-r59).
     pub fn with_skin_cache(mut self, cache: &'a SkinCache) -> Paint<'a> {
         self.skin_cache = Some(cache);
+        self
+    }
+
+    /// The same painter with the small stretched pictures kept in `small`
+    /// (PERF-01-R27-perf207-7).
+    pub fn with_small_pictures(mut self, small: &'a SkinCache) -> Paint<'a> {
+        self.small = Some(small);
         self
     }
 
@@ -90,10 +101,20 @@ impl<'a> Paint<'a> {
             i32::try_from(r.w).unwrap_or(0),
             i32::try_from(r.h).unwrap_or(0),
         );
-        match self.skin_cache {
-            Some(cache) => skin.draw_into_cached(self.surface, rect, cache),
-            None => skin.draw_into(self.surface, rect.0, rect.1, rect.2, rect.3),
+        match (self.skin_cache, self.small) {
+            (Some(cache), _) => skin.draw_into_cached(self.surface, rect, cache),
+            (None, Some(small)) => skin.draw_into_small(self.surface, rect, small),
+            (None, None) => skin.draw_into(self.surface, rect.0, rect.1, rect.2, rect.3),
         }
+    }
+
+    /// [`Paint::skin_in`] of a picture whose size follows a value (a filling bar): it is not kept
+    /// among the small pictures.
+    pub fn skin_in_changing(&mut self, skin: &Skin, area: Area) -> u64 {
+        let small = self.small.take();
+        let written = self.skin_in(skin, area);
+        self.small = small;
+        written
     }
 
     /// [`Paint::skin_in`] with every texel's colour multiplied by `tint` (the blocked picture of
@@ -228,6 +249,40 @@ impl<'a> Paint<'a> {
         self.glyphs.get(font).map_or(0, |f| f.text_width(text))
     }
 
+    /// Draw `text` with its **capitals' baseline** at canvas `baseline`, placed on canvas `x` by
+    /// `align`. The capital `H`'s lowest ink row lands on `scale.y(baseline)`; the glyph face is
+    /// the window's own height face (native texels). The engine places its labels by this
+    /// baseline (`CMnuLabel` slot `0x2C(value, 1)`: `lbHeader_Main` x 512, baseline 24 in
+    /// `0x00A0BBF0`; the save window's `<>lbHeader` baseline 105 in `0x00A21870`), while the
+    /// glyph faces grow between window heights and the 16-px label box does not, so this is not
+    /// [`Paint::text`]'s line-box placement.
+    pub fn text_baseline(
+        &mut self,
+        font: u8,
+        x: i32,
+        baseline: i32,
+        text: &str,
+        colour: [u8; 3],
+        align: TextAlign,
+    ) {
+        let Some(face) = self.glyphs.get(font) else {
+            return;
+        };
+        let width = i32::try_from(face.text_width(text)).unwrap_or(0);
+        let left = match align {
+            TextAlign::Left => self.scale.x(x),
+            TextAlign::Centre => self.scale.x(x) - width / 2,
+            TextAlign::Right => self.scale.x(x) - width,
+        };
+        let table = face.table();
+        let cap_off = table
+            .glyph(b'H')
+            .and_then(|g| g.ink)
+            .map_or(0, |ink| i32::from(ink.bottom) - i32::from(table.ink_top()));
+        let top = self.scale.y(baseline).saturating_sub(cap_off);
+        face.draw_text_tinted(self.surface, left, top, text, colour);
+    }
+
     /// Draw `text` with its top at canvas `y` and placed on canvas `x` by `align`.
     pub fn text(
         &mut self,
@@ -259,5 +314,46 @@ impl<'a> Paint<'a> {
             self.scale.y(y) + (self.scale.y(layout_line) - glyph_line) / 2
         };
         face.draw_text_tinted(self.surface, left, top, text, colour);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use sf_render::hud::{FontAtlas, Surface};
+    use std::path::Path;
+
+    /// `Paint::text_baseline` puts capital `H`'s lowest ink row on the scaled baseline at every
+    /// window height (the window-height face: 10 px at 720, 14 px at 1080). Corpus test: skipped
+    /// without `SPELLFORCE_CORPUS`.
+    #[test]
+    fn the_baseline_helper_lands_the_capitals_bottom_on_the_scaled_baseline() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS") else {
+            return;
+        };
+        for (w, h, sheet) in [
+            (1280u32, 720u32, "font_fonttable_0512_10px_l9.tga"),
+            (1920, 1080, "font_fonttable_0512_14px_l9.tga"),
+        ] {
+            let Ok(bytes) = std::fs::read(Path::new(&corpus).join("texture").join(sheet)) else {
+                return;
+            };
+            let face = FontAtlas::from_tga(sheet, &bytes).expect("face");
+            let mut set = FontSet::new();
+            set.insert(6, face);
+            let mut surf = Surface::new(w, h).expect("surface");
+            let baseline = 24;
+            {
+                let mut paint = Paint::filling(&mut surf, &set, &set);
+                paint.text_baseline(6, 512, baseline, "H", [255, 255, 255], TextAlign::Centre);
+            }
+            let want = u32::try_from(UiScale::filling(w, h).y(baseline)).unwrap();
+            let bottom = (0..h)
+                .rev()
+                .find(|&y| (0..w).any(|x| surf.pixel(x, y).is_some_and(|p| p[3] > 0)))
+                .expect("ink drawn");
+            assert_eq!(bottom, want, "{w}x{h}: capital H bottom row");
+        }
     }
 }

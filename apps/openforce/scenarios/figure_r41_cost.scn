@@ -1,7 +1,9 @@
 # figure_r41_cost: cost probe of the cloth pass (not a golden). Run realtime with
 # OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 (and OPENFORCE_CLOTH_BENCH=50 to time 50 figures'
 # worth of cloth steps); read the "skinning" GPU span of the profile lines with cloth off, then on.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers render
+set retired suite243, timing measurement, play it by name on a quiet machine: profile span cost probe; expects only validate cloth off/on measurement state, no functional picture; belongs separate perf run; cloth look held by figure_r41_cloth
 set window 1280 720
 set autostart on
 set speed 6
@@ -17,12 +19,20 @@ setup peace
 weather clear
 setup hero_at 301 201
 setup wear 2 578
+key space
 wait 2s
 wind 45 4 0.5
 cloth off
 wait 8s
+print render.cloth_figures
+# expect: the probe's cloth-off state really runs no cloth (else it measures nothing);
+# source: TESTING.md's `cloth` step (render.cloth_figures).
+expect render.cloth_figures.running == 0
 cloth on
 wait 8s
+print render.cloth_figures
+# expect: cloth on moves figures (the avatar wears a robe); source: the same.
+expect render.cloth_figures.running >= 1
 cloth off
 wait 4s
 wind off

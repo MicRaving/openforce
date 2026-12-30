@@ -32,6 +32,9 @@ pub struct CueDef {
     /// 0/absent on the effects one (`CAppSound::PlayDrw` -> `CreateSample3D(path, atmo)`,
     /// `0x005BE530`; `SOUND-01-32`).
     pub atmo: bool,
+    /// The cue's `Length` in seconds, 0 without one: how long a play keeps farther plays of the
+    /// same file away (`SOUND-01-31`), not the recording's own length.
+    pub length: f32,
 }
 
 /// The cues of `DrwSound.lua` (battle, spell, work, footstep and object cues alike).
@@ -105,6 +108,11 @@ impl CueTable {
     /// A cue by name.
     pub fn get(&self, name: &str) -> Option<&CueDef> {
         self.cues.get(&name.to_ascii_lowercase())
+    }
+
+    /// Put a cue of ours beside the script's (`crate::variety`).
+    pub fn insert(&mut self, name: &str, def: CueDef) {
+        self.cues.insert(name.to_ascii_lowercase(), def);
     }
 
     /// Every cue in name order.
@@ -226,6 +234,7 @@ fn parse_cue(body: &str) -> Option<CueDef> {
         falloff_min: number_after(body, "FallOffMin").unwrap_or(15.0),
         falloff_max: number_after(body, "FallOffMax").unwrap_or(100.0),
         atmo: number_after(body, "Atmo").unwrap_or(0.0) != 0.0,
+        length: number_after(body, "Length").unwrap_or(0.0),
     })
 }
 
@@ -374,6 +383,15 @@ pub fn voice_cues(model_name: &str, voice: Voice) -> Vec<String> {
             out.push(format!("battle_hero_{sex}_{v}"));
         }
         "npc" | "boss" | "animal" => {
+            // Two animal libraries name another animal's cues (`object_figure_init.lua`): the
+            // buffalo the cattle's, the moose's death the deer's (SOUND-01-50).
+            match (second, voice) {
+                ("buffalo", Voice::Scream | Voice::Die) => {
+                    out.push(format!("battle_npc_cattle_{v}"));
+                }
+                ("moose", Voice::Die) => out.push(format!("battle_npc_deer_{v}")),
+                _ => {}
+            }
             out.push(format!("battle_npc_{second}_{v}"));
             // The animals' cue names drop the habitat word of the mesh (`swine_clean`).
             if second == "swine" {
@@ -426,6 +444,14 @@ impl SoundSystem {
         let spatial = CueSpatial::new(def.volume, def.falloff_min, def.falloff_max)?;
         let n = def.files.len();
         let first = self.pick_file(n);
+        // Ours (SOUND-01-48): a slight pitch change, drawn once per play from its own stream.
+        let spread = crate::variety::pitch_spread(cue);
+        let pitch = if self.varied && !looped && spread > 0.0 {
+            use sf_audio::stream::Pick;
+            1.0 + spread * (self.pitches.pick(2001) as f32 / 1000.0 - 1.0)
+        } else {
+            1.0
+        };
         let mut last = None;
         for step in 0..n {
             let Some(file) = def.files.get((first + step) % n) else {
@@ -434,14 +460,19 @@ impl SoundSystem {
             if file.contains("silence") {
                 return Ok(None);
             }
-            match self.play_cue_at_voiced(
-                CueKind::Sample,
-                file,
-                position,
-                spatial,
-                looped,
-                def.atmo,
-            ) {
+            let played = self
+                .world_request(CueKind::Sample, file, position, spatial, looped, def.atmo)
+                .and_then(|mut request| {
+                    request.pitch = pitch;
+                    request.lock_seconds = def.length;
+                    if looped {
+                        // Ours: a bed is one looping voice for the cue, where the engine plays the
+                        // file again and again; moving it must not wait for its own lock.
+                        request.sound_key = None;
+                    }
+                    self.play_clip(request)
+                });
+            match played {
                 Ok(voice) => return Ok(Some(voice)),
                 Err(e) => last = Some(e),
             }
@@ -478,7 +509,7 @@ local Data = {
 	FallOffMin=10,
 	FallOffMax=80,
 	},
-	water = {File = "water", Volume=0.6, FallOffMin=2, FallOffMax=25, Atmo=1},
+	water = {File = "water", Volume=0.6, FallOffMin=2, FallOffMax=25, Length = 3.0, Atmo=1},
 	lava = {File = "lava", Atmo = 0},
 }
 "#;
@@ -545,6 +576,15 @@ local Data = {
                 Voice::Attack
             ),
             ["battle_hero_m_attack"]
+        );
+        // The buffalo and the moose use another animal's cues first (SOUND-01-50).
+        assert_eq!(
+            voice_cues("figure_animal_buffalo_normal", Voice::Scream)[0],
+            "battle_npc_cattle_scream"
+        );
+        assert_eq!(
+            voice_cues("figure_animal_moose_normal", Voice::Die)[0],
+            "battle_npc_deer_die"
         );
     }
 

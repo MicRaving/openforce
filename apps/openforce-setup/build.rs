@@ -18,14 +18,21 @@ fn main() {
             version: env!("CARGO_PKG_VERSION"),
         },
     );
-    embed_included_mod(&root);
+    let assets = root.join("assets");
+    // The mod (`src/included.rs`, written as one `.ofpak`) and the extra recordings
+    // (`src/audio_extra.rs`, written as they are).
+    embed_folder(
+        &assets.join("mods").join("restored-content"),
+        "included_mod.rs",
+    );
+    embed_folder(&assets.join("audio_extra"), "audio_extra.rs");
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-/// Every file of `assets/mods/restored-content/` as `(path under the mod, bytes)`, in path order:
-/// `src/included.rs` includes the generated list and writes the files as one `.ofpak` package. A
-/// tree without the folder (a source package) embeds nothing, and the setup then offers no mod.
-fn embed_included_mod(root: &std::path::Path) {
+/// Every file of `dir` as `(path under it, bytes)`, in path order, as the list `FILES` in
+/// `$OUT_DIR/<out>`, which a module includes. A tree without the folder (a source package) embeds
+/// nothing, and the setup then has nothing to write.
+fn embed_folder(dir: &std::path::Path, out: &str) {
     use std::fmt::Write;
     fn walk(
         dir: &std::path::Path,
@@ -44,9 +51,8 @@ fn embed_included_mod(root: &std::path::Path) {
             }
         }
     }
-    let dir = root.join("assets").join("mods").join("restored-content");
     let mut files = Vec::new();
-    walk(&dir, &dir, &mut files);
+    walk(dir, dir, &mut files);
     files.sort();
     let mut text = String::from("pub static FILES: &[(&str, &[u8])] = &[\n");
     for (rel, path) in &files {
@@ -57,8 +63,7 @@ fn embed_included_mod(root: &std::path::Path) {
         );
     }
     text.push_str("];\n");
-    let out =
-        std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("included_mod.rs");
+    let out = std::path::Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join(out);
     let _ = std::fs::write(out, text);
     println!("cargo:rerun-if-changed={}", dir.display());
 }

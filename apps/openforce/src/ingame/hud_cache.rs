@@ -47,6 +47,7 @@ pub(super) fn sweep_rts_view(n: u32) -> sf_ui::rtspanel::RtsView {
                 0 => ActionIcon::ClaimRune {
                     race: u8::try_from(n % 6 + 1).unwrap_or(1),
                     rune: n.is_multiple_of(2),
+                    possible: n.is_multiple_of(5),
                 },
                 1 => ActionIcon::ClaimHeroRune {
                     rune: n % 4 < 2,
@@ -81,9 +82,9 @@ pub(super) fn sweep_rts_view(n: u32) -> sf_ui::rtspanel::RtsView {
             .collect(),
         progress: u8::try_from(n * 7 % 100).unwrap_or(0),
         race: Some(u8::try_from(n % 4).unwrap_or(0) + 1),
+        monument_race: None,
     });
     RtsView {
-        confirm: None,
         building: None,
         building_kind: None,
         building_rev: 0,
@@ -156,6 +157,10 @@ pub(super) struct PaintCtx<'a> {
     /// The world's tick: the cutscene's slide and its subtitle's clock are the screen's
     /// ([`crate::cutscene::CutsceneScreen`]).
     pub(super) tick: u64,
+    /// The world a shown tooltip's live numbers come from (a plan's counts, swarm and
+    /// met/unmet colours), and the local player's avatar figure for its stock side.
+    pub(super) world: Option<&'a World>,
+    pub(super) hero: u16,
 }
 
 /// How a painting pass goes about it.
@@ -206,6 +211,8 @@ pub(super) struct ZoneKeys {
     pub(super) map: MapKey,
     /// A hash of the notice's words.
     pub(super) notice: u64,
+    /// The info text's box (UI-01-361).
+    pub(super) info: u64,
     /// The seven resource amounts of the top bar.
     pub(super) resources: [u64; 7],
     /// The RTS panel's title line.
@@ -307,6 +314,7 @@ impl ZoneKeys {
                 picture: input.minimap_picture,
             },
             notice: hash_of(state.notice.as_str()),
+            info: hash_of(&state.info),
             resources: std::array::from_fn(|i| {
                 u64::from(state.resources.get(i).copied().unwrap_or(0))
                     | state
@@ -322,7 +330,7 @@ impl ZoneKeys {
             rts_buttons,
             spells,
             spell_art,
-            multi: hash_of(state.multi.as_slice()),
+            multi: hash_of(state.multi.as_slice()) ^ (u64::from(state.multi_overflow) << 63),
             status: status_key(state),
             menu,
             pics,
@@ -428,6 +436,20 @@ fn rts_keys(
     (title, lines, bar, monument.finish(), queue_bar, buttons)
 }
 
+/// The part of the build menu's look that follows the pointer (PERF-01-R27-perf207-8). It is no
+/// part of the windows' key: each of these repaints the few boxes it is drawn in, not the menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BuildPointer {
+    /// The plan under the pointer: the footer names it.
+    pub(super) plan: Option<usize>,
+    /// The plan whose button wears its pressed face (held down, the pointer still on it).
+    pub(super) pressed: Option<usize>,
+    /// The queue place under the pointer: its white frame, and the footer names it.
+    pub(super) place: Option<usize>,
+    /// The global build menu button is under the pointer, and held down.
+    pub(super) button: (bool, bool),
+}
+
 /// The HUD picture kept between frames, what it was painted from, and what changed in it.
 pub(super) struct HudCache {
     pub(super) viewport: (u32, u32),
@@ -438,6 +460,8 @@ pub(super) struct HudCache {
     pub(super) windows: u64,
     /// The rectangles the windows covered when the picture was painted (surface pixels).
     pub(super) windows_at: Vec<Rect>,
+    /// What the pointer did to the build menu and its button when the picture was painted.
+    pub(super) build_pointer: BuildPointer,
     pub(super) zones: ZoneKeys,
     pub(super) pointer: Option<(i32, i32)>,
     /// The quest step whose text the window showed for the pointer.
@@ -479,10 +503,11 @@ pub(super) struct HudCache {
     /// or hero button changed; PERF-01-70).
     pub(super) pending: Vec<Rect>,
     /// While a cutscene runs: what its screen showed when the picture was painted (a hash of its
-    /// key: the bars' height and the subtitle's line) and the boxes it painted (surface pixels).
-    /// The next line or slide step repaints only what those cover, old and new
-    /// ([`GameUi::cutscene_layer`]); `None` while the HUD is the picture.
-    pub(super) cutscene: Option<(u64, Vec<Rect>)>,
+    /// key: the bars' height and the subtitle's line, and the portrait picture's revision) and the
+    /// boxes it painted (surface pixels). The next line, slide step or portrait step repaints
+    /// only what those cover, old and new ([`GameUi::cutscene_layer`]); `None` while the HUD is
+    /// the picture.
+    pub(super) cutscene: Option<(u64, u64, Vec<Rect>)>,
 }
 
 /// What the HUD's repaints did since the process began (the scenario probe `hud.repaints`, always
@@ -535,6 +560,7 @@ impl HudCache {
             key: self.key,
             windows: self.windows,
             windows_at: self.windows_at.clone(),
+            build_pointer: self.build_pointer,
             zones: self.zones.clone(),
             pointer: self.pointer,
             window_hover: self.window_hover,

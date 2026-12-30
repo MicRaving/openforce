@@ -41,12 +41,14 @@ fn free_game_seats(stem: &str, close_seats: bool) -> Option<Shell> {
         return None;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -103,7 +105,7 @@ fn free_game_seats(stem: &str, close_seats: bool) -> Option<Shell> {
     }
     panel.act(sf_ui::FreeGameAction::Box(Combo::Difficulty));
     panel.act(sf_ui::FreeGameAction::Pick(Combo::Difficulty, 0));
-    panel.act(sf_ui::FreeGameAction::PickHero(0));
+    panel.choose_first_ready_made();
     let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
         panic!("the free game starts");
     };
@@ -205,12 +207,22 @@ fn free_base_seats(stem: &str, close_seats: bool) -> Option<(Shell, Cell, u16, C
     Some((shell, human_start, first.0, first.1))
 }
 
-/// Place mine `kind` at `site` through the app (the plan chosen, the ground clicked), with the
-/// crew walked into the site's sector first (ours asks for a builder in it, RTS-01-10).
-fn place_mine(shell: &mut Shell, site: Cell) -> Option<String> {
+/// Place mine kind 14 at the site `site_for` picks for the plan's start turn (0x00A379B0: within
+/// 20 degrees of the building's front plus its `AngleOffset`) through the app (the plan chosen,
+/// the ground clicked), with the crew walked into the site's sector first (ours asks for a
+/// builder in it, RTS-01-10).
+fn place_mine(
+    shell: &mut Shell,
+    site_for: impl FnOnce(&sf_game::World, u16) -> Cell,
+) -> Option<String> {
     use sf_ui::rtspanel::RtsAction;
+    let site;
     {
         let game = shell.game.as_deref_mut().unwrap();
+        game.select_all_workers(1);
+        game.rts_action(RtsAction::Place(14));
+        assert_eq!(game.rts_placing(), Some(14), "the mine plan is chosen");
+        site = site_for(game.world_ref(), game.placing_angle());
         let sector = game.world_ref().grid.sector(site);
         let crew = game.selected_workers();
         for w in &crew {
@@ -227,14 +239,6 @@ fn place_mine(shell: &mut Shell, site: Cell) -> Option<String> {
                 break;
             }
         }
-        let game = shell.game.as_deref_mut().unwrap();
-        game.select_all_workers(1);
-        game.rts_action(RtsAction::Place(14));
-        assert_eq!(
-            shell.game.as_deref().unwrap().rts_placing(),
-            Some(14),
-            "the mine plan is chosen"
-        );
         // The click is "used" even when the placement is refused: the record is the proof.
     }
     shell.game.as_deref_mut().unwrap().place_chosen(site);
@@ -302,14 +306,17 @@ fn build_menu_centre(area: sf_ui::hud::Area) -> (f32, f32) {
     ((x + w as i32 / 2) as f32, (y + h as i32 / 2) as f32)
 }
 
-/// F4-8: a stone another player holds. The window's claim button is enabled by the claim's own
-/// distance test and nothing else - the engine's refresh `0x00A4FBB0` greys it on
-/// `0x0096A209 >= 0xb` only; the enemies-by-the-stone test lives inside the claim
-/// (`0x006B8D60`, 12 cells and a route under 13) and answers the command. A refused claim must
-/// name its reason in the window's line; a claim with no guard takes the stone at once
-/// (`0x006A1700`, the owner switch; `0x00755740` then writes the slot power).
+/// F4-8, corrected by FACTION-02-R4: in a real free game, a stone another player holds is not
+/// claimed even with the hero beside it - the validator's first test is the slot's owner
+/// (`0x006B8D60`) and the window enables the claim on a pass only (`0x00A4FBB0`). Once the blows'
+/// reset (`0x006BB6E0`) has made the stone nobody's, the claim is enabled by its reach, the
+/// enemies by the stone (12 cells and a route under 13) answer the command with a named reason,
+/// and with no guard the click takes the stone (`0x006A1700`; `0x00755740` writes the slot power).
+///
+/// Retired 2026-12-22: `the_claim_of_a_held_stone_is_in_reach_only_and_a_refusal_names_its_reason`,
+/// which expected the take from the holder (RTS-01-50's misreading).
 #[test]
-fn the_claim_of_a_held_stone_is_in_reach_only_and_a_refusal_names_its_reason() {
+fn a_held_stone_refuses_the_claim_and_a_freed_one_goes_by_reach_and_guard() {
     use sf_ui::rtspanel::RtsAction;
     let Some((mut shell, start, _, _)) = free_base("Coop_05_light") else {
         return;
@@ -342,25 +349,60 @@ fn the_claim_of_a_held_stone_is_in_reach_only_and_a_refusal_names_its_reason() {
         "the held stone {:?}, hero at {hero_cell:?}, guard {guard:?}",
         target
     );
+    // Held: the claim is greyed and a click on it leaves the stone with its holder.
+    let held = {
+        let game = shell.game.as_deref_mut().unwrap();
+        game.select_monument(Some(target.0));
+        let view = game.rts_view();
+        let index = view
+            .buttons
+            .iter()
+            .position(|b| b.action == RtsAction::Claim)
+            .expect("the claim button of a stone another player holds");
+        assert!(!view.buttons[index].enabled, "a held stone offers no claim");
+        index
+    };
+    click_canvas(&mut shell, rts_button_centre(held));
+    for _ in 0..3 {
+        shell.tick();
+    }
     let game = shell.game.as_deref_mut().unwrap();
+    let stone = game
+        .world_for_script()
+        .rts
+        .monuments
+        .get_mut(&target.0)
+        .unwrap();
+    assert_eq!(stone.owner, 2, "the click took nothing from the holder");
+    // Freed, as the blows' reset leaves it.
+    stone.owner = 0;
+    stone.power = 0;
+    let guard = {
+        let w = game.world_ref();
+        let f = w.figure(game.hero()).expect("the hero").clone();
+        w.monument_guard(&f, target.0)
+    };
     game.select_monument(Some(target.0));
     let view = game.rts_view();
     let index = view
         .buttons
         .iter()
         .position(|b| b.action == RtsAction::Claim)
-        .expect("the claim button of a stone another player holds");
+        .expect("the claim button of a free stone");
     let button = view.buttons.get(index).cloned().unwrap();
-    assert!(
-        button.enabled,
-        "the hero is in reach: the engine's window greys the claim by the distance test alone \
-         (0x00A4FBB0), not by the enemy scan"
-    );
+    // The race's rune place runs the whole claim test (0x00A4FBB0 -> 0x006B8D60), the enemy scan
+    // included. Until ui218 this asserted the distance alone, which is the bindstone's branch.
     assert_eq!(
-        !button.alerts.is_empty(),
+        button.enabled,
+        guard.is_none(),
+        "in reach of a free stone the enemies alone refuse the claim"
+    );
+    let enemies = &game.rts_texts().enemies_tip;
+    assert_eq!(
+        &button.tip == enemies,
         guard.is_some(),
-        "the tooltip names the enemy by the stone exactly when one blocks the claim: {:?}",
-        button.alerts
+        "the hint names the enemies exactly when they block the claim: {:?}",
+        button.tip
     );
     click_canvas(&mut shell, rts_button_centre(index));
     for _ in 0..3 {
@@ -381,15 +423,15 @@ fn the_claim_of_a_held_stone_is_in_reach_only_and_a_refusal_names_its_reason() {
     match guard {
         // Enemies by the stone: the claim refuses and the window says why.
         Some(_) => {
-            assert_eq!(owner, Some(2), "a guarded stone stays its holder's");
+            assert_eq!(owner, Some(0), "a guarded stone stays nobody's");
             assert!(
-                lines.iter().any(|l| l.contains("Enemies are near")),
+                lines.iter().any(|l| l.contains("Enemies are")),
                 "the refusal names its reason in the window's line: {lines:?}"
             );
         }
         // No enemy in the claim's area: the click takes the stone outright.
         None => {
-            assert_eq!(owner, Some(1), "the claim took the stone from its holder");
+            assert_eq!(owner, Some(1), "the claim took the free stone");
         }
     }
 }
@@ -566,7 +608,7 @@ fn a_mine_at_the_iron_ore_delivers_iron() {
     let Some((mut shell, start, _, _)) = free_base("Coop_05_light") else {
         return;
     };
-    let (ore, ore_amount, site) = {
+    let (ore, ore_amount) = {
         let w = shell.game.as_deref().unwrap().world_ref();
         let (_, ore, amount) = nearest_iron(w, start).expect("Coop_05_light has iron ore");
         println!(
@@ -575,8 +617,11 @@ fn a_mine_at_the_iron_ore_delivers_iron() {
             start.y,
             sf_game::buildings::engine_distance(ore, start)
         );
-        // The nearest site to the ore that fits: it keeps open ground all round
-        // (RTS-01-129), and the ore itself is blocked ground.
+        (ore, amount)
+    };
+    let notice = place_mine(&mut shell, |w, angle| {
+        // The nearest site to the ore that fits at the plan's start turn (0x00A379B0): it keeps
+        // open ground all round (RTS-01-129), and the ore itself is blocked ground.
         let mut best = None;
         for dx in -20i32..=20 {
             for dy in -20i32..=20 {
@@ -587,7 +632,7 @@ fn a_mine_at_the_iron_ore_delivers_iron() {
                     continue;
                 };
                 let c = Cell::new(x, y);
-                if !w.site_free(14, c, 0) {
+                if !w.site_free(14, c, angle) {
                     continue;
                 }
                 let d = sf_game::buildings::engine_distance(c, ore);
@@ -596,18 +641,15 @@ fn a_mine_at_the_iron_ore_delivers_iron() {
                 }
             }
         }
-        (
-            ore,
-            amount,
-            best.map(|(_, c)| c)
-                .expect("a free site within the search's 30"),
-        )
-    };
-    println!(
-        "mine site {site:?}, {} cells from the ore",
-        sf_game::buildings::engine_distance(site, ore)
-    );
-    let notice = place_mine(&mut shell, site);
+        let site = best
+            .map(|(_, c)| c)
+            .expect("a free site within the search's 30");
+        println!(
+            "mine site {site:?}, {} cells from the ore",
+            sf_game::buildings::engine_distance(site, ore)
+        );
+        site
+    });
     assert!(
         notice.is_none(),
         "a mine at the ore has work in reach: no 'nothing to gather' line ({notice:?})"
@@ -680,11 +722,16 @@ fn a_mine_with_no_iron_in_reach_is_accepted_and_delivers_nothing() {
             d > sf_game::rts::workers::SEARCH_RADIUS,
             "the playtester's cell has no ore within the search's 30"
         );
-        assert!(w.site_free(14, their, 0), "the site is free");
     }
     // The player is told at the one moment the mine can still be moved: the engine's placement
     // does not look for a deposit (0x006F9512), so this line is ours (F4-10's "refusal text").
-    let notice = place_mine(&mut shell, their);
+    let notice = place_mine(&mut shell, |w, angle| {
+        assert!(
+            w.site_free(14, their, angle),
+            "the site is free at the plan's start turn"
+        );
+        their
+    });
     assert!(
         notice.as_deref().is_some_and(|n| n.contains("iron ore")),
         "the placement says the mine has no iron ore in reach: {notice:?}"
@@ -845,27 +892,50 @@ fn walk_human_build_tree(by_monument: bool) {
             if built.contains(&kind) {
                 continue;
             }
-            let (met, site) = {
-                let game = shell.game.as_deref().unwrap();
-                let w = game.world_ref();
-                (
-                    w.building_requirement_met(1, kind),
-                    // The site goes by the **crew**, not by the monument: a player builds where his
-                    // workers stand. A crew that has to cross the whole finished base crawls (five
-                    // builders shoving through 18 buildings moved 0-6 cells in 2000 ticks) and the
-                    // map's creep camps catch it on the way (the Academy's crew of the base's
-                    // 19th plan died at +8000 ticks with the site's `build_up` untouched).
-                    (!by_monument)
-                        .then(|| free_site_near(w, kind, crew_cell))
-                        .flatten()
-                        .or_else(|| free_site_near(w, kind, monument))
-                        .or_else(|| free_site_near(w, kind, start))
-                        .or_else(|| free_site_anywhere(w, kind, monument)),
-                )
+            let met = {
+                let w = shell.game.as_deref().unwrap().world_ref();
+                w.building_requirement_met(1, kind)
             };
             if !met {
                 continue;
             }
+            {
+                let game = shell.game.as_deref_mut().unwrap();
+                // The whole crew builds, the busy ones too, as a box selection takes them.
+                let crew: Vec<u16> = {
+                    let w = game.world_ref();
+                    w.figures()
+                        .filter(|(i, f)| f.owner == 1 && w.is_worker(*i))
+                        .map(|(i, _)| i)
+                        .collect()
+                };
+                game.select_many(crew);
+                game.rts_action(RtsAction::Place(kind));
+            }
+            let armed = shell.game.as_deref().unwrap().rts_placing();
+            assert_eq!(
+                armed,
+                Some(kind),
+                "the plan {kind} arms with its requirement met"
+            );
+            // The plan is chosen before the site: its choice sets the preview's start turn
+            // (0x00A379B0: within 20 degrees of the building's front plus its AngleOffset), and
+            // the site must fit at that turn.
+            let angle = shell.game.as_deref().unwrap().placing_angle();
+            let site = {
+                let w = shell.game.as_deref().unwrap().world_ref();
+                // The site goes by the **crew**, not by the monument: a player builds where his
+                // workers stand. A crew that has to cross the whole finished base crawls (five
+                // builders shoving through 18 buildings moved 0-6 cells in 2000 ticks) and the
+                // map's creep camps catch it on the way (the Academy's crew of the base's
+                // 19th plan died at +8000 ticks with the site's `build_up` untouched).
+                (!by_monument)
+                    .then(|| free_site_near(w, kind, crew_cell, angle))
+                    .flatten()
+                    .or_else(|| free_site_near(w, kind, monument, angle))
+                    .or_else(|| free_site_near(w, kind, start, angle))
+                    .or_else(|| free_site_anywhere(w, kind, monument, angle))
+            };
             let Some(site) = site else {
                 println!("kind {kind}: the requirement stands but no free site is left");
                 continue;
@@ -907,25 +977,6 @@ fn walk_human_build_tree(by_monument: bool) {
                     }
                 }
             }
-            {
-                let game = shell.game.as_deref_mut().unwrap();
-                // The whole crew builds, the busy ones too, as a box selection takes them.
-                let crew: Vec<u16> = {
-                    let w = game.world_ref();
-                    w.figures()
-                        .filter(|(i, f)| f.owner == 1 && w.is_worker(*i))
-                        .map(|(i, _)| i)
-                        .collect()
-                };
-                game.select_many(crew);
-                game.rts_action(RtsAction::Place(kind));
-            }
-            let armed = shell.game.as_deref().unwrap().rts_placing();
-            assert_eq!(
-                armed,
-                Some(kind),
-                "the plan {kind} arms with its requirement met (site {site:?})"
-            );
             shell.game.as_deref_mut().unwrap().place_chosen(site);
             let notice = shell
                 .game
@@ -997,8 +1048,10 @@ fn walk_human_build_tree(by_monument: bool) {
     );
 }
 
-/// The nearest free site for `kind` around `near`, in the sector of `near`, searched in rings.
-fn free_site_near(world: &sf_game::World, kind: u8, near: Cell) -> Option<Cell> {
+/// The nearest free site for `kind` around `near`, in the sector of `near`, searched in rings,
+/// for a plan whose preview is turned by `angle` (0x00A379B0: the preview starts turned within 20
+/// degrees of the building's front plus its `AngleOffset`, so the site must fit at that turn).
+fn free_site_near(world: &sf_game::World, kind: u8, near: Cell, angle: u16) -> Option<Cell> {
     let sector = world.grid.sector(near);
     for ring in 1..=60i32 {
         for dy in -ring..=ring {
@@ -1013,7 +1066,7 @@ fn free_site_near(world: &sf_game::World, kind: u8, near: Cell) -> Option<Cell> 
                     continue;
                 };
                 let c = Cell::new(x, y);
-                if world.grid.sector(c) == sector && world.site_free(kind, c, 0) {
+                if world.grid.sector(c) == sector && world.site_free(kind, c, angle) {
                     return Some(c);
                 }
             }
@@ -1023,8 +1076,8 @@ fn free_site_near(world: &sf_game::World, kind: u8, near: Cell) -> Option<Cell> 
 }
 
 /// The nearest free site for `kind` around `near`, whatever its sector (the builders are walked
-/// there first).
-fn free_site_anywhere(world: &sf_game::World, kind: u8, near: Cell) -> Option<Cell> {
+/// there first), at the plan's preview turn `angle` (0x00A379B0).
+fn free_site_anywhere(world: &sf_game::World, kind: u8, near: Cell, angle: u16) -> Option<Cell> {
     for ring in 1..=90i32 {
         for dy in -ring..=ring {
             for dx in -ring..=ring {
@@ -1038,7 +1091,7 @@ fn free_site_anywhere(world: &sf_game::World, kind: u8, near: Cell) -> Option<Ce
                     continue;
                 };
                 let c = Cell::new(x, y);
-                if world.site_free(kind, c, 0) {
+                if world.site_free(kind, c, angle) {
                     return Some(c);
                 }
             }
@@ -1047,20 +1100,23 @@ fn free_site_anywhere(world: &sf_game::World, kind: u8, near: Cell) -> Option<Ce
     None
 }
 
-/// Place `kind` at `site` through the app (the plan chosen, the ground clicked) and tick until a
-/// complete building of that kind stands. Returns its index.
-fn place_and_finish(shell: &mut Shell, kind: u8, site: Cell) -> u16 {
+/// Choose `kind` on the worker row (the plan is armed) and return the start turn of its preview
+/// (0x00A379B0: within 20 degrees of the building's own front plus its `AngleOffset`), the angle
+/// a site must fit. `None` when the plan does not arm (requirement, board).
+fn arm_plan_turn(shell: &mut Shell, kind: u8) -> Option<u16> {
     use sf_ui::rtspanel::RtsAction;
-    {
-        let game = shell.game.as_deref_mut().unwrap();
-        game.select_all_workers(1);
-        game.rts_action(RtsAction::Place(kind));
-        assert_eq!(
-            shell.game.as_deref().unwrap().rts_placing(),
-            Some(kind),
-            "the plan {kind} is chosen"
-        );
+    let game = shell.game.as_deref_mut().unwrap();
+    game.select_all_workers(1);
+    game.rts_action(RtsAction::Place(kind));
+    if game.rts_placing() != Some(kind) {
+        return None;
     }
+    Some(game.placing_angle())
+}
+
+/// Place the armed plan at `site` (the ground clicked) and tick until a complete building of
+/// `kind` stands. Returns its index.
+fn place_armed_and_finish(shell: &mut Shell, kind: u8, site: Cell) -> u16 {
     let placed = shell.game.as_deref_mut().unwrap().place_chosen(site);
     println!("placing {kind} at {site:?}: {placed}");
     for _ in 0..40_000 {
@@ -1088,14 +1144,15 @@ fn workers_ordered_onto_a_finished_building_fill_its_places() {
     let Some((mut shell, start, _, monument)) = free_base("Coop_05_light") else {
         return;
     };
+    let angle = arm_plan_turn(&mut shell, 4).expect("the woodcutter's hut plan is chosen");
     let site = {
         let w = shell.game.as_deref().unwrap().world_ref();
-        free_site_near(w, 4, monument).or_else(|| free_site_near(w, 4, start))
+        free_site_near(w, 4, monument, angle).or_else(|| free_site_near(w, 4, start, angle))
     };
     let Some(site) = site else {
         panic!("a free site for a woodcutter's hut near the monument");
     };
-    let hut = place_and_finish(&mut shell, 4, site);
+    let hut = place_armed_and_finish(&mut shell, 4, site);
     let (max, before) = {
         let w = shell.game.as_deref().unwrap().world_ref();
         let r = w.rts.records.get(&hut).expect("the hut");
@@ -1433,7 +1490,7 @@ fn a_held_stone_is_claimed_by_its_claimer_and_emptied_by_blows_is_nobodys() {
             .buttons
             .iter()
             .find(|b| b.action == RtsAction::Claim)
-            .map(|b| (b.enabled, b.alerts.clone()));
+            .map(|b| (b.enabled, b.ext));
         (owner, power, view.lines.clone(), claim)
     };
     println!(
@@ -1452,14 +1509,15 @@ fn a_held_stone_is_claimed_by_its_claimer_and_emptied_by_blows_is_nobodys() {
         lines.iter().any(|l| l.contains("Not claimed")),
         "the panel shows the free stone the engine made: {lines:?}"
     );
-    // The button is greyed by reach alone (`0x00A4FBB0`); the enemies by the stone are its red
-    // line and the command's refusal (`0x006B8D60`). The claim of the stone the blows emptied
-    // gives it to the claimer when nothing guards it - the same rule as a held stone's claim.
-    let Some((enabled, alerts)) = claim else {
+    // The rune place refuses while enemies stand by the stone (0x00A4FBB0 -> 0x006B8D60), and the
+    // window's line names them. The claim of the stone the blows emptied gives it to the claimer
+    // when nothing guards it - the same rule as a held stone's claim.
+    let Some((enabled, _)) = claim else {
         panic!("the free stone offers the claim: {lines:?}");
     };
-    println!("the claim of the emptied stone: enabled {enabled}, alerts {alerts:?}");
-    assert!(enabled, "the hero is in reach: the claim button is enabled");
+    let guarded = lines.iter().any(|l| l.contains("Enemies are"));
+    println!("the claim of the emptied stone: enabled {enabled}, guarded {guarded}");
+    assert_eq!(enabled, !guarded, "in reach, only the enemies refuse");
     let index = {
         let game = shell.game.as_deref_mut().unwrap();
         game.rts_view()
@@ -1481,11 +1539,8 @@ fn a_held_stone_is_claimed_by_its_claimer_and_emptied_by_blows_is_nobodys() {
         )
     };
     println!("after the claim: owner {owner:?}, panel {note:?}");
-    // The validator's refusal (12 cells, 0x006B8D60) is the red line the button showed before the
-    // click; the panel's own note of it is gone within the three ticks (the seat's soldiers
-    // that stand at its stone - its scouts, AI-01-36 - make the stone guarded).
-    let refused = alerts.iter().any(|a| a.contains("Enemies are near"))
-        || note.iter().any(|l| l.contains("Enemies are near"));
+    // The seat's soldiers that stand at its stone - its scouts, AI-01-36 - make it guarded.
+    let refused = guarded || note.iter().any(|l| l.contains("Enemies are"));
     if refused {
         assert_eq!(
             owner,
@@ -1553,12 +1608,14 @@ fn eloni_shell_at(source: PathBuf) -> Option<Shell> {
         return None;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -1642,38 +1699,6 @@ fn a_mine_at_elonis_iron_delivers_the_iron_a_recruit_needs() {
         Some(sf_game::rts::Resource::Iron),
         "the playtest's cell has no iron within 30 (the hint the save reported)"
     );
-    // A free mine site within 2 cells of the ore, in the monument's sector (a builder's sector).
-    let site = {
-        let w = shell.game.as_deref().unwrap().world_ref();
-        let sector = w.grid.sector(monument_cell);
-        let mut best: Option<(u16, Cell)> = None;
-        for dx in -2i32..=2 {
-            for dy in -2i32..=2 {
-                let (Ok(x), Ok(y)) = (
-                    u16::try_from(i32::from(ore.x) + dx),
-                    u16::try_from(i32::from(ore.y) + dy),
-                ) else {
-                    continue;
-                };
-                let c = Cell::new(x, y);
-                if !w.site_free(14, c, 0) || w.grid.sector(c) != sector {
-                    continue;
-                }
-                let d = sf_game::buildings::engine_distance(c, ore);
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, c));
-                }
-            }
-        }
-        best.map(|(_, c)| c)
-            .expect("a free mine site by Eloni's iron in the monument's sector")
-    };
-    println!(
-        "mine site {site:?}: {} cells from the ore, {} from the monument, sector {:?}",
-        sf_game::buildings::engine_distance(site, ore),
-        sf_game::buildings::engine_distance(site, monument_cell),
-        shell.game.as_deref().unwrap().world_ref().grid.sector(site)
-    );
     // The other goods for the recruit (not iron: that is what the mine is for).
     {
         let game = shell.game.as_deref_mut().unwrap();
@@ -1700,6 +1725,42 @@ fn a_mine_at_elonis_iron_delivers_the_iron_a_recruit_needs() {
         game.select_many(crew);
         game.rts_action(RtsAction::Place(14));
     }
+    // A free mine site within 2 cells of the ore, in the monument's sector (a builder's sector),
+    // at the plan's start turn (0x00A379B0: within 20 degrees of the building's front plus its
+    // AngleOffset).
+    let site = {
+        let game = shell.game.as_deref().unwrap();
+        let w = game.world_ref();
+        let angle = game.placing_angle();
+        let sector = w.grid.sector(monument_cell);
+        let mut best: Option<(u16, Cell)> = None;
+        for dx in -2i32..=2 {
+            for dy in -2i32..=2 {
+                let (Ok(x), Ok(y)) = (
+                    u16::try_from(i32::from(ore.x) + dx),
+                    u16::try_from(i32::from(ore.y) + dy),
+                ) else {
+                    continue;
+                };
+                let c = Cell::new(x, y);
+                if !w.site_free(14, c, angle) || w.grid.sector(c) != sector {
+                    continue;
+                }
+                let d = sf_game::buildings::engine_distance(c, ore);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, c));
+                }
+            }
+        }
+        best.map(|(_, c)| c)
+            .expect("a free mine site by Eloni's iron in the monument's sector")
+    };
+    println!(
+        "mine site {site:?}: {} cells from the ore, {} from the monument, sector {:?}",
+        sf_game::buildings::engine_distance(site, ore),
+        sf_game::buildings::engine_distance(site, monument_cell),
+        shell.game.as_deref().unwrap().world_ref().grid.sector(site)
+    );
     let before = {
         let w = shell.game.as_deref().unwrap().world_ref();
         w.rts.stocks.get(1).amount(0, good::IRON)
@@ -1823,14 +1884,7 @@ fn a_mine_at_elonis_iron_delivers_the_iron_a_recruit_needs() {
     );
     // The producer: the human category-0 workplace is the Forge (kind 75, one place;
     // `construction::workplace`, `producer_category`), built at the base and staffed.
-    let forge_site = {
-        let w = shell.game.as_deref().unwrap().world_ref();
-        // Beside the mine: Eloni's own base stands among the map's neutral creep camps (figures
-        // of owner 0 at (305..345, 139..159) pulled the workers into a fight and razed the mines
-        // and the forge in the diagnostic runs); a producer's place does not matter to the rule
-        // (only its worker count does, `World::producers`).
-        free_site_near(w, 75, site).expect("a free forge site by the mine")
-    };
+    let forge_site;
     {
         let game = shell.game.as_deref_mut().unwrap();
         let crew: Vec<u16> = {
@@ -1846,6 +1900,14 @@ fn a_mine_at_elonis_iron_delivers_the_iron_a_recruit_needs() {
         };
         game.select_many(crew);
         game.rts_action(RtsAction::Place(75));
+        // The plan's start turn (0x00A379B0) turns the footprint the site must fit.
+        let angle = game.placing_angle();
+        // Beside the mine: Eloni's own base stands among the map's neutral creep camps (figures
+        // of owner 0 at (305..345, 139..159) pulled the workers into a fight and razed the mines
+        // and the forge in the diagnostic runs); a producer's place does not matter to the rule
+        // (only its worker count does, `World::producers`).
+        forge_site = free_site_near(game.world_ref(), 75, site, angle)
+            .expect("a free forge site by the mine");
         assert!(game.place_chosen(forge_site), "the forge's placement click");
     }
     let mut staffed = false;
@@ -1924,11 +1986,12 @@ fn a_completed_site_leaves_no_builder_bound_to_it() {
     let Some((mut shell, _start, _, monument)) = free_base("Coop_05_light") else {
         return;
     };
+    let angle = arm_plan_turn(&mut shell, 4).expect("the woodcutter's hut plan is chosen");
     let site = {
         let w = shell.game.as_deref().unwrap().world_ref();
-        free_site_near(w, 4, monument).expect("a free hut site")
+        free_site_near(w, 4, monument, angle).expect("a free hut site")
     };
-    let hut = place_and_finish(&mut shell, 4, site);
+    let hut = place_armed_and_finish(&mut shell, 4, site);
     // The completion pass runs on the builders' own strokes: the one that laid the last brick
     // finishes at once, the others on their next stroke (job 18's dwell, 8 ticks at most).
     for _ in 0..200 {
@@ -2141,14 +2204,19 @@ fn a_left_click_on_a_building_beside_a_stone_selects_the_building() {
     };
     let viewport = (1280u32, 720u32);
     // A building site the stone's six-cell radius reaches: the click on it is the playtest's G4-11
-    // (a building beside a stone), and the first kind that fits there is the one built.
+    // (a building beside a stone), and the first kind that fits there is the one built. The plan
+    // is chosen first: its start turn (0x00A379B0: within 20 degrees of the building's front plus
+    // its AngleOffset) turns the footprint the site must fit.
     let (kind, site) = {
-        let game = shell.game.as_deref().unwrap();
-        let w = game.world_ref();
-        let sector = w.grid.sector(stone_cell);
         let mut found = None;
-        'kinds: for kind in [4u8, 2, 14, 75, 9, 7, 13] {
-            for dy in -7i32..=7 {
+        for kind in [4u8, 2, 14, 75, 9, 7, 13] {
+            let Some(angle) = arm_plan_turn(&mut shell, kind) else {
+                continue;
+            };
+            let game = shell.game.as_deref().unwrap();
+            let w = game.world_ref();
+            let sector = w.grid.sector(stone_cell);
+            'cells: for dy in -7i32..=7 {
                 for dx in -7i32..=7 {
                     let (Ok(x), Ok(y)) = (
                         u16::try_from(i32::from(stone_cell.x) + dx),
@@ -2157,15 +2225,19 @@ fn a_left_click_on_a_building_beside_a_stone_selects_the_building() {
                         continue;
                     };
                     let c = Cell::new(x, y);
-                    if w.grid.sector(c) != sector || !w.site_free(kind, c, 0) {
+                    if w.grid.sector(c) != sector || !w.site_free(kind, c, angle) {
                         continue;
                     }
                     if w.rts.monument_at(c) == Some(stone) {
                         found = Some((kind, c));
-                        break 'kinds;
+                        break 'cells;
                     }
                 }
             }
+            if found.is_some() {
+                break;
+            }
+            shell.game.as_deref_mut().unwrap().cancel_build();
         }
         found.expect("a free site within the stone's six cells")
     };
@@ -2173,7 +2245,7 @@ fn a_left_click_on_a_building_beside_a_stone_selects_the_building() {
         "kind {kind} at {site:?}, {} cells from the stone {stone} at {stone_cell:?}",
         sf_game::buildings::engine_distance(site, stone_cell)
     );
-    let building = place_and_finish(&mut shell, kind, site);
+    let building = place_armed_and_finish(&mut shell, kind, site);
     for _ in 0..50 {
         shell.tick();
     }
@@ -2692,7 +2764,11 @@ fn the_build_menu_closes_on_a_placement_and_stays_open_for_a_shift_placement() {
         );
     }
     let sites: Vec<Cell> = {
-        let w = shell.game.as_deref().unwrap().world_ref();
+        let game = shell.game.as_deref().unwrap();
+        let w = game.world_ref();
+        // The plan chosen by the menu click set the preview's start turn (0x00A379B0): the sites
+        // must fit at that turn.
+        let angle = game.placing_angle();
         let mut out: Vec<Cell> = Vec::new();
         for (dx, dy) in [
             (0i32, 0i32),
@@ -2707,7 +2783,7 @@ fn the_build_menu_closes_on_a_placement_and_stays_open_for_a_shift_placement() {
                 u16::try_from((i32::from(start.x) + dx).max(2)).unwrap_or(2),
                 u16::try_from((i32::from(start.y) + dy).max(2)).unwrap_or(2),
             );
-            if let Some(c) = free_site_near(w, kind, near).filter(|c| {
+            if let Some(c) = free_site_near(w, kind, near, angle).filter(|c| {
                 out.iter()
                     .all(|o| sf_game::buildings::engine_distance(*o, *c) > 8)
             }) {
@@ -2848,9 +2924,12 @@ fn the_global_build_menu_puts_the_worker_rows_plan_away() {
     };
     click_canvas(&mut shell, build_menu_centre(area));
     let site = {
-        let w = shell.game.as_deref().unwrap().world_ref();
-        free_site_near(w, kind, start)
-            .or_else(|| free_site_anywhere(w, kind, start))
+        let game = shell.game.as_deref().unwrap();
+        let w = game.world_ref();
+        // The menu's choice set the preview's start turn (0x00A379B0): the site must fit there.
+        let angle = game.placing_angle();
+        free_site_near(w, kind, start, angle)
+            .or_else(|| free_site_anywhere(w, kind, start, angle))
             .expect("a free site for the menu's plan")
     };
     let (px, py) = shell
@@ -2986,22 +3065,23 @@ fn the_worker_row_leaves_the_global_queue_and_the_idle_workers_alone() {
     };
     // A woodcutter's hut (kind 4) from the global menu, queued by a shift placement. No tick
     // runs in between, so it is still waiting.
-    let (worker, kind, queued_site) = {
+    let (worker, kind) = {
         let game = shell.game.as_deref_mut().unwrap();
         game.select_all_workers(1);
         let worker = *game.selected_workers().first().expect("a worker");
-        let kind = 4u8;
-        let site = free_site_near(game.world_ref(), kind, start)
-            .or_else(|| free_site_anywhere(game.world_ref(), kind, start))
-            .expect("a site");
-        (worker, kind, site)
+        (worker, 4u8)
     };
-    {
+    let queued_site = {
         let game = shell.game.as_deref_mut().unwrap();
         game.select(None);
         game.toggle_build_menu();
         game.choose_build(kind);
-    }
+        // The menu's choice set the preview's start turn (0x00A379B0): the site must fit there.
+        let angle = game.placing_angle();
+        free_site_near(game.world_ref(), kind, start, angle)
+            .or_else(|| free_site_anywhere(game.world_ref(), kind, start, angle))
+            .expect("a site")
+    };
     shell.event(
         LiveEvent::Key {
             key: LiveKey::Shift,
@@ -3046,11 +3126,12 @@ fn the_worker_row_leaves_the_global_queue_and_the_idle_workers_alone() {
     // The row's placement: that one worker builds, the idle ones stay idle.
     let site = {
         let game = shell.game.as_deref_mut().unwrap();
-        let site = free_site_near(game.world_ref(), kind, start)
-            .or_else(|| free_site_anywhere(game.world_ref(), kind, start))
-            .expect("a site");
         game.select(Some(worker));
         game.rts_action(RtsAction::Place(kind));
+        let angle = game.placing_angle();
+        let site = free_site_near(game.world_ref(), kind, start, angle)
+            .or_else(|| free_site_anywhere(game.world_ref(), kind, start, angle))
+            .expect("a site");
         assert!(game.place_chosen(site));
         site
     };
@@ -3091,9 +3172,12 @@ fn queue_two_huts(shell: &mut Shell, start: Cell) -> [Cell; 2] {
         game.toggle_build_menu();
         game.choose_build(kind);
     }
-    // Sites around the start, as the menu's own placement test picks them (clear of the panel).
+    // Sites around the start, as the menu's own placement test picks them (clear of the panel),
+    // at the preview's start turn (0x00A379B0) the choice set.
     let sites = {
-        let w = shell.game.as_deref().unwrap().world_ref();
+        let game = shell.game.as_deref().unwrap();
+        let w = game.world_ref();
+        let angle = game.placing_angle();
         let mut out: Vec<Cell> = Vec::new();
         for (dx, dy) in [
             (0i32, 0i32),
@@ -3108,7 +3192,7 @@ fn queue_two_huts(shell: &mut Shell, start: Cell) -> [Cell; 2] {
                 u16::try_from((i32::from(start.x) + dx).max(2)).unwrap_or(2),
                 u16::try_from((i32::from(start.y) + dy).max(2)).unwrap_or(2),
             );
-            if let Some(c) = free_site_near(w, kind, near).filter(|c| {
+            if let Some(c) = free_site_near(w, kind, near, angle).filter(|c| {
                 out.iter()
                     .all(|o| sf_game::buildings::engine_distance(*o, *c) > 8)
             }) {
@@ -3353,9 +3437,13 @@ fn a_right_click_takes_back_the_last_queued_plan_and_orders_nothing() {
     let before = hero_cell(&shell);
     // Free ground for the clicks, away from the hero.
     let ground = {
-        let w = shell.game.as_deref().unwrap().world_ref();
+        let game = shell.game.as_deref().unwrap();
+        let w = game.world_ref();
+        let angle = game.placing_angle();
         (8..=30u16)
-            .filter_map(|d| free_site_near(w, 4, Cell::new(before.x, before.y.saturating_sub(d))))
+            .filter_map(|d| {
+                free_site_near(w, 4, Cell::new(before.x, before.y.saturating_sub(d)), angle)
+            })
             .find(|c| sf_game::buildings::engine_distance(*c, before) >= 6)
             .expect("free ground")
     };
@@ -3396,7 +3484,6 @@ fn a_right_click_takes_back_the_last_queued_plan_and_orders_nothing() {
 /// left at one point of life and attacked by one of the computer seat's soldiers.
 #[test]
 fn a_razed_site_under_construction_is_named_on_the_notice_line() {
-    use sf_ui::rtspanel::RtsAction;
     let Some((mut shell, _, _, _)) = free_base_seats("Coop_05_light", false) else {
         return;
     };
@@ -3427,13 +3514,18 @@ fn a_razed_site_under_construction_is_named_on_the_notice_line() {
             "the hero joins the soldier"
         );
     }
-    let (kind, site) = {
+    let kind = {
         let w = shell.game.as_deref().unwrap().world_ref();
-        let kind = w
-            .building_plans(1, 1)
+        w.building_plans(1, 1)
             .first()
             .copied()
-            .expect("the human board holds a building");
+            .expect("the human board holds a building")
+    };
+    // The plan is chosen first: its start turn (0x00A379B0: within 20 degrees of the building's
+    // front plus its AngleOffset) turns the footprint the site must fit.
+    let angle = arm_plan_turn(&mut shell, kind).expect("the building plan is chosen");
+    let site = {
+        let w = shell.game.as_deref().unwrap().world_ref();
         let hero = w.avatar_of(1).expect("the avatar");
         let from = w.figure(hero).expect("hero").cell;
         let mut found = None;
@@ -3449,22 +3541,20 @@ fn a_razed_site_under_construction_is_named_on_the_notice_line() {
                     ) else {
                         continue;
                     };
-                    if w.site_free(kind, Cell::new(x, y), 0) {
+                    if w.site_free(kind, Cell::new(x, y), angle) {
                         found = Some(Cell::new(x, y));
                         break 'rings;
                     }
                 }
             }
         }
-        (kind, found.expect("a free site near the hero"))
+        found.expect("a free site near the hero")
     };
     let name = shell.game.as_deref().unwrap().building_name(kind);
-    {
-        let game = shell.game.as_deref_mut().unwrap();
-        game.select_all_workers(1);
-        game.rts_action(RtsAction::Place(kind));
-        assert!(game.place_chosen(site), "the placement click is used");
-    }
+    assert!(
+        shell.game.as_deref_mut().unwrap().place_chosen(site),
+        "the placement click is used"
+    );
     let site_index = shell
         .game
         .as_deref()

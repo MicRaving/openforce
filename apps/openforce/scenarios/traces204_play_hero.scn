@@ -1,0 +1,147 @@
+# traces204_play_hero: the normal play camera on the three tracks of a batch of figures: soldier 475
+# (row 258/443), the hero (row 260/444) and ogre 190 (row 262/445) on closed snow
+# (006_icegate_marsh) and sand (P209_Kathai). Owner's 4K setting (3840x2160); a 1080p copy of this
+# scenario is the same script with `set window 1920 1080`. Captures the empty track, then the
+# prints, then the same frame with traces off for measuring the prints against the ground.
+set covers render
+set retired a review capture of footprint visibility, not a golden
+set map map/campaign/006_icegate_marsh.map
+set window 3840 2160
+set hour 9
+set lighting modern
+set autostart on
+set scripts off
+set speed 12
+set timeout 2400
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+wait 20s
+setup alone
+setup hero_at 308 257
+setup reveal all
+setup alone
+move px -100 -100
+pan_to cell 345 260
+wait 2s
+# Warm up the lane (a goblin walks it and is vanished), then its prints fade.
+setup spawn 783 349 259 1 1
+wait 1s
+setup select_own
+rclick cell 342 259
+wait 12s
+setup vanish 783
+move px -100 -100
+speed 12
+wait 100s
+speed 1
+wait 2s
+print render.traces
+expect render.traces.prints == 0
+capture play_snow_empty
+# Soldier row 258.
+setup spawn 475 349 258 1 1
+wait 1s
+setup select_own
+rclick cell 342 258
+wait 12s
+setup vanish 475
+# Hero row 260 (walks its own track, then is parked far away; its prints stay).
+setup hero_at 349 260
+setup select_hero
+rclick cell 342 260
+wait 12s
+setup hero_at 308 257
+wait 1s
+# Ogre row 262.
+setup spawn 190 349 262 1 1
+wait 1s
+setup select_own
+rclick cell 342 262
+wait 16s
+setup vanish 190
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 12
+capture play_snow_soldier_hero_ogre
+traces off
+wait 2f
+capture play_snow_ground
+traces on
+speed 12
+wait 120s
+speed 1
+print render.traces
+expect render.traces.prints == 0
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+wait 20s
+setup alone
+setup hero_at 77 444
+setup reveal all
+setup alone
+move px -100 -100
+pan_to cell 117 444
+wait 2s
+setup spawn 783 119 444 1 1
+wait 1s
+setup select_own
+rclick cell 113 444
+wait 10s
+setup vanish 783
+move px -100 -100
+speed 12
+wait 60s
+speed 1
+wait 2s
+print render.traces
+expect render.traces.prints == 0
+capture play_sand_empty
+# Sand life is 45 s and its fade starts at 27 s: the hero starts first and keeps walking while
+# the soldier and then the ogre walk their 5-cell tracks (8 s each); all three lanes are still
+# at full strength at the capture (~21 s after the hero's first print).
+# Hero row 444 starts first (continues walking while the others are ordered).
+setup hero_at 118 444
+setup select_hero
+rclick cell 113 444
+# Soldier row 443.
+setup spawn 475 118 443 1 1
+wait 1s
+setup select_own
+rclick cell 113 443
+wait 8s
+setup vanish 475
+# Ogre row 445.
+setup spawn 190 118 445 1 1
+wait 1s
+setup select_own
+rclick cell 113 445
+wait 8s
+setup vanish 190
+setup hero_at 77 444
+move px -100 -100
+wait 2s
+print render.traces
+expect render.traces.prints >= 9
+capture play_sand_soldier_hero_ogre
+traces off
+wait 2f
+capture play_sand_ground
+traces on

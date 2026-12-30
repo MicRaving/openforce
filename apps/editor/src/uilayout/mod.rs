@@ -15,12 +15,14 @@
 // empty (the screens are a constant).
 #![allow(clippy::indexing_slicing)]
 
+mod doc;
 mod preview;
 
 use std::path::{Path, PathBuf};
 
 use sf_ui::mod_layout::{layout_path, Command, ControlLayout, ModLayout};
 
+use doc::DocEditor;
 use preview::{Built, Preview};
 
 /// The screens the editor previews: (layout file stem, title).
@@ -154,6 +156,10 @@ pub struct LayoutState {
     message: Option<String>,
     /// A scripted run opens the section.
     force_open: Option<bool>,
+    /// The page shows the whole-UI editor instead of the button tool.
+    doc_mode: bool,
+    /// The whole-UI editor: a mod's own screens as one document (`doc`).
+    doc: DocEditor,
 }
 
 impl Default for LayoutState {
@@ -172,11 +178,18 @@ impl LayoutState {
             loaded_from: None,
             message: None,
             force_open: None,
+            doc_mode: false,
+            doc: DocEditor::new(),
         }
     }
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// The whole-UI editor's state (the scenario probes read it).
+    pub fn doc_editor(&self) -> &DocEditor {
+        &self.doc
     }
 
     pub fn force_open(&mut self) -> Option<bool> {
@@ -224,6 +237,8 @@ impl LayoutState {
 
     /// Point the panel at an install and a mod folder; a changed folder re-reads the files.
     pub fn set_sources(&mut self, install: Option<&Path>, mod_dir: Option<&Path>) {
+        // The whole-UI editor has its own document and script list under the same folder.
+        self.doc.set_sources(install, mod_dir);
         self.install = install.map(Path::to_path_buf);
         let key = mod_dir.map(Path::to_path_buf);
         if self.loaded_from.as_ref() == Some(&key) {
@@ -311,12 +326,18 @@ impl LayoutState {
                 let controls = layout.controls.len();
                 if crate::staged::is_pending(&file) {
                     format!(
-                        "Staged {} ({} control(s)); Save writes it into the project.",
+                        "Staged {} ({} control{}); Save writes it into the project.",
                         file.display(),
-                        controls
+                        controls,
+                        crate::ui::widgets::plural_suffix(controls)
                     )
                 } else {
-                    format!("Saved {} ({} control(s)).", file.display(), controls)
+                    format!(
+                        "Saved {} ({} control{}).",
+                        file.display(),
+                        controls,
+                        crate::ui::widgets::plural_suffix(controls)
+                    )
                 }
             }
             Err(e) => format!("Could not write {}: {e}", file.display()),
@@ -362,9 +383,18 @@ impl LayoutState {
     }
 
     /// A scripted run: `open`, `screen=STEM`, `select=NAME`, `move=NAME,X,Y`, `size=NAME,W,H`,
-    /// `bind=NAME,COMMAND`, `reset=NAME`, `save`.
+    /// `bind=NAME,COMMAND`, `reset=NAME`, `save`, and the whole-UI editor's `doc.…` steps
+    /// ([`DocEditor::apply_step`]).
     pub fn apply_step(&mut self, step: &str) -> Result<(), String> {
         let (key, value) = step.split_once('=').unwrap_or((step, ""));
+        // The whole-UI document's own vocabulary.
+        if key.starts_with("doc.") {
+            self.doc_mode = true;
+            if key == "doc.open" {
+                return Ok(());
+            }
+            return self.doc.apply_step(step);
+        }
         let parts: Vec<&str> = value.split(',').collect();
         let num = |i: usize| -> Result<i32, String> {
             parts
@@ -452,6 +482,37 @@ pub fn layout_panel(
     mod_dir: Option<&Path>,
 ) {
     state.set_sources(install, mod_dir);
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!state.doc_mode, "Buttons").clicked() {
+            state.doc_mode = false;
+        }
+        if ui.selectable_label(state.doc_mode, "Whole UI").clicked() {
+            state.doc_mode = true;
+        }
+    });
+    if state.doc_mode {
+        // The game screen under the canvas: the same preview the button tool builds, when the
+        // document's screen is one the game wires (hud, main-menu, custom-campaigns).
+        let stem = state
+            .doc
+            .screen()
+            .map(|s| s.key.clone())
+            .unwrap_or_default();
+        if let Some((index, _)) = SCREENS
+            .iter()
+            .enumerate()
+            .find(|(_, (key, _))| *key == stem.as_str())
+        {
+            state.current = index;
+            state.ensure_preview();
+        }
+        let backdrop = state
+            .views
+            .get(state.current)
+            .and_then(|view| view.texture.clone());
+        state.doc.panel(ui, mod_dir, backdrop.as_ref());
+        return;
+    }
     ui.label(
         egui::RichText::new(
             "Move a screen's buttons and choose what each does. Only buttons that differ from the \

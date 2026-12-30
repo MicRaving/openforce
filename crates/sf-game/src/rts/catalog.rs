@@ -71,6 +71,9 @@ pub struct BuildingDef {
     pub requires: u16,
     /// `(good, amount)` (2031), in table order.
     pub cost: Vec<(u8, u16)>,
+    /// `AngleOffset` (2029): the building's own heading, added to the placing turn
+    /// (0x00A379B0 through 0x006683C0, record offset 18).
+    pub angle_offset: u16,
 }
 
 impl BuildingDef {
@@ -141,6 +144,9 @@ pub struct RtsCatalog {
     /// The upgrade-extension rows (chunk 2035, ours): a faction's upgrade and the shipped
     /// upgrade whose family and summon it plays.
     pub upgrade_engine: BTreeMap<u16, u16>,
+    /// The race body-extension rows (chunk 2038, ours): a race's worker body items (plain,
+    /// employed) when it names its own instead of its engine race's hard-coded pair.
+    pub race_worker_bodies: BTreeMap<u8, (u16, u16)>,
 }
 
 /// A race's extension row (chunk 2037): the facts about a race the original engine keeps in
@@ -249,6 +255,8 @@ pub const BUILDING_EXTENSION: u16 = 2033;
 pub const UNIT_EXTENSION: u16 = 2034;
 /// The chunk id of the upgrade-extension table (ours).
 pub const UPGRADE_EXTENSION: u16 = 2035;
+/// The chunk id of the race body-extension table (ours): a race's worker body items.
+pub const RACE_BODY_EXTENSION: u16 = 2038;
 
 /// The chunk-2036 resource columns in record order and the good each one is spent as
 /// (0x00726f40: the row's word at +8 is spent as good 1, +10 as 2, +12 as 7, +14 as 19,
@@ -316,11 +324,12 @@ pub fn race_titan_ids(race: u8) -> Option<(u16, u16)> {
         .map(|&(_, titan, upgrade)| (titan, upgrade))
 }
 
-/// The swarm creatures' attribute scaling per level (0x006f6781 `local_5a`): the bases are
-/// scaled by `(level * factor + 5000) / 10000`; an upgraded titan scales by 183 instead of 166
-/// (0x006f6dc9) with `-120 + level * 4` added above level 30 instead of `-60 + level * 2`.
-pub const SWARM_LEVEL_FACTOR: u16 = 166;
-pub const TITAN_LEVEL_FACTOR: u16 = 183;
+/// The scale per level of every upgrade summon (0x006F6DC9, 0x006F6781, 0x006F7599): the bases are
+/// multiplied by `(level * factor + 5000) / 10000`, `level` being that of the player's figure. The
+/// base titan, the swarm animals and the destructors take 166; a titan summoned while its
+/// advancement is held takes 183 (RTS-01-37).
+pub const SUMMON_LEVEL_FACTOR: u16 = 166;
+pub const UPGRADED_TITAN_LEVEL_FACTOR: u16 = 183;
 
 /// Each engine race's lowest-level worker rune creature. The item table numbers the rune races
 /// its own way, so each rune race is matched to the race most of its creatures carry (2005
@@ -450,6 +459,19 @@ impl RtsCatalog {
                 }
             }
         }
+        if let Some(t) = db.table(RACE_BODY_EXTENSION) {
+            for r in t.iter() {
+                let (Some(race), Some(plain), Some(employed)) =
+                    (r.u8("Race"), r.u16("BodyPlain"), r.u16("BodyEmployed"))
+                else {
+                    continue;
+                };
+                if race != 0 && plain != 0 {
+                    let employed = if employed == 0 { plain } else { employed };
+                    c.race_worker_bodies.insert(race, (plain, employed));
+                }
+            }
+        }
         if let Some(t) = db.table(2029) {
             for r in t.iter() {
                 let Some(id) = r.u16("BuildingID") else {
@@ -468,6 +490,7 @@ impl RtsCatalog {
                         name_id: r.u16("StringID").unwrap_or(0),
                         requires: r.u16("DependentBuildingID").unwrap_or(0),
                         cost: Vec::new(),
+                        angle_offset: r.u16("AngleOffset").unwrap_or(0),
                     },
                 );
             }
@@ -607,8 +630,24 @@ impl RtsCatalog {
             }
         }
         let races: BTreeMap<u8, u8> = c.buildings.iter().map(|(k, b)| (*k, b.race)).collect();
-        c.plans = crate::rts::plans::PlanTable::from_database(db, &|b| races.get(&b).copied());
+        let units: std::collections::BTreeSet<u16> = match db.table(2024) {
+            Some(t) => t.iter().filter_map(|r| r.u16("UnitID")).collect(),
+            None => c.army.keys().copied().collect(),
+        };
+        c.plans =
+            crate::rts::plans::PlanTable::from_database(db, &|b| races.get(&b).copied(), &|u| {
+                units.contains(&u)
+            });
         c
+    }
+
+    /// The worker body items (plain, employed) of a race: its own chunk-2038 row when it has
+    /// one, else the engine race's hard-coded pair (`workers::worker_body`).
+    pub fn worker_body(&self, race: u8) -> Option<(u16, u16)> {
+        self.race_worker_bodies
+            .get(&race)
+            .copied()
+            .or_else(|| crate::rts::workers::worker_body(self.engine_race(race)))
     }
 
     /// The level table's `HealthFactor` of `level` (chunk 2048, 0x0066F0B0): the factor the
@@ -639,6 +678,32 @@ impl RtsCatalog {
             .get(&race)
             .copied()
             .unwrap_or(HUMAN_WORKER_CREATURE)
+    }
+
+    /// The engine race of a unit-table army unit that has no creature row of its own (2024
+    /// `CreoID` 0), read from the shipped tables: the item race of its unit plan (2003
+    /// `ItemType2`, mapped to the engine race whose [`rune_race`](Self::rune_race) it is) or,
+    /// for an upgraded unit, which has no plan of its own, the race of the unit it replaces
+    /// ([`crate::rts::upgrades::UNIT_UPGRADES`]). `None` when neither names a race. The
+    /// production takes its race from the monument; a fixture that spawns such a unit outside a
+    /// production (`setup spawn`) has no monument to ask and reads it here.
+    pub fn army_unit_race(&self, unit: u16) -> Option<u8> {
+        let mut cur = unit;
+        for _ in 0..8 {
+            if let Some(plan) =
+                self.plans.items.values().find(
+                    |p| matches!(p.target, crate::rts::plans::PlanTarget::Unit(u) if u == cur),
+                )
+            {
+                return (1u8..=6).find(|race| self.rune_race(*race) == Some(plan.race));
+            }
+            let base = crate::rts::upgrades::UNIT_UPGRADES
+                .iter()
+                .find(|&&(_, _, to)| to == cur)
+                .map(|&(from, _, _)| from)?;
+            cur = base;
+        }
+        None
     }
 
     /// The production time of a creature in ticks: its spawn time (2005 `CastTime`) in ms / 100

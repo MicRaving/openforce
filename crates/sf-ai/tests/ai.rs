@@ -31,6 +31,23 @@ fn figure(world: &mut World, index: u16, owner: u16, at: Cell) {
     );
 }
 
+/// An ordinary soldier of the seat: a unit row and race 1 keep it out of the avatar shape, so it
+/// looks with its race's sight and not with the local avatar's 80 cells (FOG-01-AVATAR). A
+/// free-game seat's units are such figures; an avatar-shaped one would see 80 cells.
+fn unit(world: &mut World, index: u16, owner: u16, at: Cell) {
+    world.insert(
+        index,
+        Figure {
+            owner,
+            cell: at,
+            destination: at,
+            race: 1,
+            unit_id: 1,
+            ..Figure::default()
+        },
+    );
+}
+
 #[test]
 fn the_difficulties_read_back_and_rise_in_speed_and_reach() {
     let mut last: Option<sf_ai::Params> = None;
@@ -360,8 +377,8 @@ fn an_externally_driven_avatar_drops_its_own_orders_only() {
 #[test]
 fn the_seats_see_through_the_worlds_fog_and_learn_each_others_seat() {
     let mut w = world();
-    figure(&mut w, 5, 2, Cell::new(8, 8));
-    figure(&mut w, 6, 3, Cell::new(56, 56));
+    unit(&mut w, 5, 2, Cell::new(8, 8));
+    unit(&mut w, 6, 3, Cell::new(56, 56));
     let mut ai = Skirmish::new(1);
     for (owner, home) in [(2, Cell::new(8, 8)), (3, Cell::new(56, 56))] {
         ai.add_seat(
@@ -394,6 +411,52 @@ fn the_seats_see_through_the_worlds_fog_and_learn_each_others_seat() {
     let two = ai.seat(2).unwrap();
     assert!(two.sight.sees(Cell::new(8, 8)));
     assert!(!two.sight.explored(Cell::new(56, 56)));
+}
+
+/// FOG-01-BUILDINGS for a computer seat the world does not track: SeatSight::own_pass runs the
+/// same observer list (sf_game::visibility::seat_observers), so a finished, standing building
+/// sees 20 cells and neither a fallen building (life 0, in its sink window, 0x00679C60) nor an
+/// unfinished site (0x00679CA0) gives the seat any sight.
+#[test]
+fn a_fallen_building_gives_an_ai_seat_no_sight() {
+    use sf_ai::SeatSight;
+    use sf_game::rts::construction::{building_flags, BuildingRecord};
+    let mut w = world();
+    let mut rec = BuildingRecord {
+        cell: Cell::new(20, 20),
+        owner: 2,
+        kind: 1,
+        flags: building_flags::STANDING | building_flags::COMPLETE,
+        health: 100,
+        life_current_max: 100,
+        life_max: 100,
+        ..BuildingRecord::default()
+    };
+    w.rts.records.insert(5, rec.clone());
+    let mut sight = SeatSight::new(w.grid.size());
+    sight.update(&w, 2);
+    assert!(
+        sight.sees(Cell::new(39, 20)),
+        "finished, standing: 19 cells in"
+    );
+    assert!(!sight.sees(Cell::new(40, 20)), "20 cells out");
+    // Fallen (life 0, still in its sink-window record): no sight.
+    rec.health = 0;
+    w.rts.records.insert(5, rec.clone());
+    sight.update(&w, 2);
+    assert!(
+        !sight.sees(Cell::new(39, 20)),
+        "a fallen building sees nothing"
+    );
+    // An unfinished site is no observer either.
+    rec.health = 100;
+    rec.flags = building_flags::STANDING;
+    w.rts.records.insert(5, rec);
+    sight.update(&w, 2);
+    assert!(
+        !sight.sees(Cell::new(39, 20)),
+        "an unfinished site sees nothing"
+    );
 }
 
 #[test]
@@ -620,8 +683,8 @@ fn idle_gatherers_take_distinct_deposits_nearest_home() {
 fn the_faithful_view_knows_the_enemy_through_the_fog() {
     use sf_ai::{Knowledge, Memory, Observation, SeatSight};
     let mut w = world();
-    figure(&mut w, 5, 2, Cell::new(8, 8));
-    figure(&mut w, 6, 3, Cell::new(56, 56));
+    unit(&mut w, 5, 2, Cell::new(8, 8));
+    unit(&mut w, 6, 3, Cell::new(56, 56));
     let mut sight = SeatSight::new(w.grid.size());
     let mut memory = Memory::default();
     let fair = Observation::build(

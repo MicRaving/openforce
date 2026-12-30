@@ -28,6 +28,12 @@ use sf_game::{AvatarChoice, BattleRules, Cell, GridPlanner, JobId, StarterKit, W
 const MONUMENT: Cell = Cell::new(194, 293);
 
 fn greyfell() -> Option<World> {
+    greyfell_at(AvatarChoice::default().level)
+}
+
+/// Greyfell with the player's figure made from a hero choice at `level` (the hero's recorded
+/// level, [`AvatarChoice::level`]: 1 for a new character, the saved level for an imported one).
+fn greyfell_at(level: u8) -> Option<World> {
     let (grid, install, map) = (
         greyfell_grid()?,
         install_root()?,
@@ -47,7 +53,11 @@ fn greyfell() -> Option<World> {
         60,
     );
     let at = Cell::new(193, 285);
-    let mut hero = units.build_avatar(&AvatarChoice::default(), &StarterKit::default(), at);
+    let choice = AvatarChoice {
+        level,
+        ..AvatarChoice::default()
+    };
+    let mut hero = units.build_avatar(&choice, &StarterKit::default(), at);
     hero.cell = at;
     hero.destination = at;
     hero.owner = 1;
@@ -240,6 +250,9 @@ fn the_titan_is_bought_at_the_large_headquarters_and_spawns() {
     // One tick short of the end, then the completing tick alone: the two count words are read
     // around the spawn, so no other figure's change over the countdown can move them.
     run(&mut world, db_titan.ticks() as u64 - 1);
+    // RTS-01-37: the summon takes the level of the player's figure at the moment it is made.
+    let avatar = world.avatar_of(1).expect("the player's figure");
+    world.figure_mut(avatar).unwrap().level = 14;
     let army_before = world.army_count(1, 0);
     let workers_before = world.worker_count(1, 1);
     world.step(&mut GridPlanner);
@@ -286,6 +299,146 @@ fn the_titan_is_bought_at_the_large_headquarters_and_spawns() {
         world.is_warrior(titan_figure),
         "a kind-11 titan is a warrior for is_warrior"
     );
+    // The base titan at level 14: its row armour * 90 % (its level's ArmorFactor, applied by
+    // build_figure_at_level, FIG-JOB-47), then every base times (14 * 166 + 5000) / 10000
+    // (0x006F6DC9, 0x00700C45).
+    let titan = world.figure(titan_figure).unwrap();
+    let units = world.units.clone().unwrap();
+    let row = units
+        .build_figure_at_level(titan.unit_id, 14, Cell::new(1, 1), 1, 0)
+        .unwrap();
+    let scaled = |v: u32| (v * (14 * 166 + 5000) / 10000) as u16;
+    let armour = u32::from(row.stats.armor.base);
+    assert_eq!(titan.level, 14);
+    assert_eq!(titan.stats.armor.base, scaled(armour));
+    let acbase = u32::from(units.unit(titan.unit_id).unwrap().armor_base);
+    assert_eq!(armour, acbase * 90 / 100);
+    assert_eq!(
+        titan.stats.stamina.base,
+        scaled(u32::from(row.stats.stamina.base))
+    );
+    assert_eq!(
+        titan.stats.life.base,
+        scaled(u32::from(row.stats.life.base))
+    );
+    assert!(titan.stats.life.base > 0);
+}
+
+/// RTS-01-37 (0x006F6DC9, 0x006793D0 -> 0x006792B0, 0x006DAEF0): the titan takes the level of
+/// the player's figure when the countdown completes. Here the hero is made at level 14 from his
+/// record ([`AvatarChoice::level`]), buys the titan and the world waits the whole countdown:
+/// a count of `ProductionTime * 10 / 1000` ticks finishes on its T-th pass (0x006DAEF0 tests
+/// below 2 before subtracting), so the titan stands at level 14.
+#[test]
+fn a_titan_from_a_hero_of_level_14_in_his_record_stands_at_14() {
+    let Some(mut world) = greyfell_at(14) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let avatar = world.avatar_of(1).expect("the player's figure");
+    assert_eq!(
+        world.figure(avatar).unwrap().level,
+        14,
+        "the hero's record level"
+    );
+    let hq = large_hq(&mut world, Cell::new(210, 270));
+    let titan = world.rts.catalog.as_ref().unwrap().upgrades[&1].clone();
+    for (g, n) in &titan.cost {
+        world.rts.stocks.get_mut(1).add(0, *g, u32::from(*n));
+    }
+    world.activate_upgrade(1, hq, 1).unwrap();
+    run(&mut world, titan.ticks() as u64);
+    assert!(
+        world.has_upgrade(1, 1),
+        "learned on the last countdown tick"
+    );
+    let f = world
+        .figures()
+        .find(|(_, f)| f.owner == 1 && f.unit_id == 1099)
+        .map(|(_, f)| f.clone())
+        .expect("the base titan stands");
+    assert_eq!(f.level, 14, "0x006F6DC9 takes the hero's level at finish");
+    assert!(f.stats.life.base > 0);
+}
+
+/// RTS-01-37 (0x006F6781, 0x006793D0 -> 0x006792B0, 0x006DAEF0): the swarm animals take the
+/// level of the player's figure when the countdown completes. A hero made at level 14 from his
+/// record buys the human swarm and the world waits the whole countdown: ten dogs, all level 14
+/// (level 14 is below 31, so the 60 % cut does not apply yet).
+#[test]
+fn swarm_animals_from_a_hero_of_level_14_in_his_record_stand_at_14() {
+    let Some(mut world) = greyfell_at(14) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let avatar = world.avatar_of(1).expect("the player's figure");
+    assert_eq!(
+        world.figure(avatar).unwrap().level,
+        14,
+        "the hero's record level"
+    );
+    // Building 200 is the humans' swarm hut; upgrade 40 is the humans' swarm.
+    let hut = building(&mut world, 200, Cell::new(200, 280));
+    let def = world.rts.catalog.as_ref().unwrap().upgrades[&40].clone();
+    assert_eq!(def.building, 200);
+    for (g, n) in &def.cost {
+        world.rts.stocks.get_mut(1).add(0, *g, u32::from(*n));
+    }
+    world.activate_upgrade(1, hut, 40).unwrap();
+    run(&mut world, def.ticks() as u64);
+    let dogs: Vec<u8> = world
+        .figures()
+        .filter(|(_, f)| f.owner == 1 && f.unit_id == 2223)
+        .map(|(_, f)| f.level)
+        .collect();
+    assert_eq!(dogs.len(), 10, "ten swarm dogs for an empty swarm");
+    assert!(
+        dogs.iter().all(|&level| level == 14),
+        "every swarm animal stands at the hero's level 14: {dogs:?}"
+    );
+}
+
+/// RTS-01-37 (0x006F7599, 0x006793D0 -> 0x006792B0, 0x006DAEF0): the building destructor takes
+/// the level of the player's figure when the countdown completes. A hero made at level 14 from
+/// his record buys the human destructor plan and the world waits the whole countdown: the
+/// destructor stands at level 14.
+#[test]
+fn a_destructor_from_a_hero_of_level_14_in_his_record_stands_at_14() {
+    let Some(mut world) = greyfell_at(14) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let avatar = world.avatar_of(1).expect("the player's figure");
+    assert_eq!(
+        world.figure(avatar).unwrap().level,
+        14,
+        "the hero's record level"
+    );
+    let cat = world.rts.catalog.clone().unwrap();
+    let def = cat.upgrades[&49].clone();
+    let hut_def = cat.buildings[&def.building].clone();
+    assert_eq!(hut_def.race, 1, "49 is the humans' destructor plan");
+    // The plan's hut needs the medium headquarters, which needs the small one.
+    let (small, medium, _large) = cat.headquarters(hut_def.race).unwrap();
+    let hut = building_with(
+        &mut world,
+        def.building,
+        Cell::new(200, 280),
+        &[small, medium],
+    );
+    let side = side_of_race(hut_def.race);
+    for (g, n) in &def.cost {
+        world.rts.stocks.get_mut(1).add(side, *g, u32::from(*n));
+    }
+    world.activate_upgrade(1, hut, 49).unwrap();
+    run(&mut world, def.ticks() as u64);
+    let f = world
+        .figures()
+        .find(|(_, f)| f.owner == 1 && f.unit_id == 2236)
+        .map(|(_, f)| f.clone())
+        .expect("the human destructor stands");
+    assert_eq!(f.level, 14, "0x006F7599 takes the hero's level at finish");
+    assert!(f.stats.life.base > 0);
 }
 
 /// RTS-01-37: the finished titan searches the engine's spiral, not the headquarters' own cell.
@@ -554,6 +707,32 @@ fn a_siege_summon_counts_three_in_the_army_and_no_worker() {
     assert!(!world.holds_upgrade(1, 49), "the plan is consumed");
 }
 
+/// RTS-01-37, not settled: a player without a living avatar gets the summon at its creature row's
+/// own level, not a dead one.
+#[test]
+fn a_summon_without_an_avatar_keeps_its_rows_level() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let hq = large_hq(&mut world, Cell::new(210, 270));
+    let titan = world.rts.catalog.as_ref().unwrap().upgrades[&1].clone();
+    for (good, n) in &titan.cost {
+        world.rts.stocks.get_mut(1).add(0, *good, u32::from(*n));
+    }
+    world.activate_upgrade(1, hq, 1).unwrap();
+    let avatar = world.avatar_of(1).expect("the player's figure");
+    world.figure_mut(avatar).unwrap().flags |= sf_game::figure::figure_flags::DEAD;
+    world.rts.upgrading.get_mut(&hq).unwrap().ticks = 1;
+    world.step(&mut GridPlanner);
+    let (_, f) = world
+        .figures()
+        .find(|(_, f)| f.owner == 1 && f.unit_id == 1099)
+        .expect("the titan");
+    assert_eq!(f.level, 25);
+    assert!(f.stats.life.base > 0);
+}
+
 #[test]
 fn the_titan_advancement_upgrades_the_next_titan_and_the_death_revokes() {
     let Some(mut world) = greyfell() else {
@@ -752,5 +931,70 @@ fn an_ordered_unit_is_the_upgraded_one_once_the_advancement_is_learned() {
             u32::from(*n),
             "good {g} paid at the upgraded row"
         );
+    }
+}
+
+/// The player's build order on a damaged finished building is a repair, and a worker of another
+/// race is refused (0x006F9CB3, RTS-01-35 and RTS-01-36).
+#[test]
+fn the_build_order_on_a_damaged_building_repairs_it() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let crew = workers(&mut world, 2);
+    let hut = building(&mut world, 4, Cell::new(200, 280));
+    world.order_build(&crew, hut);
+    assert!(
+        crew.iter()
+            .all(|w| world.figure(*w).unwrap().job.id.0 != 17),
+        "nothing to repair, nobody walks"
+    );
+    world.rts.records.get_mut(&hut).unwrap().health = 30;
+    world.rts.stocks.get_mut(1).add(0, good::WOOD, 200);
+    world.rts.stocks.get_mut(1).add(0, good::STONE, 200);
+    let race = world.figure(crew[1]).unwrap().race;
+    world.figure_mut(crew[1]).unwrap().race = if race == 3 { 2 } else { 3 };
+    world.order_build(&crew, hut);
+    assert_eq!(world.figure(crew[0]).unwrap().job.id.0, 17);
+    assert_ne!(world.figure(crew[1]).unwrap().job.id.0, 17, "foreign race");
+    run(&mut world, 200);
+    assert!(world.rts.records.get(&hut).unwrap().health > 30);
+}
+
+/// RTS-01-37 / FIG-JOB-47: the retail saves' summon armour values for the upgraded human
+/// titan 2284: 250 x ArmorFactor(42) 245 / 100 = 612, times the advancement factor
+/// (42 x 183 + 5000) / 10000 = 776; at level 27: 250 x 170 / 100 = 425, times
+/// (27 x 183 + 5000) / 10000 = 422. Numbers from the saves, not from build_figure.
+#[test]
+fn an_upgraded_titans_armour_matches_the_retail_saves() {
+    for (level, armour) in [(42u8, 776u16), (27u8, 422u16)] {
+        let Some(mut world) = greyfell() else {
+            println!("skip: install or corpus absent");
+            return;
+        };
+        let hq = large_hq(&mut world, Cell::new(210, 270));
+        let titan = world.rts.catalog.as_ref().unwrap().upgrades[&1].clone();
+        for (g, n) in &titan.cost {
+            world.rts.stocks.get_mut(1).add(0, *g, u32::from(*n));
+        }
+        // The advancement is held: the stronger creature (2284) is summoned, factor 183.
+        world
+            .rts
+            .upgrades
+            .entry(1)
+            .or_default()
+            .insert(43, sf_game::rts::upgrades::LEARNED);
+        let avatar = world.avatar_of(1).expect("the player's figure");
+        world.figure_mut(avatar).unwrap().level = level;
+        world.activate_upgrade(1, hq, 1).unwrap();
+        run(&mut world, titan.ticks() as u64 + 5);
+        let f = world
+            .figures()
+            .find(|(_, f)| f.owner == 1 && f.unit_id == 2284)
+            .map(|(_, f)| f.clone())
+            .expect("the upgraded titan stands");
+        assert_eq!(f.level, level);
+        assert_eq!(f.stats.armor.base, armour, "level {level}");
     }
 }

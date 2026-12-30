@@ -144,6 +144,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
         PartKind::Mouth => HeadPartKind::Mouth,
         PartKind::Lashes => HeadPartKind::Lashes,
         PartKind::Brows => HeadPartKind::Brows,
+        PartKind::Lid => HeadPartKind::Lid,
     };
     let parts = asset
         .primitives
@@ -207,6 +208,7 @@ fn head_input(asset: HeadAsset) -> HeadInput {
             },
         },
         parts,
+        cut: None,
         textures: asset
             .textures
             .into_iter()

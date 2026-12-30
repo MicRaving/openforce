@@ -33,7 +33,7 @@ wait 1s
 setup hero_level 8
 setup building 2 214 288 complete for 2
 setup building 4 214 278 complete for 2
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
 setup script_action SetEffect{Effect = "HeroMonumentActive", X = 182, Y = 291}
 setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}

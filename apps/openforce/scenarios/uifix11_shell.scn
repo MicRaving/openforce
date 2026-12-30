@@ -1,6 +1,6 @@
 # uifix11_shell (lane uifix11-final, 2026-11-21): the shell rows in one native-size run. UI-SHELL-007
 # (the credits picture), UI-SHELL-008 (row pitch of the settings tabs), STUBS-017 (the main menu's
-# version label, the drop-down's ink). Review captures at 1920 x 1080: not a golden scenario.
+# version label, the drop-down's ink). Captures at 1920 x 1080 compared as active goldens.
 set covers ui
 set window 1920 1080
 set timeout 1500

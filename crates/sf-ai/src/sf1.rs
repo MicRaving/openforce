@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use sf_game::buildings::engine_distance;
 use sf_game::figure::figure_flags;
-use sf_game::fog::{self, Observer};
 use sf_game::rng::GameRng;
 use sf_game::rts::goods::side_of_race;
 use sf_game::rts::objects::Deposit;
@@ -36,45 +35,13 @@ impl SeatSight {
         self.own_pass(world, owner);
     }
 
-    /// One sight pass of the seat's own: its live figures look with their race's day/night
-    /// range and its buildings with 20 cells (FOG-01, the rule `sf_game::visibility` runs).
+    /// One sight pass of the seat's own, for a seat the world does not track: the same observer
+    /// list the world's fog pass runs (`sf_game::visibility::seat_observers`: the seat's clan
+    /// figures with their race sight, the own-clan avatar-kind figures with 20 cells, the seat's
+    /// avatar with 80 cells, lootable corpses of any owner with 3, buildings and claimed
+    /// monuments 20), so a seat never sees more than its fog.
     fn own_pass(&mut self, world: &World, owner: u16) {
-        let light = world.daylight();
-        let mut observers = Vec::new();
-        for (_, f) in world.figures() {
-            if f.is_free() || f.owner != owner || f.has_flag(figure_flags::DEAD) {
-                continue;
-            }
-            let range = world
-                .battle
-                .as_ref()
-                .map_or(12, |r| u16::from(r.vis_range(f.race, light)).max(4));
-            observers.push(Observer {
-                cell: f.cell,
-                range,
-                eye: fog::EYE_FIGURE,
-            });
-        }
-        for (index, b) in world.buildings.iter() {
-            // A ruin in its sink window is no observer (the engine's building scans skip a
-            // 0-life record, RTS-01-105).
-            if b.owner == owner && !world.building_fallen(index) {
-                observers.push(Observer {
-                    cell: b.cell,
-                    range: fog::BUILDING_RANGE,
-                    eye: fog::EYE_BUILDING,
-                });
-            }
-        }
-        for r in world.rts.records.values() {
-            if r.owner == owner && r.health > 0 {
-                observers.push(Observer {
-                    cell: r.cell,
-                    range: fog::BUILDING_RANGE,
-                    eye: fog::EYE_BUILDING,
-                });
-            }
-        }
+        let observers = sf_game::visibility::seat_observers(world, owner);
         self.fog.update(&world.grid, &observers);
     }
 }
@@ -305,7 +272,7 @@ impl AiWorld for World {
                         resource: Resource::of_type(o.kind),
                         cell: o.cell,
                         amount: o.amount,
-                        reserved: world.rts.reserved.contains(id),
+                        reserved: world.rts.reserved.contains(id) || !o.big_enough(),
                         seen: tick,
                     },
                 );

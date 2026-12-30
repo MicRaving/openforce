@@ -41,12 +41,13 @@ pub struct Portrait {
 
 impl GameUi {
     /// Show these groups in the detail view (an empty list: the single detail view).
-    pub fn set_portraits(&mut self, portraits: Vec<Portrait>) {
+    pub fn set_portraits(&mut self, portraits: Vec<Portrait>, overflow: bool) {
         // The same groups with the same faces (a selected worker took up a tool: its model was
         // dressed anew, nothing the panel draws changed): the panel, its pictures and the kept
         // HUD picture stay (a repaint of the whole HUD was 13-20 ms a time while 60 walked).
         // The play side restores the active flags right after.
-        let same = self.portraits.len() == portraits.len()
+        let same = self.portraits_overflow == overflow
+            && self.portraits.len() == portraits.len()
             && self.portraits.iter().zip(&portraits).all(|(a, b)| {
                 a.members == b.members
                     && a.unit_id == b.unit_id
@@ -66,9 +67,11 @@ impl GameUi {
         // zone keys see (`MultiCell`: life, count, active, picture): a partial repaint. A
         // hero's face is a picture of its own and a different number of cells moves the
         // panel's frame: those repaint the whole HUD.
-        let zone_only = self.portraits.len() == portraits.len()
+        let zone_only = self.portraits_overflow == overflow
+            && self.portraits.len() == portraits.len()
             && self.portraits.iter().all(|p| p.bust.is_none())
             && portraits.iter().all(|p| p.bust.is_none());
+        self.portraits_overflow = overflow;
         self.portraits = portraits;
         self.portrait_pics.clear();
         self.cell_step.clear();
@@ -92,6 +95,11 @@ impl GameUi {
     /// How many portraits the panel shows (0: the single detail view).
     pub fn selection_portraits(&self) -> usize {
         self.portraits.len().min(sf_ui::hud::MULTI_MAX)
+    }
+
+    /// Whether more than twelve groups are selected (the overflow arrow `imgOverflow` shows).
+    pub fn portraits_overflow(&self) -> bool {
+        self.portraits_overflow
     }
 
     /// The portrait clicks (index, right button) since the last call.
@@ -137,7 +145,8 @@ impl GameUi {
             .collect()
     }
 
-    /// The tooltip of a portrait: the unit's name, how many, and their life.
+    /// The tooltip of a portrait: what its click does (0x00A47170, UI-01-364), under our title of
+    /// the unit's name and how many, and over our line of their life.
     pub(super) fn portrait_tip(&self, i: usize, state: &HudState) -> Option<sf_ui::Tip> {
         let p = self.portraits.get(i)?;
         let cell = state.multi.get(i)?;
@@ -154,9 +163,19 @@ impl GameUi {
         } else {
             name
         };
+        // Every cell takes the orders while none is highlighted.
+        let highlighted = cell.active && state.multi.iter().any(|c| !c.active);
+        let text = self
+            .ext_text(sf_ui::tipdata::hud::selection_cell(highlighted, cell.count))
+            .map(|(_, body)| body)
+            .filter(|b| !b.is_empty());
+        let life = format!("{}: {}/{}", self.ui_word(0x1137), cell.life.0, cell.life.1);
         Some(sf_ui::Tip::new(
             title,
-            format!("Life: {}/{}", cell.life.0, cell.life.1),
+            text.into_iter()
+                .chain([life])
+                .collect::<Vec<_>>()
+                .join("\n"),
         ))
     }
 
@@ -174,6 +193,57 @@ impl GameUi {
                 (None, None) => CellFace::Empty,
             })
             .collect()
+    }
+
+    /// How much of each cell's rendered face the figure covers, in percent, for the scenario
+    /// probe (`ui.cell_ink`): `None` without a rendered face.
+    pub fn portrait_cell_ink(&self) -> Vec<Option<u32>> {
+        self.portrait_pics
+            .iter()
+            .map(|(_, pic)| {
+                let pic = pic.as_ref()?;
+                let all = u64::from(pic.width()) * u64::from(pic.height());
+                let ink = (0..pic.height())
+                    .flat_map(|y| (0..pic.width()).map(move |x| (x, y)))
+                    .filter(|(x, y)| pic.pixel(*x, *y).is_some_and(|p| p[3] > 127))
+                    .count() as u64;
+                u32::try_from(ink * 100 / all.max(1)).ok()
+            })
+            .collect()
+    }
+
+    /// The character window's doll as drawn, for the window scenarios (`ui.doll`): the share of
+    /// its picture's height its ink starts and ends at (per cent), and the mean brightness of its
+    /// left and right third (the light stands to the viewer's left, UI-01-337).
+    pub fn doll_look(&self) -> Option<serde_json::Value> {
+        let pic = self.window.as_ref()?.hero_picture()?;
+        let ink: Vec<(u32, u32, u32)> = (0..pic.height())
+            .flat_map(|y| (0..pic.width()).map(move |x| (x, y)))
+            .filter_map(|(x, y)| {
+                let p = pic.pixel(x, y).filter(|p| p[3] > 127)?;
+                Some((
+                    x,
+                    y,
+                    p.iter().take(3).map(|c| u32::from(*c)).sum::<u32>() / 3,
+                ))
+            })
+            .collect();
+        let (left, right) = (
+            ink.iter().map(|p| p.0).min()?,
+            ink.iter().map(|p| p.0).max()?,
+        );
+        let third = (right - left) / 3;
+        let mean = |of: &dyn Fn(u32) -> bool| {
+            let side: Vec<u32> = ink.iter().filter(|p| of(p.0)).map(|p| p.2).collect();
+            side.iter().sum::<u32>() / u32::try_from(side.len().max(1)).unwrap_or(1)
+        };
+        let share = |y: u32| y * 100 / pic.height().max(1);
+        Some(serde_json::json!({
+            "top": share(ink.iter().map(|p| p.1).min()?),
+            "bottom": share(ink.iter().map(|p| p.1).max()?),
+            "left_light": mean(&|x| x < left + third),
+            "right_light": mean(&|x| x > right - third),
+        }))
     }
 
     /// The pictures for the HUD scene, by cell.
@@ -213,24 +283,33 @@ impl GameUi {
         self.texts.resolve(tag, fallback)
     }
 
-    /// A right click on the avatar's quick-select button (the portrait button at the top left of
-    /// the bottom bar): the view moves to the unit. The tutorial's own tip (`TutInfo` of state 3:
-    /// "with the right mouse button on the portrait button the view moves to the unit") is the
-    /// rule; the multi-selection cells do the same through [`Self::portrait_right_click`].
-    /// True when the pointer was on the button.
-    pub fn avatar_button_right_click(&self) -> bool {
-        let Some((x, y)) = self.pointer else {
-            return false;
-        };
-        sf_ui::hud::button_areas()
-            .into_iter()
-            .any(|(action, (ax, ay, w, h))| {
-                action == sf_ui::HudAction::Avatar
-                    && x >= ax
-                    && y >= ay
-                    && x < ax + i32::try_from(w).unwrap_or(0)
-                    && y < ay + i32::try_from(h).unwrap_or(0)
-            })
+    /// The quick-select button under the pointer (the avatar's, a hero place's, a race button;
+    /// [`sf_ui::Hud::quick_select_at`]): their right click centres the view (UI-01-322).
+    pub fn quick_select_under_pointer(&self) -> Option<sf_ui::HudAction> {
+        let (x, y) = self.pointer?;
+        self.hud.quick_select_at(x, y)
+    }
+
+    /// Whether the pointer is on the formation button (its right click dissolves).
+    pub fn formation_button_under_pointer(&self) -> bool {
+        self.pointer
+            .is_some_and(|(x, y)| self.hud.formation_button_at(x, y))
+    }
+
+    /// Whether the pointer is on the monument button (its right click centres the view on the
+    /// monuments one after another, UI-01-276).
+    pub fn monument_button_under_pointer(&self) -> bool {
+        self.pointer
+            .is_some_and(|(x, y)| self.hud.monument_button_at(x, y))
+    }
+
+    /// Whether the pointer is on the detail view's picture (the large portrait) while it shows one
+    /// thing (mode 1, 0x00A48780), not the cells of a group.
+    pub fn detail_picture_under_pointer(&self) -> bool {
+        self.portraits.is_empty()
+            && self
+                .pointer
+                .is_some_and(|(x, y)| sf_ui::hud::inside(sf_ui::hud::DETAIL_WINDOW, x, y))
     }
 
     /// Whether the avatar is in the selection: its button's held face (UI-01-79).
@@ -241,6 +320,10 @@ impl GameUi {
     /// Show the extended status icons (the Game row `UserInterface/ExtendedStatusIcons`, ours,
     /// UI-01-81b). Off: the original's four a side, drawn exactly as before.
     pub fn set_extended_status(&mut self, on: bool) {
+        // Unchanged: nothing to repaint (PERF-01-R27-perf240-1).
+        if self.hud.extended_status() == on {
+            return;
+        }
         self.hud.set_extended_status(on);
         // The icons stand in the detail view's and the avatar's boxes (UI-01-81b, O5-43).
         self.damage_zones(|z| vec![z.detail, z.bars[0]]);
@@ -254,7 +337,13 @@ impl GameUi {
     /// Fill the time left of `figure`'s status icons, in the order of `state.buffs` and
     /// `state.debuffs` (both from [`World::portrait_effects`]). Only while the extended icons are
     /// on; off, the clocks stay empty and the original's icons draw.
-    pub(super) fn fill_effect_clocks(&self, state: &mut HudState, world: &World, figure: u16) {
+    pub(super) fn fill_effect_clocks(
+        &self,
+        state: &mut HudState,
+        world: &World,
+        figure: u16,
+        avatar: bool,
+    ) {
         state.buff_clocks.clear();
         state.debuff_clocks.clear();
         // Watched with the row off too (one look a tick, nothing drawn), so the bars are right
@@ -267,7 +356,7 @@ impl GameUi {
         // the next slot of the list carrying its line.
         let slots = world.handlers.spell_table.on_figure(figure);
         let mut next = 0;
-        for e in world.portrait_effects(figure) {
+        for e in world.portrait_effects(figure, avatar) {
             let found = slots.iter().skip(next).position(|i| {
                 world
                     .handlers

@@ -13,6 +13,7 @@ use crate::collision::Walked;
 use crate::combat::reduced_damage;
 use crate::figure::{figure_flags, Cell};
 use crate::job::{JobId, JobTarget};
+use crate::rts::gathering::HOME_RINGS;
 use crate::rts::goods::good;
 use crate::rts::workers::building_target;
 use crate::world::{Planner, World};
@@ -60,6 +61,9 @@ pub const HUNT_RADIUS: u16 = 60;
 /// A hunter that finds nothing walks home when it is farther than this from its lodge
 /// (0x006EBB70: the estimate `long + short * 13 / 32` against 8).
 pub const HOME_RANGE: u16 = 8;
+/// The longest route the search accepts to its chosen prey, in steps (0x006EBB70: 0x006CF558
+/// `< 0x4B1`).
+pub const HUNT_ROUTE_STEPS: u32 = 1200;
 /// The cut is done after this many strokes' worth (0x006EB800: x-data 5 above 6).
 pub const CUT_STROKES: u8 = 6;
 /// One cut takes this much meat off the corpse (0x006EB800: 0x006FAD27 with 10); a corpse
@@ -125,7 +129,7 @@ impl World {
             jobs::WALK_TO_TARGET => match self.walk_step(index, planner) {
                 Walked::Moving => {}
                 Walked::Arrived => self.hunter_check_target(index),
-                Walked::NoWay => self.hunter_lose_prey(index),
+                Walked::NoWay => self.walk_failed(index),
             },
             jobs::CHECK_TARGET => self.hunter_check_target(index),
             jobs::HIT_TARGET => self.hunter_hit(index),
@@ -139,12 +143,13 @@ impl World {
                     let at = self.figure(index).map_or(Cell::default(), |f| f.cell);
                     self.enter(index, jobs::CUT_CORPSE, 0, target, at, 0, dwell);
                 }
-                Walked::NoWay => self.hunter_lose_prey(index),
+                Walked::NoWay => self.walk_failed(index),
             },
             jobs::CUT_CORPSE => self.hunter_cut(index),
             jobs::WALK_HOME | jobs::WALK_TO_STORE => match self.walk_step(index, planner) {
                 Walked::Moving => {}
-                Walked::Arrived | Walked::NoWay => self.hunter_drop(index),
+                Walked::Arrived => self.hunter_drop(index),
+                Walked::NoWay => self.walk_failed(index),
             },
             jobs::CHECK_DROP => self.hunter_drop(index),
             _ => return false,
@@ -154,11 +159,14 @@ impl World {
 
     /// The search (0x006EBB70). A hunter that remembers a corpse walks back to it (129). Else
     /// the nearest prey (by the engine's estimate from the hunter) within [`HUNT_RADIUS`] of the
-    /// lodge, in the hunter's sector, that no other hunter chose and that has a free standing
-    /// place beside it is chosen and the hunter walks up to it within its bow's reach (127,
-    /// pathing mode 2 with the ranged block's range, target `{1, prey}`) [trace T-001: range
-    /// 2..10 on the walk]. Nothing found: a hunter farther than [`HOME_RANGE`] from its lodge
-    /// walks home (132), else it waits in the search for the job's time (5000 ms).
+    /// lodge, in the hunter's sector, that no other hunter chose. Only that one is then tested: it
+    /// needs a standing place beside it and a route there of at most [`HUNT_ROUTE_STEPS`]; else
+    /// the search found nothing, and no second prey is tried. The hunter walks up to it within its
+    /// bow's reach (127, pathing mode 2 with the ranged block's range, target `{1, prey}`)
+    /// [trace T-001: range 2..10 on the walk]. Nothing found: a hunter farther than
+    /// [`HOME_RANGE`] from its lodge walks to a place no figure holds in the rings
+    /// 1..=[`HOME_RINGS`] around it (132), else, or with no such place, it waits in the search for
+    /// the job's time (5000 ms).
     fn hunter_search(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
         let (me, building) = (f.cell, f.building);
@@ -203,24 +211,27 @@ impl World {
             if best.is_some_and(|(bd, _)| bd <= d) {
                 continue;
             }
-            if self.standing_place(index, cell, 1, true).is_none() {
-                continue;
-            }
             best = Some((d, i));
         }
-        if let Some((_, prey)) = best {
+        let reachable = best.map(|(_, prey)| prey).filter(|&prey| {
+            self.figure(prey)
+                .map(|p| p.cell)
+                .and_then(|at| self.standing_place_from(index, at, 1, 1, false))
+                .is_some_and(|place| self.route_within(me, place, HUNT_ROUTE_STEPS))
+        });
+        if let Some(prey) = reachable {
             self.rts.hunts.insert(index, prey);
             self.hunter_walk_to_prey(index, prey);
             return;
         }
         if engine_distance(me, lodge) > HOME_RANGE {
-            if let Some(door) = self.door_of(index, building) {
+            if let Some(to) = self.standing_place_from(index, lodge, 1, HOME_RINGS, true) {
                 self.enter(
                     index,
                     jobs::WALK_HOME,
                     0,
                     building_target(building),
-                    door,
+                    to,
                     0,
                     0,
                 );
@@ -329,8 +340,10 @@ impl World {
                 let raw = w.min_damage.saturating_add(self.rng.draw(spread));
                 let modifiers = self.damage_modifiers(&me, target.race, me.ranged.max_damage > 0);
                 let monster_bonus = self.monster_damage_bonus(&me);
-                let damage = reduced_damage(&me, &target, raw, modifiers, monster_bonus).max(1);
-                let damage = self.forest_spirit_damage(&target, damage);
+                // The engine passes the reduced roll as it is, 0 included (0x006EB970 at
+                // 0x6EBA47 calls deal_damage unguarded; the zero branch wakes the prey and posts
+                // the miss event on it).
+                let damage = reduced_damage(&me, &target, raw, modifiers, monster_bonus);
                 self.deal_damage(index, prey, damage);
             }
         }
@@ -416,7 +429,7 @@ impl World {
     /// else home to the lodge while it has life (132). The building walked to is remembered
     /// (x-data `0x10`) for the drop. `false` when neither is reachable (the engine: the lodge has
     /// no life left; the cut then sets job 3).
-    fn hunter_carry_meat(&mut self, index: u16) -> bool {
+    pub(crate) fn hunter_carry_meat(&mut self, index: u16) -> bool {
         let Some(f) = self.figure(index) else {
             return false;
         };
@@ -490,5 +503,115 @@ pub(crate) fn figure_target(figure: u16) -> JobTarget {
         index: figure,
         x: 0,
         y: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::figure::Figure;
+    use crate::job::JobTable;
+    use crate::map::{cell_flags as cf, MapGrid};
+    use crate::rts::construction::BuildingRecord;
+    use crate::rts::RtsCatalog;
+    use std::sync::Arc;
+
+    const HUNTER: u16 = 1;
+    const DEER: u8 = 131;
+
+    /// A lodge at `lodge`, its hunter at `at`, walls on every second row of a 64 x 64 map with
+    /// their gaps at alternating ends (about 60 steps a corridor).
+    fn hunt(walls: u16, lodge: Cell, at: Cell) -> World {
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        for row in 1..=walls {
+            let gap = if row % 2 == 0 { 1 } else { 62 };
+            for x in (1..63u16).filter(|x| *x != gap) {
+                let c = Cell::new(x, row * 2);
+                let sector = w.grid.sector(c);
+                let flags = w.grid.flags(c) | cf::BLOCKED;
+                w.grid.set_dynamic(c, flags, sector, 0);
+            }
+        }
+        w.grid.recompute_path_bits();
+        w.grid.label_sectors();
+        w.rts.catalog = Some(Arc::new(RtsCatalog {
+            prey_races: [DEER].into_iter().collect(),
+            ..RtsCatalog::default()
+        }));
+        w.rts.records.insert(
+            5,
+            BuildingRecord {
+                owner: 1,
+                kind: 9,
+                race: 1,
+                cell: lodge,
+                health: 100,
+                ..BuildingRecord::default()
+            },
+        );
+        let mut hunter = Figure {
+            owner: 1,
+            race: 1,
+            cell: at,
+            building: 5,
+            ..Figure::default()
+        };
+        hunter.job.id = jobs::SEARCH;
+        w.insert(HUNTER, hunter);
+        w
+    }
+
+    fn deer(w: &mut World, slot: u16, at: Cell) {
+        w.insert(
+            slot,
+            Figure {
+                race: DEER,
+                cell: at,
+                ..Figure::default()
+            },
+        );
+    }
+
+    /// RTS-01-19 (0x006EBB70): only the nearest prey is tested for its way. With it behind more
+    /// than 1200 steps the hunter finds nothing, though a farther deer stands in the open.
+    #[test]
+    fn a_hunter_tests_only_the_nearest_prey_for_its_way() {
+        let home = Cell::new(30, 1);
+        let mut w = hunt(24, home, home);
+        deer(&mut w, 7, Cell::new(30, 49));
+        deer(&mut w, 8, Cell::new(30, 9));
+        w.hunter_search(HUNTER);
+        assert_eq!(w.rts.hunts.get(&HUNTER), Some(&8), "four corridors off");
+
+        // The same deer behind the maze as the nearest one: a second in the top corridor, farther
+        // off by the estimate, is not tried.
+        let mut w = hunt(24, home, home);
+        deer(&mut w, 7, Cell::new(30, 49));
+        w.hunter_search(HUNTER);
+        assert_eq!(w.rts.hunts.get(&HUNTER), None, "over 1200 steps");
+        let at = Cell::new(1, 1);
+        let mut w = hunt(24, home, at);
+        deer(&mut w, 7, Cell::new(1, 49));
+        deer(&mut w, 8, Cell::new(60, 1));
+        w.hunter_search(HUNTER);
+        assert_eq!(w.rts.hunts.get(&HUNTER), None, "no second prey is tried");
+    }
+
+    /// Nothing to hunt: farther than 8 from the lodge the hunter walks to a free place in the five
+    /// rings around it, nearer it waits.
+    #[test]
+    fn a_hunter_with_nothing_to_hunt_goes_back_to_its_lodge() {
+        let lodge = Cell::new(30, 30);
+        let mut w = hunt(0, lodge, Cell::new(39, 30));
+        w.hunter_search(HUNTER);
+        let job = w.figure(HUNTER).map(|f| f.job).unwrap_or_default();
+        assert_eq!(job.id, jobs::WALK_HOME);
+        let to = Cell::new(job.walk_to.0, job.walk_to.1);
+        assert_ne!(to, lodge);
+        assert!(engine_distance(to, lodge) <= HOME_RINGS);
+
+        let mut w = hunt(0, lodge, Cell::new(38, 30));
+        w.hunter_search(HUNTER);
+        assert_eq!(w.figure(HUNTER).map(|f| f.job.id), Some(jobs::SEARCH));
     }
 }

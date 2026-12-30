@@ -1,0 +1,95 @@
+# portraitsel132 (round 26): the avatar and hero quick-select portraits' modifier clicks
+# (0x009EBBE0 -> 0x009F1B60, UI-01-322). Shift toggles a hero in the selection, Ctrl takes the
+# whole hero group, Ctrl+Shift toggles it, and the avatar's button groups the avatar with the
+# heroes. The base had no modifier rule at all: every click selected the one figure.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+# No roamer interrupts the checks.
+setup peace
+
+# Two party heroes beside the avatar; the farther one goes first so `nearest ally` names each
+# spawn once (the pattern of portrait_r25).
+setup hero_at 193 299
+setup spawn 1402 196 303 1 1
+let h1 = nearest ally
+setup party 0 figure $h1
+setup spawn 1402 190 300 1 1
+let h2 = nearest ally
+setup party 1 figure $h2
+setup select_hero
+wait 10f
+expect selection.len == 1
+capture 01_avatar_alone
+
+# Shift on hero place 0 adds it, a second Shift takes it out.
+keydown shift
+click heroslot 0
+keyup shift
+wait 10f
+expect selection.len == 2
+print selection
+capture 02_shift_adds_hero
+keydown shift
+click heroslot 0
+keyup shift
+wait 10f
+expect selection.len == 1
+capture 03_shift_removes_hero
+
+# Ctrl takes the whole hero group, replacing the avatar's selection.
+keydown ctrl
+click heroslot 0
+keyup ctrl
+wait 10f
+expect selection.len == 2
+print selection
+capture 04_ctrl_takes_heroes
+
+# Ctrl+Shift toggles the group: any of it selected, all of it leaves.
+keydown ctrl
+keydown shift
+click heroslot 0
+keyup shift
+keyup ctrl
+wait 10f
+expect selection.len == 0
+capture 05_ctrl_shift_removes_heroes
+
+# The avatar's Ctrl groups it with every hero.
+keydown ctrl
+click hud Avatar
+keyup ctrl
+wait 10f
+expect selection.len == 3
+print selection
+capture 06_avatar_ctrl_takes_party
+
+# Ctrl+Shift on the avatar toggles the whole party out.
+keydown ctrl
+keydown shift
+click hud Avatar
+keyup shift
+keyup ctrl
+wait 10f
+expect selection.len == 0
+capture 07_avatar_ctrl_shift_removes_party
+
+# A plain click on a hero still takes that hero alone.
+click heroslot 1
+wait 10f
+expect selection.len == 1
+capture 08_plain_hero_alone
+
+# The scripted checks are over: the window is yours (`handover`, docs/TESTING.md). The harness
+# ends the run here (OPENFORCE_HANDOVER=end).
+handover

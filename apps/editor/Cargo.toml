@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
 [lints]
 workspace = true
 
@@ -37,6 +39,9 @@ sf-install = { path = "../../crates/sf-install" }
 # `default_fonts` is what draws text at all: without it egui's families are empty, every
 # cluster falls back to the synthetic tofu box, and the window is a grid of boxes.
 egui = { version = "0.37", features = ["default_fonts"] }
+# egui re-exports none of it, and the dragged quest row follows the pointer through
+# `emath::TSTransform` (egui's own dnd recipe).
+emath = "0.37"
 # egui's wgpu renderer: it draws the panels into the same surface the scene is presented on.
 egui-wgpu = { version = "0.37", default-features = false }
 # The winit event translation (pointer, keys, text, wheel, focus, clipboard, IME). Only the
@@ -60,6 +65,16 @@ sf-mod = { path = "../../crates/sf-mod" }
 sf-pack = { path = "../../crates/sf-pack" }
 # CP1252 encodability of string fields (the same codec the overlay reader uses).
 encoding_rs = "0.8"
+# MODREPO L6: the author's minisign key and detached signatures (`package/publish.rs`). Signing
+# only; the editor links no network crate and makes no network call.
+minisign = "0.11"
+# Verification of the release statement and the package signature the editor just wrote.
+minisign-verify = "0.3"
+# Streaming SHA-256 of a release's bytes (the outer hash the repository adds) and the originals
+# hash list.
+sha2 = "0.10"
+# The key id is the 8 bytes at offset 2..10 of the decoded minisign public key.
+base64 = "0.22"
 # The save editor (`src/savegame`): the save container and its preserving chunk writer
 # (`sf_save::SaveFile::write_with_edits`), and the quest book's own chunk codec
 # (`sf_gamesave::scripts::QuestBook`, chunk 0x0812, QUEST-01-2).
@@ -90,6 +105,9 @@ sf-walk = { path = "../../crates/sf-walk" }
 # family the renderer's decoder pairs with, so the first-frame path is proven on a genuine stream
 # without committing a movie (EDT-10).
 openh264 = "0.9"
+# MODREPO L6's local index-pipeline dry run (`tests/publish.rs`): the in-process test server on
+# 127.0.0.1 only. Default features are off, so no HTTP client is linked even by the tests.
+sf-fetch = { path = "../../crates/sf-fetch", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # The editor log's output tee (`editorlog.rs`): a release editor is a GUI-subsystem program, so
@@ -102,3 +120,7 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(unix)'.dependencies]
 # The same tee on Unix: `dup`/`dup2` re-point descriptors 1 and 2 at the log's pipe.
 libc = "0.2"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

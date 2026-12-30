@@ -1,0 +1,34 @@
+# legacy_overhaul_menu (MOD-02-50, -55): an overhaul unpacked in the original's layout under
+# `mods\Resurrection\SpellForce Resurrection 1.0\` - a wrapper folder, no sfmod.json - is listed
+# on Custom Campaigns with the "not converted" badge and the banner, and PLAY starts it as the
+# session's game variant. The fixture is generated from the corpus by a test (nothing of the
+# game is committed); its database is the synthetic overhaul's (a new platform, a changed unit).
+#
+# prepare cargo test -p openforce --test overhaul_variant generate_legacy_fixtures -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/legacy/menu_root
+set covers ui,campaign
+set window 1280 720
+set intro off
+set speed 6
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+expect variant == null
+click button CustomCampaigns
+wait_until custom_list == true within 60s
+expect custom_rows contains "SpellForce Resurrection"
+expect custom_legacy contains "SpellForce Resurrection"
+click button Select(0)
+wait 10f
+expect custom_detail.legacy == true
+expect custom_detail.author == "Not converted"
+expect custom_detail.description contains "not converted for OpenForce"
+capture legacy_list
+
+# PLAY starts it: the variant is the session's, and the pre-game screen runs over its database.
+click button Start
+wait_until phase == PreGame within 180s
+expect variant.id == "spellforce-resurrection"
+expect variant.legacy == true
+expect variant.version == "1.0"
+capture legacy_pregame

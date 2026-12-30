@@ -19,6 +19,8 @@ mod boot_reads;
 mod campaign;
 #[path = "discovery.rs"]
 mod discovery;
+#[path = "handover.rs"]
+mod handover;
 #[path = "included_guard.rs"]
 mod included_guard;
 #[path = "loadorder.rs"]
@@ -35,6 +37,8 @@ mod package_mods;
 mod real_mount;
 #[path = "real_overhaul_scripts.rs"]
 mod real_overhaul_scripts;
+#[path = "repo_txn.rs"]
+mod repo_txn;
 #[path = "restored_wares.rs"]
 mod restored_wares;
 #[path = "scripts.rs"]

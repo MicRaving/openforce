@@ -9,6 +9,7 @@
 #      stays dimmed and cool (explored, remembered) with a pale haze along the seen edge.
 #   3. The hero jumps far away: the old patch stays explored; the new place is new mist.
 #   4. The whole map is revealed: the mist lifts (the veil follows the revealed cells).
+# owner-review: the mist's look: dark unexplored, smooth parting, dimmed explored ground with a pale edge
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -25,11 +26,16 @@ wait 3s
 setup select_hero
 setup spawn 161 69 242 0
 wait 12s
+# expect: no fog of war is drawn at the start; source: header state 1, FOG-01
+expect fog.enabled == true
+expect fog.drawn == true
 
 # 2. Walk north; the goblin comes into view.
 rclick cell 69 262
 wait 14s
 key space
+pan_to cell 69 238
+wait 1s
 rclick cell 69 238
 wait 16s
 
@@ -40,3 +46,5 @@ wait 14s
 # 4. Lift the fog.
 setup reveal 0
 wait 12s
+# expect: the whole map is not revealed in state 4; source: header state 4; docs/TESTING.md (reveal all = 262144 cells; reveal 0 = all)
+expect minimap.explored == 262144

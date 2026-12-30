@@ -8,6 +8,7 @@
 # portable copy lists is `Shell::import_panel_dirs`. No `capture` step: the row is the retail
 # save the machine has.
 set covers ui
+set retired suite243, covered elsewhere: import_r49:26-36
 # The panel lists savegames of level 25 and up and stays shut with none (saves26c, SAVE-01-64,
 # SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one.
 set save_fixture target/scenario-saves/importhero

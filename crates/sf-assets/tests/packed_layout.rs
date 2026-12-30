@@ -430,6 +430,12 @@ const EDITOR_KNOWN: &[(&str, &str, &str)] = &[
         "the mod's own `object/` scripts, read through the editor's staged view of the project \
          folder (never the install: the mod's files shadow it)",
     ),
+    (
+        "editor/src/terrain/new_map.rs",
+        "if path.is_dir() {",
+        "the user-typed output path of the new-map dialog (introduced in 562f2e45c), not an \
+         install read: the nearby `map` is the `map` file extension",
+    ),
 ];
 
 /// The install families a packed 0.1.6 install keeps **only** inside an archive: `base.ofpak`

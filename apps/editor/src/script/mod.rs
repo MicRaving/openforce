@@ -13,5 +13,6 @@ pub mod events;
 pub mod highlight;
 pub mod keys;
 pub mod lexer;
+pub mod scan;
 pub mod sources;
 pub mod view;

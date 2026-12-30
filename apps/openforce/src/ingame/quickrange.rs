@@ -5,10 +5,9 @@
 //! The engine's list builder (0x00965071) stores, per listed spell, the distance outside the
 //! spell's `[min, max]` range between the column's caster and the target (the engine's octagonal
 //! distance `long + short * 13 / 32`, 0x00699EB0); the painter (0x009F0DD0) shrinks the icon and
-//! greys it far out of range ([`sf_ui::hud::quick_reach_look`]). Only the spells the engine paints
-//! with their distance carry it: those whose `CastType1` is friend or any (the enemy-only branch
-//! sets no distance flag); the engine's further condition on a spell-row flag is
-//! unread and not modelled.
+//! greys it far out of range ([`sf_ui::hud::quick_reach_look`]). Every listed spell carries its
+//! distance, an enemy spell too (tips213: both relation arms of 0x00965071 store it).
+//! The same lists hold each character's weapon attack on a selected enemy (QUICKSPELL-01-10).
 //!
 //! The same builder casts a **fresh look** for every arm before it writes the entry's display
 //! bits (QUICKSPELL-01-02b): unless the player record's mask-4 byte skips the look, a sight field
@@ -16,12 +15,12 @@
 //! 0xAF (0x00750C25 through 0x00750B96, AI-01-23) and the entry takes `0x100000` when the target
 //! cell is not in it. The painter reads that bit (its flags' `0x10`) as a fourth blocked state:
 //! like 0x40000 and 0x80000 it dims the cell, and it carries the hint string **0x202** - but only
-//! while the bar's target is a building (`*(player + 0x76f8) == 2` and the target id equals the
-//! one stored at `+0x76fc`).
+//! in the column of the avatar steered in the shoulder view (camera mode `+0x76F8` == 2, its
+//! figure at `+0x76FC`).
 
 use sf_game::ai::EYE;
-use sf_game::spells::relation::{ANY, FRIEND};
 use sf_game::{Cell, World};
+use sf_ui::hud::{QuickAttack, QUICK_SPELL_COLUMNS};
 
 use super::GameUi;
 
@@ -37,9 +36,114 @@ pub fn range_excess(distance: u32, min: u16, max: u16) -> u16 {
     u16::try_from(excess).unwrap_or(u16::MAX)
 }
 
+/// What an attack cell of the bar strikes: the one selected enemy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttackTarget {
+    Figure(u16),
+    Building(u16),
+    /// A monument or bindstone (map object id; the attack `0xFB8`, QUICKSPELL-01-10).
+    Monument(u16),
+}
+
+/// The figure cannot start an attack now (0x006E0770): it runs one of the jobs 7, 0x2B, 0x67 or
+/// 0x8A, or job 0x27 for a spell.
+fn cannot_act(f: &sf_game::Figure) -> bool {
+    match f.job.id.0 {
+        7 | 0x2B | 0x67 | 0x8A => true,
+        0x27 => f.job.action_type != 0 && f.job.action_type < 10_000,
+        _ => false,
+    }
+}
+
+/// The excess of a character's attack cell on a target `distance` away (0x00965071): the blow's
+/// and the shot's ranges are both tested and the nearer one stays, the shot when equal. A blow
+/// more than 100 cells out of reach is not listed (0x009E3140); a character without a weapon
+/// has no cell.
+fn attack_excess(f: &sf_game::Figure, distance: u32) -> Option<(u16, sf_game::figure::Weapon)> {
+    let excess = |w: &sf_game::figure::Weapon| range_excess(distance, w.min_range, w.max_range);
+    let blow = f.has_blow_action().then(|| (excess(&f.melee), f.melee));
+    let shot = f.shoots.then(|| (excess(&f.ranged), f.ranged));
+    match (blow, shot) {
+        (Some(b), Some(s)) if b.0 >= s.0 => Some(s),
+        (Some(b), _) => (b.0 <= 100).then_some(b),
+        (None, shot) => shot,
+    }
+}
+
 impl GameUi {
+    /// Work out the attack cell of every quick-bar column for `target` (`None`: no enemy is the
+    /// bar's target). A column gains or loses its cell with the next listing of the bar, which
+    /// this asks for.
+    pub fn set_quick_attack(&mut self, world: &World, hero: u16, target: Option<AttackTarget>) {
+        let mut cells: [Option<(QuickAttack, bool)>; QUICK_SPELL_COLUMNS] = Default::default();
+        let at = target.and_then(|t| match t {
+            AttackTarget::Figure(t) => world
+                .figure(t)
+                .filter(|f| !f.has_flag(sf_game::figure::figure_flags::UNKILLABLE))
+                .map(|f| f.cell),
+            AttackTarget::Building(b) => world
+                .rts
+                .records
+                .get(&b)
+                .filter(|r| r.health > 0)
+                .map(|r| r.cell),
+            AttackTarget::Monument(object) => world.rts.monuments.get(&object).map(|m| m.cell),
+        });
+        if let Some(at) = at {
+            self.sight_target(at);
+            let bar = world.local_quick_bar();
+            for (column, cell) in cells.iter_mut().enumerate() {
+                let figure = if column == 0 {
+                    Some(hero)
+                } else {
+                    bar.get(column)
+                        .and_then(Option::as_ref)
+                        .and_then(|c| c.figure)
+                };
+                let Some(f) = figure.and_then(|i| world.figure(i)) else {
+                    continue;
+                };
+                let distance = sf_game::path::heuristic(f.cell, at);
+                let Some((excess, weapon)) = attack_excess(f, distance) else {
+                    continue;
+                };
+                let seen = self.sees_from(world, f.cell, weapon.min_range, weapon.max_range, at);
+                let attack = QuickAttack {
+                    row: 0,
+                    excess,
+                    ready: !cannot_act(f),
+                };
+                *cell = Some((attack, seen));
+            }
+        }
+        if cells.map(|c| c.is_some()) != self.quick_attack.map(|c| c.is_some()) {
+            self.quick_seen = None;
+        }
+        self.quick_attack = cells;
+    }
+
+    /// Whether quick-bar column `column` lists the attack cell.
+    pub(super) fn attack_listed(&self, column: usize) -> bool {
+        self.quick_attack.get(column).is_some_and(Option::is_some)
+    }
+
+    /// Whether quick-bar cell `(column, row)` is the column's attack cell.
+    pub fn is_attack_cell(&self, column: usize, row: usize) -> bool {
+        self.hud.quick_attack(column).is_some_and(|a| a.row == row)
+    }
+
+    /// The attack cell of the avatar's column for the scenario probes.
+    pub fn quick_attack_first(&self) -> Option<QuickAttack> {
+        self.hud.quick_attack(0)
+    }
+
+    /// Whether column `column`'s attack cell takes a click.
+    pub fn quick_attack_ready(&self, column: usize) -> bool {
+        self.hud.quick_attack_ready(column)
+    }
+
     /// The first cell of the avatar column's distance outside its spell's range (`None`: the
-    /// cell is painted plain or empty), for the scenario probes.
+    /// cell is empty), for the scenario probes.
     pub fn quick_reach_first(&self) -> Option<u16> {
         self.hud.quick_reach(0).first().copied().flatten()
     }
@@ -57,18 +161,22 @@ impl GameUi {
     /// are cached by the caster's cell and the row's `[min, max]`: a standing caster between two
     /// frames re-uses them. The cache is ours (a cost, not a rule) and is dropped whenever the
     /// target changes or it grows past [`SIGHT_CACHE_CAP`].
-    pub fn set_quick_ranges(&mut self, world: &World, hero: u16, target: Option<u16>) {
+    ///
+    /// `direct`: the avatar is steered in the shoulder view, which blocks its cells out of range
+    /// and out of sight. The attack cells ([`GameUi::set_quick_attack`]) go under the spells the
+    /// bar lists now.
+    pub fn set_quick_ranges(
+        &mut self,
+        world: &World,
+        hero: u16,
+        target: Option<u16>,
+        direct: bool,
+    ) {
         let mut reach: [Vec<Option<u16>>; sf_ui::hud::QUICK_SPELL_COLUMNS] = Default::default();
         let mut sight: [Vec<Option<bool>>; sf_ui::hud::QUICK_SPELL_COLUMNS] = Default::default();
-        // The painter shows the out-of-sight state only while the bar's target is a building
-        // (0x009F0DD0: the player's target kind `+0x76f8` == 2 and the id `+0x76fc`).
-        let target_building = target.is_some_and(|t| world.rts.records.contains_key(&t));
         let target_cell = target.and_then(|t| world.figure(t)).map(|f| f.cell);
         if let Some(target_cell) = target_cell {
-            if self.quick_sight_target != Some(target_cell) {
-                self.quick_sight_cache.clear();
-                self.quick_sight_target = Some(target_cell);
-            }
+            self.sight_target(target_cell);
             let bar = world.local_quick_bar();
             for (column, (cells, seen)) in reach.iter_mut().zip(sight.iter_mut()).enumerate() {
                 let (caster, items): (Option<u16>, Vec<u16>) = if column == 0 {
@@ -92,10 +200,7 @@ impl GameUi {
                     let spell_row = item
                         .and_then(|i| world.handlers.spells.spell_of_item(i))
                         .and_then(|s| world.handlers.spells.row(s));
-                    cells.push(spell_row.and_then(|r| {
-                        (r.relation == FRIEND || r.relation == ANY)
-                            .then(|| range_excess(distance, r.min_range, r.max_range))
-                    }));
+                    cells.push(spell_row.map(|r| range_excess(distance, r.min_range, r.max_range)));
                     // The sight leg is cast for every arm, whatever the spell's relation: the bit
                     // is the entry test's, not the distance flag's (QUICKSPELL-01-02b).
                     seen.push(spell_row.map(|r| {
@@ -104,12 +209,35 @@ impl GameUi {
                 }
             }
         }
-        if self.hud.set_quick_reach(reach) | self.hud.set_quick_sight(sight) {
+        let mut attack: [Option<QuickAttack>; QUICK_SPELL_COLUMNS] = Default::default();
+        for (column, cell) in attack.iter_mut().enumerate() {
+            let Some((state, sees)) = self.quick_attack.get(column).copied().flatten() else {
+                continue;
+            };
+            let row = self.quick_map.get(column).map_or(0, Vec::len);
+            *cell = Some(QuickAttack { row, ..state });
+            if let Some(seen) = sight.get_mut(column) {
+                seen.resize(row, None);
+                seen.push(Some(sees));
+            }
+        }
+        if self.hud.set_quick_reach(reach)
+            | self.hud.set_quick_sight(sight)
+            | self.hud.set_quick_attack(attack)
+            | self.hud.set_quick_direct(direct)
+        {
             // The reach marks sit on the quick bar's columns and the spell row: the panel's
             // boxes, not the picture (O5-43).
             self.invalidate_panel();
         }
-        self.hud.set_quick_target_building(target_building);
+    }
+
+    /// The bar's target stands on `cell`: another cell than before drops the kept sight fields.
+    fn sight_target(&mut self, cell: Cell) {
+        if self.quick_sight_target != Some(cell) {
+            self.quick_sight_cache.clear();
+            self.quick_sight_target = Some(cell);
+        }
     }
 
     /// Whether a look cast from `at` over the row's `[min, max]` range sees `cell` (the mask-4
@@ -134,7 +262,7 @@ const SIGHT_CACHE_CAP: usize = 48;
 
 #[cfg(test)]
 mod tests {
-    use super::range_excess;
+    use super::{attack_excess, cannot_act, range_excess};
     use sf_game::ai::EYE;
     use sf_game::map::{cell_flags, MapGrid};
     use sf_game::{Cell, JobTable, World};
@@ -153,6 +281,32 @@ mod tests {
         assert_eq!(range_excess(20, 2, 15), 5);
         assert_eq!(range_excess(2, 2, 15), 0);
         assert_eq!(range_excess(15, 2, 15), 0);
+    }
+
+    /// QUICKSPELL-01-10: which weapon's distance the attack cell shows, and who has a cell.
+    #[test]
+    fn the_attack_cell_takes_the_weapon_that_is_nearer_to_reach() {
+        let weapon = |min_range, max_range| sf_game::figure::Weapon {
+            min_damage: 1,
+            max_damage: 2,
+            min_range,
+            max_range,
+            ..Default::default()
+        };
+        let mut f = sf_game::Figure::default();
+        assert_eq!(attack_excess(&f, 5), None, "unarmed");
+        f.melee = weapon(1, 2);
+        assert_eq!(attack_excess(&f, 2).map(|e| e.0), Some(0));
+        assert_eq!(attack_excess(&f, 102).map(|e| e.0), Some(100));
+        assert_eq!(attack_excess(&f, 103), None, "a far blow is not listed");
+        f.ranged = weapon(3, 20);
+        f.shoots = true;
+        assert_eq!(attack_excess(&f, 15).map(|e| e.0), Some(0));
+        assert_eq!(attack_excess(&f, 1).map(|e| e.0), Some(0), "the blow");
+        assert_eq!(attack_excess(&f, 150).map(|e| e.0), Some(130), "the shot");
+        assert!(!cannot_act(&f));
+        f.job.id = sf_game::job::JobId(0x2B);
+        assert!(cannot_act(&f));
     }
 
     /// QUICKSPELL-01-02b: the look reaches the spell's range and no further, and a raised blocked

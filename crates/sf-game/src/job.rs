@@ -52,6 +52,20 @@ impl JobId {
     pub const WALK_TO_PORTAL: JobId = JobId(102);
 }
 
+/// The engine's idle class (0x006E3940): Nothing (1) and the other jobs in which a figure
+/// stands and waits (WarriorNothing 42, PetIdle 106, CheckBattleSleep 140 and the rest). The
+/// talk-target test (handlers), the script's `FigureJob{Job = JobIdle}` (pump), the standing
+/// placement (figure_motion) and the drawing's job-1 movie arm (0x007DAB80 maps every one of
+/// these jobs to draw job 1) all read this one list.
+pub const IDLE_JOBS: [u16; 20] = [
+    1, 19, 23, 28, 32, 42, 44, 47, 51, 52, 76, 82, 95, 104, 106, 112, 119, 126, 134, 140,
+];
+
+/// Whether `job` is in the engine's idle class (0x006E3940).
+pub fn is_idle_class(job: u16) -> bool {
+    IDLE_JOBS.contains(&job)
+}
+
 /// The number of rows the engine reads from the job table (`J0`..`J142`).
 pub const JOB_TABLE_ROWS: usize = 143;
 
@@ -190,6 +204,16 @@ pub mod job_flags {
     pub const WAR: u16 = 0x0040;
     pub const CHECK_BATTLE: u16 = 0x0080;
     pub const SUPERIOR_PATHING: u16 = 0x0400;
+    /// The running blow is the dwarf Warrior's whirl (set as the blow is armed, 0x006E0830;
+    /// FIG-JOB-T4). Read by the drawing alone.
+    pub const ROUND_HIT: u16 = 0x0800;
+    /// The running blow is the orc Spearman's wide swing; as [`ROUND_HIT`].
+    pub const SCYTHE_HIT: u16 = 0x1000;
+    /// The mark a dying Assassin's job record takes (0x006FA035, SPELL-01-44).
+    pub const DEATH_RING: u16 = 0x2000;
+    /// The three marks of a blow: every job entry clears them, and so does job 40 when its cycle
+    /// ran out (0x006F14B0, its case 0x28).
+    pub const BLOW_MARKS: u16 = ROUND_HIT | SCYTHE_HIT | DEATH_RING;
     /// Ours (CUTSCENE-01-18): the walk is a script's `Goto`. A script walk that a hard blocker
     /// (an enemy or the avatar) refuses after its ten waits re-plans instead of giving up, so the
     /// figure goes round or waits for the blocker to move. Set on the pending record by the script
@@ -230,6 +254,22 @@ mod tests {
         assert_eq!(table.row(JobId(38)), 7 << 16);
         assert_eq!(table.dwell(JobId(142)), 15);
         assert_eq!(table.dwell(JobId(200)), 0, "rows past the table read 0");
+    }
+
+    #[test]
+    fn the_idle_class_is_the_engines_twenty_jobs() {
+        // 0x006E3940: Nothing (1), WarriorNothing (42) and the rest of the stand-and-wait jobs.
+        for job in [
+            1u16, 19, 23, 28, 32, 42, 44, 47, 51, 52, 76, 82, 95, 104, 106, 112, 119, 126, 134, 140,
+        ] {
+            assert!(is_idle_class(job), "job {job} is in the idle class");
+        }
+        // A walk, a blow, a shot, a cast, an ability and a tower's idle (142) are not.
+        for job in [
+            0u16, 2, 7, 10, 18, 26, 38, 39, 40, 41, 43, 71, 74, 81, 103, 108, 125, 139, 141, 142,
+        ] {
+            assert!(!is_idle_class(job), "job {job} is outside the idle class");
+        }
     }
 
     #[test]

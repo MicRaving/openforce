@@ -46,12 +46,16 @@ wait 1s
 expect ui.bag_sorted == true
 capture window_sorted
 
-# The magic tab lists the scrolls; the first one is chosen, a second click adds a piece.
+# The magic tab lists the scrolls; a plain click picks one piece of the first stack (the
+# merchant's click 0x009C0080).
 click trade tab buy 1
 wait 1s
 click trade stack buy 0
 wait 1s
 capture scroll_chosen
+# A second plain click puts it back, a third picks it again; the arrow keeps it at one piece.
+click trade stack buy 0
+wait 1s
 click trade stack buy 0
 wait 1s
 click trade arrow less
@@ -63,7 +67,8 @@ capture bought
 expect hero.copper < 2000000
 print trade.bag
 
-# The scroll is in the backpack: sell it back on the backpack side. The hero's spell items sit
+# The scroll is in the backpack: sell it back on the backpack side (a plain click takes the
+# whole stack, one scroll here). The hero's spell items sit
 # in the same window (the spell book page) and are not for sale, so the scroll is named by its
 # item id (2107, "Scroll Area Healing Level 7") instead of the first cell.
 click trade tab sell 1

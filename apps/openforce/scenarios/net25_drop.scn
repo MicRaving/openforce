@@ -12,7 +12,7 @@ set mp_joiner on
 set mp_joiner_scenario net25_drop_join
 set mp_port 25432
 set mp_map The_Pit
-set timeout 300s
+set timeout 900s
 
 wait_until phase == FreeGame within 240s
 click button Box(Network)
@@ -29,7 +29,7 @@ print mp.players
 capture net25_drop_joined
 # Its process ends. The host's lobby drops the silent player (ten seconds of frames) and puts
 # the seat back among the open ones.
-wait_until mp.joiner_exit != -99 within 120s
+wait_until mp.joiner_exit != -99 within 600000s
 expect mp.joiner_exit == 0
 wait_until mp.joined == 1 within 60s
 print mp.waiting

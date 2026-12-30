@@ -1,0 +1,5 @@
+# modship27 + RESTORE-02-35: the restored-wares option on and the text language German,
+# set in the settings file before the game starts; every other row at its default.
+# Copied per run.
+Language.Text = 0
+Mods.restored-content.restored-wares = 1

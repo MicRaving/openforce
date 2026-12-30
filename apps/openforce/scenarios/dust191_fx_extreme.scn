@@ -1,0 +1,64 @@
+# dust191_fx_extreme: the most visible effects whose alpha parts now blend on the screen value (EFFECT-02-18) at the extreme light: the click's puff, Rain of Fire's cast mark and hits, a burning building's smoke, a building's fall.
+set covers render
+set retired a lane's before/after captures for the eye at High and Extreme light
+set window 1280 720
+set hour 10
+set lighting extreme
+set autostart on
+set speed 6
+set timeout 1500
+set hero_spells 7,76
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 180 295
+wait 1s
+rclick cell 180 295
+wait 2f
+capture puff
+setup stop
+setup hero_at 178 300
+key space
+wait 2s
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(1)
+expect armed_spell == 76
+click figure $m
+move px 900 650
+wait 1s
+capture cast_mark
+wait 2s
+capture fire_rain
+wait 1s
+capture fire_hit
+setup hero_at 190 297
+setup spawn 750 205 282 1 12
+setup building 32 191 279 complete for 2
+wait 4s
+setup building_damage 32 80
+pan_to building 32
+view 267,60,404,267,23.5,391
+wait 6s
+capture burning
+setup building_damage 32 19
+setup select_own
+setup order_attack 1 building 32
+wait_until rts.fallen_count >= 1 within 300s
+wait 1s
+capture fall_1
+wait 1s
+capture fall_2
+wait 2s
+capture fall_4

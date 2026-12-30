@@ -54,8 +54,9 @@ use sf_render::R;
 
 use crate::addons::AddOns;
 use crate::assets::AssetLoader;
+use crate::charcreate::HINT_RECT;
 use crate::paint::Paint;
-use crate::save_load::SaveLoadWindow;
+use crate::save_load::{format_stamp, SaveLoadWindow};
 use crate::skin::{Skin, UiScale};
 use crate::text::{FontSet, UiStrings};
 use crate::tree::{ButtonSpec, Kept, Kind, LayoutTable, NodeId, Painted, Tree};
@@ -136,17 +137,17 @@ pub fn hero_preview_rect() -> Rect {
     Rect::new(150, 66, 279, 340)
 }
 
-/// One avatar of the engine's import list (`<>m_pSGImportChar`; `CUiMenuPreLoad` Init
-/// `0x009FAE50`): the name the list shows, the level and the school the detail labels read, and
-/// the mod-check note. The engine builds the detail labels from the character record at
-/// `+0x7C4` (stride 0x88, UI strings 0x1CC3..0x1CCB: the name, a class and a school) and shows
-/// the mod-check line "This avatar was created using a mod configuration different from the
-/// current configuration, and cannot be loaded." for a mismatching avatar.
+/// One row of the engine's import list (`<>m_pSGImportChar`, filled by 0x00A09870): a savegame,
+/// by its own name and its date, and the avatar in it that the detail labels describe (0x00A0A470).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportEntry {
+    /// The savegame's name, the list's first column.
+    pub label: String,
+    /// The save's time, the list's second column ([`crate::format_stamp`]).
+    pub timestamp: u32,
+    /// The avatar's name.
     pub name: String,
     pub level: u32,
-    pub school: String,
     /// The mod-check note; empty for a compatible avatar (the engine's
     /// `<>m_pLblImportCharModCheck`).
     pub note: String,
@@ -157,6 +158,63 @@ pub struct ImportEntry {
     /// (`0x00A097B0` copies that row's save into the start record), so the import reads this
     /// file alone.
     pub path: String,
+    /// The avatar's worn items, slots 0..15 ([`crate::SaveRow`]'s): the picked row's figure is
+    /// shown in them (0x00A0A470 -> 0x00A04280). Empty when the save named none.
+    pub equipment: Vec<u16>,
+    /// The avatar's own sex and head, which that figure has too.
+    pub look: Option<crate::SaveLook>,
+}
+
+/// The import panel's words (0x00A0A470): the level word (`0x1CC3`), each campaign's pair of lines
+/// (`0x1CC4`/`0x1D8C` for a hero of the base campaign, `0x1CC5`/`0x1D8B` for one of the first
+/// add-on) and the three difficulty notes of two lines each (level 25; 26 and 27; above).
+#[derive(Clone, Debug, Default)]
+struct ImportTexts {
+    level: String,
+    from: [String; 2],
+    start_as: [String; 2],
+    notes: [[String; 2]; 3],
+}
+
+impl ImportTexts {
+    fn load(strings: &UiStrings) -> ImportTexts {
+        let get = |id| strings.get(id).to_string();
+        ImportTexts {
+            level: get(0x1cc3),
+            from: [get(0x1cc4), get(0x1cc5)],
+            start_as: [get(0x1d8c), get(0x1d8b)],
+            notes: [
+                [get(0x1cc6), get(0x1cc9)],
+                [get(0x1cc7), get(0x1cca)],
+                [get(0x1cc8), get(0x1ccb)],
+            ],
+        }
+    }
+
+    /// The picked row's six detail lines, top to bottom: name and level, the campaign the avatar
+    /// comes from, the note's two lines, what the hero starts as, and the mod-check line.
+    fn details(&self, entry: &ImportEntry) -> [String; 6] {
+        let ([from_base, from_second], [as_base, as_second]) = (&self.from, &self.start_as);
+        let (from, start_as) = if entry.second {
+            (from_second, as_second)
+        } else {
+            (from_base, as_base)
+        };
+        let [at_cap, near, above] = &self.notes;
+        let [first, second] = match entry.level {
+            25 => at_cap,
+            26 | 27 => near,
+            _ => above,
+        };
+        [
+            format!("{}, {} {}", entry.name, self.level, entry.level),
+            from.clone(),
+            first.clone(),
+            second.clone(),
+            start_as.clone(),
+            entry.note.clone(),
+        ]
+    }
 }
 
 impl ImportEntry {
@@ -171,7 +229,9 @@ impl ImportEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ImportView {
     entries: Vec<ImportEntry>,
-    selected: usize,
+    /// The picked row; none until the player picks one (0x00A08A50's import case disables the
+    /// Accept and highlights nothing).
+    selected: Option<usize>,
 }
 
 /// The import panel's rectangles (`CUiMenuPreLoad` Init `0x009FAE50`, canvas pixels): the
@@ -181,7 +241,7 @@ struct ImportView {
 /// `<>m_pImgBorderImportChar` (`ui_bgr_characterimport_border`) 368 x 449 at the container-local
 /// (34, 79); the string grid `<>m_pSGImportChar` 284 x 340 at the local (44, 89); the detail
 /// labels at the local x 136 from y 459, 474, 504, 519 and 549 and the mod-check at 579. The
-/// rectangles are the engine's; the label rows' wording is ours.
+/// rectangles are the engine's.
 pub const IMPORT_BOX: (i32, i32, u32, u32) = (500, 51, 433, 620);
 pub fn import_border_rect() -> Rect {
     Rect::new(534, 130, 368, 449)
@@ -413,9 +473,10 @@ struct Overlays {
     import_empty: String,
     /// The open import panel (the engine's `<>m_pCntImportChar`), if any.
     import: Option<ImportView>,
-    /// The install's word for "Level" (UI string `0x1149`, UIG-13): the import detail reads
-    /// `"<word> <n>"`.
-    level_word: String,
+    import_texts: ImportTexts,
+    /// `<>HintExtPreLoad`: the tooltip of the control under the pointer, empty for none
+    /// (UI-01-367).
+    hint: String,
 }
 
 impl Overlays {
@@ -432,11 +493,12 @@ impl Overlays {
                 strings.get(0x116b).to_string(),
             ),
             import_border: Skin::load(loader, "ui_bgr_characterimport_border").ok(),
-            level_word: strings.get(crate::text::words::LEVEL),
+            import_texts: ImportTexts::load(strings),
             selection_header: strings.get(0x197c).to_uppercase(),
             import_header: strings.get(0x1cb9).to_uppercase(),
             import_empty: strings.get(0x1cc2).to_string(),
             import: None,
+            hint: String::new(),
         }
     }
 
@@ -458,6 +520,20 @@ impl Overlays {
         if self.import.is_some() && reaches(within, import_area()) {
             let mut paint = Paint::filling(surface, fonts, fonts);
             self.draw_import(&mut paint);
+        }
+        if !self.hint.is_empty() && self.confirm.is_none() && reaches(within, HINT_RECT) {
+            let scale = Paint::filling(surface, fonts, fonts).scale;
+            crate::widget::draw_caption(
+                surface,
+                fonts,
+                &mut crate::widget::DrawReport::default(),
+                HINT_RECT,
+                scale,
+                &self.hint,
+                FONT,
+                Align::Left,
+                GOLD,
+            );
         }
         if self.confirm.is_some() {
             let mut paint = Paint::filling(surface, fonts, fonts);
@@ -540,9 +616,22 @@ impl Overlays {
         let lh = paint.line_height(FONT);
         let rows =
             usize::try_from(list.h).unwrap_or(0) / usize::try_from(IMPORT_ROW_H).unwrap_or(1);
+        // Glyphs are not stretched with the canvas: a drawn width in canvas pixels is the glyph
+        // face's surface width scaled back.
+        let surface_w = i64::from(paint.surface_rect((0, 0, CANVAS_WIDTH, 1)).w).max(1);
+        let width = |paint: &Paint, text: &str| {
+            let drawn = i64::from(paint.text_surface_width(FONT, text));
+            (drawn * i64::from(CANVAS_WIDTH) / surface_w) as i32 + 1
+        };
+        let dates = view
+            .entries
+            .iter()
+            .map(|e| width(paint, &format_stamp(e.timestamp)))
+            .max()
+            .unwrap_or(0);
         for (i, entry) in view.entries.iter().take(rows).enumerate() {
             let y = list.y + i as i32 * IMPORT_ROW_H;
-            if i == view.selected {
+            if Some(i) == view.selected {
                 paint.fill((list.x, y, list.w, IMPORT_ROW_H as u32), [60, 70, 96, 255]);
             }
             // The two folder passes are coloured apart (0x00A09870 sets style 0x141 on the
@@ -553,45 +642,49 @@ impl Overlays {
             } else {
                 [0, 255, 246]
             };
+            // The date's column is as wide as its widest text (0x00A09870's last lines); the
+            // name has the rest.
+            let ty = y + (IMPORT_ROW_H - lh) / 2;
+            let right = list.x + list.w as i32 - 4;
+            paint.text(
+                FONT,
+                right - dates,
+                ty,
+                &format_stamp(entry.timestamp),
+                colour,
+                crate::paint::TextAlign::Left,
+            );
+            let room = right - dates - 8 - (list.x + 4);
+            let mut label = entry.label.as_str();
+            while width(paint, label) > room {
+                let Some((cut, _)) = label.char_indices().next_back() else {
+                    break;
+                };
+                label = &label[..cut];
+            }
             paint.text(
                 FONT,
                 list.x + 4,
-                y + (IMPORT_ROW_H - lh) / 2,
-                &entry.name,
+                ty,
+                label,
                 colour,
                 crate::paint::TextAlign::Left,
             );
         }
-        if let Some(entry) = view.entries.get(view.selected) {
-            let level = if self.level_word.is_empty() {
-                "Level"
-            } else {
-                &self.level_word
-            };
-            let lines = [
-                entry.name.clone(),
-                format!("{level} {}", entry.level),
-                entry.school.clone(),
-            ];
-            for (text, y) in lines.iter().zip(IMPORT_DETAIL_Y.iter()) {
-                if !text.is_empty() {
-                    paint.text(
-                        FONT,
-                        IMPORT_DETAIL_X,
-                        *y,
-                        text,
-                        [210, 205, 190],
-                        crate::paint::TextAlign::Left,
-                    );
-                }
-            }
-            if !entry.note.is_empty() {
+        if let Some(entry) = view.selected.and_then(|i| view.entries.get(i)) {
+            let lines = self.import_texts.details(entry);
+            for (i, (text, y)) in lines.iter().zip(IMPORT_DETAIL_Y).enumerate() {
+                let colour = if i == 5 {
+                    [223, 125, 59]
+                } else {
+                    [210, 205, 190]
+                };
                 paint.text(
                     FONT,
                     IMPORT_DETAIL_X,
-                    IMPORT_DETAIL_Y[5],
-                    &entry.note,
-                    [223, 125, 59],
+                    y,
+                    text,
+                    colour,
                     crate::paint::TextAlign::Left,
                 );
             }
@@ -610,6 +703,9 @@ struct Ids {
     delete_save: NodeId,
     load: NodeId,
     accept: NodeId,
+    /// The left panel's three gold buttons (`btChoiceChar0..2`: New / the import caption,
+    /// Predefined, Delete Character), hidden with the arrows while the import panel shows.
+    left_buttons: [NodeId; 3],
     /// The load panel's nodes, hidden while the import panel shows (the panel switcher
     /// `0x00A08A50` shows one panel at a time): its art, its heading and its two buttons.
     load_panel: [NodeId; 4],
@@ -621,9 +717,12 @@ struct Ids {
 pub struct Pregame {
     kept: Kept<PregameAction>,
     overlays: Overlays,
+    hints: crate::hintbar::Hints,
     ids: Ids,
     /// Whether the last picture was drawn with the saved-games list over it.
     list_shown: bool,
+    /// Whether the player has a saved hero (the load panel's Accept, [`Pregame::set_hero_nav`]).
+    any_hero: bool,
 }
 
 impl Pregame {
@@ -637,7 +736,7 @@ impl Pregame {
             .row("Background", canvas_area())
             .row("Frame", frame)
             .row("FrameShade", frame)
-            .row("lbHeaderMain", Rect::new(frame.x, 14, frame.w, 22))
+            .row("lbHeaderMain", Rect::new(0, 14, CANVAS_WIDTH, 22))
             .row("lbPanelLeft", left)
             .row("lbPanelRight", right)
             .row(
@@ -706,11 +805,13 @@ impl Pregame {
             );
         }
 
-        // The campaign's title, centred on the frame's top (position ours).
-        let frame = frame_rect();
+        // The campaign's title, centred on the screen: the engine's `CUiMenuPreLoad` header
+        // label (`0x009FAE50`, x = width * 0.5 = 512, baseline 26, font 6, colour 0x100, upper
+        // text 0x1979 / 0x1BBF / 0x1CB8 / 0x1BC0, UI-01-382); its rectangle here keeps the ink
+        // rows of the owner's `Screenshots/campaign.png` at 4K.
         screen.push(Widget::Label(Label {
             name: "lbHeaderMain".to_string(),
-            rect: Rect::new(frame.x, 14, frame.w, 22),
+            rect: Rect::new(0, 14, CANVAS_WIDTH, 22),
             text: strings.get(title_id(slot)).to_uppercase(),
             font: FONT,
             align: Align::Centre,
@@ -1025,6 +1126,11 @@ impl Pregame {
             delete_save: of_tag(TAG_DELETE_SAVE),
             load: of_tag(TAG_LOAD),
             accept,
+            left_buttons: [
+                of_tag(TAG_NEW),
+                of_tag(TAG_PREDEFINED),
+                of_tag(TAG_DELETE_CHARACTER),
+            ],
             load_panel: [
                 load_panel.first().copied().unwrap_or(root),
                 load_panel.get(1).copied().unwrap_or(root),
@@ -1035,8 +1141,10 @@ impl Pregame {
         Ok(Pregame {
             kept: Kept::new(tree),
             overlays: Overlays::load(loader, strings, gold),
+            hints: crate::hintbar::Hints::load(strings, &crate::hintbar::character_screen(slot)),
             ids,
             list_shown: false,
+            any_hero: true,
         })
     }
 
@@ -1057,9 +1165,10 @@ impl Pregame {
         }
         self.overlays.import = Some(ImportView {
             entries,
-            selected: 0,
+            selected: None,
         });
         self.kept.damage_rect(import_area());
+        self.sync_accept();
         self.show_load_panel(false);
         let (id, text) = (
             self.ids.character_header,
@@ -1077,13 +1186,37 @@ impl Pregame {
                 self.overlays.selection_header.clone(),
             );
             self.kept.tree_mut().set_text(id, &text);
+            self.sync_accept();
         }
         self.show_load_panel(true);
+    }
+
+    /// The Accept's state: under the import panel a picked row whose avatar passes the mod check
+    /// (0x00A0A470 ends in the button's SetEnabled), else any saved hero.
+    fn sync_accept(&mut self) {
+        let on = if self.import_open() {
+            self.import_choice().is_some()
+        } else {
+            self.any_hero
+        };
+        let id = self.ids.accept;
+        self.kept.tree_mut().set_enabled(id, on);
     }
 
     fn show_load_panel(&mut self, shown: bool) {
         let ids = self.ids.load_panel;
         for id in ids {
+            self.kept.tree_mut().set_hidden(id, !shown);
+        }
+        // The import panel (0x00A08A50 case 4) also hides the left side's hero navigator
+        // (`+0x504`, the arrows), the three left buttons `btChoiceChar0..2` (`+0x514..+0x51C`,
+        // SetVisible 0) and the name label `lbNameChar` (`+0x510`); only the load panel shows
+        // them (import27, UI-01-84 round 3).
+        let ids = self.ids;
+        for id in [ids.arrow_left, ids.arrow_right, ids.hero_name]
+            .into_iter()
+            .chain(ids.left_buttons)
+        {
             self.kept.tree_mut().set_hidden(id, !shown);
         }
     }
@@ -1094,14 +1227,18 @@ impl Pregame {
 
     /// The selected importable avatar's index, if the panel is open with an entry selected.
     pub fn import_selected(&self) -> Option<usize> {
+        self.overlays.import.as_ref()?.selected
+    }
+
+    /// The highlighted avatar, whether or not its mod check passes: the one whose figure is shown.
+    pub fn import_highlighted(&self) -> Option<&ImportEntry> {
         let view = self.overlays.import.as_ref()?;
-        (!view.entries.is_empty()).then_some(view.selected)
+        view.entries.get(view.selected?)
     }
 
     /// The selected avatar, when it is compatible (the Accept imports it).
     pub fn import_choice(&self) -> Option<&ImportEntry> {
-        let view = self.overlays.import.as_ref()?;
-        view.entries.get(view.selected).filter(|e| e.compatible())
+        self.import_highlighted().filter(|e| e.compatible())
     }
 
     /// The widget tree.
@@ -1128,9 +1265,11 @@ impl Pregame {
         // are drawn disabled (S-020). The original shows its first-start window instead of this
         // layout when the list is empty (`0x00A06210` -> `0x00A08A50(0)`); OpenForce keeps this
         // layout (the round-40 first-start window was retired in round 41, see the module doc).
-        for id in [ids.delete_character, ids.delete_save, ids.load, ids.accept] {
+        for id in [ids.delete_character, ids.delete_save, ids.load] {
             tree.set_enabled(id, count > 0);
         }
+        self.any_hero = count > 0;
+        self.sync_accept();
     }
 
     /// The saved-games list changed (a row picked, a scroll, new rows): repaint its area.
@@ -1185,6 +1324,33 @@ impl Pregame {
     /// `Some(true)` a press, `Some(false)` a release (its action). An open question or import
     /// panel answers its own area first.
     pub fn pointer(&mut self, x: i32, y: i32, pressed: Option<bool>) -> Option<PregameAction> {
+        let action = self.pointer_event(x, y, pressed);
+        self.refresh_hint(x, y);
+        action
+    }
+
+    /// The text of the hint bar now, empty while no control with a tooltip is under the pointer.
+    pub fn hover_hint(&self) -> &str {
+        &self.overlays.hint
+    }
+
+    /// Put the tooltip of the control under the pointer into the hint bar.
+    fn refresh_hint(&mut self, x: i32, y: i32) {
+        let over = if self.import_owns(x, y) || self.confirm_open() {
+            ""
+        } else {
+            let tree = self.kept.tree();
+            tree.hover()
+                .and_then(|id| tree.node(id))
+                .map_or("", |n| self.hints.of(n.name()))
+        };
+        if over != self.overlays.hint {
+            self.overlays.hint = over.to_string();
+            self.kept.damage_rect(HINT_RECT);
+        }
+    }
+
+    fn pointer_event(&mut self, x: i32, y: i32, pressed: Option<bool>) -> Option<PregameAction> {
         match pressed {
             Some(false) => self.pointer_up(x, y),
             _ => {
@@ -1214,13 +1380,14 @@ impl Pregame {
                 let mut picked = false;
                 if let Some(view) = self.overlays.import.as_mut() {
                     let row = import_row_at(y);
-                    if row < view.entries.len() && view.selected != row {
-                        view.selected = row;
+                    if row < view.entries.len() && view.selected != Some(row) {
+                        view.selected = Some(row);
                         picked = true;
                     }
                 }
                 if picked {
                     self.kept.damage_rect(import_area());
+                    self.sync_accept();
                 }
                 return None;
             }
@@ -1526,15 +1693,49 @@ mod tests {
         );
     }
 
+    /// UI-01-84: the detail lines of 0x00A0A470, by the avatar's campaign and level.
+    #[test]
+    fn the_import_details_follow_the_avatars_campaign_and_level() {
+        let t = ImportTexts {
+            level: "Level".into(),
+            from: ["Rohen".into(), "Aryn".into()],
+            start_as: ["Guard".into(), "Blade".into()],
+            notes: [
+                ["a".into(), "very difficult".into()],
+                ["b".into(), "difficult".into()],
+                ["c".into(), "adequate".into()],
+            ],
+        };
+        let entry = |level, second| ImportEntry {
+            name: "Tahira".into(),
+            level,
+            second,
+            ..ImportEntry::default()
+        };
+        assert_eq!(
+            t.details(&entry(25, false)),
+            [
+                "Tahira, Level 25",
+                "Rohen",
+                "a",
+                "very difficult",
+                "Guard",
+                ""
+            ]
+        );
+        assert_eq!(
+            t.details(&entry(27, true))[1..5],
+            ["Aryn", "b", "difficult", "Blade"]
+        );
+        assert_eq!(t.details(&entry(28, false))[3], "adequate");
+    }
+
     #[test]
     fn an_avatar_with_a_mod_note_is_not_importable() {
         let ok = ImportEntry {
             name: "Tahira".to_string(),
             level: 28,
-            school: "Fire".to_string(),
-            note: String::new(),
-            second: false,
-            path: String::new(),
+            ..ImportEntry::default()
         };
         assert!(ok.compatible());
         let bad = ImportEntry {
@@ -1570,6 +1771,7 @@ mod tree_proof {
                 player: "Tahira".to_string(),
                 frame: None,
                 equipment: Vec::new(),
+                look: None,
                 damaged: None,
                 tuning: None,
                 path: String::new(),
@@ -1588,10 +1790,10 @@ mod tree_proof {
             .map(|i| ImportEntry {
                 name: format!("Avatar {i}"),
                 level: 10 + i,
-                school: "Fire".to_string(),
-                note: String::new(),
                 second: i == 3,
-                path: String::new(),
+                label: format!("Save {i}"),
+                timestamp: 1_100_000_000 + i * 90_000,
+                ..ImportEntry::default()
             })
             .collect();
         v[2].note = "This avatar was created using a mod configuration".to_string();
@@ -1637,10 +1839,20 @@ mod tree_proof {
                     matches!(
                         n,
                         "lbPanelRight" | "lbHeaderLoad" | "btPregame6" | "btPregame7"
+                    // The left side's navigator, name and three buttons (import27).
+                        | "btArrowLeft" | "btArrowRight" | "lbHeroName"
+                        | "btPregame0" | "btPregame2" | "btPregame4"
                     )
                 },
                 !shown,
             );
+            // The Accept (the Load's action as well): off until a row that can be imported is
+            // picked; the load panel's by the saved heroes, which these runs have.
+            self.accept(shown);
+        }
+        fn accept(&mut self, on: bool) {
+            self.screen
+                .set_enabled_where(|a| *a == PregameAction::LoadGame, on);
         }
     }
 
@@ -1862,15 +2074,38 @@ mod tree_proof {
         p.set_hero_nav(2, 3);
         r.hero("Zed the Second", 2, 3);
         look("hero name", &mut p, &r, &window);
-        // The import panel: open, pick a row, a left button live under it, Back closes it.
+        // The import panel: open, pick a row, the hidden left button under it (import27: the
+        // engine hides the three and the arrows), Back closes it.
         p.open_import(imports());
         r.load_panel(false, &p.overlays);
         look("import open", &mut p, &r, &window);
         pointer(&mut p, &mut r, import_row, 2);
+        assert_eq!(p.import_selected(), Some(2));
+        assert_eq!(p.import_choice(), None, "its mod check fails");
         look("import row", &mut p, &r, &window);
+        let first_row = (import_row.0, import_list_rect().y + 3);
+        pointer(&mut p, &mut r, first_row, 2);
+        assert_eq!(p.import_choice().map(|e| e.name.as_str()), Some("Avatar 0"));
+        r.accept(true);
+        look("import row that can be imported", &mut p, &r, &window);
         pointer(&mut p, &mut r, new_char, 0);
         pointer(&mut p, &mut r, new_char, 1);
-        look("left button under the import panel", &mut p, &r, &window);
+        look(
+            "left button hidden under the import panel",
+            &mut p,
+            &r,
+            &window,
+        );
+        for name in [
+            "btArrowLeft",
+            "btArrowRight",
+            "btPregame0",
+            "btPregame2",
+            "btPregame4",
+        ] {
+            let node = p.tree().find(name).expect("node");
+            assert!(node.is_hidden(), "{name} hides under the import panel");
+        }
         pointer(&mut p, &mut r, new_char, 2);
         pointer(&mut p, &mut r, back, 2);
         r.load_panel(true, &p.overlays);

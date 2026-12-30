@@ -54,6 +54,7 @@ enum Action {
     None,
     Up,
     Down,
+    Duplicate,
     Remove,
 }
 
@@ -153,8 +154,9 @@ impl BlockView {
             if !census.is_all_blocks() {
                 ui.label(
                     RichText::new(format!(
-                        "{} statement(s) are outside the subset: they stay as the code they are",
-                        census.code
+                        "{} statement{} are outside the subset: they stay as the code they are",
+                        census.code,
+                        crate::ui::widgets::plural_suffix(census.code)
                     ))
                     .small()
                     .weak(),
@@ -361,30 +363,63 @@ impl Ctx<'_> {
 fn summary(census: &Census) -> String {
     let mut parts: Vec<String> = Vec::new();
     if census.functions > 0 {
-        parts.push(format!("{} function(s)", census.functions));
+        parts.push(format!(
+            "{} function{}",
+            census.functions,
+            crate::ui::widgets::plural_suffix(census.functions)
+        ));
     }
     if census.ifs > 0 {
-        parts.push(format!("{} if(s)", census.ifs));
+        parts.push(format!(
+            "{} if{}",
+            census.ifs,
+            crate::ui::widgets::plural_suffix(census.ifs)
+        ));
     }
     if census.loops > 0 {
-        parts.push(format!("{} loop(s)", census.loops));
+        parts.push(format!(
+            "{} loop{}",
+            census.loops,
+            crate::ui::widgets::plural_suffix(census.loops)
+        ));
     }
     if census.assigns > 0 {
-        parts.push(format!("{} assignment(s)", census.assigns));
+        parts.push(format!(
+            "{} assignment{}",
+            census.assigns,
+            crate::ui::widgets::plural_suffix(census.assigns)
+        ));
     }
     if census.returns > 0 {
-        parts.push(format!("{} return(s)", census.returns));
+        parts.push(format!(
+            "{} return{}",
+            census.returns,
+            crate::ui::widgets::plural_suffix(census.returns)
+        ));
     }
     if census.calls > 0 {
-        parts.push(format!("{} call(s)", census.calls));
+        parts.push(format!(
+            "{} call{}",
+            census.calls,
+            crate::ui::widgets::plural_suffix(census.calls)
+        ));
     }
     if census.code > 0 {
-        parts.push(format!("{} code block(s)", census.code));
+        parts.push(format!(
+            "{} code block{}",
+            census.code,
+            crate::ui::widgets::plural_suffix(census.code)
+        ));
     }
     if parts.is_empty() {
         return "Nothing to show: the script is empty".to_string();
     }
-    format!("{} block(s): {}", census.blocks(), parts.join(", "))
+    format!(
+        "{} block{}: {}",
+        census.blocks(),
+        crate::ui::widgets::plural_suffix(census.blocks()),
+        parts.join(", ")
+    )
 }
 
 fn body_ui(ui: &mut Ui, body: &mut Body, ctx: &mut Ctx) -> bool {
@@ -396,8 +431,9 @@ fn body_ui(ui: &mut Ui, body: &mut Body, ctx: &mut Ctx) -> bool {
         if i >= MAX_ITEMS_PER_BODY {
             ui.label(
                 RichText::new(format!(
-                    "… and {} more statement(s) in this body, not drawn (the text view shows them)",
-                    body.items.len() - MAX_ITEMS_PER_BODY
+                    "… and {} more statement{} in this body, not drawn (the text view shows them)",
+                    body.items.len() - MAX_ITEMS_PER_BODY,
+                    crate::ui::widgets::plural_suffix(body.items.len() - MAX_ITEMS_PER_BODY)
                 ))
                 .small()
                 .weak(),
@@ -425,6 +461,21 @@ fn body_ui(ui: &mut Ui, body: &mut Body, ctx: &mut Ctx) -> bool {
                 if i + 1 < body.items.len() {
                     body.items.swap(i, i + 1);
                     edited = true;
+                }
+                i += 1;
+                continue;
+            }
+            // EDAUD-18: a block — a dialog's Say or Answer line among them — copies below
+            // itself, so the line a modder wants to vary is there to change.
+            Action::Duplicate => {
+                if body.items.len() < MAX_ITEMS_PER_BODY {
+                    if let Some(item) = body.items.get(i) {
+                        let copy = item.clone();
+                        body.items.insert(i + 1, copy);
+                        edited = true;
+                        i += 2;
+                        continue;
+                    }
                 }
                 i += 1;
                 continue;
@@ -469,6 +520,18 @@ fn item_ui(ui: &mut Ui, item: &mut Item, ctx: &mut Ctx) -> Action {
                 if widgets::button(ui, ButtonKind::Ghost, None, "Down", true, "move down").clicked()
                 {
                     action = Action::Down;
+                }
+                if widgets::button(
+                    ui,
+                    ButtonKind::Ghost,
+                    None,
+                    "Duplicate",
+                    true,
+                    "copy this block below itself",
+                )
+                .clicked()
+                {
+                    action = Action::Duplicate;
                 }
                 if widgets::icon_button(ui, Icon::Trash, "remove this block", true).clicked() {
                     action = Action::Remove;
@@ -811,7 +874,11 @@ fn multiline_value(ui: &mut Ui, text: &mut String, editable: bool) -> bool {
     let lines = text.lines().count();
     let bytes = text.len();
     let mut edited = false;
-    egui::CollapsingHeader::new(format!("value: {lines} line(s), {bytes} bytes")).show(ui, |ui| {
+    egui::CollapsingHeader::new(format!(
+        "value: {lines} line{}, {bytes} bytes",
+        crate::ui::widgets::plural_suffix(lines)
+    ))
+    .show(ui, |ui| {
         edited |= multiline_field(ui, text, editable, lines.clamp(3, 16));
     });
     edited
@@ -1011,14 +1078,11 @@ fn catalog_picker(
 ) -> bool {
     let mut edited = false;
     ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(format!("search {}", kind.singular())).small());
-        ui.add(
-            crate::ui::widgets::line_edit(ctx.picker_search)
-                .desired_width(160.0)
-                .hint_text("name or id"),
-        );
+        // The one search field (EDAUD-13).
+        crate::ui::widgets::search_field(ui, ctx.picker_search, "Search the catalogue");
+        ui.label(RichText::new(kind.singular()).small().weak());
     });
-    let search = ctx.picker_search.to_ascii_lowercase();
+    let search = ctx.picker_search.trim().to_string();
     let entries = ctx.catalog.entries(kind);
     let mut shown = 0;
     for entry in entries {
@@ -1033,7 +1097,7 @@ fn catalog_picker(
             );
             break;
         }
-        if !search.is_empty() && !entry.haystack().contains(&search) {
+        if !search.is_empty() && !crate::ui::widgets::search_matches(&search, &entry.haystack()) {
             continue;
         }
         shown += 1;
@@ -1165,12 +1229,9 @@ fn multiline_field(ui: &mut Ui, text: &mut String, editable: bool, rows: usize) 
 /// ("Quests", "Dialog", ...) and by family, then this script's own calls and its variables.
 /// A click inserts a ready block with defaults.
 fn bar_ui(ui: &mut Ui, view: &mut BlockView, bar: &mut Bar, editable: bool, api: &ApiIndex) {
-    ui.add_enabled(
-        editable,
-        crate::ui::widgets::line_edit(&mut view.bar_search)
-            .desired_width(ui.available_width())
-            .hint_text("Search blocks by name"),
-    );
+    ui.add_enabled_ui(editable, |ui| {
+        crate::ui::widgets::search_field(ui, &mut view.bar_search, "Search blocks by name")
+    });
     let search = view.bar_search.to_ascii_lowercase();
     let matches = |name: &str, title: &str| {
         search.is_empty()
@@ -1395,13 +1456,9 @@ fn variables_bar(ui: &mut Ui, view: &mut BlockView, bar: &mut Bar, editable: boo
 /// per-body "+ block" menu; the right bar is the always-visible version.
 fn palette(ui: &mut Ui, ctx: &mut Ctx) -> Option<(Block, String)> {
     let mut chosen: Option<(Block, String)> = None;
-    ui.label("filter");
-    ui.add(
-        crate::ui::widgets::line_edit(ctx.filter)
-            .desired_width(180.0)
-            .hint_text("name"),
-    );
-    let filter = ctx.filter.to_ascii_lowercase();
+    // The one search field (EDAUD-13), the one rule (EDAUD-15).
+    crate::ui::widgets::search_field(ui, ctx.filter, "Filter the blocks");
+    let filter = ctx.filter.trim().to_string();
     ScrollArea::vertical()
         .id_salt("script_block_palette")
         .max_height(360.0)
@@ -1409,7 +1466,7 @@ fn palette(ui: &mut Ui, ctx: &mut Ctx) -> Option<(Block, String)> {
             if !ctx.sigs.is_empty() {
                 ui.label(RichText::new("this script's calls").small().strong());
                 for signature in ctx.sigs.iter().take(PALETTE_CALLS) {
-                    if !signature.name.to_ascii_lowercase().contains(&filter) {
+                    if !crate::ui::widgets::search_matches(&filter, &signature.name) {
                         continue;
                     }
                     let label = format!("{}  ({} use)", signature.name, signature.count);
@@ -1418,9 +1475,10 @@ fn palette(ui: &mut Ui, ctx: &mut Ctx) -> Option<(Block, String)> {
                             format!("Added {}: fill in its arguments", signature.name)
                         } else {
                             format!(
-                                "Added {} with the {} field(s) this script uses",
+                                "Added {} with the {} field{} this script uses",
                                 signature.name,
-                                signature.keys.len()
+                                signature.keys.len(),
+                                crate::ui::widgets::plural_suffix(signature.keys.len())
                             )
                         };
                         chosen = Some((block_from_signature(signature), note));
@@ -1435,7 +1493,7 @@ fn palette(ui: &mut Ui, ctx: &mut Ctx) -> Option<(Block, String)> {
                         .id_salt(family)
                         .show(ui, |ui| {
                             for entry in entries {
-                                if !entry.name.to_ascii_lowercase().contains(&filter) {
+                                if !crate::ui::widgets::search_matches(&filter, entry.name) {
                                     continue;
                                 }
                                 if ui

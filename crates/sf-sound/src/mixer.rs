@@ -62,8 +62,8 @@ pub enum Bus {
 
 /// A loaded sound's key: one entry per sample file the session plays. The engine's same-sound list
 /// matches it by the sample's own word (`0x0095BEE0`, the word the 3-D upload binds the file
-/// with); ours is the id the sound system interns for the resolved file (`SOUND-01-31`). Two
-/// plays of one key are held to one voice at the nearest distance.
+/// with); ours is the id the sound system interns for the resolved file (`SOUND-01-31`). While a
+/// key's lock lasts, no play farther than the last one starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SoundKey(pub u64);
 
@@ -98,6 +98,9 @@ pub struct PlayRequest {
     pub placement: Placement,
     /// Voice gain (a multiplier), before the channel scale and the master gain.
     pub volume: f32,
+    /// Playback speed against the recording's own (`1.0` = as recorded): the slight pitch change
+    /// of short repeating noises (ours, SOUND-01-48).
+    pub pitch: f32,
     /// Stereo balance for a 2-D voice (`-1` left, `0` centre, `+1` right); ignored by a 3-D
     /// voice, whose pan comes from the listener. The engine's `AIL_set_sample_volume_pan`.
     pub pan: f32,
@@ -107,9 +110,12 @@ pub struct PlayRequest {
     pub skip_frames: u64,
     /// The fade envelope the voice starts at (`1.0` = unattenuated).
     pub envelope: f32,
-    /// The loaded sound this play is of, for the one-voice-per-sound rule (`0x00953F10`); `None`
-    /// for a play the engine's list would not carry (generated sounds).
+    /// The loaded sound this play is of, for the same-sound lock (`0x00953F10`); `None` for a play
+    /// the engine's list would not carry (generated sounds, ours' looping beds).
     pub sound_key: Option<SoundKey>,
+    /// How long, in seconds, this play keeps farther plays of the same sound away: the cue's
+    /// `Length`. With 0 it does so until the next frame.
+    pub lock_seconds: f32,
 }
 
 impl PlayRequest {
@@ -121,11 +127,13 @@ impl PlayRequest {
             bus: Bus::Sfx,
             placement: Placement::Flat,
             volume: 1.0,
+            pitch: 1.0,
             pan: 0.0,
             delay_frames: 0,
             skip_frames: 0,
             envelope: 1.0,
             sound_key: None,
+            lock_seconds: 0.0,
         }
     }
 
@@ -160,9 +168,15 @@ impl PlayRequest {
         self
     }
 
-    /// The same request of a known loaded sound (the one-voice-per-sound rule).
+    /// The same request of a known loaded sound (the same-sound lock).
     pub fn with_sound_key(mut self, key: SoundKey) -> Self {
         self.sound_key = Some(key);
+        self
+    }
+
+    /// The same request, its lock lasting the cue's `Length`.
+    pub fn with_lock_seconds(mut self, seconds: f32) -> Self {
+        self.lock_seconds = seconds;
         self
     }
 }
@@ -259,6 +273,112 @@ impl StreamVolume {
     }
 }
 
+/// A handle to a fed stream: the app pushes decoded frames, the mixer pulls them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FedStreamId(pub u64);
+
+/// How many seconds of audio a fed stream's ring holds: enough for a few decoded chunks
+/// (the movie feeds half-second ones), so a push rarely has to wait for the mixer.
+const FED_STREAM_SECONDS: usize = 2;
+
+/// A stream the app feeds (the cutscene's audio, video21): decoded frames pushed from the
+/// movie's audio thread, rendered by the mixer's own callback - one mixer, one clock, one
+/// device-loss path.
+#[derive(Debug)]
+struct FedStream {
+    id: FedStreamId,
+    /// Rate of the frames pushed (the decoder's); rendered frames are at the mixer's rate.
+    source_rate: u32,
+    /// Channel count of the frames pushed (1 or 2).
+    channels: u16,
+    /// Interleaved stereo frames at the mixer rate: a fixed ring of `capacity` frames, allocated
+    /// once when the stream opens (the render never allocates).
+    ring: Vec<f32>,
+    /// The ring's read and write frame positions and how many frames it holds.
+    read: usize,
+    write: usize,
+    len: usize,
+    /// The ring's capacity in frames.
+    capacity: usize,
+    /// Source frames received (the resampler's input position).
+    source_frames: u64,
+    /// Frames emitted into the ring (the resampler's output position).
+    emitted: u64,
+    /// Frames taken out of the ring, rendered or skipped: the stream's played position.
+    consumed: u64,
+    /// The share of `consumed` that was skipped and never heard ([`Mixer::skip_fed_stream`]).
+    skipped: u64,
+    /// The previous source frame, for the interpolation.
+    prev: (f32, f32),
+    /// Frames rendered while the ring was empty (the feed fell behind).
+    starved: u64,
+    /// The app is done with it; the next render drops it.
+    closed: bool,
+    /// The mixer's rate: pushed frames are resampled to it.
+    mixer_rate: u32,
+}
+
+impl FedStream {
+    /// Take one source frame: resample from the previous one to it and push the result into the
+    /// ring. Answers false, leaving the frame unconsumed, when the ring has no room for all of
+    /// its output frames (the caller retries after the mixer pulled).
+    fn feed(&mut self, frame: (f32, f32)) -> bool {
+        let index = self.source_frames;
+        if index == 0 {
+            self.source_frames = 1;
+            self.prev = frame;
+            return true;
+        }
+        let step = f64::from(self.source_rate) / f64::from(self.mixer_rate);
+        // What this frame would emit: output positions k with k*step < index.
+        let mut k = self.emitted;
+        while (k as f64) * step < index as f64 {
+            k += 1;
+        }
+        let needed = usize::try_from(k - self.emitted).unwrap_or(usize::MAX);
+        if self.len.saturating_add(needed) > self.capacity {
+            return false;
+        }
+        while self.emitted < k {
+            let pos = self.emitted as f64 * step;
+            let frac = (pos - (index as f64 - 1.0)).clamp(0.0, 1.0) as f32;
+            let l = self.prev.0 + (frame.0 - self.prev.0) * frac;
+            let r = self.prev.1 + (frame.1 - self.prev.1) * frac;
+            let w = self.write * 2;
+            if let Some(slot) = self.ring.get_mut(w) {
+                *slot = l;
+            }
+            if let Some(slot) = self.ring.get_mut(w + 1) {
+                *slot = r;
+            }
+            self.write = (self.write + 1) % self.capacity;
+            self.len += 1;
+            self.emitted += 1;
+        }
+        self.source_frames = index + 1;
+        self.prev = frame;
+        true
+    }
+
+    /// Pop one stereo frame from the ring.
+    fn pop(&mut self) -> Option<(f32, f32)> {
+        if self.len == 0 {
+            return None;
+        }
+        let at = self.read * 2;
+        let l = self.ring.get(at).copied().unwrap_or(0.0);
+        let r = self.ring.get(at + 1).copied().unwrap_or(0.0);
+        self.read = (self.read + 1) % self.capacity;
+        self.len -= 1;
+        Some((l, r))
+    }
+
+    /// Seconds of the stream played: rendered frames over the mixer rate.
+    fn position_seconds(&self) -> f64 {
+        self.consumed as f64 / f64::from(self.mixer_rate.max(1))
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FadeSeg {
     start: u64,
@@ -267,7 +387,6 @@ struct FadeSeg {
     stop: bool,
     from: Option<f32>,
 }
-
 #[derive(Debug)]
 struct Voice {
     id: VoiceId,
@@ -284,8 +403,6 @@ struct Voice {
     /// The channel scale baked in at creation (`CSndSample`'s `+0x24`): the bus option's value at
     /// that moment, so a later option change does not reach this voice (`SOUND-01-32`).
     channel: f32,
-    /// The loaded sound, for the one-voice-per-sound rule (`0x00953F10`).
-    key: Option<SoundKey>,
     start_frame: u64,
     /// Smoothed and target ear gains.
     cur: (f32, f32),
@@ -293,6 +410,15 @@ struct Voice {
     env: f32,
     fades: Vec<FadeSeg>,
     finished: bool,
+}
+
+/// One entry of the same-sound list (`0x00957100`: the distance of the last play let through, the
+/// seconds it still counts, the sound).
+#[derive(Clone, Copy, Debug)]
+struct SoundLock {
+    key: SoundKey,
+    distance: f32,
+    left: f32,
 }
 
 /// Mixer settings.
@@ -332,7 +458,7 @@ pub struct VoiceStats {
     /// Plays dropped because the 2-D pool was full (`0x00954E40`: it never ends a playing 2-D
     /// voice - the engine's `All Channels full!`).
     pub dropped_flat: u32,
-    /// Plays dropped because the same sound already plays at a nearer or equal distance
+    /// Plays dropped because the same sound was just played nearer and its lock still lasts
     /// (`0x00953F10`).
     pub suppressed: u32,
     /// 3-D plays not started because they were beyond their own fall-off distance (silent).
@@ -353,6 +479,8 @@ pub struct Mixer {
     layout: SpeakerType,
     smooth: f32,
     voices: Vec<Voice>,
+    /// The same-sound list, one entry per sound.
+    locks: Vec<SoundLock>,
     next_id: u64,
     stats: VoiceStats,
     clock: u64,
@@ -364,6 +492,9 @@ pub struct Mixer {
     speech: f32,
     /// The stream records' shared chain: the four-factor product and its 0.3/s smooth step.
     stream: StreamVolume,
+    /// The streams the app feeds (the cutscene's audio): in neither sample pool.
+    fed: Vec<FedStream>,
+    next_fed: u64,
 }
 
 fn sanitize_volume(v: f32) -> f32 {
@@ -408,6 +539,7 @@ impl Mixer {
             layout: SpeakerType::TwoSpeakers,
             smooth: 1.0 / (tune(audio::SMOOTH_SECONDS).max(1e-6) * config.sample_rate as f32),
             voices: Vec::new(),
+            locks: Vec::new(),
             next_id: 1,
             stats: VoiceStats::default(),
             clock: 0,
@@ -417,6 +549,8 @@ impl Mixer {
             env: 1.0,
             speech: 1.0,
             stream: StreamVolume::default(),
+            fed: Vec::new(),
+            next_fed: 1,
         })
     }
 
@@ -489,6 +623,15 @@ impl Mixer {
         self.voices.iter().any(|v| v.id == id && !v.finished)
     }
 
+    /// A frame of `seconds` has passed: the same-sound locks run down by it and those at an end go
+    /// (`0x009556D0`), so a cue without a `Length` holds its lock for one frame.
+    pub fn pass_locks(&mut self, seconds: f32) {
+        self.locks.retain_mut(|lock| {
+            lock.left -= seconds;
+            lock.left > 0.0
+        });
+    }
+
     /// Convert milliseconds to mixer frames.
     pub fn ms_to_frames(&self, ms: i64) -> u64 {
         let ms = u64::try_from(ms).unwrap_or(0);
@@ -504,8 +647,10 @@ impl Mixer {
     ///
     /// A 3-D (`Placement::World`) play passes the engine's gate first (`0x00953F10`,
     /// `SOUND-01-31`): farther from the listener than its own `FallOffMax` it is not played at all;
-    /// and while a sound of the same [`SoundKey`] plays, a farther play replaces it and a nearer or
-    /// equal one is dropped. Before a listener is placed (the first frame) neither arm applies.
+    /// and while the lock of the same [`SoundKey`] lasts (its `lock_seconds`, run down by
+    /// [`Mixer::pass_locks`]), a farther play is dropped and a nearer or equal one starts and takes
+    /// the lock over. The voices already playing go on. Before a listener is placed (the first
+    /// frame) neither arm applies.
     ///
     /// Then the engine's pools (`SOUND-01-30`): a 3-D play takes the first free entry and, with
     /// every entry busy, ends the one with the smallest start time (the oldest play, loops
@@ -528,37 +673,21 @@ impl Mixer {
                 return Ok(VoiceId(u64::MAX));
             }
         }
-        // The gate's second arm: one voice per sound at the nearest distance.
+        // The gate's second arm: the same sound's lock.
         if let (Some(d), Some(key)) = (distance, request.sound_key) {
-            let mut farther: Vec<usize> = Vec::new();
-            let mut blocked = false;
-            for (index, voice) in self.voices.iter().enumerate() {
-                if voice.key != Some(key) || voice.finished {
-                    continue;
+            if let Some(index) = self.locks.iter().position(|l| l.key == key) {
+                let held = self.locks.get(index).map_or(d, |l| l.distance);
+                if d - held > f32::EPSILON {
+                    self.stats.suppressed += 1;
+                    return Ok(VoiceId(u64::MAX));
                 }
-                let Placement::World { position, .. } = voice.placement else {
-                    continue;
-                };
-                let Some(listener) = self.listener.as_ref() else {
-                    continue;
-                };
-                let vd = distance_to(listener, position);
-                // A nearer or equal play already holds the sound: this one is dropped. (The
-                // engine keeps one entry per sound, so the nearest is the one that stays.)
-                if vd <= d {
-                    blocked = true;
-                    break;
-                }
-                farther.push(index);
+                self.locks.remove(index);
             }
-            if blocked {
-                self.stats.suppressed += 1;
-                return Ok(VoiceId(u64::MAX));
-            }
-            // The farther entries are erased and replaced by this nearer play.
-            for index in farther.into_iter().rev() {
-                self.voices.remove(index);
-            }
+            self.locks.push(SoundLock {
+                key,
+                distance: d,
+                left: request.lock_seconds,
+            });
         }
         if world {
             if let Some(cap) = self.world_cap {
@@ -619,7 +748,12 @@ impl Mixer {
         let id = VoiceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         self.stats.started += 1;
-        let step = f64::from(request.clip.rate()) / f64::from(self.rate);
+        let pitch = if request.pitch.is_finite() {
+            f64::from(request.pitch.clamp(0.5, 2.0))
+        } else {
+            1.0
+        };
+        let step = f64::from(request.clip.rate()) / f64::from(self.rate) * pitch;
         let frames = request.clip.frames();
         let mut pos = request.skip_frames as f64;
         if frames > 0 && pos >= frames as f64 {
@@ -646,7 +780,6 @@ impl Mixer {
             // The channel scale is baked in now: a later option change does not reach this voice
             // (`SOUND-01-32`).
             channel: self.channel_scale(request.bus),
-            key: request.sound_key,
             start_frame: self.clock.saturating_add(request.delay_frames),
             cur: (0.0, 0.0),
             target: (0.0, 0.0),
@@ -801,6 +934,149 @@ impl Mixer {
         self.stream.gain()
     }
 
+    /// The movie stream's gain: the streams' `GlobalVolume` factor (the Sound page's
+    /// `VolumeMusic`) and the master gain. Which factor is OURS: the engine's bink volume is the
+    /// video controller's own field (`0x007D8120` sets it, 0.5 at creation), not part of
+    /// `CSndMain`'s stream chain - `0x00955270` never touches it - and the writer of that field is
+    /// not decoded. The music's duck (`2ndVolume`) intentionally does not reach it: the movie is
+    /// not the music being ducked under itself.
+    pub fn movie_gain(&self) -> f32 {
+        clamp01(self.stream.global * self.master)
+    }
+
+    /// Open a stream the app feeds (the cutscene's audio, video21): interleaved decoded frames
+    /// are pushed from the movie's own thread and rendered by the mixer's callback, so the movie
+    /// shares the game's mixer, clock and device-loss path. `source_rate` and `channels` (1 or 2)
+    /// describe what will be pushed; it is resampled to the mixer's rate as it is fed.
+    pub fn open_fed_stream(&mut self, source_rate: u32, channels: u16) -> R<FedStreamId> {
+        if !(8_000..=384_000).contains(&source_rate) {
+            return Err(Error::new(ErrorKind::Schema).context(format!(
+                "fed stream: rate {source_rate} is outside 8000..=384000"
+            )));
+        }
+        if channels == 0 || channels > 2 {
+            return Err(Error::new(ErrorKind::Schema)
+                .context(format!("fed stream: {channels} channels is outside 1..=2")));
+        }
+        let id = FedStreamId(self.next_fed);
+        self.next_fed = self.next_fed.wrapping_add(1);
+        let capacity = FED_STREAM_SECONDS * self.rate as usize;
+        self.fed.push(FedStream {
+            id,
+            source_rate,
+            channels,
+            ring: vec![0.0; capacity * 2],
+            read: 0,
+            write: 0,
+            len: 0,
+            capacity,
+            source_frames: 0,
+            emitted: 0,
+            consumed: 0,
+            skipped: 0,
+            prev: (0.0, 0.0),
+            starved: 0,
+            closed: false,
+            mixer_rate: self.rate,
+        });
+        Ok(id)
+    }
+
+    /// Push interleaved frames into a fed stream; answers how many source frames were taken.
+    /// A short count means the ring is full (the mixer has not pulled them yet): push the rest
+    /// later. An unknown or closed stream takes nothing.
+    pub fn push_fed_stream(&mut self, id: FedStreamId, samples: &[f32]) -> usize {
+        let Some(stream) = self.fed.iter_mut().find(|s| s.id == id && !s.closed) else {
+            return 0;
+        };
+        let channels = usize::from(stream.channels.max(1));
+        let mut taken = 0;
+        for frame in samples.chunks_exact(channels) {
+            let first = frame.first().copied().unwrap_or(0.0);
+            let (l, r) = if channels == 1 {
+                (first, first)
+            } else {
+                (first, frame.get(1).copied().unwrap_or(first))
+            };
+            if !stream.feed((l, r)) {
+                break;
+            }
+            taken += 1;
+        }
+        taken
+    }
+
+    /// A fed stream's played position in mixer frames (what the mixer has rendered), or `None`
+    /// for an unknown or closed stream. The picture clock reads it (video21).
+    pub fn fed_stream_frames(&self, id: FedStreamId) -> Option<u64> {
+        self.fed
+            .iter()
+            .find(|s| s.id == id && !s.closed)
+            .map(|s| s.consumed)
+    }
+
+    /// A fed stream's played position in seconds ([`Mixer::fed_stream_frames`] over the rate).
+    pub fn fed_stream_seconds(&self, id: FedStreamId) -> Option<f64> {
+        self.fed
+            .iter()
+            .find(|s| s.id == id && !s.closed)
+            .map(FedStream::position_seconds)
+    }
+
+    /// A fed stream's produced position in mixer frames: every frame pushed so far (played or
+    /// still in the ring). A drain waits until [`Mixer::fed_stream_frames`] reaches it.
+    pub fn fed_stream_emitted(&self, id: FedStreamId) -> Option<u64> {
+        self.fed
+            .iter()
+            .find(|s| s.id == id && !s.closed)
+            .map(|s| s.emitted)
+    }
+
+    /// Move a fed stream forward to `position` (mixer frames): the queued frames before it are
+    /// dropped unheard and count as played. Never back, and no further than what is queued; the
+    /// answer is the position the stream stands at then.
+    pub fn skip_fed_stream(&mut self, id: FedStreamId, position: u64) -> Option<u64> {
+        let stream = self.fed.iter_mut().find(|s| s.id == id && !s.closed)?;
+        let wanted = position.saturating_sub(stream.consumed);
+        let drop = usize::try_from(wanted)
+            .unwrap_or(usize::MAX)
+            .min(stream.len);
+        stream.read = (stream.read + drop) % stream.capacity.max(1);
+        stream.len -= drop;
+        stream.consumed += drop as u64;
+        stream.skipped += drop as u64;
+        Some(stream.consumed)
+    }
+
+    /// How many frames of a fed stream the mix has rendered (its position less what was skipped):
+    /// 0 until the device pulls it.
+    pub fn fed_stream_heard(&self, id: FedStreamId) -> Option<u64> {
+        self.fed
+            .iter()
+            .find(|s| s.id == id && !s.closed)
+            .map(|s| s.consumed - s.skipped)
+    }
+
+    /// How many rendered frames a fed stream went without data (it played silence).
+    pub fn fed_stream_starved(&self, id: FedStreamId) -> Option<u64> {
+        self.fed
+            .iter()
+            .find(|s| s.id == id && !s.closed)
+            .map(|s| s.starved)
+    }
+
+    /// Mark a fed stream done; the next render drops it.
+    pub fn close_fed_stream(&mut self, id: FedStreamId) {
+        if let Some(stream) = self.fed.iter_mut().find(|s| s.id == id) {
+            stream.closed = true;
+        }
+    }
+
+    /// Fed streams open (for the tests and the probe).
+    pub fn fed_stream_count(&self) -> usize {
+        self.fed.iter().filter(|s| !s.closed).count()
+    }
+
     fn target_for(&self, voice: &Voice) -> (f32, f32) {
         // A stream's gain is the record's own four-factor product (`SOUND-01-29`); every other
         // voice carries the channel scale baked in when it was created.
@@ -857,11 +1133,34 @@ impl Mixer {
         for voice in &mut self.voices {
             mix_voice(voice, clock, out, frames, smooth);
         }
+        // The fed streams (the cutscene's audio): always centred, at the movie's gain. They are
+        // in neither sample pool and never steal a voice.
+        let movie = self.movie_gain();
+        for stream in &mut self.fed {
+            if stream.closed {
+                continue;
+            }
+            for i in 0..frames {
+                let Some((l, r)) = stream.pop() else {
+                    stream.starved += 1;
+                    break;
+                };
+                let o = i * 2;
+                if let Some(slot) = out.get_mut(o) {
+                    *slot += l * movie;
+                }
+                if let Some(slot) = out.get_mut(o + 1) {
+                    *slot += r * movie;
+                }
+                stream.consumed += 1;
+            }
+        }
         for s in out.iter_mut() {
             *s = s.clamp(-1.0, 1.0);
         }
         self.clock = self.clock.saturating_add(frames as u64);
         self.voices.retain(|v| !v.finished);
+        self.fed.retain(|s| !s.closed);
     }
 
     /// Render to interleaved `i16` through a caller-provided scratch buffer of `f32`.
@@ -1284,31 +1583,48 @@ mod tests {
         assert_eq!(m.voice_count(), 1, "the far play took no voice");
     }
 
-    /// One voice per sound at the nearest distance (`0x00953F10`): a nearer or equal play of a
-    /// sound already playing is dropped; a farther one is ended and replaced.
+    /// The same-sound lock (`0x00953F10`, `SOUND-01-31`): while it lasts a farther play is dropped,
+    /// a nearer or equal one starts and takes it over, and no playing voice is cut.
     #[test]
-    fn a_nearer_play_of_the_same_sound_suppresses_the_farther_one() {
+    fn a_farther_play_of_the_same_sound_waits_for_the_lock() {
         let mut m = mixer();
         m.set_listener(listener_at_origin());
         let key = SoundKey(7);
-        let near = m.play(at(40.0).with_sound_key(key)).unwrap();
-        assert!(m.is_playing(near));
-        // Farther: suppressed, the near voice stays.
+        let first = m.play(at(40.0).with_sound_key(key)).unwrap();
         let farther = m.play(at(60.0).with_sound_key(key)).unwrap();
-        assert!(!m.is_playing(farther) && m.is_playing(near));
+        assert!(!m.is_playing(farther) && m.is_playing(first));
         assert_eq!(m.voice_stats().suppressed, 1);
-        // Equal distance: suppressed too ("nearer or equal").
         let equal = m.play(at(40.0).with_sound_key(key)).unwrap();
-        assert!(!m.is_playing(equal) && m.is_playing(near));
-        assert_eq!(m.voice_stats().suppressed, 2);
-        // Nearer: the farther voice ends and the nearer one plays.
         let nearer = m.play(at(20.0).with_sound_key(key)).unwrap();
-        assert!(!m.is_playing(near), "the farther play is erased");
-        assert!(m.is_playing(nearer));
-        assert_eq!(m.voice_count(), 1, "one voice per sound");
-        // Another sound is its own entry.
+        assert!([first, equal, nearer].iter().all(|v| m.is_playing(*v)));
+        // The nearer play holds the lock now.
+        let between = m.play(at(30.0).with_sound_key(key)).unwrap();
+        assert!(!m.is_playing(between));
+        // Another sound has its own.
         let other = m.play(at(30.0).with_sound_key(SoundKey(8))).unwrap();
-        assert!(m.is_playing(other) && m.is_playing(nearer));
+        assert!(m.is_playing(other));
+        // Without a `Length` the lock is gone with the frame, though the voices still sound.
+        m.pass_locks(0.016);
+        let next = m.play(at(60.0).with_sound_key(key)).unwrap();
+        assert!(m.is_playing(next) && m.is_playing(nearer));
+    }
+
+    /// `0x009556D0`: the lock lasts the cue's `Length` in seconds, whatever the voice does.
+    #[test]
+    fn a_cues_length_is_the_time_its_lock_lasts() {
+        let mut m = mixer();
+        m.set_listener(listener_at_origin());
+        let key = SoundKey(7);
+        let near = m
+            .play(at(20.0).with_sound_key(key).with_lock_seconds(3.0))
+            .unwrap();
+        m.stop(near);
+        m.pass_locks(2.5);
+        let early = m.play(at(30.0).with_sound_key(key)).unwrap();
+        assert!(!m.is_playing(early), "2.5 of 3 seconds");
+        m.pass_locks(0.6);
+        let late = m.play(at(30.0).with_sound_key(key)).unwrap();
+        assert!(m.is_playing(late));
     }
 
     #[test]
@@ -1470,5 +1786,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// video21: a fed stream plays the frames pushed (one source frame of interpolation delay at
+    /// equal rates), its position counts the frames rendered, and a starved stream plays silence
+    /// without being dropped.
+    #[test]
+    fn a_fed_stream_plays_what_was_pushed_and_its_position_follows() {
+        let mut m = mixer();
+        let id = m.open_fed_stream(44_100, 1).unwrap();
+        let pushed: Vec<f32> = (0..8).map(|i| i as f32 * 0.1).collect();
+        assert_eq!(m.push_fed_stream(id, &pushed), 8);
+        let mut out = vec![0.0f32; 2 * 10];
+        m.render(&mut out);
+        // Output k interpolates between source k and k+1 at frac 0: it is source k, one frame
+        // behind, then silence once the ring is empty.
+        for k in 0..7 {
+            assert!(
+                (out[2 * k] - pushed[k]).abs() < 1e-6,
+                "frame {k}: {} != {}",
+                out[2 * k],
+                pushed[k]
+            );
+            assert!((out[2 * k + 1] - pushed[k]).abs() < 1e-6, "mono is centred");
+        }
+        assert_eq!(out[2 * 7], 0.0, "the ring is empty");
+        assert_eq!(m.fed_stream_frames(id), Some(7));
+        assert_eq!(m.fed_stream_starved(id), Some(1));
+        assert_eq!(m.fed_stream_count(), 1);
+        m.close_fed_stream(id);
+        m.render(&mut out);
+        assert_eq!(m.fed_stream_count(), 0);
+        assert_eq!(m.fed_stream_frames(id), None);
+    }
+
+    /// A fed stream moved forward goes on at the frame asked for, counts the skipped ones as
+    /// played but not as heard, never goes back and stops at the end of what is queued
+    /// (PERF-01-R27-perf207-4).
+    #[test]
+    fn a_fed_stream_can_be_moved_forward() {
+        let mut m = mixer();
+        let id = m.open_fed_stream(44_100, 1).unwrap();
+        let pushed: Vec<f32> = (0..10).map(|i| i as f32 * 0.05).collect();
+        assert_eq!(m.push_fed_stream(id, &pushed), 10);
+        assert_eq!(m.fed_stream_heard(id), Some(0));
+        assert_eq!(m.skip_fed_stream(id, 4), Some(4));
+        assert_eq!(
+            (m.fed_stream_frames(id), m.fed_stream_heard(id)),
+            (Some(4), Some(0))
+        );
+        let mut out = vec![0.0f32; 2 * 2];
+        m.render(&mut out);
+        assert!((out[0] - pushed[4]).abs() < 1e-6 && (out[2] - pushed[5]).abs() < 1e-6);
+        assert_eq!(
+            (m.fed_stream_frames(id), m.fed_stream_heard(id)),
+            (Some(6), Some(2))
+        );
+        assert_eq!(m.skip_fed_stream(id, 3), Some(6), "never back");
+        assert_eq!(m.skip_fed_stream(id, 1_000), Some(9), "only what is queued");
+        assert_eq!(m.fed_stream_emitted(id), Some(9));
+        m.close_fed_stream(id);
+        assert_eq!(m.skip_fed_stream(id, 1_000), None);
+    }
+
+    /// video21: the resampler takes one output frame per `source/device` source frames, and its
+    /// output is the same however the render is split into blocks.
+    #[test]
+    fn a_fed_stream_resamples_and_does_not_depend_on_the_block_split() {
+        let frames: Vec<f32> = (0..64).map(|i| (i as f32 / 64.0).sin()).collect();
+        let mut one = mixer();
+        let mut two = mixer();
+        let a = one.open_fed_stream(88_200, 1).unwrap();
+        let b = two.open_fed_stream(88_200, 1).unwrap();
+        one.push_fed_stream(a, &frames);
+        two.push_fed_stream(b, &frames);
+        let mut whole = vec![0.0f32; 2 * 32];
+        one.render(&mut whole);
+        let mut half = vec![0.0f32; 2 * 32];
+        two.render(&mut half[..2 * 16]);
+        two.render(&mut half[2 * 16..]);
+        assert_eq!(whole, half, "the block split changed the output");
+        assert_eq!(one.fed_stream_frames(a), two.fed_stream_frames(b));
+        // Half the frames: 63 source frames at step 2 give 32 output frames.
+        assert_eq!(one.fed_stream_frames(a), Some(32));
+    }
+
+    /// video21: a full ring refuses the frame and takes it once the mixer pulled; nothing is
+    /// lost or repeated.
+    #[test]
+    fn a_full_ring_holds_the_pushed_frames_until_the_mixer_pulls() {
+        let mut m = mixer();
+        let id = m.open_fed_stream(44_100, 2).unwrap();
+        // Two seconds of ring: 88_200 frames.
+        let chunk = vec![0.25f32; 2 * 100_000];
+        let taken = m.push_fed_stream(id, &chunk);
+        assert!(taken > 80_000 && taken < 100_000, "took {taken}");
+        let mut out = vec![0.0f32; 2 * 100_000];
+        m.render(&mut out);
+        let more = m.push_fed_stream(id, &chunk[taken * 2..]);
+        assert!(more > 0, "the ring took nothing after the render");
+        assert_eq!(m.fed_stream_frames(id), Some(88_200));
+    }
+
+    /// video21: the movie's gain is the streams' global factor and the master - the music's
+    /// duck (2nd volume) does not reach it.
+    #[test]
+    fn the_movie_gain_follows_the_global_volume_not_the_music_duck() {
+        let mut m = mixer();
+        m.set_bus_volume(Bus::Music, 0.5);
+        assert!((m.movie_gain() - 0.5).abs() < 1e-6);
+        m.set_stream_second_target(0.0);
+        let mut out = vec![0.0f32; 2 * 44_100];
+        m.render(&mut out);
+        assert!(m.stream_volume().second < 0.75, "the duck moved");
+        assert!(
+            (m.movie_gain() - 0.5).abs() < 1e-6,
+            "the duck reached the movie"
+        );
+        m.set_master_volume(0.5);
+        assert!((m.movie_gain() - 0.25).abs() < 1e-6);
     }
 }

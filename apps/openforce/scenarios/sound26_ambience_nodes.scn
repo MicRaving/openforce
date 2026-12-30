@@ -3,8 +3,8 @@
 # The engine walks one terrain sound block per landscape and rolls each block's own ground share;
 # a `SndEnvSounds.lua` category that several landscapes attach to therefore has several blocks.
 # Red Wastes' heaviest ground is `desert` over more than one landscape (the spec's table names
-# landscapes 35 and 62), so its `sound.ambience_nodes` should be above one. Printed, not asserted
-# beyond "at least one block with rows": the exact count is the data's.
+# landscapes 35 and 62), so its `sound.ambience_nodes` is above one. The expectation is at least
+# 2 (the two landscapes); the exact count is the data's and the other values are printed only.
 set covers audio
 set window 1280 720
 set autostart on
@@ -20,4 +20,4 @@ print sound.ambience_sources
 print sound.ambience_nodes
 print sound.ambience_share
 print sound.ambience_weights
-expect sound.ambience_nodes >= 1
+expect sound.ambience_nodes >= 2

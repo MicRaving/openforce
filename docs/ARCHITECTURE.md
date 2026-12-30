@@ -29,7 +29,7 @@ what is still open, in players' words, is [`MISSING.md`](MISSING.md).
 
 ```
 Rust\
-  Cargo.toml                 workspace (39 crates, 5 apps, xtask)
+  Cargo.toml                 workspace (42 crates, 6 apps, xtask)
   xtask\                     dev automation: ci, gate, scenarios, layers, cleanroom, assets,
                              kb, evidence, corpus, heavy, rundirs, determinism, test-targets,
                              self-test
@@ -37,6 +37,7 @@ Rust\
     sf-core        L0  math (left-handed), ids/handles, time/step, RNG, error types, no-panic helpers
     sf-config      L0  the typed registry of tuning keys and the one text format they are read from
     sf-install     L0  where the player's installation is (registry, Steam libraries)
+    sf-fetch       L0  the setup-side HTTPS transport (bounded get, resumable verified download, local test server); the game never links it (offline gate)
     sf-io          L1  VFS, PAK archives, ChunkFile v2/v3, zlib, encodings, byte cursors
     sf-testkit     L1  corpus access, scenario/replay types, trace diff, review tooling
     sf-pack        L1  the `.ofpak` asset archive over sf-io's readers
@@ -76,6 +77,10 @@ Rust\
                        mod settings (native .asi plugins are never loaded - docs/MODS.md)
     sf-ui          L7  the screen framework and every screen (menu, options, HUD, dialogs,
                        inventory, character sheet, save window, editor widgets)
+    sf-modrepo     L7  the mod repository's network half: signed root/index/revoked parsing and
+                       verification, the trust store, the resolver, download orchestration over
+                       sf-fetch, the transaction over sf-mod's journal, apply decision, rollback,
+                       pin, cache collection and bundles (the game never links it)
     sf2-render     L7  the SF2 scene producer: SF2 -> OpenForce basis, ground mesh, colour map (headless)
     sf-walk        L8  the headless campaign walker and its non-cheating player
     sf2-ui         L8  SpellForce 2's screens and art over sf-ui (the SF2 branch's crate; may
@@ -91,12 +96,12 @@ Rust\
 
 Layer rule: a crate may only depend on **strictly lower** layers. `sf-game` sees *interfaces* for
 render (feedback events) and audio (sound cues), never the reverse. `sf-render` may read sim state
-through a read-only view type. The 12 layers are `sf-core`/`sf-config`/`sf-install` 0 →
+through a read-only view type. The 12 layers are `sf-core`/`sf-config`/`sf-install`/`sf-fetch` 0 →
 `sf-io`/`sf-testkit`/`sf-pack`/`sf2-pak` 1  `sf-data`/`sf-map`/`sf-assets`/`sf-image`/`sf-audio`/
 `sf2-data`/`sf2-map`/`sf2-assets`/`sf2-effects` 2 
 `sf-lua`/`sf-game`/`sf2-game`/`sf-save`/`sf-convert`/`sf-face`/`sf-meshhd` 3  `sf-script`/`sf-gamesave`/
 `sf-ai`/`sf-luamigrate`/`sf-facefit`/`sf2-script`/`sf2-ai` 4  `sf-scriptapi`/`sf2-save` 5  `sf-render`/`sf-sound`/`sf-net`/
-`sf-mod` 6  `sf-ui`/`sf2-render`/`sf2-audio` 7  `sf-walk`/`sf2-ui` 8  the apps (incl. `openforce-sf2`, `sf2-inspect`) 9  `openforce-setup` 10  `xtask` 11.
+`sf-mod` 6  `sf-ui`/`sf2-render`/`sf2-audio`/`sf-modrepo` 7  `sf-walk`/`sf2-ui` 8  the apps (incl. `openforce-sf2`, `sf2-inspect`) 9  `openforce-setup` 10  `xtask` 11.
 
 ---
 

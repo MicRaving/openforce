@@ -1,6 +1,7 @@
 # ui_races789: a mod that ships a free-game map for three new races (7, 8, 9). The free-game list
 # reads the active mods' map\lanfreegame after the install's maps, and the start markers' labels
-# name the mod races (the race rows' StringIDs). Review scenario (no golden).
+# name the mod races (the race rows' StringIDs). Five active goldens (races789_list, startpoints,
+# stage, seat2, ingame).
 #
 # The fixture is GENERATED (nothing of the install is committed); run first:
 #   cargo test -p openforce generate_races_789_fixture -- --ignored
@@ -21,7 +22,7 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-# A run without a character save opens the creator at once (UI-01-R26-netui29, owner 2026-12-02): the free-game screen comes after Accept.
+# A run without a character save opens the creator at once (UI-01-327, owner 2026-12-02): the free-game screen comes after Accept.
 wait_until phase == CharCreate within 90s
 repeat 15 click button StatUp(Charisma)
 repeat 15 click button StatUp(Wisdom)

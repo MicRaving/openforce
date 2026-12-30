@@ -13,23 +13,13 @@ use sf_scriptapi::outputs::ScriptOut;
 const IMPACT_SPLASH: f32 = 1.0;
 /// Strength of the ripple a figure makes stepping into the water.
 const STEP_SPLASH: f32 = 0.4;
-/// Ticks an info text that asks to clear after its speech stays on screen for the scripts'
-/// `IsInfoTextActive` (a text without that flag stays until a script clears it, as in the engine).
-const INFO_TEXT_TICKS: u64 = 50;
-/// How long one queued info text stays before the next shows. Read: the UI's message queue
-/// (entries of 0x34 bytes) shows its first entry and, when the entry names no time, holds it
-/// 3000 ms (the default in 0x009E4D90; 0x009F01C0 hides it and takes the next) = 30 ticks of
-/// 100 ms. Ours (unread): that `SetInfoText` (0x1FAA) feeds this queue - its UI-side handler was
-/// not found - and that its texts take the default time.
-const INFO_TEXT_SHOWN_TICKS: u64 = 30;
-
 /// The spacing after an outcry whose script asked for the delay: `Outcry{Delay = TRUE}` (the
 /// default, `GdsActions.lua:861`) is "the 3-second delay after an outcry", `Delay = FALSE` turns
 /// it off "so that a dialog's outcries play directly one after the other"; 3 s = 30 ticks of
-/// 100 ms, the hold the UI's message queue gives an entry that names no time (`INFO_TEXT_SHOWN_TICKS`;
-/// the callback of message 0x1FA9, 0x00971FC0, hands the line on with its delay word; the
-/// callback body itself was not read).
-const OUTCRY_SPACING_TICKS: u64 = INFO_TEXT_SHOWN_TICKS;
+/// 100 ms, the hold the UI's message queue gives an entry that names no time (0x009E4D90; the
+/// callback of message 0x1FA9, 0x00971FC0, hands the line on with its delay word; the callback
+/// body itself was not read).
+const OUTCRY_SPACING_TICKS: u64 = 30;
 
 /// The outcries waiting to be shown, one at a time: after a line with `delay` the next waits
 /// [`OUTCRY_SPACING_TICKS`]; after one without it, the next may follow at once.
@@ -57,15 +47,6 @@ impl OutcryQueue {
         };
         Some(text)
     }
-}
-
-/// Whether the info text `shown` must be put on the notice row again: it is still the active one
-/// (`tick < until`; `u64::MAX` when the script's `SetInfoText` has no `ClearAfterSpeech`, so it
-/// stays until the next text replaces or clears it) and the row is free. The row's own life is
-/// the HUD's (`NOTICE_TICKS`), never the tip's: the box of the original is a state
-/// (`IsInfoTextActive`), not a transient line (U4).
-fn info_text_keeps_shown(shown: &str, until: u64, tick: u64, row_empty: bool) -> bool {
-    !shown.is_empty() && tick < until && row_empty
 }
 
 /// The map's object table at a tick: each object cell's `(kind, angle)`.
@@ -97,8 +78,9 @@ pub(super) struct WorldSync {
     /// A bind-point teleport succeeded since the last tick (the engine's event 0x33,
     /// SCRIPT-02-23): raised by the command's answer, never by a distance.
     teleport_pending: bool,
-    // The info text on screen and its queue (the original queues them: 0x009E4D90) live in
-    // `World::info_text`, where a save carries them (SAVE-01-T13).
+    /// The speech the info text's box asks for: a tag to speak, or `None` inside for silence. The
+    /// text and its queue live in `World::info_text`, where a save carries them (SAVE-01-T13).
+    pub(super) info_speech: Option<Option<String>>,
     /// The outcries the scripts called out, waiting their turn (SCRIPT-005).
     outcries: OutcryQueue,
     /// The kinds of script output that have no consumer and were logged already.
@@ -109,16 +91,21 @@ pub(super) struct WorldSync {
     /// Enemy scouts the player has been warned about (UI-01-54): rings again when they lose and
     /// regain the player.
     pub(super) enemy_scouts: BTreeSet<u16>,
-    /// Whether a fight was live on the last tick (UI-01-54).
-    pub(super) engaged: bool,
     /// The fight music the combat status asks for (UI-01-54, AI-01-16).
     pub(super) combat_music: Option<sf_game::ai::CombatMusic>,
     /// The map-object table's signature after the last tick, with the table itself, so a script's
     /// `ChangeObject` reaches the picture (SCRIPT-02 open item 3; RENDER-01-31).
     objects: Option<(u64, ObjectTable)>,
-    /// The standing buildings' and the scene's signature the foliage was last hidden for
-    /// (RENDER-01-R26-xgi57-2).
+    /// The standing buildings' signature the foliage was last hidden for (RENDER-01-94).
     foliage: Option<u64>,
+    /// The decorative-plant nodes found so far (`node`, `cell`) and how many of the scene's nodes
+    /// have been scanned for them: nodes only grow, so a grown scene scans only the new ones
+    /// (PERF-01-R27-perf240-1: the first tick after a load grows the scene and used to scan all
+    /// 18,124 nodes, 4.4-6 ms).
+    foliage_plants: Vec<(usize, Cell)>,
+    foliage_scanned: usize,
+    /// The cells the standing buildings cover (anchor and footprint), for the signature above.
+    foliage_covered: std::collections::HashSet<Cell>,
     /// The chests that have been seen **holding** something (SCRIPT-02-13). A chest's lid opens
     /// when the chest the player opened is emptied; a chest whose table rolled nothing at load was
     /// never seen with loot, so it stays shut (its lid only opens on the open event).
@@ -198,7 +185,6 @@ pub(super) fn output_kind(out: &ScriptOut) -> &'static str {
         ScriptOut::TransferResource { .. } => "TransferResource",
         ScriptOut::ChangeBuildingOwner { .. } => "ChangeBuildingOwner",
         ScriptOut::BuildingChangeRace { .. } => "BuildingChangeRace",
-        ScriptOut::AiChangeGoal { .. } => "AiChangeGoal",
         ScriptOut::AttackWave { .. } => "AttackWave",
         ScriptOut::AnimType { .. } => "AnimType",
     }
@@ -220,6 +206,7 @@ impl Game {
         self.sync_object_nodes();
         crate::perf_probe::lap("s_sync_object_nodes");
         self.sync_foliage_under_buildings();
+        crate::perf_probe::lap("s_sync_foliage");
         self.sync_chest_lids();
         crate::perf_probe::lap("s_sync_chest_lids");
         self.sync_monument_banners();
@@ -230,13 +217,13 @@ impl Game {
         crate::perf_probe::lap("s_sync_building_flags");
         self.sync_building_effects();
         crate::perf_probe::lap("s_sync_building_effects");
+        self.sync_birds();
         self.sync_collapse();
         crate::perf_probe::lap("s_sync_collapse");
         self.sync_script_client();
         crate::perf_probe::lap("s_sync_script_client");
         self.route_script_outputs();
-        self.show_next_info_text();
-        self.keep_info_text_shown();
+        self.step_info_text();
         self.show_next_outcry();
         crate::perf_probe::lap("s_route_script_outputs");
         self.sync_alerts();
@@ -287,7 +274,7 @@ impl Game {
         }
     }
 
-    /// Foliage under a building is not drawn (ours, owner 2026-12-11, RENDER-01-R26-xgi57-2): a
+    /// Foliage under a building is not drawn (ours, owner 2026-12-11, RENDER-01-94): a
     /// decorative plant (`scene::foliage_sway`) whose cell a standing building covers (anchor or
     /// footprint) is hidden, and shown again when the building falls. Only the picture changes;
     /// the world keeps the object. Re-checked only when the buildings or the scene's nodes change.
@@ -295,7 +282,7 @@ impl Game {
         const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
         let standing = || self.world.rts.records.iter().filter(|(_, r)| r.health > 0);
-        let mut signature = FNV_OFFSET ^ self.live.scene.nodes.len() as u64;
+        let mut signature = FNV_OFFSET;
         for (index, r) in standing() {
             for v in [
                 u64::from(*index),
@@ -305,36 +292,67 @@ impl Game {
                 signature = (signature ^ v).wrapping_mul(FNV_PRIME);
             }
         }
-        if self.sync.foliage == Some(signature) {
+        let nodes = self.live.scene.nodes.len();
+        let buildings_changed = self.sync.foliage != Some(signature);
+        if !buildings_changed && self.sync.foliage_scanned == nodes {
             return;
         }
         self.sync.foliage = Some(signature);
-        let mut covered = std::collections::HashSet::new();
-        for (_, r) in standing() {
-            covered.insert(r.cell);
-            for (dx, dy, _) in self.world.building_cells(r.kind, r.angle) {
-                let x = u16::try_from(i32::from(r.cell.x) + dx);
-                let y = u16::try_from(i32::from(r.cell.y) + dy);
-                if let (Ok(x), Ok(y)) = (x, y) {
-                    covered.insert(Cell::new(x, y));
+        // The scene's nodes only grow in play. New nodes are scanned for decorative plants (the
+        // mesh's name says a plant, and the node is a map object); the ones found before are kept.
+        if self.sync.foliage_scanned > nodes {
+            self.sync.foliage_plants.clear();
+            self.sync.foliage_scanned = 0;
+            self.sync.foliage_covered.clear();
+        }
+        // The cells a standing building covers (its anchor and footprint) are worked out only
+        // when the standing buildings changed: the footprints come from the building catalog and
+        // cost more than the whole grown-scene pass below (PERF-01-R27-perf240-1: the first tick
+        // after a load grows the scene by a plan's nodes and the first seconds add more).
+        let first_new = self.sync.foliage_plants.len();
+        if self.sync.foliage_scanned < nodes {
+            // Whether each mesh is a decorative plant: `foliage_sway` reads the mesh's name
+            // (lower-cased), so it is asked once per mesh, not once per node.
+            let plants: Vec<bool> = self
+                .live
+                .scene
+                .meshes
+                .iter()
+                .map(|m| sf_render::scene::foliage_sway(Some(&m.name), None) > 0.0)
+                .collect();
+            for i in self.sync.foliage_scanned..nodes {
+                let Some(node) = self.live.scene.nodes.get(i) else {
+                    continue;
+                };
+                if !plants.get(node.mesh).copied().unwrap_or(false) {
+                    continue;
+                }
+                let Some((_, cell)) = sf_render::objects::parse_object_label(&node.label) else {
+                    continue;
+                };
+                self.sync.foliage_plants.push((i, cell));
+            }
+            self.sync.foliage_scanned = nodes;
+        }
+        if buildings_changed {
+            self.sync.foliage_covered.clear();
+            for (_, r) in standing() {
+                self.sync.foliage_covered.insert(r.cell);
+                for (dx, dy, _) in self.world.building_cells(r.kind, r.angle) {
+                    let x = u16::try_from(i32::from(r.cell.x) + dx);
+                    let y = u16::try_from(i32::from(r.cell.y) + dy);
+                    if let (Ok(x), Ok(y)) = (x, y) {
+                        self.sync.foliage_covered.insert(Cell::new(x, y));
+                    }
                 }
             }
         }
+        // Only the plants a changed building set or a grown scene can affect: every plant for a
+        // changed building set, the new nodes' plants for a grown scene.
+        let apply_from = if buildings_changed { 0 } else { first_new };
         let scene = &mut self.live.scene;
-        for i in 0..scene.nodes.len() {
-            let Some(node) = scene.nodes.get(i) else {
-                continue;
-            };
-            let Some((_, cell)) = sf_render::objects::parse_object_label(&node.label) else {
-                continue;
-            };
-            let plant = scene
-                .mesh(node.mesh)
-                .is_some_and(|m| sf_render::scene::foliage_sway(Some(&m.name), None) > 0.0);
-            if !plant {
-                continue;
-            }
-            let show = !covered.contains(&cell);
+        for &(i, cell) in self.sync.foliage_plants.iter().skip(apply_from) {
+            let show = !self.sync.foliage_covered.contains(&cell);
             if scene.is_visible(i) != show {
                 scene.set_visible(i, show);
             }
@@ -426,6 +444,14 @@ impl Game {
     /// engine's selection pass draws it (0x007A81D0): it follows a new rally point and goes away
     /// with the selection.
     fn sync_rally_flags(&mut self) {
+        // The ground click's `Cursor` dust (EFFECT-02-16) plays for its 1.0 s window and then
+        // goes (the sim runs 10 ticks a second); the effects pass plays it, no node stands, so
+        // it expires even before any figure art is streamed in.
+        let now = self.sim_tick();
+        let dust_window = (sf_render::live::CURSOR_EFFECT_SECONDS * 10.0) as u64;
+        self.rts
+            .click_dusts
+            .retain(|(_, since)| now.saturating_sub(*since) < dust_window);
         let Some((art, _)) = self.figure_art.as_ref() else {
             return;
         };
@@ -495,6 +521,25 @@ impl Game {
         }
     }
 
+    /// The cut birds over the map (BIRDS-01, restored content, render-only): the first tick the
+    /// switch is on, the scene gains the map's flocks (seeded by the map's stem) and is rebuilt;
+    /// after that the frame only places or hides them.
+    fn sync_birds(&mut self) {
+        if !sf_render::birds::enabled() {
+            return;
+        }
+        let Some((art, _)) = self.figure_art.as_ref() else {
+            return;
+        };
+        let stem = self
+            .map_path()
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        if self.live.sync_birds(art, sf_render::birds::map_seed(&stem)) {
+            self.scene_changed = Some(self.sim_tick());
+        }
+    }
+
     /// The debris actors of fallen buildings (DESTRUCT-01, render-only): spawned at the
     /// building's fall from the falling window's own kind, cell and angle; the sim never
     /// sees them.
@@ -525,7 +570,10 @@ impl Game {
         // made ready too: the sim lets it fall at the OK from any life, and an unarmed one sank
         // for ~0.8 s before its debris appeared (the owner's "sink starts before the
         // destruction").
-        let asked = self.rts.destroy_confirm;
+        let asked = match self.rts.asked {
+            Some(rtsplay::Asked::Destroy(building)) => Some(building),
+            _ => None,
+        };
         let armed: Vec<sf_render::collapse::CollapseSpawn> = self
             .world
             .rts
@@ -566,7 +614,7 @@ impl Game {
     /// 2 white, 3 yellow, 4 and 9 green, 5 0xC8785A, 6 0xDCFFDC, 7 blue, 8 0xD7E1FF, 10 0x009B00,
     /// and any other number white. (The drawer also fades types 2 and 8 differently; the ring's
     /// size and fade here are ours.)
-    fn script_alert_colour(kind: u32) -> [u8; 3] {
+    pub(crate) fn script_alert_colour(kind: u32) -> [u8; 3] {
         let rgb: u32 = match kind {
             0 => 0xFF_0000,
             1 => 0xA5_6D00,
@@ -657,7 +705,7 @@ impl Game {
         sf_render::to_render(Vec3::new(x, y, self.live.heights.world_height(x, y)))
     }
 
-    fn in_water(&self, cell: Cell) -> bool {
+    pub(super) fn in_water(&self, cell: Cell) -> bool {
         self.world.grid.cell(cell).is_some() && self.world.grid.flags(cell) & cell_flags::WATER != 0
     }
 
@@ -732,6 +780,25 @@ impl Game {
     /// The drawn clip's time in seconds (the cast chain's continuity, FIG-JOB-T4 rule 8).
     pub fn pose_time(&self, slot: u16) -> Option<f32> {
         self.poses.get(&slot)?.clip.map(|(_, t)| t)
+    }
+
+    /// Draw thrown corpses or not from the next frame on (the scenario step `setup ragdolls`; a
+    /// player's choice comes through `apply_settings`).
+    pub(crate) fn set_ragdolls(&mut self, on: bool) {
+        self.ragdolls = on;
+    }
+
+    /// Which variant of the drawn clip the figure plays (FIG-JOB-60).
+    pub fn pose_variant(&self, slot: u16) -> Option<u8> {
+        self.poses.get(&slot)?.drawn.map(|d| d.to.1)
+    }
+
+    /// The figure's own shade word and size as drawn (`sf_render::figure_look`), zeros with the
+    /// variety of figures off. `None` for a figure that is not drawn.
+    pub fn look_of(&self, slot: u16) -> Option<(u16, f32)> {
+        let fig = self.live.figures.iter().find(|f| f.index == slot)?;
+        let on = sf_render::figure_look::enabled();
+        Some((if on { fig.look.bits } else { 0 }, fig.grow()))
     }
 
     /// The figure library the drawn clips come from (`recipe.animset`): which `walkcycle` row
@@ -809,6 +876,23 @@ impl Game {
             .count()
     }
 
+    /// The live scene's size (the step `measure`).
+    pub fn scene_size(&self) -> crate::scenario::SceneSize {
+        let scene = &self.live.scene;
+        crate::scenario::SceneSize {
+            meshes: scene.meshes.len(),
+            nodes: scene.nodes.len(),
+            bytes: scene
+                .meshes
+                .iter()
+                .map(|m| {
+                    m.vertices.len() * sf_render::scene::VERTEX_BYTES
+                        + std::mem::size_of_val(m.indices.as_slice())
+                })
+                .sum(),
+        }
+    }
+
     /// How many water splashes were started since the game began (the scenarios check it).
     pub fn splashes_started(&self) -> usize {
         self.sync.splash_total
@@ -817,44 +901,6 @@ impl Game {
     /// The splashes the next frame starts (renderer space, strength).
     pub(super) fn take_splashes(&mut self) -> Vec<(Vec3, f32)> {
         std::mem::take(&mut self.sync.splashes)
-    }
-
-    /// One queued info text at a time: the next shows only once the one on screen has had its
-    /// time ([`INFO_TEXT_SHOWN_TICKS`]; 0x009E4D90 / 0x009F01C0).
-    fn show_next_info_text(&mut self) {
-        let tick = self.sim_tick();
-        if tick < self.world.info_text.shown_until {
-            return;
-        }
-        if !self.world.info_text.queue.is_empty() {
-            let (tag, text) = self.world.info_text.queue.remove(0);
-            self.notice(&text);
-            self.world.info_text.shown = text;
-            self.world.info_text.shown_tag = tag;
-            self.world.info_text.shown_until = tick + INFO_TEXT_SHOWN_TICKS;
-        }
-    }
-
-    /// Keep the screen's info text up for as long as it is the active one (U4).
-    ///
-    /// The engine's box lives while the text is active - `IsInfoTextActive` (0x00A51A90) answers
-    /// from `CUiGame`'s field `+0x30`, and the tutorial's `GdsStateSystem.lua` says of its flow
-    /// that "the last text stays shown until the next one comes" - and a text without
-    /// `ClearAfterSpeech` has no end at all: the scripts clear or replace it (n3358's chain). The
-    /// HUD's notice row is the only line a tip has here and it empties after `NOTICE_TICKS`, so
-    /// the same text is shown again whenever the row is free: an objective tip stays until it is
-    /// replaced, and a load shows the text its world carried back (SAVE-01-T13) on the next tick.
-    fn keep_info_text_shown(&mut self) {
-        let tick = self.sim_tick();
-        let row_empty = self
-            .ui
-            .as_ref()
-            .is_some_and(|ui| ui.notice_text().is_none());
-        let shown = self.world.info_text.shown.clone();
-        let until = self.world.info_text.until;
-        if info_text_keeps_shown(&shown, until, tick, row_empty) {
-            self.notice(&shown);
-        }
     }
 
     /// Take the scripts' outcries and show the next one whose turn it is (SCRIPT-005): they were
@@ -917,9 +963,9 @@ impl Game {
             .building
             .and_then(|index| world.rts.records.get(&index))
             .map(|r| u32::from(r.kind));
-        client.info_text_active = world.tick < self.world.info_text.until
-            || !self.world.info_text.queue.is_empty()
-            || world.tick < self.world.info_text.shown_until;
+        // True unless the last text shown is one that ends by itself (0x00A51A90): the tutorial's
+        // chain waits for the yellow text that stays.
+        client.info_text_active = !world.info_text.timed;
         // The spell memory holds items (`IsSpellMemorized(3211)` is the Berserk item): the shell
         // reads the same memory the spell bar was rebuilt from (SPELL-01-03).
         client.spell_memory = self
@@ -968,39 +1014,15 @@ impl Game {
         };
         for out in script.take_outputs() {
             match out {
-                // `SetInfoText{String = ""}` clears the box; a text without `ClearAfterSpeech`
-                // stays until a script clears or replaces it, which is what the tutorial's chain
-                // reads through `IsInfoTextActive` (SCRIPT-02-05).
                 ScriptOut::InfoText {
                     tag,
                     text,
+                    colour,
                     clear_after_speech,
-                    ..
                 } => {
-                    // The tip's tag names its text in the chosen language; the script's `String`
-                    // is the German source (the tutorial's tips showed German on an English
-                    // install). An empty text clears the box and has no tag.
-                    let text = match self.ui.as_ref() {
-                        Some(ui) if !text.is_empty() => ui.script_text(&tag, &text),
-                        _ => text,
-                    };
-                    let until = if text.is_empty() {
-                        0
-                    } else if clear_after_speech {
-                        self.sim_tick() + INFO_TEXT_TICKS
-                    } else {
-                        u64::MAX
-                    };
-                    if text.is_empty() {
-                        self.world.info_text = sf_game::InfoText::default();
-                        // The box is cleared with the text: the row that showed it goes too.
-                        if let Some(ui) = self.ui.as_mut() {
-                            ui.set_notice("");
-                        }
-                    } else {
-                        self.world.info_text.queue.push((tag, text));
-                    }
-                    self.world.info_text.until = until;
+                    // The text's language is the window's business (`queue_info_text`): a
+                    // session's world keeps the script's own words.
+                    self.queue_info_text(tag, text, colour, clear_after_speech);
                 }
                 ScriptOut::Log { npc, text } => {
                     eprintln!("spellforce: script log (npc {npc}): {text}");
@@ -1043,7 +1065,11 @@ impl Game {
                 }
                 ScriptOut::MinimapAlert { x, y, kind } => {
                     if let Some(ui) = self.ui.as_mut() {
-                        ui.add_map_alert(Cell::new(x, y), Self::script_alert_colour(kind));
+                        ui.add_map_alert_kind(
+                            Cell::new(x, y),
+                            Self::script_alert_colour(kind),
+                            Some(kind),
+                        );
                     }
                 }
                 // `CGdsUISoundEvent` (0x1FCA, SOUND-01-14): a script's `PlaySound{Sound=...}`
@@ -1142,41 +1168,6 @@ mod tests {
         assert!(sync.take_teleport_event());
     }
 
-    /// U4 (pt-tut2): a yellow objective tip vanished after about 8 s although the tutorial's text
-    /// flow keeps its last text up until the next one comes. The tip is a state
-    /// (`IsInfoTextActive`), not a transient notice: it goes back on the free notice row for as
-    /// long as the script has not replaced or cleared it, and never after that.
-    #[test]
-    fn an_info_text_without_a_clear_stays_on_the_row() {
-        // `SetInfoText` without `ClearAfterSpeech`: no end at all.
-        let stays = u64::MAX;
-        assert!(info_text_keeps_shown(
-            "Follow the path south",
-            stays,
-            30,
-            true
-        ));
-        // Long after the notice's own life it is shown again.
-        assert!(info_text_keeps_shown(
-            "Follow the path south",
-            stays,
-            5000,
-            true
-        ));
-        // A notice or an outcry on the row keeps its own time first.
-        assert!(!info_text_keeps_shown(
-            "Follow the path south",
-            stays,
-            5000,
-            false
-        ));
-        // A text with `ClearAfterSpeech` ends with its speech (`INFO_TEXT_TICKS`).
-        assert!(info_text_keeps_shown("Very good", 1050, 1000, true));
-        assert!(!info_text_keeps_shown("Very good", 1050, 1051, true));
-        // A cleared text draws nothing.
-        assert!(!info_text_keeps_shown("", stays, 5000, true));
-    }
-
     /// The script's alert type is the engine's number (0x00A2F7D0's table), not a text id: the
     /// maps' `Type = 6` rings light green, an attack (0) red, an unknown number white.
     #[test]
@@ -1241,7 +1232,6 @@ mod tests {
                 y: 0,
                 range: 0,
             },
-            ScriptOut::AiChangeGoal { clan: 0, goal: 0 },
         ];
         let names: BTreeSet<_> = outs.iter().map(output_kind).collect();
         assert_eq!(names.len(), outs.len());

@@ -377,6 +377,55 @@ fn the_selection_rule_orders_by_priority_and_reports_an_interrupt() {
     assert!(lib.interrupts("LocationLoop", "Plain"));
 }
 
+/// `SndGetLocationTrack` (`SndSystemInit.lua:180-206`): the avatar's cell against each
+/// region's circle, with the +10-cell hysteresis while the region's own track plays. The
+/// fixture region is centre (10, 20), radius 30, opener 1, loop 5.
+#[test]
+fn the_location_track_is_the_region_containing_the_avatar_cell() {
+    let lib = library();
+    let map = r"map\Campaign\x.map";
+    // The centre, and exactly on the circle (30^2 = 900 <= 30^2).
+    assert_eq!(lib.location_track(map, 10, 20, None), Some((1, 5)));
+    assert_eq!(lib.location_track(map, 40, 20, None), Some((1, 5)));
+    assert_eq!(lib.location_track(map, 10, 50, None), Some((1, 5)));
+    // One cell past the circle: 31^2 = 961 > 900.
+    assert_eq!(lib.location_track(map, 41, 20, None), None);
+    assert_eq!(lib.location_track(map, 10, 51, None), None);
+    // A map with no regions, and the map name's case (the library folds it).
+    assert_eq!(lib.location_track("no_such_map", 10, 20, None), None);
+    assert_eq!(
+        lib.location_track(r"MAP\CAMPAIGN\X.MAP", 10, 20, None),
+        Some((1, 5))
+    );
+    // Hysteresis: while the region's opener (1) or loop (5) plays, the radius is 40, so
+    // (50, 20) at squared distance 1600 still matches; any other track does not grow it.
+    assert_eq!(lib.location_track(map, 50, 20, Some(5)), Some((1, 5)));
+    assert_eq!(lib.location_track(map, 50, 20, Some(1)), Some((1, 5)));
+    assert_eq!(lib.location_track(map, 51, 20, Some(5)), None);
+    assert_eq!(lib.location_track(map, 50, 20, Some(2)), None);
+    assert_eq!(lib.location_track(map, 50, 20, None), None);
+}
+
+/// Two regions containing the cell: the script's `foreachi` keeps overwriting its return
+/// value, so the last matching region in file order wins (`SndSystemInit.lua:186-205`).
+#[test]
+fn the_last_matching_region_wins() {
+    let script = r#"
+SndAddTrackType{Name = "Location", Priority = 90}
+SndAddTrack{Id = 1, File = "a.mp3", Type = "Location", Volume = 1}
+SndAddTrack{Id = 2, File = "b.mp3", Type = "Location", Volume = 1}
+SndAddTrack{Id = 3, File = "c.mp3", Type = "Location", Volume = 1}
+SndAddTrack{Id = 4, File = "d.mp3", Type = "Location", Volume = 1}
+SndDefineLocationTrack{Map = "map\\x.map", X = 0, Y = 0, Radius = 10, OpenerId = 1, LoopId = 2}
+SndDefineLocationTrack{Map = "map\\x.map", X = 5, Y = 0, Radius = 10, OpenerId = 3, LoopId = 4}
+"#;
+    let lib = StreamLibrary::from_scripts(script, "", ScriptFlags::platinum()).expect("parse");
+    // (0, 0) is in both circles; the second region is the answer.
+    assert_eq!(lib.location_track(r"map\x.map", 0, 0, None), Some((3, 4)));
+    // (-9, 0) is only in the first.
+    assert_eq!(lib.location_track(r"map\x.map", -9, 0, None), Some((1, 2)));
+}
+
 #[test]
 fn a_mind_the_gap_candidate_is_dropped_until_the_gap_elapses() {
     // The shipped data sets no MindTheGap; this is the rule the engine reads
@@ -602,6 +651,31 @@ fn the_shipped_track_list_reads_and_agrees_with_its_own_data() {
     assert_eq!(
         lib.regions_for(r"map\Campaign3\P200_Collosseum.map").len(),
         3
+    );
+
+    // Greyfell's Sharrowdale circles (`SndTracks.lua:593-597`): five rows at x = 425,
+    // y = 160..310 step ~40, radius 45, opener 95, loop 10 (`SndGetLocationTrack`).
+    let greyfell_map = r"map\Campaign\000_Greyfell.map";
+    assert_eq!(lib.regions_for(greyfell_map).len(), 5);
+    assert_eq!(
+        lib.location_track(greyfell_map, 425, 230, None),
+        Some((95, 10)),
+        "the circle's own centre"
+    );
+    assert_eq!(
+        lib.location_track(greyfell_map, 380, 230, None),
+        Some((95, 10)),
+        "exactly radius 45 from (425, 230): 45^2 <= 45^2"
+    );
+    assert_eq!(
+        lib.location_track(greyfell_map, 379, 230, None),
+        None,
+        "46 cells out, and in no other Greyfell circle"
+    );
+    assert_eq!(
+        lib.location_track(greyfell_map, 425, 230, Some(10)),
+        Some((95, 10)),
+        "the loop playing grows the radius by 10 (still this region)"
     );
 
     // The base game's branch really is a different list.

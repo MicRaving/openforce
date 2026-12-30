@@ -5,6 +5,8 @@
 #
 # The pinned stills of the same views live in wind_remake/wind_species (the golden runs); this
 # file is for watching, not for comparing pixels.
+# owner-review: wind motion character: calm, medium, gale, gushes, species that move or stand still
+# no check: motion character of the plants; the wind value is the step's own input.
 set covers render
 set window 1280 720
 set windowmode borderless

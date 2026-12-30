@@ -384,9 +384,10 @@ fn heading(ui: &mut egui::Ui, state: &mut SkinState) {
         let mounts = state.inventory.assets().paks();
         ui.label(
             egui::RichText::new(format!(
-                "Art from {} ({} mounted source(s), {} meshes)",
+                "Art from {} ({} mounted source{}, {} meshes)",
                 install.display(),
                 mounts,
+                crate::ui::widgets::plural_suffix(mounts),
                 state.inventory.mesh_count()
             ))
             .small()
@@ -415,9 +416,11 @@ fn heading(ui: &mut egui::Ui, state: &mut SkinState) {
     let meshes = state.screen_meshes;
     ui.label(
         egui::RichText::new(format!(
-            "{}: {} texture(s) drawn by {meshes} mesh(es)",
+            "{}: {} texture{} drawn by {meshes} mesh{}",
             rule.name,
-            state.textures.len()
+            state.textures.len(),
+            crate::ui::widgets::plural_suffix(state.textures.len()),
+            crate::ui::widgets::plural_es(meshes)
         ))
         .small()
         .weak(),
@@ -440,13 +443,19 @@ fn grid(ui: &mut egui::Ui, state: &mut SkinState) {
     let selected = state.selected.clone();
     let decoder = &mut state.decoder;
     let mut clicked: Option<String> = None;
+    // A screen's texture list grows with mods; the rest wait behind the drawn count (EDAUD-45).
+    const MAX_TILES: usize = 200;
+    let (shown, hidden) = match textures.get(..MAX_TILES) {
+        Some(shown) if textures.len() > MAX_TILES => (shown, textures.len() - MAX_TILES),
+        _ => (&textures[..], 0usize),
+    };
     egui::ScrollArea::vertical()
         .id_salt(("uiskin-grid", screen))
         .max_height(440.0)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for texture in textures.iter() {
+                for texture in shown.iter() {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(84.0, 84.0), egui::Sense::click());
                     if ui.is_rect_visible(rect) {
@@ -528,6 +537,17 @@ fn grid(ui: &mut egui::Ui, state: &mut SkinState) {
                     }
                 }
             });
+            if hidden > 0 {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "… {} more texture{}: this screen's folder holds them all",
+                        hidden,
+                        crate::ui::widgets::plural_suffix(hidden)
+                    ))
+                    .weak()
+                    .small(),
+                );
+            }
         });
     if let Some(path) = clicked {
         state.select_texture(&path);

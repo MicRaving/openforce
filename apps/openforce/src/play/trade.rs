@@ -29,6 +29,12 @@ impl Game {
                 .ui
                 .as_mut()
                 .is_some_and(|ui| ui.open_trade(&self.world, self.hero, merchant));
+            // The click's own answer; the window's opening sound comes with the window.
+            self.ui_sound(if opened {
+                sf_sound::UiCue::TradeSuccess
+            } else {
+                sf_sound::UiCue::TradeFailed
+            });
             if !opened {
                 eprintln!("spellforce: merchant {merchant} cannot be opened");
             }
@@ -38,6 +44,7 @@ impl Game {
             .first()
             .copied()
             .unwrap_or(there);
+        self.ui_sound(sf_sound::UiCue::TradeSuccess);
         self.queue(Command::Walk {
             figure: self.hero,
             to: spot,

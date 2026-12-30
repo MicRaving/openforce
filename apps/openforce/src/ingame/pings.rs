@@ -2,17 +2,21 @@
 //! When the minimap pings (UI-01-85): the throttle of the engine's ping list.
 //!
 //! The original keeps a list of minimap pings (`0x00A2DF70` takes a kind, a packed cell and the
-//! sound id). An attack or scout ping is dropped while any ping of any kind lies within the
-//! octagon distance of [`ATTACK_RADIUS`] and is younger than [`ATTACK_WINDOW_SECONDS`]; an enemy
-//! sighting (kind 3) is dropped while another sighting is less than a second old or within
-//! [`SIGHTING_RADIUS`]. That is why the pings are scarce in a fight: a contact that moves through
-//! one area rings once a minute, not on every tick the enemy re-enters sight.
+//! sound id). An attack ping (kinds 0 and 1: one's own side, an ally) is dropped while any ping of
+//! any kind lies within the octagon distance of [`ATTACK_RADIUS`] and is younger than
+//! [`ATTACK_WINDOW_SECONDS`]; an enemy scout's report (kind 3) is dropped while another one is less
+//! than a second old or within [`SIGHTING_RADIUS`]. That is why the pings are scarce in a fight: a
+//! contact that moves through one area rings once a minute, not on every blow.
+//!
+//! The engine sends kind 3 only for an enemy **scout** that sees the player (`0x006CB474` ->
+//! `0x006C3780`, event 0x18). The ring for what the player's own figures see is ours, so it is kept
+//! apart: it holds back no ping of the engine's (SOUND-01-56).
 
 use super::*;
 
-/// The engine's octagon radius for attack and scout pings (kind 0 and 1, `< 0x1F`), in cells.
+/// The engine's octagon radius for attack pings (kind 0 and 1, `< 0x1F`), in cells.
 pub const ATTACK_RADIUS: u32 = 31;
-/// How long an attack or scout ping blocks its area: 60 seconds (`0xEA60` ms).
+/// How long a ping keeps an attack in its area from ringing: 60 seconds (`0xEA60` ms).
 pub const ATTACK_WINDOW_SECONDS: u64 = 60;
 /// The sighting radius (kind 3, `< 8`), in cells.
 pub const SIGHTING_RADIUS: u32 = 8;
@@ -24,9 +28,9 @@ pub const SIGHTING_WINDOW_TICKS: u64 = 10;
 pub enum PingKind {
     /// An engagement: the fight against the player (the engine's kind 0).
     Attack,
-    /// An enemy scout's report (the engine's kind 1).
+    /// An enemy scout's report (the engine's kind 3).
     Scout,
-    /// A player figure spotted an enemy (the engine's kind 3).
+    /// A player figure spotted an enemy (ours; the engine has no such ping).
     Sighting,
 }
 
@@ -53,17 +57,25 @@ pub fn ping_distance(a: Cell, b: Cell) -> u32 {
 }
 
 impl PingLog {
+    pub fn last_attack(&self, now: u64, ticks_per_second: u64) -> Option<Cell> {
+        let window = ATTACK_WINDOW_SECONDS * ticks_per_second;
+        self.recent
+            .iter()
+            .rev()
+            .find(|p| p.kind == PingKind::Attack && now.saturating_sub(p.tick) < window)
+            .map(|p| p.cell)
+    }
+
     /// Whether a ping of `kind` on `cell` at `now` (a sim tick) goes out, and if so remember it.
     pub fn admit(&mut self, kind: PingKind, cell: Cell, now: u64, ticks_per_second: u64) -> bool {
         let window = ATTACK_WINDOW_SECONDS * ticks_per_second;
         self.recent.retain(|p| now.saturating_sub(p.tick) < window);
         let blocked = match kind {
-            PingKind::Attack | PingKind::Scout => self
-                .recent
-                .iter()
-                .any(|p| ping_distance(p.cell, cell) < ATTACK_RADIUS),
-            PingKind::Sighting => self.recent.iter().any(|p| {
-                p.kind == PingKind::Sighting
+            PingKind::Attack => self.recent.iter().any(|p| {
+                p.kind != PingKind::Sighting && ping_distance(p.cell, cell) < ATTACK_RADIUS
+            }),
+            PingKind::Scout | PingKind::Sighting => self.recent.iter().any(|p| {
+                p.kind == kind
                     && (now.saturating_sub(p.tick) < SIGHTING_WINDOW_TICKS
                         || ping_distance(p.cell, cell) < SIGHTING_RADIUS)
             }),
@@ -93,6 +105,13 @@ impl GameUi {
         self.add_map_alert(cell, colour);
         true
     }
+
+    /// The cell of the newest attack ping still in the 60 s window (`0x00A2EED0`, asked by the
+    /// Space shortcut `0x009EFF30` through the minimap's kind-0 records).
+    pub fn last_attack_ping(&self, now: u64) -> Option<Cell> {
+        self.pings
+            .last_attack(now, u64::from(sf_game::TICKS_PER_SECOND))
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +123,25 @@ mod tests {
     }
 
     const TPS: u64 = 10;
+
+    #[test]
+    fn the_newest_attack_ping_is_the_space_target_for_a_minute() {
+        let mut log = PingLog::default();
+        assert_eq!(log.last_attack(0, TPS), None);
+        assert!(log.admit(PingKind::Attack, cell(10, 10), 0, TPS));
+        assert!(log.admit(PingKind::Attack, cell(100, 100), 3 * TPS, TPS));
+        assert!(log.admit(PingKind::Scout, cell(200, 200), 4 * TPS, TPS));
+        assert!(log.admit(PingKind::Sighting, cell(220, 220), 5 * TPS, TPS));
+        assert_eq!(log.last_attack(5 * TPS, TPS), Some(cell(100, 100)));
+        assert_eq!(
+            log.last_attack(3 * TPS + ATTACK_WINDOW_SECONDS * TPS - 1, TPS),
+            Some(cell(100, 100))
+        );
+        assert_eq!(
+            log.last_attack(3 * TPS + ATTACK_WINDOW_SECONDS * TPS, TPS),
+            None
+        );
+    }
 
     #[test]
     fn the_octagon_distance_is_the_engine_metric() {
@@ -118,10 +156,12 @@ mod tests {
         assert!(log.admit(PingKind::Attack, cell(100, 100), 0, TPS));
         // Re-entering the fight a tick later, five cells away: blocked.
         assert!(!log.admit(PingKind::Attack, cell(105, 100), 1, TPS));
-        // A scout report in the same area is blocked too: the window covers every ping kind.
-        assert!(!log.admit(PingKind::Scout, cell(100, 110), 2, TPS));
         // Outside the octagon: allowed.
         assert!(log.admit(PingKind::Attack, cell(140, 100), 3, TPS));
+        // A scout's report has its own rule and rings in the same place, and then holds back the
+        // attacks near it for a minute like any other ping of the engine's.
+        assert!(log.admit(PingKind::Scout, cell(200, 200), 4, TPS));
+        assert!(!log.admit(PingKind::Attack, cell(205, 200), 5, TPS));
     }
 
     #[test]
@@ -148,8 +188,16 @@ mod tests {
     fn a_scout_report_does_not_count_as_a_sighting_for_the_one_second_rule() {
         let mut log = PingLog::default();
         assert!(log.admit(PingKind::Scout, cell(10, 10), 0, TPS));
-        // The sighting rule looks only at sighting records; the scout ping blocks sightings
-        // through the octagon rule of attacks only, not here.
         assert!(log.admit(PingKind::Sighting, cell(10, 10), 0, TPS));
+    }
+
+    /// SOUND-01-56: what the player's own figures see is our ring; it must not swallow the
+    /// attack's ring and jingle, which the engine would let out.
+    #[test]
+    fn an_own_sighting_does_not_hold_back_the_attack() {
+        let mut log = PingLog::default();
+        assert!(log.admit(PingKind::Sighting, cell(100, 100), 0, TPS));
+        assert!(log.admit(PingKind::Attack, cell(101, 100), 20, TPS));
+        assert!(log.admit(PingKind::Scout, cell(102, 100), 21, TPS));
     }
 }

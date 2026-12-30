@@ -1,0 +1,57 @@
+# rest238_idle: IDLE-PICK-GATE proof sheet (0x006E3940 idle class, 0x007DAB80 draw job 1,
+# 0x007DB5F0 job-1 idle pick): the avatar and three human soldiers (unit 475) stand in job 42
+# and take the library's Special clips (human: idlespecial / idlespecial2; the avatar's hero
+# library: idlespecial4..6), re-picked when the applied movie's length has run out (0x007DC050).
+# Each capture is a sheet frame; `print hero.clip` and `print near` log the drawn clips.
+set covers render
+set retired suite243, viewing only, its pictures cannot be compared: sole expect hero.job==42
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup peace
+setup alone
+setup clear_workers
+setup reveal all
+setup hero_at 176 229
+setup spawn 475 174 229 1 1
+setup spawn 475 178 229 1 1
+setup spawn 475 176 232 1 1
+wait 2s
+pan_to cell 176 230
+wheel 1
+wait 2s
+expect hero.job == 42
+print hero.clip
+print near
+capture 01_idle_a
+wait 4s
+print hero.clip
+print near
+capture 02_idle_b
+wait 4s
+print hero.clip
+print near
+capture 03_idle_c
+wait 4s
+print hero.clip
+print near
+capture 04_idle_d
+wait 4s
+print hero.clip
+print near
+capture 05_idle_e
+wait 4s
+print hero.clip
+print near
+capture 06_idle_f
+wait 4s
+print hero.clip
+print near
+capture 07_idle_g

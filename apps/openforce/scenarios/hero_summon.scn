@@ -82,6 +82,17 @@ capture hero_follows
 # old expects ran before that and passed. The follow walk goes to (122, 122), away from the goblin
 # camp (it stands around (145, 142)); the hero is then ordered at the nearest goblin swordfighter
 # (unit 783). A direct order replaces the follow, so the hero is told to follow again afterwards.
+# Since COMBAT-01-35 (ba622ee2c, rtsfix10) every unit-table figure is born with the engine's kind
+# 11, so the camp's goblins help each other (the friend-help pass 0x0075B7CE, 35-cell bound; the
+# whole camp is within 35 cells of the monument). Since parity210's damage order (0069154d1,
+# COMBAT-01-06 / SPELL-01-35: the stagger roll of 0x006F4A57 and the counterattack word of
+# 0x006E0B00 drawn before the hit roll) the level-1 hero no longer kills the first goblin before
+# the camp's help lands, so it dies to the camp. The scene proves the summon, the follow and the
+# fight, not a lone hero against a camp: the camp is cleared before the duel (`setup clear`,
+# the script vanish) and one goblin of the same unit (783) is placed at its cell for the fight
+# (owner 0, the wild-camp side), and the hero is checked afterwards.
+setup clear cell 145 142
+setup spawn 783 145 142 0
 let m = nearest hostile
 print figure.$m.unit
 pan_to figure $h
@@ -95,17 +106,10 @@ wait_until figure.$m.dead == true within 120s
 expect figure.$m.dead == true
 expect hero.dead == false
 expect heroes.alive == 1
-# Since COMBAT-01-35 (ba622ee2c, rtsfix10) every unit-table figure is born with the engine's kind
-# 11, so the camp's goblins help each other (the friend-help pass 0x0075B7CE, 35-cell bound; the
-# whole camp is within 35 cells of the monument) and the level-1 hero, once the first goblin is
-# down, is killed by the rest. The scenario proves the summon, the follow and the fight, not the
-# survival of a lone hero against a camp, so the camp's survivors are taken out here (the script
-# vanish, `setup clear`) and the hero is checked afterwards.
-setup clear figure $h
-
 # After the fight (the return-to-master of round 35, 0x006DF040, needs the avatar in the fight
 # and has its own scenario/tests; here the avatar stays out of it): the hero stands alive, the
-# avatar alive far from the camp, one hero summoned.
+# avatar alive far from the camp, one hero summoned. No other hostile is left alive (the camp
+# was cleared before the duel), so no survivor is removed here.
 wait_until figure.$h.job != 40 within 60s
 wait 10s
 expect heroes.alive == 1

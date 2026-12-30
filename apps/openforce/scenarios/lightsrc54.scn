@@ -22,7 +22,7 @@ speed 1
 setup select_hero
 setup peace
 setup reveal all
-setup hero_at 195 296
+setup hero_at 190 297
 key space
 wait 2s
 
@@ -55,7 +55,7 @@ wait 2s
 # Fire Burst (spell 1).
 setup stop
 setup mana 4000
-setup spawn 783 196 297 0 1
+setup spawn 783 190 301 0 1
 wait 5f
 let m = nearest hostile
 click hud Command(0)
@@ -75,7 +75,7 @@ wait 2s
 # Ice Burst (spell 9).
 setup stop
 setup mana 4000
-setup spawn 783 196 297 0 1
+setup spawn 783 190 301 0 1
 wait 5f
 let m = nearest hostile
 click hud Command(1)
@@ -95,7 +95,7 @@ wait 2s
 # Area Healing (spell 45).
 setup stop
 setup mana 4000
-setup spawn 783 196 297 0 1
+setup spawn 783 190 301 0 1
 wait 5f
 let m = nearest hostile
 click hud Command(2)
@@ -115,7 +115,7 @@ wait 2s
 # Shock (the lightning, spell 72, line 69).
 setup stop
 setup mana 4000
-setup spawn 783 196 297 0 1
+setup spawn 783 190 301 0 1
 wait 5f
 let m = nearest hostile
 click hud Command(3)
@@ -135,7 +135,7 @@ wait 2s
 # Pain (the dark magic, spell 14, line 18).
 setup stop
 setup mana 4000
-setup spawn 783 196 297 0 1
+setup spawn 783 190 301 0 1
 wait 5f
 let m = nearest hostile
 click hud Command(4)

@@ -15,6 +15,7 @@
 #   SNOW SETTLED  - the game runs 6x for 30 s, then normal: the level ground and the up faces
 #                   of plants and rocks white, slopes bare; the flakes keep falling.
 #   AFTER         - clear sky over the settled snow (it is below freezing here: it stays).
+# owner-review: rain, wet ground, drying and snow cover in motion
 set covers render
 set windowmode borderless
 set daylight on
@@ -42,12 +43,20 @@ wait 2s
 # RAIN STARTS
 weather rain
 wait 28s
+# expect: the rain weather is not in force; source: header (RAIN STARTS)
+expect weather contains kind rain
+# expect: no rain or snow is drawn; source: header (RAIN STARTS)
+expect render.rain.slots > 0
 capture live_rain_starts
 wait 2s
 
 # HEAVY RAIN, then the slow pan right and back (eased pulses of the pan key).
 weather storm
 wait 18s
+# expect: the storm weather is not in force; source: header (HEAVY RAIN)
+expect weather contains kind storm
+# expect: no rain or snow is drawn; source: header (HEAVY RAIN)
+expect render.rain.slots > 0
 capture live_heavy_rain
 wait 2s
 hold right 0.25s
@@ -113,6 +122,10 @@ wait 2s
 # SNOW
 weather snow
 wait 28s
+# expect: the snow weather is not in force; source: header (SNOW; RENDER-03-09)
+expect weather contains kind snow
+# expect: no rain or snow is drawn; source: header (SNOW)
+expect render.rain.slots > 0
 capture live_snow
 wait 2s
 

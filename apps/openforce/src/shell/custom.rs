@@ -49,8 +49,10 @@ pub(super) struct WarmCustom {
 /// folders and the loader, so the warmer can run it (J6).
 pub(super) fn build_custom(loader: &mut AssetLoader, src: &CustomSources) -> R<CustomBuild> {
     // A pack in the mods folder that carries `campaign.json` is the mod and the campaign at once.
-    let pack_dirs = [sf_mod::mods_root(&src.install)];
-    let mods = sf_mod::ModSet::resolve(&sf_mod::mods_root(&src.install));
+    // Pack campaign files live in `<mods root>/mods/<id>.ofpak` (or at the root itself).
+    let mods_root = sf_mod::mods_root(&src.install);
+    let pack_dirs = [mods_root.clone(), mods_root.join("mods")];
+    let mods = sf_mod::ModSet::resolve(&mods_root);
     let mod_dirs = mods.sfsf_campaign_roots();
     let list = sf_mod::discover_campaigns_with_mods(
         &src.install,
@@ -84,16 +86,47 @@ pub(super) fn build_custom(loader: &mut AssetLoader, src: &CustomSources) -> R<C
             name: c.def.name.clone(),
             author: c.def.author.clone(),
             description: c.def.description.clone(),
+            legacy: false,
         })
         .collect();
-    rows.extend(scan.variants.iter().map(|v| CampaignRow {
-        name: v.title.clone(),
-        author: v.author.clone(),
-        description: format!(
-            "Game variant (overhaul) {}. Its data, maps and scripts replace the original's for \
-             this game; its saves are kept apart.\n{}",
-            v.version, v.description
-        ),
+    rows.extend(scan.variants.iter().map(|v| {
+        let mut description = if v.legacy {
+            // A mod of the original's layout: the banner first, then what it is (MOD-02-55).
+            format!(
+                "{}\n\nGame variant (overhaul) {} from the original's files.\n{}",
+                sf_ui::custom::legacy_banner(&v.title),
+                v.version,
+                v.description
+            )
+        } else {
+            format!(
+                "Game variant (overhaul) {}. Its data, maps and scripts replace the original's for \
+                 this game; its saves are kept apart.\n{}",
+                v.version, v.description
+            )
+        };
+        // Another source of the same id is not mounted (MOD-02-52): a neutral line beside the
+        // winner, never the red "not registered" list, which is for real errors.
+        let mods_root = sf_mod::mods_root(&src.install);
+        for loser in &v.shadowed {
+            let path = loser.strip_prefix(&mods_root).unwrap_or(loser);
+            let shown = path.to_string_lossy().replace('/', "\\");
+            let unconverted = !loser.join(sf_mod::MANIFEST_NAME).is_file();
+            let line = if unconverted && !v.legacy {
+                sf_ui::own_text::tr_with(sf_ui::custom::SHADOWED_LEGACY, &shown)
+            } else {
+                sf_ui::own_text::tr_with(sf_ui::custom::SHADOWED_OTHER, &shown)
+            };
+            eprintln!("spellforce: note: overhaul \"{}\": {line}", v.id);
+            description.push('\n');
+            description.push_str(&line);
+        }
+        CampaignRow {
+            name: v.title.clone(),
+            author: v.author.clone(),
+            description,
+            legacy: v.legacy,
+        }
     }));
     let screen = CustomCampaigns::build(loader, &rows, &rejected)?;
     Ok(CustomBuild {
@@ -207,6 +240,9 @@ fn resolve_kit(
 pub(super) struct VariantStart {
     pub(super) id: String,
     pub(super) title: String,
+    /// The variant's version: a save of another version of the same id warns when it loads
+    /// (MOD-02-53).
+    pub(super) version: String,
     /// Started from the menu (it ends back at the menu); not fixed by `OPENFORCE_VARIANT`.
     pub(super) from_menu: bool,
 }
@@ -218,6 +254,9 @@ impl Shell {
             Some(v) => serde_json::json!({
                 "id": v.id,
                 "title": v.title,
+                "version": v.version,
+                "legacy": sf_mod::variant::find(&sf_mod::mods_root(&self.options.install), &v.id)
+                    .is_some_and(|found| found.legacy),
                 "save_dir": self.save_dir().map(|d| d.display().to_string()).unwrap_or_default(),
             }),
             None => serde_json::Value::Null,
@@ -246,6 +285,7 @@ impl Shell {
         self.variant = Some(VariantStart {
             id: found.id.clone(),
             title: found.title.clone(),
+            version: found.version.clone(),
             from_menu: true,
         });
         // The tuning (the mod ids and the hash a save records) now names the variant.
@@ -289,6 +329,7 @@ impl Shell {
                 self.variant = Some(VariantStart {
                     id,
                     title: found.title,
+                    version: found.version,
                     from_menu: false,
                 });
             }
@@ -380,7 +421,7 @@ impl Shell {
             if self.options.audio != AudioMode::Off {
                 self.sound = self.start_sound();
                 self.lang.speech_applied = None;
-                self.apply_settings();
+                self.apply_sound_settings();
             }
         }
         true
@@ -420,6 +461,15 @@ impl Shell {
         if let Some(dir) = sf_mod::default_openforce_dir() {
             if !extra.contains(&dir) {
                 extra.push(dir);
+            }
+        }
+        // A legacy campaign folder (the original's layout with a campaign.json, MOD-02-50) is
+        // scanned like a campaigns folder: its stripped root holds the manifest.
+        for legacy in
+            sf_mod::legacy::scan(&sf_mod::mods_root(&self.options.install).join("mods")).mods
+        {
+            if legacy.kind == sf_mod::ModKind::Campaign && !extra.contains(&legacy.root) {
+                extra.push(legacy.root);
             }
         }
         let mut map_roots: Vec<PathBuf> = match &self.options.corpus {
@@ -536,6 +586,10 @@ impl Shell {
                         None => self.start_custom(index),
                     }
                 }
+            }
+            Some(CustomCampaignsAction::GetMore) => {
+                // MODREPO-01-150: the setup's browser opens at campaigns; the game keeps running.
+                self.launch_setup(&["--browse", "--filter", "kind=campaign"]);
             }
             Some(CustomCampaignsAction::Back) => self.custom_ui = None,
             None => {}

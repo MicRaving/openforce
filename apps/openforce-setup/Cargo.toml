@@ -6,8 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
 [lints]
 workspace = true
+
+[[test]]
+name = "all"
+path = "tests/main.rs"
+
+[features]
+default = []
+# The mod browser's fixture repository (`--modrepo-fixture`, the setup shots only): an
+# in-process `sf_fetch::testkit::LocalServer` over a prepared folder. Never in a release
+# build; `cargo xtask setup-shots` builds with it.
+repo-fixture = []
 
 [dependencies]
 # Where the install and the game folder are - the same rule the game itself uses (`sf_install`).
@@ -17,6 +30,12 @@ sf-install = { path = "../../crates/sf-install" }
 sfkit = { path = "../sfkit", default-features = false }
 sf-core = { path = "../../crates/sf-core" }
 sf-mod = { path = "../../crates/sf-mod" }
+# The mod repository engine (MODREPO L2): signed index and root, trust, resolver, download,
+# verify, transaction, apply decision. The setup is where the browser lives.
+sf-modrepo = { path = "../../crates/sf-modrepo" }
+# The HTTPS transport the repository refresh and downloads go through (the game never
+# links it: the offline gate).
+sf-fetch = { path = "../../crates/sf-fetch" }
 sf-data = { path = "../../crates/sf-data" }
 sf-assets = { path = "../../crates/sf-assets" }
 # "Pack data folders": the streaming packer and its verifier (`src/pack.rs`).

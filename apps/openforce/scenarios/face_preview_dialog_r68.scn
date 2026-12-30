@@ -7,7 +7,9 @@
 #   3. the same dialog seen 0.9 m in front of his face;
 #   4. after the dialog: the basic face again.
 # The intro is sped through. Answer keys are pressed so the talk runs on by itself.
+# owner-review: modelled heads in dialog: lip motion, blinks, gaze, likeness to the basic face
 set covers render,ui
+set gamedata needed
 set windowmode borderless
 set autostart on
 set speed 1
@@ -40,6 +42,8 @@ rclick figure 44
 wait_until ui.dialog == true within 20s
 wait_until settings_game.face.live.shown contains 44 within 20s
 wait 25s
+# expect: the dialog does not swap both speakers to modelled heads; source: header state 2, FACE-02-36
+expect settings_game.face.live.shown_count >= 2
 
 # 3. The same talk up close; the first answer keeps the lines coming.
 setup face_view 44 0.9
@@ -51,5 +55,7 @@ wait 20s
 # 4. After the dialog: the basic face.
 wait_until ui.dialog == false within 120s
 wait 20s
+# expect: the heads stay on after the dialog; source: header state 4, FACE-02-36
+expect settings_game.face.live.shown_count == 0
 setup face_view off
 wait 5s

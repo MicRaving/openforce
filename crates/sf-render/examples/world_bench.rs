@@ -91,7 +91,7 @@ fn main() {
     let art = Art::open(&install, &db).unwrap();
     // The curated game folder (`OPENFORCE_GAMEDATA`) when a run wants the HD tier, and the
     // normal-map look (`OPENFORCE_NORMALMAPS=off|shipped|generated`, ours
-    // RENDER-01-R26-visnorm31-2) whose frame cost this rig measures with `HD=on`.
+    // RENDER-01-90) whose frame cost this rig measures with `HD=on`.
     if let Some(gd) = std::env::var_os("OPENFORCE_GAMEDATA") {
         art.set_curated_textures(Some(sf_assets::GamedataDir::at(PathBuf::from(gd))));
         art.set_hd_textures(std::env::var("OPENFORCE_HD").is_ok_and(|v| v == "on" || v == "1"));

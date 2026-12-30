@@ -50,7 +50,7 @@ use std::sync::Arc;
 
 use sf_render::hud::{Rect, Surface};
 use sf_render::R;
-use sf_view::{Cell, FogState, FogView};
+use sf_view::FogView;
 
 use crate::assets::AssetLoader;
 use crate::dialog::{self, DialogView};
@@ -83,6 +83,89 @@ pub const BOTTOM_CLICK_THROUGH: [Area; 2] = [(0, 0, 1024, 67), (174, 67, 676, 12
 pub const BUTTON_ROW_Y: i32 = 191;
 /// Command buttons: count, first x, pitch, size (exact).
 pub const COMMAND_COUNT: usize = 10;
+
+/// A mod UI's action grid (ours, `UI-MOD-15`): the command row over the avatar's quick row, one
+/// column per command slot (the avatar's ten memory slots fill the quick row's first ten).
+pub const GRID_COLUMNS: usize = COMMAND_COUNT;
+pub const GRID_ROWS: usize = 2;
+/// The grid cell's well, frame and hotkey ink (ours: the combined mockup's dark cell with a
+/// thin gold rim).
+const GRID_WELL: [u8; 4] = [14, 11, 7, 230];
+const GRID_FRAME: [u8; 4] = [150, 122, 72, 255];
+const GRID_KEY: [u8; 3] = [232, 214, 160];
+
+/// Cell `column` x `row` of a mod UI's action grid placed in `rect` (surface pixels): square
+/// cells as large as the rectangle allows, a small gap between them, the block centred. `None`
+/// outside the grid or for a rectangle too small to hold a cell.
+pub fn grid_cell(rect: Rect, column: usize, row: usize) -> Option<Rect> {
+    if column >= GRID_COLUMNS || row >= GRID_ROWS {
+        return None;
+    }
+    let pitch = (rect.w / GRID_COLUMNS as u32).min(rect.h / GRID_ROWS as u32);
+    let gap = (pitch / 12).max(1);
+    let size = pitch.checked_sub(gap).filter(|s| *s >= 4)?;
+    let block_w = pitch * GRID_COLUMNS as u32;
+    let block_h = pitch * GRID_ROWS as u32;
+    let x0 = rect.x + i32::try_from((rect.w - block_w) / 2).ok()?;
+    let y0 = rect.y + i32::try_from((rect.h - block_h) / 2).ok()?;
+    Some(Rect::new(
+        x0 + i32::try_from(column as u32 * pitch + gap / 2).ok()?,
+        y0 + i32::try_from(row as u32 * pitch + gap / 2).ok()?,
+        size,
+        size,
+    ))
+}
+
+/// The grid cell `(column, row)` under a surface position, if any.
+pub fn grid_hit(rect: Rect, x: i32, y: i32) -> Option<(usize, usize)> {
+    grid_hit_rows(rect, [true; GRID_ROWS], x, y)
+}
+
+/// The rows a mod UI's action grid shows (`UI-MOD-21`), each with the slot it takes: `shown` is
+/// (command row, avatar's quick row). The shown rows fill the grid's **bottom** slots in their
+/// order, so one row sits at the bottom of the element and a second one stacks above it.
+pub fn grid_slots(shown: [bool; GRID_ROWS]) -> Vec<(usize, usize)> {
+    let rows: Vec<usize> = (0..GRID_ROWS)
+        .filter(|r| shown.get(*r).copied().unwrap_or(false))
+        .collect();
+    let first = GRID_ROWS - rows.len();
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, row)| (row, first + i))
+        .collect()
+}
+
+/// The cell `(column, row)` under a surface position among the rows the grid shows.
+pub fn grid_hit_rows(
+    rect: Rect,
+    shown: [bool; GRID_ROWS],
+    x: i32,
+    y: i32,
+) -> Option<(usize, usize)> {
+    let (ux, uy) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+    grid_slots(shown).into_iter().find_map(|(row, slot)| {
+        (0..GRID_COLUMNS)
+            .find(|column| grid_cell(rect, *column, slot).is_some_and(|c| c.contains(ux, uy)))
+            .map(|column| (column, row))
+    })
+}
+
+/// The band the shown rows' cells take (the frame a document's grid draws around them, grown
+/// by its padding); `None` when no row shows.
+pub fn grid_band(rect: Rect, shown: [bool; GRID_ROWS]) -> Option<Rect> {
+    let slots = grid_slots(shown);
+    let (first, last) = (slots.first()?.1, slots.last()?.1);
+    let top_left = grid_cell(rect, 0, first)?;
+    let bottom_right = grid_cell(rect, GRID_COLUMNS - 1, last)?;
+    let x1 = bottom_right.x + i32::try_from(bottom_right.w).ok()?;
+    let y1 = bottom_right.y + i32::try_from(bottom_right.h).ok()?;
+    Some(Rect::new(
+        top_left.x,
+        top_left.y,
+        u32::try_from(x1 - top_left.x).ok()?,
+        u32::try_from(y1 - top_left.y).ok()?,
+    ))
+}
 pub const COMMAND_X0: i32 = 197;
 pub const COMMAND_PITCH: i32 = 50;
 pub const COMMAND_SIZE: u32 = 46;
@@ -243,6 +326,44 @@ pub fn quick_reach_look(excess: u16) -> (f32, bool) {
         0 => (1.0, true),
         1..=50 => ((1.0 - f32::from(excess) / 50.0).clamp(0.33, 0.8), true),
         _ => (0.33, false),
+    }
+}
+
+/// The attack cell of a quick-bar column (QUICKSPELL-01-10): the character's weapon attack on the
+/// selected enemy, listed under its spells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickAttack {
+    /// The column's row the cell stands in.
+    pub row: usize,
+    /// How far the target lies outside the weapon's range, 0 in reach.
+    pub excess: u16,
+    /// Whether the character can act now; a busy one's cell is dim and takes no click.
+    pub ready: bool,
+}
+
+impl QuickAttack {
+    /// The icon's area scale (0x009F0DD0): full up to 10 cells outside the range, then
+    /// `1 - excess / 100`, at least 0.33.
+    pub fn scale(self) -> f32 {
+        if self.excess > 10 {
+            (1.0 - f32::from(self.excess) / 100.0).max(0.33)
+        } else {
+            1.0
+        }
+    }
+
+    /// The cell's extended tooltip (chunk 2059, 0x009F0DD0). `direct`: the avatar is steered in
+    /// the shoulder view, where the attack does not walk to a target out of reach.
+    pub fn tip_id(self, avatar: bool, direct: bool, seen: bool) -> Option<u16> {
+        let near = self.scale() >= 1.0;
+        match (avatar, self.ready) {
+            (true, false) => Some(0x201),
+            (true, true) if direct && !seen => Some(0x202),
+            (true, true) if direct && self.excess > 0 => None,
+            (true, true) => Some(if near { 0xBF } else { 0xAF }),
+            (false, false) => Some(0xB1),
+            (false, true) => Some(if near { 0xBF } else { 0xB4 }),
+        }
     }
 }
 
@@ -456,15 +577,13 @@ pub const NOTICE_Y: i32 = 580;
 pub const NOTICE_WRAP_W: i32 = 664;
 /// The step between the lines of a wrapped notice (OURS).
 pub const NOTICE_LINE_H: i32 = 15;
-/// The most lines a notice is drawn in (OURS: the repaint zone is this tall; the tutorial's
-/// longest tip takes four).
+/// The most lines a notice is drawn in (OURS: the repaint zone is this tall).
 pub const NOTICE_LINES: i32 = 6;
 
 /// The lines of a transient notice (OURS). The original's own row (`<>lbInterjection`,
-/// `0x009DF550`) is one 1024 wide, centred label with the wrap bit clear; how a script's
-/// `SetInfoText` (`0x1FAA`) is drawn is not read. OpenForce puts such tips on this row, so a
-/// long one is wrapped here: a line that fits the width stays as it was. The lines stack upward,
-/// the last on [`NOTICE_Y`].
+/// `0x009DF550`) is one 1024 wide, centred label with the wrap bit clear; a script's
+/// `SetInfoText` has its own box ([`crate::infobox`]). A long line is wrapped here: a line that
+/// fits the width stays as it was. The lines stack upward, the last on [`NOTICE_Y`].
 pub fn notice_lines(text: &str, max: u32, width: &dyn Fn(&str) -> u32) -> Vec<String> {
     let mut lines = crate::tooltip::wrap(text, max, width);
     lines.truncate(usize::try_from(NOTICE_LINES).unwrap_or(6));
@@ -472,16 +591,16 @@ pub fn notice_lines(text: &str, max: u32, width: &dyn Fn(&str) -> u32) -> Vec<St
 }
 const NAME_COLOUR: [u8; 3] = [236, 230, 205];
 
-/// The chat's own block (NET-02): five lines like the engine's window (`CUiChat`, `0x009CD320`),
-/// bottom left, the input row under them, just above the notice row.
-const CHAT_ROWS: usize = 5;
+/// The chat's own block (NET-02): seven lines as the engine's window keeps (`CUiChat`,
+/// 0x009CDD00, UI-01-221), bottom left, the input row under them, just above the notice row.
+pub const CHAT_ROWS: usize = 7;
 const CHAT_X: i32 = 16;
 /// The input row's top (ours): its 18 px end above the selection's command icons, which begin at
 /// canvas y 551.
 const CHAT_BOTTOM: i32 = 528;
 /// The most characters of a chat row or a player-list row drawn (the protocol's chat bound is
 /// 256 bytes; the label font's row is what fits the canvas' left side).
-const CHAT_CHARS: usize = 72;
+pub const CHAT_CHARS: usize = 72;
 const CHAT_COLOUR: [u8; 3] = [224, 220, 198];
 /// The player list's rows (`L`, `CUiPlayerList` `0x00A54C20`).
 const PLAYER_ROWS: usize = 16;
@@ -599,18 +718,32 @@ pub struct MapDot {
 }
 
 /// One minimap alert (SCRIPT-02's `SetMinimapAlert`, and a player figure that spots an enemy):
-/// the cell to mark, the tint of the `ui_oth_minimap_effect_circle` ring, and how long it has
-/// been shown, in seconds. The HUD rings it for [`MAP_ALERT_SECONDS`], expanding and fading.
+/// the cell to mark, the tint of the ring, how long it has been shown, in tenths of a second
+/// (the sim's tick), and the script's alert type when it came from `SetMinimapAlert`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MapAlert {
     pub cell: (u16, u16),
     pub colour: [u8; 3],
     /// How long it has been shown, in tenths of a second (the sim's tick).
     pub age: u16,
+    /// The script's `Type` (`0x00A2F7D0`); `None` for our own neutral/sighting rings.
+    pub kind: Option<u32>,
 }
 
 /// Seconds a minimap alert stays on screen (ours: the original's alert length was not read).
 pub const MAP_ALERT_SECONDS: f32 = 3.0;
+
+/// Kind 8's alert ring (0x00A2F7D0, round 2 rest239): a fixed square of half-side 0.05 of the
+/// minimap rectangle, its alpha falling from 255 at birth to 63 at its 3 s cull (the original
+/// computes `255 - fade * 1.5 * 255` with `fade = age / 6000 ms`).
+pub const ALERT_KIND8_HALF: f32 = 0.05;
+
+/// The alpha of a kind-8 alert `age` tenths of a second old (`0x00A2F7D0`: `int(255 - fade *
+/// 1.5 * 255)`, `fade = age_ms / 6000`, clamped to 0..255).
+pub fn alert_kind8_alpha(age: u16) -> u8 {
+    let fade = (f32::from(age) * 0.1 / 6.0).clamp(0.0, 1.0);
+    ((255.0 - fade * 1.5 * 255.0).clamp(0.0, 255.0)) as u8
+}
 
 /// The four alert kinds of `SetMinimapAlert` (`GdsActions.lua`: `AlertAttack`, `AlertScout`,
 /// `AlertNotify`, `AlertDragica` = the engine text ids `kAttack`, `kAttackAlly`, `kInstruction`,
@@ -679,6 +812,10 @@ pub const DETAIL_ORIGIN_Y: i32 = 595;
 pub const MULTI_BIG_MAX: usize = 6;
 /// The most cells the panel holds.
 pub const MULTI_MAX: usize = 12;
+/// The small overflow arrow's rectangle in canvas coordinates: the image `imgOverflow`
+/// (`ui_btn_arrowright_gold_small.msb`) at the detail view's (142, 152), 24 x 14, shown while
+/// more than twelve groups are selected (0x00A43510, 0x00A48780 mode 4).
+pub const DETAIL_OVERFLOW: Area = (142, DETAIL_ORIGIN_Y + 152, 24, 14);
 
 /// The height of the top bar's 43 x 43 worker and group buttons: their count labels are placed
 /// up from this bottom edge (0x009DF550 anchors them to the bottom, 0x00906F30).
@@ -825,6 +962,9 @@ pub enum HudAction {
     Avatar,
     /// Select the next available worker of this race (the race quick-access row).
     WorkerRace(u8),
+    /// Select the player's army (ours, `UI-MOD-17`: a mod UI's Army button; the original HUD
+    /// has no such control).
+    SelectArmy,
     /// Open or close the global build menu (ours; UI-01-52).
     BuildMenu,
     /// Choose the plan of this building in the global build menu.
@@ -851,6 +991,9 @@ pub enum HudAction {
     HeroSlot(u8),
     /// A button of the command strip left of the unit portrait (H10, H11; ours).
     Mode(crate::cmdstrip::CommandMode),
+    /// Stop the selection where it stands (a mod UI's Stop button, `UI-MOD-20`; the original's
+    /// `C` key, `SelectionStop`).
+    Stop,
 }
 
 /// What the formation buttons show for the selection (0x009E3920).
@@ -867,9 +1010,31 @@ pub enum FormationUi {
     Active(u8),
 }
 
+/// How much a figure's tooltip tells, by its owner's relation to the player (0x00A47A70,
+/// UI-01-373).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TipFacts {
+    /// The player's own: level, life, mana and weapons.
+    #[default]
+    Own,
+    /// An enemy: the same without its mana.
+    Hostile,
+    /// Another player's friend or a neutral figure: its name alone.
+    NameOnly,
+}
+
+/// Whether the detail view draws the level row under the name (0x00A48A70, round 2 rest239):
+/// the avatar's own selection and a **hostile** figure's (the relation test `0x009687af == 2`);
+/// an own, friendly or neutral non-avatar figure shows none (only the avatar earns the XP bar).
+pub fn detail_level_row(state: &HudState) -> bool {
+    state.level > 0 && (!state.unit_selected || state.tip_facts == TipFacts::Hostile)
+}
+
 /// The numbers the HUD shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudState {
+    /// What the shown figure's tooltip may tell.
+    pub tip_facts: TipFacts,
     /// The life the detail view's thin bars show as (current, maximum): the selected figure's
     /// (the avatar's while it is the selection), from its life attribute block (FIG-STAT).
     pub life: (i32, i32),
@@ -892,8 +1057,9 @@ pub struct HudState {
     /// figure without experience: the frame shows empty.
     pub xp: Option<(u32, u32)>,
     /// A figure other than the avatar is shown (a unit, a worker, a rune hero): the detail view
-    /// has no level row and no experience bar for it, only the avatar earns experience (the
-    /// owner's round-43 finding 4; HERO-01-11). The tooltips still name the level.
+    /// has no experience bar for it (only the avatar earns experience, HERO-01-11), and no level
+    /// row unless it is hostile (0x00A48A70's relation test 0x009687af == 2; round 2 rest239).
+    /// The tooltips still name the level.
     pub unit_selected: bool,
     /// The rune power the detail view shows next to the portrait, in percent (`imgIconRunePower`
     /// / `lbRunePower`, `CUiMainDetailView` `0x00A43510`; the owner's round-35 finding: the
@@ -913,6 +1079,8 @@ pub struct HudState {
     pub nothing_selected: bool,
     /// A transient line (save and load results, the quest notice) shown at the interjection row.
     pub notice: String,
+    /// The script's info text in its own box (UI-01-361).
+    pub info: Option<crate::infobox::InfoBox>,
     /// The in-game chat's last lines, oldest first (NET-02): drawn at the bottom left above the
     /// input row; a session's chat window (`CUiChat` `0x009CD320`) shows its lines this way.
     pub chat: Vec<String>,
@@ -940,6 +1108,10 @@ pub struct HudState {
     pub attacks: Vec<AttackFacts>,
     /// The groups of a multi-selection; empty shows the single detail view.
     pub multi: Vec<MultiCell>,
+    /// More than twelve groups are selected (the original's mode 4, `0x00A48780`): the small
+    /// overflow arrow `imgOverflow` shows at the detail view's lower right (0x00A43510). It is a
+    /// picture only, no button (0x00A48780 shows it for mode 4 and hides it otherwise).
+    pub multi_overflow: bool,
     /// The race quick-access buttons: `None` hides the slot (no worker of that race).
     pub worker_slots: [Option<WorkerSlot>; WORKER_SLOTS],
     /// The members of each control group (`None`: the slot is empty). The six tabs stay visible.
@@ -1085,7 +1257,8 @@ fn formation_fallback_name(kind: u8) -> &'static str {
     }
 }
 
-fn inside(a: Area, x: i32, y: i32) -> bool {
+/// Whether the canvas point (`x`, `y`) lies in `a`.
+pub fn inside(a: Area, x: i32, y: i32) -> bool {
     match (u32::try_from(x), u32::try_from(y)) {
         (Ok(ux), Ok(uy)) => rect(a).contains(ux, uy),
         _ => false,
@@ -1275,6 +1448,9 @@ pub struct Hud {
     line_icons: std::collections::HashMap<u16, Skin>,
     /// `ui_btn_detailview_{6,12}_border_{default,selected}` for the multi-selection cells.
     multi_borders: [[Option<Skin>; 2]; 2],
+    /// `imgOverflow` (0x00A43510, 0x00A48780): the small right arrow shown while more than
+    /// twelve groups are selected. A picture, not a button.
+    overflow_arrow: Option<Skin>,
     spell_icons: Vec<Option<Skin>>,
     /// The quick spell bar's cells (CUiMain 0x009DF550 `<Ctrl>btQSSub%u:%u`): the action picture
     /// of the avatar's column, one per row. An empty slot draws nothing. `quick_border` and
@@ -1293,11 +1469,16 @@ pub struct Hud {
     /// Per quick-bar column and row: whether the caster sees the target cell (the entry test's
     /// `0x100000` leg, QUICKSPELL-01-02b); `None` for a cell that casts no look.
     quick_sight: [Vec<Option<bool>>; QUICK_SPELL_COLUMNS],
-    /// Whether the bar's target is a building: only then does the painter show the out-of-sight
-    /// state (0x009F0DD0 tests the target kind `+0x76f8` == 2).
-    quick_target_building: bool,
+    /// Whether the avatar is steered in the shoulder view (camera mode 2 at `+0x76F8`, its figure
+    /// at `+0x76FC`): only then does the painter block the avatar's cells whose target is out of
+    /// range or out of sight (0x009F0DD0) - the avatar does not walk to it there.
+    quick_direct: bool,
+    /// Per quick-bar column: the attack cell under its spells (QUICKSPELL-01-10).
+    quick_attack: [Option<QuickAttack>; QUICK_SPELL_COLUMNS],
     /// The command strip's art and what it shows (H10, H11).
     strip: Option<crate::cmdstrip::CommandStrip>,
+    /// The close button's picture of the info text's box (UI-01-361).
+    info_close: Option<Skin>,
     strip_state: crate::cmdstrip::StripState,
     /// The options row `UserInterface/CommandBar` (ours, hud-r50): whether the strip is offered.
     command_bar: bool,
@@ -1315,6 +1496,12 @@ pub struct Hud {
     spell_states: Vec<Option<SpellSlotState>>,
     /// Counts the loads of the command row's icons: the slot pictures change with them.
     spell_art_rev: u64,
+    /// The spell icons read so far, for the next listing of the bars.
+    spell_store: crate::spellicons::SpellIcons,
+    /// The small pictures as they are drawn, and the window size they were sampled for
+    /// (PERF-01-R27-perf207-7).
+    small: crate::skin::SkinCache,
+    small_for: (u32, u32),
     /// Tooltips by control (spell slots, the three small buttons).
     tips: std::collections::HashMap<HudAction, Tip>,
     minimap_tip: Option<Tip>,
@@ -1336,6 +1523,137 @@ pub struct Hud {
     /// The frames' windows measured from the panel art, by surface size and dialog mode
     /// ([`Hud::window_px`]).
     frame_windows: std::sync::Mutex<Vec<FrameMeasure>>,
+    /// A mod's whole-UI document for the HUD (`ui/screens.json`, [`crate::mod_ui`]), with the art
+    /// it draws and the screen compiled for the window it last drew at. `None` when no mod
+    /// shipped one.
+    mod_ui: Option<ModUiLayer>,
+    /// The window [`Hud::mod_ui`] was last drawn at (input follows a frame).
+    mod_ui_view: std::cell::Cell<Option<crate::mod_ui::View>>,
+    /// The mod UI button pressed (its action index), for the release that follows: the screen
+    /// is recompiled every frame with live text, so the pressed state cannot live in it.
+    mod_ui_press: std::cell::Cell<Option<u32>>,
+    /// The active quests' lines the app gives a mod UI's quest tracker (`Hud::set_mod_quests`).
+    mod_quests: Vec<String>,
+    /// The words of the "questbook updated" notice (`Hud::set_mod_quest_notice`): while it is
+    /// the notice, a mod UI's tracker shows the update and its event feed does not repeat it.
+    mod_quest_notice: String,
+    /// The global build menu is open (`Hud::set_mod_build_open`, for a mod UI's `build.open`).
+    mod_build_open: bool,
+    /// The rows a mod UI's action grid showed in its last frame, as (command row, quick row):
+    /// the click and the hit test find the cells that are drawn ([`Hud::mod_ui_grid_rows`]).
+    mod_grid_rows: std::cell::Cell<[bool; 2]>,
+}
+
+/// A document rectangle (surface pixels of `view`) as the build panel's canvas place
+/// (UI-MOD-23): the canvas is stretched per axis to the window, so each edge is divided back,
+/// rounded inwards so the panel stays inside the element.
+fn place_on_canvas(rect: Rect, view: crate::mod_ui::View) -> crate::buildmenu::PanelPlace {
+    let sx = view.width.max(1) as f32 / crate::viewport::CANVAS_WIDTH as f32;
+    let sy = view.height.max(1) as f32 / crate::viewport::CANVAS_HEIGHT as f32;
+    let right = (rect.x + rect.w as i32) as f32 / sx;
+    let top = rect.y as f32 / sy;
+    let bottom = (rect.y + rect.h as i32) as f32 / sy;
+    let top = top.ceil() as i32;
+    crate::buildmenu::PanelPlace {
+        right: right.floor() as i32,
+        top,
+        max_height: bottom.floor() as i32 - top,
+    }
+}
+
+/// The mod's HUD document, its resolved art and its compiled screen.
+struct ModUiLayer {
+    screen: crate::mod_ui::ScreenDoc,
+    skins: crate::mod_ui::Skins,
+    /// The compiled screen and the window it was compiled for. The pointer methods use the
+    /// last drawn one (input follows a frame).
+    compiled: std::cell::RefCell<Option<(crate::mod_ui::View, crate::mod_ui::Compiled)>>,
+}
+
+impl ModUiLayer {
+    /// Compile for `view` when the cached screen is for another window (or, with bindings, every
+    /// draw, since the live text is part of the widgets), and run `f` on it.
+    fn with<R>(
+        &self,
+        view: crate::mod_ui::View,
+        bindings: Option<&crate::mod_ui::Bindings>,
+        f: impl FnOnce(&mut crate::mod_ui::Compiled) -> R,
+    ) -> Option<R> {
+        let mut cache = self.compiled.try_borrow_mut().ok()?;
+        if let Some(bindings) = bindings {
+            let mut compiled =
+                crate::mod_ui::compile_with(&self.screen, view, &self.skins, bindings);
+            let result = f(&mut compiled);
+            *cache = Some((view, compiled));
+            return Some(result);
+        }
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != view) {
+            *cache = Some((
+                view,
+                crate::mod_ui::compile(&self.screen, view, &self.skins),
+            ));
+        }
+        let (_, compiled) = cache.as_mut()?;
+        Some(f(compiled))
+    }
+
+    /// Whether the document names a place for the build panel (an element bound to
+    /// `build.panel`, UI-MOD-23), at any depth.
+    fn places_build_panel(&self) -> bool {
+        fn any(elements: &[crate::mod_ui::Element]) -> bool {
+            elements.iter().any(|e| {
+                e.source.as_deref() == Some(crate::mod_ui::BUILD_PANEL_SOURCE) || any(&e.children)
+            })
+        }
+        any(&self.screen.elements)
+    }
+
+    /// Whether a button is under a surface position.
+    fn at(&self, x: i32, y: i32) -> bool {
+        let Ok(cache) = self.compiled.try_borrow() else {
+            return false;
+        };
+        cache
+            .as_ref()
+            .is_some_and(|(_, compiled)| compiled.screen.hit_test(x, y).is_some())
+    }
+
+    /// Whether a host-drawn element is under a surface position (its rectangle; the host
+    /// decides what a click there means).
+    fn host_at(&self, x: i32, y: i32, grid_rows: [bool; GRID_ROWS]) -> bool {
+        let Ok(cache) = self.compiled.try_borrow() else {
+            return false;
+        };
+        let Some((_, compiled)) = cache.as_ref() else {
+            return false;
+        };
+        let (ux, uy) = (
+            u32::try_from(x).unwrap_or(u32::MAX),
+            u32::try_from(y).unwrap_or(u32::MAX),
+        );
+        compiled.specials.iter().any(|special| match special.kind {
+            // An action grid takes the clicks of the rows it shows only: the world under its
+            // empty second row stays clickable (`UI-MOD-21`).
+            crate::mod_ui::Kind::ActionGrid => {
+                grid_band(special.rect, grid_rows).is_some_and(|band| band.contains(ux, uy))
+            }
+            // The dial is a picture: a click through it reaches the world.
+            crate::mod_ui::Kind::Dial => false,
+            _ => special.rect.contains(ux, uy),
+        })
+    }
+
+    /// The tooltip of the document's button under a surface position (`tooltip`: the first
+    /// line is the title, the rest the body).
+    fn tip_at(&self, x: i32, y: i32) -> Option<String> {
+        let cache = self.compiled.try_borrow().ok()?;
+        let (_, compiled) = cache.as_ref()?;
+        let index = compiled.screen.hit_test(x, y)?;
+        match compiled.screen.widgets().get(index) {
+            Some(crate::widget::Widget::Button(button)) => button.hint.clone(),
+            _ => None,
+        }
+    }
 }
 
 impl Hud {
@@ -1411,10 +1729,12 @@ impl Hud {
                 HudAction::Avatar => (&avatar, None, true, true),
                 HudAction::Command(_) => (&command_skins, None, false, false),
                 HudAction::WorkerRace(_)
+                | HudAction::SelectArmy
                 | HudAction::QuickSpell(_)
                 | HudAction::QuickHeroSpell { .. }
                 | HudAction::HeroSlot(_)
                 | HudAction::Mode(_)
+                | HudAction::Stop
                 | HudAction::BuildPick(_)
                 | HudAction::BuildRace(_)
                 | HudAction::BuildMenu
@@ -1492,6 +1812,31 @@ impl Hud {
         let debuff_border = Skin::load(loader, "ui_btn_detailview_border_debuff").ok();
         let status_bar_colours =
             statusfx::bar_colours(buff_border.as_ref(), debuff_border.as_ref());
+        let selection_bg = Skin::load(loader, "ui_bgr_bottom_selection")?;
+        // A mod's whole-UI HUD document (`ui/screens.json`): its art is resolved here, once,
+        // and its elements are compiled per window size when the HUD draws.
+        let mod_ui = crate::mod_ui::registered_screen("hud").map(|screen| {
+            let mut named = std::collections::BTreeMap::new();
+            for name in crate::mod_ui::ModUi::art_names(&screen) {
+                match Skin::load(loader, &name) {
+                    Ok(skin) => {
+                        named.insert(name, skin);
+                    }
+                    Err(e) => eprintln!("spellforce: mod ui: art '{name}' not drawn: {e}"),
+                }
+            }
+            ModUiLayer {
+                screen,
+                skins: crate::mod_ui::Skins {
+                    panel: Some(selection_bg.clone()),
+                    button: Some(options.as_ref().clone()),
+                    named,
+                    bar: Some(selection_bg.clone()),
+                    bar_fill: Some(command_skins.normal.clone()),
+                },
+                compiled: std::cell::RefCell::new(None),
+            }
+        });
         // The dot meshes in the order of [`DotKind`], each with its outline.
         let mut dots = Vec::new();
         for name in ["unit", "building", "avatar", "hero"] {
@@ -1503,7 +1848,7 @@ impl Hud {
         Ok(Hud {
             dot_texels: Default::default(),
             top_bg: Skin::load(loader, "ui_cnt_top_border")?,
-            selection_bg: Skin::load(loader, "ui_bgr_bottom_selection")?,
+            selection_bg,
             dialog_bg: Skin::load(loader, "ui_bgr_bottom_dialog")?,
             avatar_bg: Skin::load(loader, "ui_btn_qs_bg_heroavatar_blue")?,
             pause_border: Skin::load(loader, "ui_oth_border_paused").ok(),
@@ -1557,6 +1902,7 @@ impl Hud {
                 ["default", "selected"]
                     .map(|k| Skin::load(loader, &format!("ui_btn_detailview_{n}_border_{k}")).ok())
             }),
+            overflow_arrow: Skin::load(loader, "ui_btn_arrowright_gold_small").ok(),
             spell_icons: vec![None; COMMAND_COUNT],
             quick_icons: vec![None; QUICK_SPELL_ROWS],
             quick_border: Skin::load(loader, "ui_btn_qs_herorace_border")?,
@@ -1566,8 +1912,10 @@ impl Hud {
             quick_hero_icons: vec![Vec::new(); QUICK_SPELL_COLUMNS - 1],
             quick_reach: Default::default(),
             quick_sight: Default::default(),
-            quick_target_building: false,
+            quick_direct: false,
+            quick_attack: Default::default(),
             strip: crate::cmdstrip::CommandStrip::load(loader),
+            info_close: Skin::load(loader, crate::infobox::CLOSE_SKIN).ok(),
             strip_state: crate::cmdstrip::StripState::default(),
             command_bar: true,
             extended_status: false,
@@ -1576,6 +1924,9 @@ impl Hud {
             command_disabled: Skin::load(loader, "ui_btn_bottom_buttons_disabled")?,
             spell_states: vec![None; COMMAND_COUNT],
             spell_art_rev: 0,
+            spell_store: crate::spellicons::SpellIcons::default(),
+            small: crate::skin::SkinCache::small_pictures(),
+            small_for: (0, 0),
             formation_art,
             formation: FormationUi::Hidden,
             tips: small_tips(strings),
@@ -1590,6 +1941,13 @@ impl Hud {
             minimap: None,
             minimap_rev: 0,
             frame_windows: std::sync::Mutex::new(Vec::new()),
+            mod_ui,
+            mod_ui_view: std::cell::Cell::new(None),
+            mod_ui_press: std::cell::Cell::new(None),
+            mod_quests: Vec::new(),
+            mod_quest_notice: String::new(),
+            mod_build_open: false,
+            mod_grid_rows: std::cell::Cell::new([true, false]),
         })
     }
 
@@ -1736,6 +2094,29 @@ impl Hud {
             })
     }
 
+    /// The quick-select button under a canvas position (`btQSTop0..11`, `0x009EBBE0`): the
+    /// avatar's, a hero place's that holds a hero, or a shown race button - in a mod's layout
+    /// too (its portraits are the avatar's and the heroes' buttons) - or the button of a stored
+    /// control group. Their right click centres the view (`0x009F1B60`, UI-01-322; the group's
+    /// `0x009EB530`, UI-01-371).
+    pub fn quick_select_at(&self, x: i32, y: i32) -> Option<HudAction> {
+        if let Some(action @ (HudAction::Avatar | HudAction::HeroSlot(_))) =
+            self.mod_ui_host_action(x, y)
+        {
+            return Some(action);
+        }
+        if let Some(i) = self.hero_button_at(x, y) {
+            return Some(HudAction::HeroSlot(u8::try_from(i).unwrap_or(u8::MAX)));
+        }
+        if let Some(race) = self.worker_at(x, y) {
+            return Some(HudAction::WorkerRace(race));
+        }
+        if let Some(group @ HudAction::GroupSelect(_)) = self.control_group_at(x, y) {
+            return Some(group);
+        }
+        inside(AVATAR_BUTTON, x, y).then_some(HudAction::Avatar)
+    }
+
     /// The race of the worker quick-access button under a canvas position, when it is shown.
     pub fn worker_at(&self, x: i32, y: i32) -> Option<u8> {
         (0..WORKER_SLOTS)
@@ -1842,6 +2223,11 @@ impl Hud {
         self.global_build = on;
     }
 
+    /// Whether the global build menu button is offered (the row `GlobalBuildMenu`).
+    pub fn global_build(&self) -> bool {
+        self.global_build
+    }
+
     /// The worker slot the global build button hangs under: the **rightmost occupied** slot, so
     /// it sits below the primary race's worker icon (the row fills from the right; the human race
     /// is slot 5, UI-01-52). Falls back to the last slot when none is occupied (then the button
@@ -1889,9 +2275,47 @@ impl Hud {
         minimap.view_mark_box(Rect::new(x, y, w, h), mark)
     }
 
+    /// The HUD's kept small pictures, for what is painted with it (the RTS panel, the build
+    /// menu).
+    pub fn small_pictures(&self) -> &crate::skin::SkinCache {
+        &self.small
+    }
+
+    /// The window is this big: small pictures sampled for another size are let go.
+    pub fn fit_small_pictures(&mut self, window: (u32, u32)) {
+        if self.small_for != window {
+            self.small.clear();
+            self.small_for = window;
+        }
+    }
+
+    /// Let go of the small pictures: their art has changed.
+    pub fn forget_small_pictures(&self) {
+        self.small.clear();
+    }
+
+    /// Read these icons now, for the bars to list later without reading anything
+    /// (PERF-01-R27-perf207-6).
+    pub fn prepare_spell_icons<'a>(
+        &mut self,
+        loader: &mut AssetLoader,
+        meshes: impl IntoIterator<Item = &'a str>,
+    ) {
+        for mesh in meshes {
+            let _ = self.spell_store.whole(loader, mesh);
+        }
+    }
+
+    /// Let go of the icons read so far: their art has changed (another language, mod set or
+    /// source). The bars keep what they show until they are listed again.
+    pub fn forget_spell_icons(&mut self) {
+        self.spell_store.clear();
+    }
+
     /// Put spell icons on the command row: `meshes[i]` is the icon mesh of slot `i` (a slot with
     /// an icon is enabled).
     pub fn set_spell_icons(&mut self, loader: &mut AssetLoader, meshes: &[Option<String>]) {
+        let store = &mut self.spell_store;
         self.spell_art_rev = self.spell_art_rev.wrapping_add(1);
         self.spell_icons = (0..COMMAND_COUNT)
             .map(|i| {
@@ -1901,7 +2325,7 @@ impl Hud {
                     // No colour key: the rounded mask `ui_btn_alpha_actionspell` cuts the
                     // picture to its shape (UI-01-76). A key here also removed the icon's own
                     // near-black texels that touch the edge, which read as cut-outs (round 41).
-                    .and_then(|m| Skin::load(loader, m).ok())
+                    .and_then(|m| store.whole(loader, m))
             })
             .collect();
         // A slot that holds a spell answers clicks (the cast tool, INPUT-01-08); an empty one
@@ -1966,13 +2390,13 @@ impl Hud {
         meshes: &[Option<String>],
         tips: &[Option<Tip>],
     ) {
+        let store = &mut self.spell_store;
         self.quick_icons = (0..QUICK_SPELL_ROWS)
             .map(|i| {
                 meshes
                     .get(i)
                     .and_then(|m| m.as_deref())
-                    .and_then(|m| Skin::load(loader, m).ok())
-                    .map(|s| s.cropped())
+                    .and_then(|m| store.cut(loader, m))
             })
             .collect();
         self.quick_enabled = (0..QUICK_SPELL_ROWS)
@@ -2018,10 +2442,61 @@ impl Hud {
         self.quick_sight.get(column).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the bar's target is a building: the out-of-sight state is drawn only then
-    /// (0x009F0DD0's target kind test).
-    pub fn set_quick_target_building(&mut self, on: bool) {
-        self.quick_target_building = on;
+    /// Whether the avatar is steered in the shoulder view. Returns whether it changed.
+    pub fn set_quick_direct(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.quick_direct, on) != on
+    }
+
+    /// Set the attack cell of each quick-bar column. Returns whether anything changed.
+    pub fn set_quick_attack(&mut self, attack: [Option<QuickAttack>; QUICK_SPELL_COLUMNS]) -> bool {
+        std::mem::replace(&mut self.quick_attack, attack) != attack
+    }
+
+    /// The attack cell of quick-bar column `column`.
+    pub fn quick_attack(&self, column: usize) -> Option<QuickAttack> {
+        self.quick_attack.get(column).copied().flatten()
+    }
+
+    /// Whether the shoulder view blocks cell `(column, row)`: the avatar's, its target out of
+    /// range or out of sight.
+    fn quick_direct_blocks(&self, column: usize, row: usize) -> bool {
+        let far = match self.quick_attack(column).filter(|a| a.row == row) {
+            Some(a) => a.excess > 0,
+            None => self
+                .quick_reach(column)
+                .get(row)
+                .copied()
+                .flatten()
+                .is_some_and(|e| e > 0),
+        };
+        let unseen = self.quick_sight(column).get(row).copied().flatten() == Some(false);
+        self.quick_direct && column == 0 && (far || unseen)
+    }
+
+    /// Whether the attack cell of `column` takes a click.
+    pub fn quick_attack_ready(&self, column: usize) -> bool {
+        self.quick_attack(column)
+            .is_some_and(|a| a.ready && !self.quick_direct_blocks(column, a.row))
+    }
+
+    /// The tooltip of the attack cell of `column`: the original's text for its state under the
+    /// action's name (UI string 0x11C8).
+    fn quick_attack_tip(&self, column: usize, attack: QuickAttack) -> Tip {
+        let seen = self
+            .quick_sight(column)
+            .get(attack.row)
+            .copied()
+            .flatten()
+            .unwrap_or(true);
+        let name = self.strings.get(0x11C8);
+        match attack
+            .tip_id(column == 0, self.quick_direct, seen)
+            .and_then(|id| self.strings.ext_tooltip(id))
+        {
+            Some(("", body)) => Tip::new(name, body),
+            Some((title, body)) => Tip::new(title, body),
+            None => Tip::new(name, ""),
+        }
     }
 
     /// Set what the command strip shows.
@@ -2057,6 +2532,7 @@ impl Hud {
         meshes: &[Option<String>],
         tips: &[Option<Tip>],
     ) {
+        let store = &mut self.spell_store;
         let Some(slot) = column
             .checked_sub(1)
             .and_then(|c| self.quick_hero_icons.get_mut(c))
@@ -2066,11 +2542,7 @@ impl Hud {
         *slot = meshes
             .iter()
             .take(QUICK_SPELL_ROWS)
-            .map(|m| {
-                m.as_deref()
-                    .and_then(|m| Skin::load(loader, m).ok())
-                    .map(|s| s.cropped())
-            })
+            .map(|m| m.as_deref().and_then(|m| store.cut(loader, m)))
             .collect();
         self.quick_hero_tips.retain(|(c, _), _| *c != column);
         for (r, tip) in tips.iter().enumerate() {
@@ -2112,6 +2584,7 @@ impl Hud {
         self.quick_hero_tips.clear();
         self.quick_reach = Default::default();
         self.quick_sight = Default::default();
+        self.quick_attack = Default::default();
         for i in 0..COMMAND_COUNT {
             let slot = u8::try_from(i).unwrap_or(u8::MAX);
             self.tips.remove(&HudAction::Command(slot));
@@ -2187,6 +2660,11 @@ impl Hud {
         }
     }
 
+    /// The spell tooltip of command slot `slot` (the tests read it).
+    pub fn spell_tip(&self, slot: u8) -> Option<&Tip> {
+        self.tips.get(&HudAction::Command(slot))
+    }
+
     /// Mark the command slot whose spell the cast tool holds (`None`: no tool armed).
     pub fn set_armed(&mut self, slot: Option<u8>) {
         self.armed = slot;
@@ -2228,6 +2706,29 @@ impl Hud {
         Tip::new(title, body)
     }
 
+    /// Whether the canvas point is on the formation button (the right click that dissolves,
+    /// FORMATION-01-10): the button where it stands now, a mod's layout or document included.
+    pub fn formation_button_at(&self, x: i32, y: i32) -> bool {
+        self.formation != FormationUi::Hidden && self.bottom_button_at(HudAction::Formation, x, y)
+    }
+
+    /// Whether the canvas point is on the monument button (the right click that centres the view on
+    /// the monuments one after another, UI-01-276).
+    pub fn monument_button_at(&self, x: i32, y: i32) -> bool {
+        self.bottom_button_at(HudAction::Monument, x, y)
+    }
+
+    /// Whether the canvas point is on the bottom panel's button of `action`, where it stands now
+    /// (a mod's layout or document included).
+    fn bottom_button_at(&self, action: HudAction, x: i32, y: i32) -> bool {
+        if self.mod_ui_replaces_hud() {
+            return self.mod_ui_host_action(x, y) == Some(action);
+        }
+        self.bottom
+            .buttons()
+            .any(|b| b.action == action && inside((b.rect.x, b.rect.y, b.rect.w, b.rect.h), x, y))
+    }
+
     /// The words and tooltip texts the HUD was built with.
     pub fn strings(&self) -> &UiStrings {
         &self.strings
@@ -2237,7 +2738,15 @@ impl Hud {
     pub fn set_extended_tooltips(&mut self, on: bool) {
         self.strings.set_extended_tooltips(on);
         // The tips built at start from the strings (the command tips, the minimap's) are rebuilt.
-        self.tips = small_tips(&self.strings);
+        // The spells' own texts come from the game data ([`Hud::set_spell_tips`]) and are listed
+        // only when the bar changes: they stay (UI-01-44).
+        let mut tips = small_tips(&self.strings);
+        tips.extend(
+            std::mem::take(&mut self.tips)
+                .into_iter()
+                .filter(|(action, _)| matches!(action, HudAction::Command(_))),
+        );
+        self.tips = tips;
         self.minimap_tip = self
             .strings
             .ext_tooltip(MINIMAP_TIP)
@@ -2293,6 +2802,11 @@ impl Hud {
     /// The tooltip of what is under the pointer: a bar, a resource, the clock, the portraits, a
     /// control of the HUD, or the minimap (`UI-01-44`, sources in [`crate::tipdata`]).
     pub fn hover_tip(&self, at: (i32, i32), state: &HudState) -> Option<Tip> {
+        // A replacing document has no tooltips of its own yet: the original's hover would name
+        // controls that are not drawn.
+        if self.mod_ui_replaces_hud() {
+            return self.mod_ui_tip(at, state);
+        }
         let word = |id: u16, fallback: &str| {
             self.strings
                 .resolve(id)
@@ -2343,9 +2857,15 @@ impl Hud {
             }
         }
         if let Some(row) = self.quick_spell_at(at.0, at.1) {
+            if let Some(a) = self.quick_attack(0).filter(|a| a.row == usize::from(row)) {
+                return Some(self.quick_attack_tip(0, a));
+            }
             return self.quick_tips.get(&row).cloned();
         }
         if let Some(cell) = self.quick_hero_cell_at(at.0, at.1) {
+            if let Some(a) = self.quick_attack(cell.0).filter(|a| a.row == cell.1) {
+                return Some(self.quick_attack_tip(cell.0, a));
+            }
             return self.quick_hero_tips.get(&cell).cloned();
         }
         if let Some(race) = self.worker_at(at.0, at.1) {
@@ -2357,6 +2877,25 @@ impl Hud {
                 .map_or(0, |s| s.available);
             let title = word(0x198E, "Worker");
             return Some(Tip::new(format!("{title}: {count}"), ext(WORKER_TIP)));
+        }
+        if let Some(i) = (!self.dialog)
+            .then(|| {
+                (0..CONTROL_GROUPS).find(|i| {
+                    inside(control_group_button(*i), at.0, at.1)
+                        && self.control_groups.get(*i).is_some_and(Option::is_some)
+                })
+            })
+            .flatten()
+        {
+            if let Some(tip) = self.strings.ext_tip(tipdata::hud::GROUP) {
+                // The slot's number is ours: the table's text has no title.
+                let title = if tip.title.is_empty() {
+                    (i + 1).to_string()
+                } else {
+                    tip.title.clone()
+                };
+                return Some(Tip::new(title, tip.body));
+            }
         }
         if self.build_at(at.0, at.1) {
             return Some(Tip::new("Build", "Every plan your boards hold"));
@@ -2373,7 +2912,7 @@ impl Hud {
                 level: b.level,
                 ..HudState::default()
             };
-            return Some(self.figure_tip(&facts));
+            return Some(self.symbol_tip(tipdata::hud::HERO, &facts));
         }
         let action = self
             .top
@@ -2386,7 +2925,9 @@ impl Hud {
                     ext(tipdata::hud::OPTIONS),
                 ));
             }
-            Some(HudAction::Avatar) => return Some(self.figure_tip(state)),
+            Some(HudAction::Avatar) => {
+                return Some(self.symbol_tip(tipdata::hud::AVATAR, state));
+            }
             Some(HudAction::BuildMenu) => {
                 return Some(Tip::new("Build", "Every plan your boards hold"));
             }
@@ -2421,6 +2962,11 @@ impl Hud {
                             if !body.is_empty() {
                                 tip.body = body.to_string();
                             }
+                        }
+                        // Ours (FORMATION-01-10).
+                        if self.strings.extended_tooltips() {
+                            let line = crate::own_text::tr("Right click: dissolve the formation.");
+                            tip.body = format!("{} {line}", tip.body).trim_start().to_string();
                         }
                         tip
                     }
@@ -2470,12 +3016,30 @@ impl Hud {
             return Some(Tip::new(title, body));
         }
         if on(DETAIL_WINDOW, 0) && !self.detail_object {
+            if let Some(harmful) = self.status_side_at(state, at) {
+                if let Some(id) = tipdata::hud::STATUS.get(usize::from(harmful)).copied() {
+                    if let Some(tip) = self.strings.ext_tip(id) {
+                        return Some(tip);
+                    }
+                }
+            }
             return Some(self.figure_tip(state));
         }
         if self.minimap.is_some() && on(MINIMAP_HOLDER, 0) {
             return self.minimap_tip.clone();
         }
         None
+    }
+
+    /// The tooltip of a symbol of the quick-select row: what its clicks do (0x009E5730), then
+    /// our lines about the figure ([`Hud::figure_tip`]).
+    fn symbol_tip(&self, id: u16, state: &HudState) -> Tip {
+        let mut tip = self.figure_tip(state);
+        let text = self.strings.ext_tooltip(id).map_or("", |(_, b)| b);
+        if !text.is_empty() {
+            tip.body = format!("{text}\n{}", tip.body);
+        }
+        tip
     }
 
     /// The tooltip of the selected figure: name and level, life, mana and its weapon
@@ -2486,9 +3050,16 @@ impl Hud {
                 .resolve(id)
                 .map_or_else(|| fallback.to_string(), str::to_string)
         };
+        if state.tip_facts == TipFacts::NameOnly {
+            return Tip::new(state.name.clone(), "");
+        }
+        // The second row is the mana.
         let body = self
             .figure_stat_rows(state)
             .into_iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 1 || state.tip_facts == TipFacts::Own)
+            .map(|(_, row)| row)
             .map(|(label, value)| format!("{label} {value}"))
             .collect::<Vec<_>>()
             .join("\n");
@@ -2663,6 +3234,14 @@ impl Hud {
 
     /// Whether a click at this canvas position belongs to the HUD.
     pub fn blocks_pointer(&self, x: i32, y: i32) -> bool {
+        // A mod's UI button is over everything the HUD draws.
+        if self.mod_ui_at(x, y) {
+            return true;
+        }
+        // A document that replaces the HUD owns the HUD's clicks: its elements are the HUD.
+        if self.mod_ui_replaces_hud() {
+            return false;
+        }
         if self.build_at(x, y) {
             return true;
         }
@@ -2700,6 +3279,16 @@ impl Hud {
 
     /// The pointer moved.
     pub fn pointer_move(&mut self, x: i32, y: i32) {
+        if let (Some(layer), Some((px, py))) = (&self.mod_ui, self.mod_ui_point(x, y)) {
+            if let Some(view) = self.mod_ui_view.get() {
+                layer.with(view, None, |compiled| compiled.screen.pointer_move(px, py));
+            }
+        }
+        // A replacing document is the HUD: the original's hover state (and its tooltips) is not
+        // updated under it.
+        if self.mod_ui_replaces_hud() {
+            return;
+        }
         if let Some(p) = self.press {
             self.press_over = self.top_press_at(x, y) == Some(p);
         }
@@ -2711,8 +3300,267 @@ impl Hud {
         }
     }
 
+    /// The mod UI's pointer position for a HUD (canvas) one: the document is compiled in surface
+    /// pixels, the HUD receives the 1024x768 canvas position.
+    fn mod_ui_point(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let view = self.mod_ui_view.get()?;
+        let scale = UiScale::filling(view.width, view.height);
+        Some((scale.x(x), scale.y(y)))
+    }
+
+    /// Whether the mod's HUD document draws **instead of** the original HUD (its screen lists
+    /// `hud` in `replaces`, which `base: hud` does by default). A running dialog keeps the
+    /// original HUD: its dialog box and answers are the engine's.
+    pub fn mod_ui_replaces_hud(&self) -> bool {
+        !self.dialog
+            && self
+                .mod_ui
+                .as_ref()
+                .is_some_and(|layer| layer.screen.replaces.iter().any(|s| s == "hud"))
+    }
+
+    /// The active quests' lines a mod UI's quest tracker shows (`source: quest.N`), given by the
+    /// app from its quest book.
+    pub fn set_mod_quests(&mut self, lines: Vec<String>) {
+        self.mod_quests = lines;
+    }
+
+    /// The words of the "questbook updated" notice (the app's quest text): while the notice
+    /// line is this, a mod UI's tracker shows the update (`quest.update`) and its event feed
+    /// stays quiet (`UI-MOD-22`).
+    pub fn set_mod_quest_notice(&mut self, words: impl Into<String>) {
+        self.mod_quest_notice = words.into();
+    }
+
+    /// Whether the global build menu is open (a mod UI's `build.open` mark).
+    pub fn set_mod_build_open(&mut self, open: bool) {
+        self.mod_build_open = open;
+    }
+
+    /// The place (surface pixels) of the mod HUD document's element `name` in the last drawn
+    /// frame, for the scenario probe; `None` while the element is hidden.
+    pub fn mod_ui_place(&self, name: &str) -> Option<Rect> {
+        let layer = self.mod_ui.as_ref()?;
+        let cache = layer.compiled.try_borrow().ok()?;
+        let (_, compiled) = cache.as_ref()?;
+        compiled
+            .rects
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, rect)| *rect)
+    }
+
+    /// Where a replacing mod UI puts the floating build panel (UI-MOD-23): its `build.panel`
+    /// element's right edge, top and height, from surface pixels back to the canvas the panel
+    /// is laid out in. `None` without such an element (the panel keeps its own place) or before
+    /// the document's first frame.
+    pub fn mod_build_place(&self) -> Option<crate::buildmenu::PanelPlace> {
+        if !self.mod_ui_replaces_hud() {
+            return None;
+        }
+        let layer = self.mod_ui.as_ref()?;
+        let view = self.mod_ui_view.get()?;
+        let rect = layer.with(view, None, |compiled| compiled.build_panel)??;
+        Some(place_on_canvas(rect, view))
+    }
+
+    /// A press on a mod UI button or host element: `true` when one took it (the HUD beneath
+    /// must not see it).
+    pub fn mod_ui_pointer_down(&mut self, x: i32, y: i32) -> bool {
+        let Some(layer) = &self.mod_ui else {
+            return false;
+        };
+        let (Some(view), Some((px, py))) = (self.mod_ui_view.get(), self.mod_ui_point(x, y)) else {
+            return false;
+        };
+        let host = layer.host_at(px, py, self.mod_grid_rows.get());
+        let pressed = layer
+            .with(view, None, |compiled| {
+                let index = compiled.screen.hit_test(px, py);
+                compiled.screen.pointer_down(px, py);
+                index.and_then(|index| match compiled.screen.widgets().get(index) {
+                    Some(crate::widget::Widget::Button(button)) => Some(button.action),
+                    _ => None,
+                })
+            })
+            .flatten();
+        self.mod_ui_press.set(pressed);
+        pressed.is_some() || host
+    }
+
+    /// A release on the mod UI: what the clicked button runs.
+    pub fn mod_ui_pointer_up(&mut self, x: i32, y: i32) -> Option<crate::mod_ui::Action> {
+        let pressed = self.mod_ui_press.take()?;
+        let layer = self.mod_ui.as_ref()?;
+        let (view, (px, py)) = (self.mod_ui_view.get()?, self.mod_ui_point(x, y)?);
+        layer.with(view, None, |compiled| {
+            let index = compiled.screen.hit_test(px, py)?;
+            let action = match compiled.screen.widgets().get(index) {
+                Some(crate::widget::Widget::Button(button)) => button.action,
+                _ => return None,
+            };
+            (action == pressed)
+                .then(|| compiled.actions.get(action as usize).cloned())
+                .flatten()
+        })?
+    }
+
+    /// Whether a mod UI button is under a HUD (canvas) position.
+    pub fn mod_ui_at(&self, x: i32, y: i32) -> bool {
+        let Some((px, py)) = self.mod_ui_point(x, y) else {
+            return false;
+        };
+        self.mod_ui.as_ref().is_some_and(|layer| {
+            layer.at(px, py) || layer.host_at(px, py, self.mod_grid_rows.get())
+        })
+    }
+
+    /// What a click on a host-drawn element (the command row's cells, the portrait, the
+    /// minimap) runs, in HUD terms; `None` outside them.
+    pub fn mod_ui_host_action(&self, x: i32, y: i32) -> Option<HudAction> {
+        let layer = self.mod_ui.as_ref()?;
+        let (px, py) = self.mod_ui_point(x, y)?;
+        let cache = layer.compiled.try_borrow().ok()?;
+        let (_, compiled) = cache.as_ref()?;
+        let (ux, uy) = (u32::try_from(px).ok()?, u32::try_from(py).ok()?);
+        for special in compiled.specials.iter().rev() {
+            if !special.rect.contains(ux, uy) {
+                continue;
+            }
+            match special.kind {
+                crate::mod_ui::Kind::ActionGrid => {
+                    let Some((column, row)) =
+                        grid_hit_rows(special.rect, self.mod_grid_rows.get(), px, py)
+                    else {
+                        continue;
+                    };
+                    let slot = u8::try_from(column).unwrap_or(u8::MAX);
+                    return Some(if row == 0 {
+                        HudAction::Command(slot)
+                    } else {
+                        HudAction::QuickSpell(slot)
+                    });
+                }
+                // A multi-selection cell is the portrait panel's click ([`Hud::mod_ui_multi_at`]).
+                crate::mod_ui::Kind::Portrait
+                    if special
+                        .source
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("portrait.multi.")) =>
+                {
+                    return None;
+                }
+                // A party card's face is its hero's quick-select button (`HeroSlot`), the
+                // selection's portrait the avatar button.
+                crate::mod_ui::Kind::Portrait => {
+                    let hero = special
+                        .source
+                        .as_deref()
+                        .and_then(|s| s.strip_prefix("portrait.hero."))
+                        .and_then(|i| i.parse::<u8>().ok());
+                    return Some(match hero {
+                        Some(place) => HudAction::HeroSlot(place),
+                        None => HudAction::Avatar,
+                    });
+                }
+                crate::mod_ui::Kind::Dial => continue,
+                // The minimap's click is the world's camera move, handled by
+                // `minimap_cell_at`, not a HUD action.
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The multi-selection cell (`portrait.multi.N`) under a HUD (canvas) position: a click there
+    /// is the portrait panel's own (select that group, a right click centres on it).
+    pub fn mod_ui_multi_at(&self, x: i32, y: i32) -> Option<usize> {
+        let layer = self.mod_ui.as_ref()?;
+        let (px, py) = self.mod_ui_point(x, y)?;
+        let cache = layer.compiled.try_borrow().ok()?;
+        let (_, compiled) = cache.as_ref()?;
+        let (ux, uy) = (u32::try_from(px).ok()?, u32::try_from(py).ok()?);
+        compiled.specials.iter().rev().find_map(|special| {
+            let index = special
+                .source
+                .as_deref()?
+                .strip_prefix("portrait.multi.")?
+                .parse()
+                .ok()?;
+            (special.kind == crate::mod_ui::Kind::Portrait && special.rect.contains(ux, uy))
+                .then_some(index)
+        })
+    }
+
+    /// The tooltip of what is under the pointer over a replacing document: its own button's
+    /// `tooltip` (first line the title), a command cell's spell, the clock.
+    fn mod_ui_tip(&self, at: (i32, i32), state: &HudState) -> Option<Tip> {
+        let layer = self.mod_ui.as_ref()?;
+        let (px, py) = self.mod_ui_point(at.0, at.1)?;
+        if let Some(text) = layer.tip_at(px, py) {
+            let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
+            return Some(Tip::new(title, body));
+        }
+        let cache = layer.compiled.try_borrow().ok()?;
+        let (_, compiled) = cache.as_ref()?;
+        let (ux, uy) = (u32::try_from(px).ok()?, u32::try_from(py).ok()?);
+        for special in compiled.specials.iter().rev() {
+            if !special.rect.contains(ux, uy) {
+                continue;
+            }
+            if special.kind == crate::mod_ui::Kind::ActionGrid {
+                let (column, row) = grid_hit_rows(special.rect, self.mod_grid_rows.get(), px, py)?;
+                let tip = if row == 0 {
+                    self.tips
+                        .get(&HudAction::Command(u8::try_from(column).ok()?))
+                } else {
+                    self.quick_tips.get(&u8::try_from(column).ok()?)
+                };
+                return tip.cloned();
+            }
+            if special.kind == crate::mod_ui::Kind::Dial {
+                let minutes = u32::from(state.day_fraction) * 24 * 60 / 65536;
+                return Some(Tip::new(
+                    format!("{:02}:{:02}", minutes / 60, minutes % 60),
+                    "The time of day: the sun by day, the moon by night.",
+                ));
+            }
+        }
+        None
+    }
+
+    /// The HUD action a document's [`crate::mod_ui::UiAction`] runs: a group tab is the group's
+    /// own button (`GroupSelect`, as its digit key), Idle is the worker row's button of the first
+    /// race with an idle worker (`WorkerRace`), Army selects the army. A menu action is not the
+    /// HUD's (`None`).
+    pub fn mod_ui_hud_action(&self, action: crate::mod_ui::UiAction) -> Option<HudAction> {
+        use crate::mod_ui::UiAction;
+        match action {
+            UiAction::Group(slot) => {
+                let slot = usize::from(slot);
+                (slot < CONTROL_GROUPS).then_some(HudAction::GroupSelect(slot))
+            }
+            UiAction::IdleWorker => self
+                .worker_slots
+                .iter()
+                .rev()
+                .flatten()
+                .find(|s| s.available > 0)
+                .map(|s| HudAction::WorkerRace(s.race)),
+            UiAction::Army => Some(HudAction::SelectArmy),
+            // The quick commands work on a selection of the player's (the strip's rule).
+            UiAction::Mode(mode) => self.strip_state.visible.then_some(HudAction::Mode(mode)),
+            UiAction::Stop => self.strip_state.visible.then_some(HudAction::Stop),
+            UiAction::BuildMenu => self.build_button_shown().then_some(HudAction::BuildMenu),
+            UiAction::Menu(_) => None,
+        }
+    }
+
     /// The primary button went down.
     pub fn pointer_down(&mut self, x: i32, y: i32) {
+        if self.mod_ui_replaces_hud() {
+            return;
+        }
         self.press = self.top_press_at(x, y);
         self.press_over = self.press.is_some();
         self.build_down = self.build_at(x, y);
@@ -2727,6 +3575,9 @@ impl Hud {
 
     /// The primary button went up: the action of the control that was clicked.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<HudAction> {
+        if self.mod_ui_replaces_hud() {
+            return None;
+        }
         self.press = None;
         self.press_over = false;
         if self.build_down {
@@ -2786,6 +3637,29 @@ impl Hud {
         if self.dialog {
             return None;
         }
+        // A replacing document draws its own minimap: the cell is read from its rectangle.
+        if self.mod_ui_replaces_hud() {
+            let view = self.mod_ui_view.get()?;
+            let layer = self.mod_ui.as_ref()?;
+            let scale = UiScale::filling(view.width, view.height);
+            let (px, py) = (scale.x(x), scale.y(y));
+            let cache = layer.compiled.try_borrow().ok()?;
+            let (_, compiled) = cache.as_ref()?;
+            for special in compiled.specials.iter().rev() {
+                if special.kind != crate::mod_ui::Kind::Minimap {
+                    continue;
+                }
+                let r = special.rect;
+                if px >= r.x
+                    && py >= r.y
+                    && px < r.x.saturating_add(r.w as i32)
+                    && py < r.y.saturating_add(r.h as i32)
+                {
+                    return self.minimap.as_ref()?.cell_at((r.x, r.y, r.w, r.h), px, py);
+                }
+            }
+            return None;
+        }
         self.minimap.as_ref()?.cell_at(MINIMAP_MAP, x, y)
     }
 
@@ -2834,6 +3708,10 @@ impl Hud {
     /// the same whatever the numbers are, so a caller can keep the picture and copy it back
     /// (see [`Surface::copy_from`]) instead of sampling the art again.
     pub fn draw_backgrounds(&self, surface: &mut Surface, scale: UiScale) -> u64 {
+        // A replacing document draws its own backdrop: the original panel art is not under it.
+        if self.mod_ui_replaces_hud() {
+            return 0;
+        }
         let top = self.top_bg.draw_scaled(surface, TOP.0, TOP.1, 255, scale);
         for i in 0..RESOURCE_ICON_X.len() {
             even_resource_ground(surface, scale, i);
@@ -2862,6 +3740,13 @@ impl Hud {
                 "topbar", "avatar", "top", "bottom", "spells", "detail", "strip", "minimap",
             ],
         );
+        // A mod's document that replaces the HUD is the HUD: the original's parts are not
+        // drawn under it (the world, the cursor, the selection marks and the floating text are
+        // the app's, drawn around this picture; a dialog keeps the original HUD).
+        if self.mod_ui_replaces_hud() {
+            self.draw_mod_ui(surface, fonts, scale, state, scene, &mut report);
+            return report;
+        }
         {
             let (x0, y0, x1, y1) = surface.draw_bounds();
             if x0 <= 0
@@ -2925,18 +3810,666 @@ impl Hud {
                 );
             }
         }
+        if let (false, Some(info)) = (self.dialog, &state.info) {
+            report.glyph_texels += info.draw(surface, fonts, scale, self.info_close.as_ref());
+        }
         if state.paused {
             self.draw_pause(surface, fonts, scale, &mut report);
         }
         self.draw_chat(surface, fonts, scale, state, &mut report);
         self.draw_player_list(surface, fonts, scale, state, &mut report);
+        // A mod's whole-UI document draws over everything (its own anchoring, at the window's
+        // real resolution, not the stretched canvas). A dialog is the engine's.
+        if !self.dialog {
+            self.draw_mod_ui(surface, fonts, scale, state, scene, &mut report);
+        }
         report
+    }
+
+    /// Draw the mod's HUD document at this surface's size with the frame's live values, then the
+    /// elements the HUD itself draws (the minimap, portraits, the command row's cells).
+    fn draw_mod_ui(
+        &self,
+        surface: &mut Surface,
+        fonts: &FontSet,
+        scale: UiScale,
+        state: &HudState,
+        scene: &HudScene<'_>,
+        report: &mut DrawReport,
+    ) {
+        let Some(layer) = &self.mod_ui else {
+            return;
+        };
+        let view = crate::mod_ui::View::new(surface.width(), surface.height());
+        self.mod_ui_view.set(Some(view));
+        let mut bindings = self.mod_ui_bindings(state);
+        // The multi-selection's portraits: the grid shows only while more than one figure is
+        // selected, and an empty place draws no frame.
+        // A cell is a group of the selection (`state.multi`, workers and units alike, with the
+        // unit's 2-D picture) or, for a figure without one, its rendered bust.
+        let cells = state.multi.len().max(scene.multi_busts.len());
+        let shown = |i: usize| {
+            state.multi.get(i).is_some_and(|c| c.count > 0)
+                || scene.multi_busts.get(i).is_some_and(Option::is_some)
+        };
+        let multi = (0..cells).filter(|i| shown(*i)).count();
+        bindings.set(
+            "portrait.multi.any",
+            crate::mod_ui::Bound {
+                hidden: multi < 2,
+                ..crate::mod_ui::Bound::default()
+            },
+        );
+        // The single portrait shows while the multi grid does not.
+        bindings.set(
+            "portrait.single",
+            crate::mod_ui::Bound {
+                hidden: multi >= 2,
+                ..crate::mod_ui::Bound::default()
+            },
+        );
+        // ... and so does its level: a group has none.
+        if multi >= 2 {
+            bindings.set_text("selection.level", String::new());
+        }
+        for i in 0..MULTI_MAX {
+            let count = state.multi.get(i).map_or(0, |c| c.count);
+            bindings.set(
+                format!("portrait.multi.{i}"),
+                crate::mod_ui::Bound {
+                    hidden: !shown(i),
+                    ..crate::mod_ui::Bound::default()
+                },
+            );
+            bindings.set(
+                format!("portrait.multi.{i}.count"),
+                crate::mod_ui::Bound {
+                    hidden: count < 2,
+                    text: Some(count.to_string()),
+                    ..crate::mod_ui::Bound::default()
+                },
+            );
+        }
+        let drawn = layer.with(view, Some(&bindings), |compiled| {
+            let mut drawn = compiled.draw(surface, fonts);
+            self.draw_mod_ui_hosts(surface, fonts, scale, state, scene, compiled, report);
+            let over = compiled.draw_overlay(surface, fonts);
+            drawn.skin_texels += over.skin_texels;
+            drawn.glyph_texels += over.glyph_texels;
+            drawn
+        });
+        if let Some(drawn) = drawn {
+            report.skin_texels += drawn.skin_texels;
+            report.glyph_texels += drawn.glyph_texels;
+        }
+    }
+
+    /// The live values of the document's elements, from the HUD's own state (the same numbers
+    /// its own picture draws): resources and clock, the selection's name, level, life, mana and
+    /// experience, the party's hero buttons, the notice and the chat, the active quests the app
+    /// gave, and the command row's spell states.
+    pub fn mod_ui_bindings(&self, state: &HudState) -> crate::mod_ui::Bindings {
+        use crate::mod_ui::{Bindings, Bound};
+        let percent = |(now, max): (i32, i32)| -> u32 {
+            if max <= 0 {
+                0
+            } else {
+                (i64::from(now) * 100 / i64::from(max)).clamp(0, 100) as u32
+            }
+        };
+        let mut bindings = Bindings::new();
+        for i in 0..7 {
+            let amount = state.resources.get(i).copied().unwrap_or(0);
+            let dark = state.resources_dark.map(|d| d.get(i).copied().unwrap_or(0));
+            // The original shows a blank slot at zero (its draw skips the amount then); a
+            // document's strip names each resource by its icon, so it shows the 0 (ours).
+            bindings.set_text(format!("resource.{i}"), resource_text(amount, dark));
+            // The original HUD's own resource icon (`RESOURCE_MESHES`).
+            if let Some(icon) = self.resource_icons.get(i) {
+                bindings.set(
+                    format!("resource.{i}.icon"),
+                    Bound {
+                        art: Some(icon.clone()),
+                        ..Bound::default()
+                    },
+                );
+            }
+        }
+        // The control groups: the tab's caption carries the member count, the active group's
+        // mark shows (`INPUT-01-13`; the engine keeps six).
+        for slot in 0..CONTROL_GROUPS {
+            let count = self.control_groups.get(slot).copied().flatten();
+            let label = slot + 1;
+            bindings.set_text(
+                format!("group.{label}"),
+                match count {
+                    Some(n) if n > 0 => format!("{label}:{n}"),
+                    _ => label.to_string(),
+                },
+            );
+            bindings.set(
+                format!("group.{label}.active"),
+                Bound {
+                    hidden: !self
+                        .control_group_active
+                        .get(slot)
+                        .copied()
+                        .unwrap_or(false),
+                    ..Bound::default()
+                },
+            );
+        }
+        // The idle workers of every race (the worker row's available counts).
+        let idle: u32 = self
+            .worker_slots
+            .iter()
+            .flatten()
+            .map(|s| u32::from(s.available))
+            .sum();
+        bindings.set(
+            "workers.idle",
+            Bound {
+                text: Some(if idle > 0 {
+                    format!("Idle {idle}")
+                } else {
+                    "Idle".to_string()
+                }),
+                enabled: Some(idle > 0),
+                ..Bound::default()
+            },
+        );
+        // The same for an icon button: the count alone, nothing at zero.
+        bindings.set(
+            "workers.idle.count",
+            Bound {
+                text: Some(if idle > 0 {
+                    idle.to_string()
+                } else {
+                    String::new()
+                }),
+                enabled: Some(idle > 0),
+                ..Bound::default()
+            },
+        );
+        let minutes = u32::from(state.day_fraction) * 24 * 60 / 65536;
+        bindings.set_text("clock", format!("{:02}:{:02}", minutes / 60, minutes % 60));
+        // The quick commands (`UI-MOD-20`): the column shows while a figure of the player's is
+        // selected (the command strip's rule); an armed or switched-on mode lights its mark.
+        let strip = self.strip_state;
+        let hide = |hidden: bool| Bound {
+            hidden,
+            ..Bound::default()
+        };
+        bindings.set("commands.quick", hide(!strip.visible));
+        for (name, mode) in [
+            ("move", crate::cmdstrip::CommandMode::Move),
+            ("attack", crate::cmdstrip::CommandMode::Attack),
+            ("patrol", crate::cmdstrip::CommandMode::Patrol),
+            ("hold", crate::cmdstrip::CommandMode::Hold),
+            ("role", crate::cmdstrip::CommandMode::Role),
+        ] {
+            let on = strip.armed == Some(mode)
+                || (mode == crate::cmdstrip::CommandMode::Hold && strip.hold)
+                || (mode == crate::cmdstrip::CommandMode::Role && strip.role != 0);
+            bindings.set(format!("mode.{name}.on"), hide(!on));
+            let enabled = mode != crate::cmdstrip::CommandMode::Role || strip.followers;
+            bindings.set(
+                format!("mode.{name}"),
+                Bound {
+                    enabled: Some(enabled),
+                    ..Bound::default()
+                },
+            );
+        }
+        // The build menu's button shows while the player has a worker; its mark while the
+        // panel is open.
+        bindings.set("build", hide(!self.build_button_shown()));
+        bindings.set("build.open", hide(!self.mod_build_open));
+        // One quest place (`UI-MOD-22`): while the notice is the questbook's update, the
+        // tracker shows it in its own head and the event feed does not repeat it; an empty
+        // feed draws nothing.
+        let quest_notice = !self.mod_quest_notice.is_empty()
+            && !state.notice.is_empty()
+            && colour_run(&state.notice).0 == self.mod_quest_notice;
+        bindings.set(
+            "quest.update",
+            Bound {
+                hidden: !quest_notice,
+                text: Some(self.mod_quest_notice.clone()),
+                ..Bound::default()
+            },
+        );
+        // The tracker's head: its title, or the update while it is the notice.
+        bindings.set_text(
+            "quest.head",
+            if quest_notice {
+                self.mod_quest_notice.clone()
+            } else {
+                "Quests".to_string()
+            },
+        );
+        let feed_notice = !state.notice.is_empty() && !quest_notice;
+        bindings.set("feed.any", hide(!feed_notice && state.chat.is_empty()));
+        // The open build panel takes the tracker's place (its corner) unless the document gives
+        // the panel a place of its own (`build.panel`, UI-MOD-23); closing it brings it back.
+        let panel_placed = self
+            .mod_ui
+            .as_ref()
+            .is_some_and(|layer| layer.places_build_panel());
+        bindings.set(
+            "quest.any",
+            hide(
+                (self.mod_quests.is_empty() && !quest_notice)
+                    || (self.mod_build_open && !panel_placed),
+            ),
+        );
+        bindings.set_text("selection.name", &state.name);
+        bindings.set_text("selection.level", state.level.to_string());
+        for (source, (now, max)) in [
+            ("selection.life", state.life),
+            ("selection.mana", state.mana),
+            ("selection.avatar-life", state.avatar_life),
+            ("selection.avatar-mana", state.avatar_mana),
+        ] {
+            bindings.set(
+                source,
+                Bound {
+                    text: Some(format!("{now}/{max}")),
+                    value: Some(percent((now, max))),
+                    ..Bound::default()
+                },
+            );
+        }
+        if let Some((above, need)) = state.xp {
+            bindings.set(
+                "selection.xp",
+                Bound {
+                    text: Some(format!("{above}/{need}")),
+                    value: above
+                        .checked_mul(100)
+                        .and_then(|v| v.checked_div(need))
+                        .map(|v| v.min(100)),
+                    ..Bound::default()
+                },
+            );
+        }
+        bindings.set_text(
+            "notice",
+            if feed_notice {
+                colour_run(&state.notice).0
+            } else {
+                ""
+            },
+        );
+        for (i, line) in state.chat.iter().rev().take(4).enumerate() {
+            bindings.set_text(format!("chat.{i}"), line);
+        }
+        for (i, line) in self.mod_quests.iter().take(3).enumerate() {
+            bindings.set_text(format!("quest.{i}"), line);
+        }
+        for (i, hero) in self.hero_buttons.iter().enumerate() {
+            let Some(hero) = hero else {
+                // An empty place draws no row: the card's panel is bound to `party.i`, so
+                // hiding it hides its children too.
+                bindings.set(
+                    format!("party.{i}"),
+                    Bound {
+                        hidden: true,
+                        ..Bound::default()
+                    },
+                );
+                continue;
+            };
+            bindings.set(
+                format!("party.{i}"),
+                Bound {
+                    hidden: hero.dead,
+                    ..Bound::default()
+                },
+            );
+            bindings.set_text(
+                format!("party.{i}.name"),
+                format!("{} {}", hero.name, hero.level),
+            );
+            bindings.set(
+                format!("party.{i}.life"),
+                Bound {
+                    value: Some(percent(hero.life)),
+                    ..Bound::default()
+                },
+            );
+            bindings.set(
+                format!("party.{i}.mana"),
+                Bound {
+                    value: Some(percent(hero.mana)),
+                    ..Bound::default()
+                },
+            );
+        }
+        let any_party = self.hero_buttons.iter().any(Option::is_some);
+        bindings.set(
+            "party.any",
+            Bound {
+                hidden: !any_party,
+                ..Bound::default()
+            },
+        );
+        for slot in 0..COMMAND_COUNT {
+            let icon = self.spell_icons.get(slot).and_then(Option::clone);
+            let slot_state = self.spell_states.get(slot).and_then(Option::as_ref);
+            if icon.is_none() && slot_state.is_none() {
+                continue;
+            }
+            let mut bound = Bound {
+                art: icon,
+                enabled: slot_state.map(|s| s.enabled),
+                ..Bound::default()
+            };
+            if let Some(cooldown) = slot_state.and_then(|s| s.cooldown) {
+                let (_, seconds) = cooldown_view(cooldown);
+                bound.text = Some(seconds.to_string());
+            }
+            bindings.set(format!("cell.{slot}"), bound);
+        }
+        bindings
+    }
+
+    /// Draw what only the HUD can: the real minimap, the busts and the command cells, inside
+    /// the rectangles a document's elements placed for them.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mod_ui_hosts(
+        &self,
+        surface: &mut Surface,
+        fonts: &FontSet,
+        scale: UiScale,
+        state: &HudState,
+        scene: &HudScene<'_>,
+        compiled: &crate::mod_ui::Compiled,
+        report: &mut DrawReport,
+    ) {
+        for special in &compiled.specials {
+            match (special.kind, special.source.as_deref()) {
+                (crate::mod_ui::Kind::Minimap, Some("minimap")) => {
+                    self.draw_minimap_picture(surface, special.rect, state, scene);
+                    self.draw_minimap_moving(surface, special.rect, scale, state);
+                }
+                (crate::mod_ui::Kind::Portrait, Some(source))
+                    if source.starts_with("portrait.multi.") =>
+                {
+                    let index: usize = source["portrait.multi.".len()..]
+                        .parse()
+                        .unwrap_or(usize::MAX);
+                    report.skin_texels +=
+                        self.draw_mod_ui_multi(surface, special.rect, index, state, scene);
+                }
+                (crate::mod_ui::Kind::Dial, _) => {
+                    if let Some(clock) = &self.clock {
+                        draw_dial(surface, clock, special.rect, state.day_fraction);
+                    }
+                }
+                (crate::mod_ui::Kind::Portrait, Some(source)) => {
+                    let bust = match source {
+                        "portrait.detail" => scene.detail_bust,
+                        "portrait.avatar" => scene.avatar_bust,
+                        other => {
+                            let (kind, index) = other.split_once('.').unwrap_or(("", ""));
+                            let index: usize = index.parse().unwrap_or(usize::MAX);
+                            match kind {
+                                "portrait.hero" => scene.hero_busts.get(index).copied().flatten(),
+                                "portrait.group" => scene.group_busts.get(index).copied().flatten(),
+                                "portrait.multi" => scene.multi_busts.get(index).copied().flatten(),
+                                _ => None,
+                            }
+                        }
+                    };
+                    if let Some(bust) = bust {
+                        draw_surface_fitted(surface, bust, special.rect);
+                    } else if source == "portrait.detail" {
+                        // UICOMB-4 (ours): a group has no detail bust; the portrait shows the
+                        // selection's leading group (the multi grid's first cell, UI-01-34b's
+                        // order) instead of its empty ground.
+                        report.skin_texels +=
+                            self.draw_mod_ui_lead(surface, special.rect, state, scene);
+                    }
+                }
+                (crate::mod_ui::Kind::ActionGrid, Some("commands")) => {
+                    self.draw_mod_ui_grid(surface, fonts, special, report);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The rows a document's action grid shows (`UI-MOD-21`): the command row while the
+    /// selection has a command (an icon or a state in any slot), the avatar's quick row only
+    /// while it holds a quick spell. One row is the rule; the second appears only when the
+    /// selection has both.
+    fn mod_grid_shown(&self) -> [bool; GRID_ROWS] {
+        let commands = (0..COMMAND_COUNT).any(|slot| {
+            self.spell_icons.get(slot).is_some_and(Option::is_some)
+                || self.spell_states.get(slot).is_some_and(Option::is_some)
+        });
+        let quick = self
+            .quick_icons
+            .iter()
+            .take(GRID_COLUMNS)
+            .any(Option::is_some);
+        [commands, quick]
+    }
+
+    /// One cell of a document's multi-selection grid (`portrait.multi.N`, `UI-MOD-19`): the
+    /// original cell's teal knot-work ground, the unit's own 2-D picture (a worker's race face,
+    /// a unit's portrait) or else its rendered bust, its life and mana lines along the bottom.
+    /// The cell's frame and count are the document's (the element's children).
+    /// The picture of the selection's first group (its unit picture, else its bust) drawn
+    /// square into `rect`, without the cell's ground or lines: the detail portrait while a
+    /// group is selected (UICOMB-4). Nothing when the selection has no group.
+    fn draw_mod_ui_lead(
+        &self,
+        surface: &mut Surface,
+        rect: Rect,
+        state: &HudState,
+        scene: &HudScene<'_>,
+    ) -> u64 {
+        let cell = state.multi.first().filter(|c| c.count > 0);
+        let art = cell
+            .and_then(|c| c.picture)
+            .and_then(|p| self.unit_art.get(&p));
+        if let Some(art) = art {
+            let (w, h) = (
+                i32::try_from(rect.w).unwrap_or(0),
+                i32::try_from(rect.h).unwrap_or(0),
+            );
+            let side = w.min(h);
+            return art.draw_into_small(
+                surface,
+                (rect.x + (w - side) / 2, rect.y + (h - side) / 2, side, side),
+                &self.small,
+            );
+        }
+        if cell.is_some() {
+            if let Some(bust) = scene.multi_busts.first().copied().flatten() {
+                draw_surface_fitted(surface, bust, rect);
+            }
+        }
+        0
+    }
+
+    fn draw_mod_ui_multi(
+        &self,
+        surface: &mut Surface,
+        rect: Rect,
+        index: usize,
+        state: &HudState,
+        scene: &HudScene<'_>,
+    ) -> u64 {
+        let mut texels = 0;
+        let (w, h) = (
+            i32::try_from(rect.w).unwrap_or(0),
+            i32::try_from(rect.h).unwrap_or(0),
+        );
+        let cell = state.multi.get(index);
+        let bust = scene.multi_busts.get(index).copied().flatten();
+        if cell.is_none_or(|c| c.count == 0) && bust.is_none() {
+            return 0;
+        }
+        texels += self
+            .avatar_bg
+            .draw_into_small(surface, (rect.x, rect.y, w, h), &self.small);
+        let art = cell
+            .and_then(|c| c.picture)
+            .and_then(|p| self.unit_art.get(&p));
+        if let Some(art) = art {
+            let side = w.min(h);
+            texels += art.draw_into_small(
+                surface,
+                (rect.x + (w - side) / 2, rect.y + (h - side) / 2, side, side),
+                &self.small,
+            );
+        } else if let Some(bust) = bust {
+            draw_surface_fitted(surface, bust, rect);
+        }
+        if let Some(cell) = cell {
+            // The life and mana lines, each a tenth of the cell's height, at its foot.
+            let line = (rect.h / 12).max(2);
+            let base = rect.y + h - i32::try_from(line * 2).unwrap_or(0);
+            for (i, ((now, max), colour)) in [
+                (cell.life, MULTI_LIFE_COLOUR),
+                (cell.mana, MULTI_MANA_COLOUR),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if max <= 0 {
+                    continue;
+                }
+                let y = base + i32::try_from(line).unwrap_or(0) * i32::try_from(i).unwrap_or(0);
+                surface.fill_rect(Rect::new(rect.x, y, rect.w, line), BAR_BACK);
+                surface.fill_rect(
+                    Rect::new(rect.x, y, fill_width(rect.w, now, max), line),
+                    colour,
+                );
+            }
+        }
+        texels
+    }
+
+    /// A document's action grid (ours, `UI-MOD-15`): the command row of the selection over the
+    /// avatar's quick row, [`GRID_COLUMNS`] square cells each, every cell a dark well in a
+    /// closed frame with its icon inside, the disabled veil over a cell whose condition is not
+    /// met, the Alt + digit key in the corner of the command row and the recast seconds.
+    fn draw_mod_ui_grid(
+        &self,
+        surface: &mut Surface,
+        fonts: &FontSet,
+        special: &crate::mod_ui::Special,
+        report: &mut DrawReport,
+    ) {
+        let rect = special.rect;
+        let face = fonts.get(6);
+        let shown = self.mod_grid_shown();
+        self.mod_grid_rows.set(shown);
+        // The grid's own frame wraps the rows it shows (`UI-MOD-21`), grown by its padding.
+        if let (Some(frame), Some(band)) = (special.frame, grid_band(rect, shown)) {
+            let pad = i32::try_from(frame.padding_px).unwrap_or(0);
+            let outer = Rect::new(
+                band.x - pad,
+                band.y - pad,
+                band.w + frame.padding_px * 2,
+                band.h + frame.padding_px * 2,
+            );
+            if let Some(fill) = frame.fill {
+                surface.fill_rect(outer, fill);
+            }
+            if let Some(border) = frame.border {
+                for strip in crate::mod_ui::frame_strips(outer, frame.border_px.max(1)) {
+                    surface.fill_rect(strip, border);
+                }
+            }
+        }
+        for (row, slot) in grid_slots(shown) {
+            for column in 0..GRID_COLUMNS {
+                let Some(cell) = grid_cell(rect, column, slot) else {
+                    continue;
+                };
+                surface.fill_rect(cell, GRID_WELL);
+                for strip in crate::mod_ui::frame_strips(cell, 1) {
+                    surface.fill_rect(strip, GRID_FRAME);
+                }
+                let inner = Rect::new(
+                    cell.x + 2,
+                    cell.y + 2,
+                    cell.w.saturating_sub(4),
+                    cell.h.saturating_sub(4),
+                );
+                let (iw, ih) = (
+                    i32::try_from(inner.w).unwrap_or(0),
+                    i32::try_from(inner.h).unwrap_or(0),
+                );
+                let (icon, disabled) = if row == 0 {
+                    let state = self.spell_states.get(column).and_then(Option::as_ref);
+                    (
+                        self.spell_icons.get(column).and_then(Option::as_ref),
+                        state.is_some_and(|s| !s.enabled),
+                    )
+                } else {
+                    let icon = self.quick_icons.get(column).and_then(Option::as_ref);
+                    (
+                        icon,
+                        icon.is_some() && !self.quick_enabled.get(column).copied().unwrap_or(false),
+                    )
+                };
+                if let Some(icon) = icon {
+                    report.skin_texels +=
+                        icon.draw_into_small(surface, (inner.x, inner.y, iw, ih), &self.small);
+                }
+                if disabled {
+                    report.skin_texels += self.command_disabled.draw_into_small(
+                        surface,
+                        (inner.x, inner.y, iw, ih),
+                        &self.small,
+                    );
+                }
+                let Some(face) = face else {
+                    continue;
+                };
+                if row == 0 {
+                    // Alt + 1..0 presses command slot n (`keymap` SpellSlot, ours).
+                    let key = if column == 9 {
+                        "0".to_string()
+                    } else {
+                        (column + 1).to_string()
+                    };
+                    report.glyph_texels +=
+                        face.draw_text_tinted(surface, inner.x + 1, inner.y, &key, GRID_KEY);
+                    let cooldown = self
+                        .spell_states
+                        .get(column)
+                        .and_then(Option::as_ref)
+                        .and_then(|s| s.cooldown);
+                    if let Some(cooldown) = cooldown {
+                        let (_, seconds) = cooldown_view(cooldown);
+                        if seconds > 0 {
+                            let text = seconds.to_string();
+                            let tw = i32::try_from(face.text_width(&text)).unwrap_or(0);
+                            report.glyph_texels += face.draw_text_tinted(
+                                surface,
+                                inner.x + iw - tw - 1,
+                                inner.y + ih - i32::from(face.table().line_height()),
+                                &text,
+                                [255, 220, 120],
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The chat's last lines and the input field, bottom left above the notice row (NET-02): the
     /// engine's `CUiChat` window shows its lines this way, and Enter's field sits under them.
-    /// Ours draws text only - the window's frame art and its seven speaker slots (0x009CDD00)
-    /// are not read.
+    /// The lines and how long each stays are the app's (UI-01-221). Ours draws text only: the
+    /// window's frame art is not read.
     fn draw_chat(
         &self,
         surface: &mut Surface,
@@ -3185,7 +4718,7 @@ impl Hud {
                 (area.0, area.1),
                 scale,
                 &|scratch, w, h| {
-                    icon.draw_into(scratch, 0, 0, w, h);
+                    icon.draw_into_small(scratch, (0, 0, w, h), &self.small);
                     if held {
                         scratch.brighten(PRESS_BRIGHTNESS);
                     }
@@ -3300,7 +4833,7 @@ impl Hud {
                 scale,
                 &|scratch, w, h| {
                     if let Some(art) = art {
-                        art.draw_into(scratch, 0, 0, w, h);
+                        art.draw_into_small(scratch, (0, 0, w, h), &self.small);
                     } else if let Some(bust) = bust {
                         draw_surface_scaled(
                             scratch,
@@ -3530,12 +5063,15 @@ impl Hud {
             return;
         }
         let (x, y, w, h) = scaled_rect(area, scale);
-        report.skin_texels += face.draw_into(
+        report.skin_texels += face.draw_into_small(
             surface,
-            x,
-            y,
-            i32::try_from(w).unwrap_or(0),
-            i32::try_from(h).unwrap_or(0),
+            (
+                x,
+                y,
+                i32::try_from(w).unwrap_or(0),
+                i32::try_from(h).unwrap_or(0),
+            ),
+            &self.small,
         );
     }
 
@@ -3568,12 +5104,15 @@ impl Hud {
                 // An unclickable slot keeps its disabled frame under the picture (`UI-01-06`).
                 let (dx, dy, dw, dh) =
                     scaled_rect((slot_x, slot_y, COMMAND_SIZE, COMMAND_SIZE), scale);
-                report.skin_texels += self.command_disabled.draw_into(
+                report.skin_texels += self.command_disabled.draw_into_small(
                     surface,
-                    dx,
-                    dy,
-                    i32::try_from(dw).unwrap_or(0),
-                    i32::try_from(dh).unwrap_or(0),
+                    (
+                        dx,
+                        dy,
+                        i32::try_from(dw).unwrap_or(0),
+                        i32::try_from(dh).unwrap_or(0),
+                    ),
+                    &self.small,
                 );
             }
             if let Some(icon) = icon {
@@ -3589,7 +5128,7 @@ impl Hud {
                     {
                         let tint = crate::skin::picture_colour(!blocked);
                         if tint == [255; 3] {
-                            icon.draw_into(surface, x0, y0, w, h);
+                            icon.draw_into_small(surface, (x0, y0, w, h), &self.small);
                         } else {
                             icon.draw_into_tinted(surface, (x0, y0, w, h), 255, tint);
                         }
@@ -3688,20 +5227,15 @@ impl Hud {
             .and_then(|c| c.get(row))
             .copied()
             .flatten();
-        // The out-of-sight state (0x100000, QUICKSPELL-01-02b): the painter dims the cell like a
-        // not-usable one, but only while the bar's target is a building (0x009F0DD0's kind test);
-        // the engine's hint 0x202 belongs to its attack-action cells, which this bar does not
-        // list (QUICKSPELL-01-8).
-        let out_of_sight = self.quick_target_building
-            && self
-                .quick_sight
-                .get(column)
-                .and_then(|c| c.get(row))
-                .copied()
-                .flatten()
-                == Some(false);
-        let Some(excess) = reach else {
-            if out_of_sight {
+        // In the shoulder view the avatar's cells are blocked outside range and sight
+        // (0x100000 and any distance, QUICKSPELL-01-02b).
+        let blocked = self.quick_direct_blocks(column, row);
+        let look = match self.quick_attack(column).filter(|a| a.row == row) {
+            Some(a) => Some((a.scale(), a.ready)),
+            None => reach.map(quick_reach_look),
+        };
+        let Some((factor, usable)) = look else {
+            if blocked {
                 return self.draw_masked_icon(
                     surface,
                     icon,
@@ -3712,8 +5246,7 @@ impl Hud {
             }
             return self.draw_masked_icon(surface, icon, full, self.mask_action.as_ref(), [255; 3]);
         };
-        let (factor, usable) = quick_reach_look(excess);
-        let usable = usable && !out_of_sight;
+        let usable = usable && !blocked;
         let side = factor.sqrt();
         let (sw, sh) = (
             (full.2 as f32 * side).round() as i32,
@@ -4007,7 +5540,10 @@ impl Hud {
             }
             text_at(DETAIL_NAME_Y, &name);
         }
-        if state.level > 0 && progress {
+        // The level row is the avatar's (0x00A48A70's own-figure arm) and a hostile figure's
+        // (the relation test 0x009687af == 2): own friendly or neutral non-avatar figures show
+        // none, only the avatar earns the XP bar (round 2 rest239).
+        if detail_level_row(state) {
             // The line under the name, 14 canvas rows below it (slot 0x2C's 132 / 146); the
             // experience bar below carries no text. Measured on the original: name centre at
             // +132 and level centre at +146 from the window's top (UI-01-T8b). The word is the
@@ -4038,12 +5574,15 @@ impl Hud {
             }
             let (x, y, w, h) = scaled_rect(area, scale);
             if let Some(border) = border {
-                report.skin_texels += border.draw_into(
+                report.skin_texels += border.draw_into_small(
                     surface,
-                    x,
-                    y,
-                    i32::try_from(w).unwrap_or(0),
-                    i32::try_from(h).unwrap_or(0),
+                    (
+                        x,
+                        y,
+                        i32::try_from(w).unwrap_or(0),
+                        i32::try_from(h).unwrap_or(0),
+                    ),
+                    &self.small,
                 );
             }
             if let Some(art) = self.line_icons.get(&line) {
@@ -4056,12 +5595,15 @@ impl Hud {
                     ),
                     scale,
                 );
-                report.skin_texels += art.draw_into(
+                report.skin_texels += art.draw_into_small(
                     surface,
-                    inner.0,
-                    inner.1,
-                    i32::try_from(inner.2).unwrap_or(0),
-                    i32::try_from(inner.3).unwrap_or(0),
+                    (
+                        inner.0,
+                        inner.1,
+                        i32::try_from(inner.2).unwrap_or(0),
+                        i32::try_from(inner.3).unwrap_or(0),
+                    ),
+                    &self.small,
                 );
             }
         };
@@ -4074,6 +5616,23 @@ impl Hud {
         for (k, line) in debuffs.enumerate() {
             slot(buffs.len() + k, self.debuff_border.as_ref(), *line);
         }
+    }
+
+    /// Whether the effect icon under canvas point `at` is a harmful one; `None` off the icons.
+    /// The slots are the drawn ones, with the extended icons ([`extended_slots`]) or without.
+    fn status_side_at(&self, state: &HudState, at: (i32, i32)) -> Option<bool> {
+        let hit = |area: &Area| inside(*area, at.0, at.1);
+        if self.extended_status {
+            let (buffs, debuffs) = extended_slots(state.buffs.len(), state.debuffs.len());
+            return if buffs.iter().any(hit) {
+                Some(false)
+            } else {
+                debuffs.iter().any(hit).then_some(true)
+            };
+        }
+        let buffs = state.buffs.len().min(STATUS_ICONS);
+        let all = buffs + state.debuffs.len().min(STATUS_ICONS);
+        (0..all).find(|k| hit(&status_slot(*k))).map(|k| k >= buffs)
     }
 
     /// The portraits of a multi-selection: the coloured background, the bust, a life line, the
@@ -4111,12 +5670,10 @@ impl Hud {
                     i32::try_from(win.3).unwrap_or(0),
                 );
                 let side = w.min(h);
-                report.skin_texels += art.draw_into(
+                report.skin_texels += art.draw_into_small(
                     surface,
-                    win.0 + (w - side) / 2,
-                    win.1 + (h - side) / 2,
-                    side,
-                    side,
+                    (win.0 + (w - side) / 2, win.1 + (h - side) / 2, side, side),
+                    &self.small,
                 );
             } else if let Some(Some(bust)) = scene.multi_busts.get(i) {
                 // The bust is rendered to the cell's interior window and blitted at its origin
@@ -4146,6 +5703,15 @@ impl Hud {
                     report.glyph_texels +=
                         face.draw_text_tinted(surface, right - w, bottom - h, &text, AMOUNT_COLOUR);
                 }
+            }
+        }
+        // More than twelve groups: the overflow arrow at the panel's lower right (0x00A48780
+        // shows `imgOverflow` in mode 4 only, hidden in mode 3 and below; it is a CMnuImage, so
+        // a click on it does nothing).
+        if state.multi_overflow && n > 0 {
+            if let Some(arrow) = self.overflow_arrow.as_ref() {
+                report.skin_texels +=
+                    arrow.draw_scaled(surface, DETAIL_OVERFLOW.0, DETAIL_OVERFLOW.1, 255, scale);
             }
         }
     }
@@ -4186,17 +5752,25 @@ impl Hud {
         if self.dialog {
             return;
         }
+        let r = self.window_px(FrameWindow::Minimap, scale);
+        self.draw_minimap_picture(surface, Rect::new(r.0, r.1, r.2, r.3), state, scene);
+    }
+
+    /// The minimap's map picture (the terrain, the fog and the day's veil) in any rectangle: the
+    /// HUD's own frame uses [`Hud::draw_minimap_static`], a mod UI's minimap element passes its
+    /// placed rectangle.
+    pub fn draw_minimap_picture(
+        &self,
+        surface: &mut Surface,
+        rect: Rect,
+        state: &HudState,
+        scene: &HudScene<'_>,
+    ) {
         let Some(minimap) = &self.minimap else {
             return;
         };
-        let r = self.window_px(FrameWindow::Minimap, scale);
         let day = f32::from(state.day_fraction) / 65_536.0;
-        minimap.draw(
-            surface,
-            Rect::new(r.0, r.1, r.2, r.3),
-            scene.fog,
-            day_brightness(day),
-        );
+        minimap.draw(surface, rect, scene.fog, day_brightness(day));
     }
 
     /// Paint one dot sprite at `origin`: each quad is sampled once per pixel box it scales to
@@ -4268,33 +5842,37 @@ impl Hud {
         surface: &mut Surface,
         scale: UiScale,
         state: &HudState,
-        scene: &HudScene<'_>,
+        _scene: &HudScene<'_>,
     ) {
         if self.dialog {
             return;
         }
+        let r = self.window_px(FrameWindow::Minimap, scale);
+        self.draw_minimap_moving(surface, Rect::new(r.0, r.1, r.2, r.3), scale, state);
+    }
+
+    /// The minimap's moving parts (the view mark, the dots, the alerts) in any rectangle.
+    pub fn draw_minimap_moving(
+        &self,
+        surface: &mut Surface,
+        rect: Rect,
+        scale: UiScale,
+        state: &HudState,
+    ) {
         let Some(minimap) = &self.minimap else {
             return;
         };
-        let r = self.window_px(FrameWindow::Minimap, scale);
-        let rf = (r.0 as f32, r.1 as f32, r.2 as f32, r.3 as f32);
-        let rect = Rect::new(r.0, r.1, r.2, r.3);
+        let rf = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
         // The view mark's quads, the outer one under the dots and the inner one over them.
         let mark = state.camera.and_then(|c| minimap.view_mark(c));
         if let Some(quads) = &mark {
             minimap.draw_mark_quad(surface, rect, &quads[0]);
         }
         for dot in &state.dots {
-            // A dot stays on the map while the fog does not cloak its cell (the owner's round-35
-            // finding: an enemy indicator vanished as soon as its cell fell from *seen now* to
-            // *explored*). The original's `0x0089913F` tests the 3-D fog's blended level; the
-            // minimap keeps an explored cell at full colour (UI-01-47), so its dots stay too.
-            if scene
-                .fog
-                .is_some_and(|f| f.state(Cell::new(dot.cell.0, dot.cell.1)) == FogState::Unexplored)
-            {
-                continue;
-            }
+            // The dots are the app's (`GameUi::map_dots`): it keeps another player's dot only
+            // on a cell the seat sees now (the original's `0x0089913F` gates the four dot
+            // lists) and the seat's own always (FOG-01, owner decision 2026-12-18). Drawn as
+            // given.
             let (px, py) = minimap.pixel_of(rf, f32::from(dot.cell.0), f32::from(dot.cell.1));
             let index = match dot.kind {
                 DotKind::Unit => 0,
@@ -4330,32 +5908,51 @@ impl Hud {
         if let Some(quads) = &mark {
             minimap.draw_mark_quad(surface, rect, &quads[1]);
         }
-        // The alerts (UI-01-54): a script's `SetMinimapAlert` or a player figure's sighting rings
-        // the cell with `ui_oth_minimap_effect_circle`, expanding and fading over its life.
-        if let Some(ring) = &self.alert_ring {
-            let (w, h) = ring.size();
-            let (w, h) = (w as f32, h as f32);
-            for alert in &state.alerts {
-                let age = f32::from(alert.age) * 0.1;
-                if !(0.0..MAP_ALERT_SECONDS).contains(&age) {
-                    continue;
-                }
-                let phase = age / MAP_ALERT_SECONDS;
-                // A fixed minimap size (12 -> 30 canvas pixels), not the mesh's authored size: the
-                // effect circle is a small texture and the minimap is 169 pixels wide.
-                let target = 12.0 + 18.0 * phase;
-                let sx = scale.sx * target / w.max(1.0);
-                let sy = scale.sy * target / h.max(1.0);
-                let opacity = ((1.0 - phase) * 230.0).round().clamp(0.0, 255.0) as u8;
+        // The alerts (UI-01-54; round 2 rest239 for kind 8's original drawing): a script's
+        // `SetMinimapAlert` or a player figure's sighting. A kind-8 alert is the engine's fixed
+        // 0.05-half square with its own alpha; the other rings keep our expanding circle sprite.
+        for alert in &state.alerts {
+            let age = f32::from(alert.age) * 0.1;
+            if !(0.0..MAP_ALERT_SECONDS).contains(&age) {
+                continue;
+            }
+            if alert.kind == Some(8) {
                 let (px, py) =
                     minimap.pixel_of(rf, f32::from(alert.cell.0), f32::from(alert.cell.1));
-                // `draw_scaled_tinted` scales the origin too: the ring is centred on the cell in
-                // surface pixels, so the origin is the wanted left/top divided by its own scale.
-                let x = ((px - target * scale.sx / 2.0) / sx).round() as i32;
-                let y = ((py - target * scale.sy / 2.0) / sy).round() as i32;
-                let stretched = UiScale { sx, sy };
-                ring.draw_scaled_tinted(surface, x, y, opacity, stretched, alert.colour);
+                let hw = ALERT_KIND8_HALF * rf.2;
+                let hh = ALERT_KIND8_HALF * rf.3;
+                let x0 = (px - hw).round() as i32;
+                let y0 = (py - hh).round() as i32;
+                let x1 = (px + hw).round() as i32;
+                let y1 = (py + hh).round() as i32;
+                let w = u32::try_from(x1.saturating_sub(x0)).unwrap_or(0);
+                let h = u32::try_from(y1.saturating_sub(y0)).unwrap_or(0);
+                let alpha = alert_kind8_alpha(alert.age);
+                surface.fill_rect(
+                    Rect::new(x0, y0, w, h),
+                    [alert.colour[0], alert.colour[1], alert.colour[2], alpha],
+                );
+                continue;
             }
+            let Some(ring) = &self.alert_ring else {
+                continue;
+            };
+            let (w, h) = ring.size();
+            let (w, h) = (w as f32, h as f32);
+            let phase = age / MAP_ALERT_SECONDS;
+            // A fixed minimap size (12 -> 30 canvas pixels), not the mesh's authored size: the
+            // effect circle is a small texture and the minimap is 169 pixels wide.
+            let target = 12.0 + 18.0 * phase;
+            let sx = scale.sx * target / w.max(1.0);
+            let sy = scale.sy * target / h.max(1.0);
+            let opacity = ((1.0 - phase) * 230.0).round().clamp(0.0, 255.0) as u8;
+            let (px, py) = minimap.pixel_of(rf, f32::from(alert.cell.0), f32::from(alert.cell.1));
+            // `draw_scaled_tinted` scales the origin too: the ring is centred on the cell in
+            // surface pixels, so the origin is the wanted left/top divided by its own scale.
+            let x = ((px - target * scale.sx / 2.0) / sx).round() as i32;
+            let y = ((py - target * scale.sy / 2.0) / sy).round() as i32;
+            let stretched = UiScale { sx, sy };
+            ring.draw_scaled_tinted(surface, x, y, opacity, stretched, alert.colour);
         }
     }
 }
@@ -4561,6 +6158,25 @@ fn draw_surface_scaled(surface: &mut Surface, src: &Surface, x: i32, y: i32, w: 
     }
 }
 
+/// Draw a surface into `rect`, scaled to fit it and centred: the busts are rendered for the
+/// original windows' sizes, while a document's portrait element may be any size.
+fn draw_surface_fitted(surface: &mut Surface, src: &Surface, rect: Rect) {
+    let (sw, sh) = (src.width().max(1), src.height().max(1));
+    let scale = (rect.w as f32 / sw as f32)
+        .min(rect.h as f32 / sh as f32)
+        .max(0.01);
+    let w = ((sw as f32 * scale).round() as u32).max(1);
+    let h = ((sh as f32 * scale).round() as u32).max(1);
+    draw_surface_scaled(
+        surface,
+        src,
+        rect.x + (rect.w as i32 - w as i32) / 2,
+        rect.y + (rect.h as i32 - h as i32) / 2,
+        w,
+        h,
+    );
+}
+
 /// Draw a skin whose origin is at canvas `(x, y)`, keeping only what falls inside `clip`
 /// (surface pixels).
 fn draw_skin_clipped(
@@ -4714,13 +6330,31 @@ fn draw_thin_bar(
 /// atlas into the 109 x 18 control turned it into an ellipse (owner's capture). Scrolling wraps
 /// around. `scale` then stretches the canvas as the rest of the HUD (`UI-01-02`).
 fn draw_clock(surface: &mut Surface, skin: &Skin, area: Area, scale: UiScale, day: u16) {
+    draw_sky(surface, skin, scaled_rect(area, scale), scale, day);
+}
+
+/// A document's day/night dial (`UI-MOD-19`): the clock's sky strip in a surface rectangle,
+/// one strip pixel per `rect.h / 18` surface pixels on both axes (the sun stays a disc), the
+/// day fraction at its centre.
+fn draw_dial(surface: &mut Surface, skin: &Skin, rect: Rect, day: u16) {
+    let k = rect.h as f32 / 18.0;
+    draw_sky(
+        surface,
+        skin,
+        (rect.x, rect.y, rect.w, rect.h),
+        UiScale { sx: k, sy: k },
+        day,
+    );
+}
+
+fn draw_sky(surface: &mut Surface, skin: &Skin, at: Area, scale: UiScale, day: u16) {
     let Some(quad) = skin.quads().first() else {
         return;
     };
     let Some(tex) = quad.texture.as_deref() else {
         return;
     };
-    let (x, y, w, h) = scaled_rect(area, scale);
+    let (x, y, w, h) = at;
     let strip_w = 214.0f32;
     let strip_h = 18.0f32;
     let f = f32::from(day) / 65_536.0;
@@ -4882,6 +6516,8 @@ pub struct HudZones {
     pub minimap: Rect,
     /// The row of the transient notice.
     pub notice: Rect,
+    /// The info text's box at its tallest (UI-01-361).
+    pub info: Rect,
     /// One resource slot each: an amount change repaints its own slot, not the whole bar.
     pub resource: [Rect; 7],
     /// The monument window's production progress bar, taken from the panel's own
@@ -4934,6 +6570,7 @@ impl HudZones {
                 0,
                 scale,
             ),
+            info: grown(crate::infobox::REACH, 0, scale),
             resource: std::array::from_fn(|i| {
                 let x = RESOURCE_ICON_X.get(i).copied().unwrap_or(0);
                 let right = RESOURCE_LABEL_RIGHT.get(i).copied().unwrap_or(x);
@@ -5056,6 +6693,119 @@ pub const HUD_CANVAS: (u32, u32) = (CANVAS_WIDTH, CANVAS_HEIGHT);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0x00A48A70 (round 2 rest239): the detail view's level row shows for the avatar and for a
+    /// selected hostile figure (relation 2), not for an own/friendly/neutral unit.
+    #[test]
+    fn the_detail_level_row_shows_for_the_avatar_and_a_hostile_figure() {
+        let avatar = HudState {
+            level: 5,
+            unit_selected: false,
+            tip_facts: TipFacts::Own,
+            ..HudState::default()
+        };
+        let own = HudState {
+            level: 5,
+            unit_selected: true,
+            tip_facts: TipFacts::Own,
+            ..HudState::default()
+        };
+        let hostile = HudState {
+            level: 5,
+            unit_selected: true,
+            tip_facts: TipFacts::Hostile,
+            ..HudState::default()
+        };
+        let neutral = HudState {
+            level: 5,
+            unit_selected: true,
+            tip_facts: TipFacts::NameOnly,
+            ..HudState::default()
+        };
+        let mut no_level = avatar.clone();
+        no_level.level = 0;
+        assert!(detail_level_row(&avatar));
+        assert!(!detail_level_row(&own));
+        assert!(detail_level_row(&hostile));
+        assert!(!detail_level_row(&neutral));
+        assert!(!detail_level_row(&no_level));
+    }
+
+    /// 0x00A2F7D0 (round 2 rest239): kind 8's fixed square alpha is `int(255 - fade * 1.5 *
+    /// 255)` with `fade = age / 6000 ms`, from 255 at birth to 63 near its 3 s cull.
+    #[test]
+    fn the_kind8_alert_alpha_falls_from_255_to_63() {
+        assert_eq!(alert_kind8_alpha(0), 255);
+        assert_eq!(alert_kind8_alpha(10), 191, "1 s: fade 1/6");
+        assert_eq!(alert_kind8_alpha(20), 127, "2 s: fade 1/3");
+        assert_eq!(alert_kind8_alpha(29), 70, "just before the 3 s cull");
+        assert_eq!(alert_kind8_alpha(30), 63, "at 3 s: fade 0.5");
+    }
+
+    /// A mod UI's action grid: square cells inside the element, none touching another, and a
+    /// click finds the cell it lands in (and nothing in a gap).
+    #[test]
+    fn a_mod_ui_grid_has_square_separate_cells_inside_its_rect() {
+        for rect in [
+            Rect::new(100, 50, 660, 120),
+            Rect::new(0, 0, 880, 160),
+            Rect::new(7, 9, 300, 300),
+        ] {
+            let mut cells = Vec::new();
+            for row in 0..GRID_ROWS {
+                for column in 0..GRID_COLUMNS {
+                    let cell = grid_cell(rect, column, row).unwrap();
+                    assert_eq!(cell.w, cell.h);
+                    assert!(cell.x >= rect.x && cell.y >= rect.y);
+                    assert!(cell.x + cell.w as i32 <= rect.x + rect.w as i32);
+                    assert!(cell.y + cell.h as i32 <= rect.y + rect.h as i32);
+                    let (cx, cy) = (cell.x + cell.w as i32 / 2, cell.y + cell.h as i32 / 2);
+                    assert_eq!(grid_hit(rect, cx, cy), Some((column, row)));
+                    cells.push(cell);
+                }
+            }
+            for (i, a) in cells.iter().enumerate() {
+                for b in cells.iter().skip(i + 1) {
+                    let overlap = a.x < b.x + b.w as i32
+                        && b.x < a.x + a.w as i32
+                        && a.y < b.y + b.h as i32
+                        && b.y < a.y + a.h as i32;
+                    assert!(!overlap, "{a:?} {b:?}");
+                }
+            }
+        }
+        assert_eq!(grid_cell(Rect::new(0, 0, 20, 4), 0, 0), None);
+        assert_eq!(grid_cell(Rect::new(0, 0, 660, 120), GRID_COLUMNS, 0), None);
+    }
+
+    /// UI-MOD-21: one row is the rule and sits at the grid's foot; the second row stacks above it
+    /// only when the selection has both; a click in an empty slot is nobody's.
+    #[test]
+    fn a_mod_ui_grid_shows_one_row_at_its_foot_unless_the_selection_has_more() {
+        let rect = Rect::new(0, 0, 720, 144);
+        assert_eq!(grid_slots([true, false]), [(0, 1)]);
+        assert_eq!(grid_slots([false, true]), [(1, 1)]);
+        assert_eq!(grid_slots([true, true]), [(0, 0), (1, 1)]);
+        assert!(grid_slots([false, false]).is_empty());
+        let bottom = grid_cell(rect, 3, 1).unwrap();
+        let top = grid_cell(rect, 3, 0).unwrap();
+        let centre = |c: Rect| (c.x + c.w as i32 / 2, c.y + c.h as i32 / 2);
+        // One row: the command row in the bottom slot, nothing above it.
+        let (bx, by) = centre(bottom);
+        let (tx, ty) = centre(top);
+        assert_eq!(grid_hit_rows(rect, [true, false], bx, by), Some((3, 0)));
+        assert_eq!(grid_hit_rows(rect, [true, false], tx, ty), None);
+        // Both rows: the command row above, the quick row below.
+        assert_eq!(grid_hit_rows(rect, [true, true], tx, ty), Some((3, 0)));
+        assert_eq!(grid_hit_rows(rect, [true, true], bx, by), Some((3, 1)));
+        // The frame's band is the shown rows only.
+        let one = grid_band(rect, [true, false]).unwrap();
+        assert_eq!((one.y, one.h), (bottom.y, bottom.h));
+        let two = grid_band(rect, [true, true]).unwrap();
+        assert_eq!(two.y, top.y);
+        assert_eq!(two.y + two.h as i32, bottom.y + bottom.h as i32);
+        assert_eq!(grid_band(rect, [false, false]), None);
+    }
 
     /// minimap40: a scaled dot's outline is a soft edge one pixel round the body, never the
     /// shipped solid disc, and never darker than `SOFT_RING_ALPHA`.
@@ -5277,6 +7027,28 @@ mod tests {
         assert_eq!(group_slot(5), (967, 31, 43, 43));
         assert_eq!(OPTIONS_BUTTON, (908, 3, 98, 18));
         assert_eq!(CLOCK, (794, 3, 109, 18));
+    }
+
+    /// 0x009F0DD0's attack arm: the scale from 11 cells on, and the state texts per column.
+    #[test]
+    fn the_attack_cell_shrinks_later_than_a_spell_and_says_its_state() {
+        let cell = |excess, ready| QuickAttack {
+            row: 0,
+            excess,
+            ready,
+        };
+        assert_eq!(cell(10, true).scale(), 1.0);
+        assert!((cell(40, true).scale() - 0.6).abs() < 1e-6);
+        assert_eq!(cell(90, true).scale(), 0.33);
+        let tip = |c: QuickAttack, avatar| c.tip_id(avatar, false, true);
+        assert_eq!(tip(cell(0, true), true), Some(0xBF));
+        assert_eq!(tip(cell(40, true), true), Some(0xAF));
+        assert_eq!(tip(cell(0, false), true), Some(0x201));
+        assert_eq!(tip(cell(0, true), false), Some(0xBF));
+        assert_eq!(tip(cell(40, true), false), Some(0xB4));
+        assert_eq!(tip(cell(0, false), false), Some(0xB1));
+        assert_eq!(cell(0, true).tip_id(true, true, false), Some(0x202));
+        assert_eq!(cell(5, true).tip_id(true, true, true), None);
     }
 
     #[test]

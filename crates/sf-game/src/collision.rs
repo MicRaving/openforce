@@ -80,7 +80,7 @@ pub enum Walked {
 
 /// Whether the figure counts for the cell it stands on (0x005BE4D0: a used slot, not dead and not
 /// reserved-only). A dead figure does not hold its cell (0x0074F010 skips it).
-fn holds_cell(f: &Figure) -> bool {
+pub(crate) fn holds_cell(f: &Figure) -> bool {
     !f.is_free() && !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
 }
 
@@ -99,7 +99,7 @@ impl World {
     fn walk_enemies(&self, a: &Figure, b: &Figure) -> bool {
         match self.battle.as_ref() {
             Some(_) => self.enemies(a, b),
-            None => a.owner != 0 && b.owner != 0 && a.owner != b.owner,
+            None => a.owner != 0 && b.owner != 0 && self.clan_of(a.owner) != self.clan_of(b.owner),
         }
     }
 
@@ -617,6 +617,37 @@ mod tests {
         assert_eq!(me.path_wait, 1);
         assert_eq!(me.direction, Direction::new(0));
         assert_eq!(w.figure(2).unwrap().cell, Cell::new(11, 20));
+    }
+
+    /// 0x006D26FB (round 2 rest239): an ordinary walker held by a hard blocker (an enemy or
+    /// the avatar) waits ten times and then answers 0xFF: the walk fails, the figure stays on
+    /// its cell and goes idle with the no-way flag. (The scripted Goto re-plan at the tenth
+    /// wait is the documented CUTSCENE-01-18 extension below.)
+    #[test]
+    fn an_ordinary_walk_gives_up_after_ten_hard_blocker_waits() {
+        let mut w = world();
+        for x in 8..=18 {
+            w.grid.or_flags(Cell::new(x, 19), cell_flags::BLOCKED);
+            w.grid.or_flags(Cell::new(x, 21), cell_flags::BLOCKED);
+        }
+        w.blocking_changed(Cell::new(8, 19), Cell::new(18, 21));
+        w.insert(1, figure(1, 10, 20));
+        let mut foe = figure(2, 11, 20);
+        foe.countdown = 60_000;
+        w.insert(2, foe);
+        w.order_walk(1, Cell::new(16, 20), false);
+        run(&mut w, 80);
+        let me = w.figure(1).unwrap();
+        assert_eq!(
+            me.cell,
+            Cell::new(10, 20),
+            "it never stepped onto the enemy"
+        );
+        assert_eq!(me.job.id, JobId::WARRIOR_NOTHING, "the walk ended");
+        assert!(
+            me.has_flag(figure_flags::NO_WAY_TO_TARGET),
+            "the engine's 0xFF leaves the no-way flag on the failed walk"
+        );
     }
 
     /// CUTSCENE-01-18: a script's `Goto` that an avatar holds up for the ten waits re-plans

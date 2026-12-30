@@ -1,9 +1,10 @@
-# avatarjump25_fight (tests25, TST-06): the fight that cuts a held close-up walk short is the
-# **monster's own**, not an order the player gave. `avatarjump20_rpg_walk` proves the drawn body
-# on a click-walk; its fight case (`a_fight_interrupting_a_held_walk_is_not_drawn_on_the_walk_line`)
-# starts with the player's `order_attack`. Here a hostile the fixture spawns engages the avatar by
-# its own AI while W is held: the walk's line must not be drawn on the fighter (CAM-01-14 (d)) and
-# no frame of the fight may jump the drawn body.
+# avatarjump25_fight (tests25, TST-06; rewritten rules174): the close-up key walk is an ordinary
+# walk order (CAM-01-17: UI message 0xFA1 -> 0x00758570 -> 0x007567F0 -> 0x006FBBFB -> job 38,
+# walking mode 1), so it ignores provocation and has no CHECK_BATTLE: a monster's blows do not
+# stop or turn it while W is held, and the avatar walks on. After the key is released the avatar
+# stands, takes the next blow and answers it (the job leaves 38/42, the life drops again);
+# pressing W during that fight orders a new walk that replaces the fight job (38) at once. The
+# drawn body must not jump on any of these transitions (CAM-01-14 (d)).
 # `hero.drawn_jumps` counts the ticks the drawn body moved more than 0.6 cells or more than 1.75
 # times the sim's walk curve; `hero.drawn_step_max` is the largest step.
 set covers input,sim
@@ -31,25 +32,47 @@ wheel 1
 wait 1s
 expect camera.third_person == true
 
-# Open ground south of Greyfell's start monument (the close-up starts facing south): a forest
-# beetle four cells ahead of the avatar, in its own sight. No `setup peace`: the monster chooses.
+# Open ground near Greyfell's start monument: two forest beetles four cells ahead of the avatar,
+# on the line the close-up walk takes (190,296 toward (189,293): the close-up's forward is -y
+# here), in their own sight. No `setup peace`: the monsters choose. One beetle alone was
+# staggered by the avatar's blows after the release and never landed a second blow (rules174).
 setup hero_at 190 296
-setup spawn 1002 190 300 0 1
 wait 2s
 key space
 wait 1s
+setup spawn 1002 189 292 0 2
+wait 300ms
 capture 01_engagement_scene
 
-# The avatar walks at the beetle. Its own AI starts the fight: the walk job (38) leaves without an
-# order from the player, and the avatar takes its blow (the fight is real, not the walk stopping
-# at a block).
+# 1. W held and the monster striking: the walk job stays 38 while the life drops and the avatar
+# walks on.
 keydown w
-wait_until hero.job != 38 within 10s
-wait_until hero.life < @hero.life_max within 20s
-wait 1s
+wait_until hero.job == 38 within 5s
+wait_until hero.life < @hero.life_max within 10s
+expect hero.job == 38
+wait_until hero.cell != [190, 296] within 5s
+expect hero.job == 38
+keep cell_hit hero.cell
+wait_until hero.life == @hero.life_max within 10s
+expect hero.job == 38
+expect hero.cell != %cell_hit
+keep life_walk hero.life
+
+# 2. W released: the avatar stands (job 42) and takes up the fight (the job leaves 38 and 42,
+# and another blow lowers the life).
 keyup w
-wait 1s
+wait_until hero.job != 38 within 5s
+wait_until hero.job != 42 within 15s
+wait_until hero.life < %life_walk within 20s
+capture 02_fight_drawn
+
+# 3. W pressed again during the fight: the walk order replaces the fight (job 38) at once.
+keydown w
+wait_until hero.job == 38 within 2s
+expect hero.job == 38
+wait 500ms
+keyup w
+wait 500ms
 print hero.drawn_step_max
 print hero.drawn_jumps
 expect hero.drawn_jumps == 0
-capture 02_fight_drawn

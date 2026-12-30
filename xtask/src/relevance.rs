@@ -441,11 +441,15 @@ const CRATE_AREAS: &[(&str, &[&str])] = &[
 ];
 
 /// Crates the game binary does not link: their own `cargo test` (and `xtask heavy`) is the check,
-/// a window scenario cannot load them. `sf-convert` and `sf-facefit` are offline tools; the
-/// `sf2-*` crates belong to the SF2 client and its own scenario runner.
+/// a window scenario cannot load them. `sf-convert` and `sf-facefit` are offline tools; `sf-fetch`
+/// is the HTTP fetch policy/client used by the setup programme, `sfkit`, the editor and
+/// `sf-modrepo` (itself only in those tools); the `sf2-*` crates belong to the SF2 client and
+/// its own scenario runner.
 const CRATES_WITHOUT_SCENARIOS: &[&str] = &[
     "sf-convert",
+    "sf-fetch",
     "sf-facefit",
+    "sf-modrepo",
     "sf2-ai",
     "sf2-assets",
     "sf2-audio",
@@ -464,6 +468,8 @@ const CRATES_WITHOUT_SCENARIOS: &[&str] = &[
 fn asset_reach(rest: &str) -> Reach {
     if rest.starts_with("mods/") {
         Reach::Areas(&["mods", "smoke"])
+    } else if rest.starts_with("audio_extra/") {
+        Reach::Areas(&["audio", "sound", "smoke"])
     } else if rest.starts_with("icon/") {
         Reach::Areas(&["smoke"])
     } else {
@@ -897,6 +903,8 @@ mod tests {
         assert_eq!(mods.areas, BTreeSet::from(["mods", "smoke"]));
         let icon = impact_of(&paths(&["assets/icon/openforce.ico"]));
         assert_eq!(icon.areas, BTreeSet::from(["smoke"]));
+        let extra = impact_of(&paths(&["assets/audio_extra/LICENSES.txt"]));
+        assert_eq!(extra.areas, BTreeSet::from(["audio", "sound", "smoke"]));
         let i = impact_of(&paths(&[
             "apps/openforce/scenarios/menu.scn",
             "apps/openforce/scenarios/golden/rts_basic/built.png",

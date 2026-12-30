@@ -100,7 +100,7 @@ fn refuse_unless(found: Option<&sf_install::Found>, config: Option<&Path>) -> sf
 
 /// The setup programme a packaged copy (Flatpak, macOS bundle) hands its first start to: `Some`
 /// when the exe stands in a package ([`sf_install::is_package_dir`]) that carries the setup and
-/// none of the places the converted data can be in holds any (`SETUP-01-R26-pack29-1`). A package
+/// none of the places the converted data can be in holds any (`SETUP-01-21`). A package
 /// has no folder to drop the exe into and no console for [`not_found_message`].
 fn first_start_setup(exe: Option<&Path>, converted: &[PathBuf]) -> Option<PathBuf> {
     let exe = exe.filter(|dir| sf_install::is_package_dir(dir))?;
@@ -601,7 +601,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// SETUP-01-R26-pack29-1: a packaged copy with nothing converted hands its first start to the
+    /// SETUP-01-21: a packaged copy with nothing converted hands its first start to the
     /// setup it carries; converted data, or a copy that is no package, plays as before.
     #[test]
     fn a_packaged_first_start_without_converted_data_goes_to_the_setup() {

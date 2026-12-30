@@ -1,0 +1,107 @@
+# apps/editor/scenarios/publish143_publish.scn - MODREPO L6: the Publish panel in the editor window.
+#
+# Four captures of Mod settings -> Package and publish, scrolled to "Publish to the mod
+# repository":
+#   publish_before_key        - (a) a saved fixture mod project (demo, CC-BY-4.0) before any
+#                               author key exists: publisher folder is the run's own temp folder
+#                               (OPENFORCE_PUBLISHER_DIR), "No author key yet", Create author key
+#                               disabled while the password is empty, Publish release disabled
+#                               until the package is exported.
+#   publish_after_key         - (b) after Create author key with the test password: the key id
+#                               and publisher folder shown, the "back up author.key and author.pub"
+#                               warning, the button gone; work/publisher/author.key and author.pub
+#                               written under the run folder (never the machine's %APPDATA%).
+#   publish_released          - (c) after Export .ofpak and Publish release: green message with
+#                               the SHA-256, mod hash and key id, the "Release record: ..." and
+#                               "Package signature: ..." paths under work/out, the two browser
+#                               buttons; work/out/demo-1.0.0.release.json and
+#                               demo-1.0.0.ofpak.minisig written beside the package.
+#   publish_originals_refused - (d) a fixture mod whose texture/leaked.orig is byte-identical to
+#                               the fixture original texture/fire.dds (originals.sha256): the
+#                               publish panel shows the red "publish refused by the originals
+#                               check: ..." message naming texture/leaked.orig and texture/fire.dds,
+#                               and no release record or signature is written.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only publish143_publish --profile dev
+# Reference: golden/publish143_publish/ (PENDING: the lead looks at the captures and approves).
+
+set window 1280 800
+set timeout 300s
+
+# (a) before any author key exists
+open:apps/editor/scenarios/fixtures/publish143/demo/demo.sfedit
+confirm
+wait 2s
+tab:Project
+publish:publisher=@work/publisher
+publish:focus=publish
+wait 1s
+capture publish_before_key
+expect project.open == yes
+expect tab == Project
+expect publish.key == none
+expect publish.message.failed == no
+
+# (b) Create author key with a test password in the run's temp publisher folder
+publish:password=publish-scenario-pass
+wait 500ms
+publish:createkey
+publish:focus=publish
+wait 1s
+capture publish_after_key
+expect publish.key != none
+expect publish.keyfile contains author.key
+expect publish.message contains author key
+file work/publisher/author.key exists
+file work/publisher/author.pub exists
+
+# (c) export the fixture mod and publish the signed release
+publish:out=@work/out
+publish:name=Demo Campaign
+publish:summary=A short demo campaign for the publish panel
+publish:description=Plain-text description of the demo campaign.
+publish:authors=Test Author
+publish:licence=CC-BY-4.0
+publish:redistributable=1
+publish:kind=campaign
+publish:tags=campaign
+publish:urls=https://example.com/demo-1.0.0.ofpak
+export:apps/editor/scenarios/fixtures/publish143/demo,@work/out
+wait 2s
+publish:release
+publish:focus=publish
+wait 1s
+capture publish_released
+expect publish.published == yes
+expect publish.message contains published
+expect publish.release_json contains demo-1.0.0.release.json
+expect publish.signature contains demo-1.0.0.ofpak.minisig
+file work/out/demo-1.0.0.ofpak exists
+file work/out/demo-1.0.0.release.json exists
+file work/out/demo-1.0.0.ofpak.minisig exists
+
+# (d) the originals guard refuses the fixture original with its message
+expect project.name == Demo Campaign
+open:apps/editor/scenarios/fixtures/publish143/leaked/leaked.sfedit
+confirm
+guard:discard
+wait 2s
+expect project.name == Leaked Fixture
+tab:Project
+publish:originals=apps/editor/scenarios/fixtures/publish143/originals.sha256
+publish:out=@work/out-leaked
+publish:urls=https://example.com/leaked-1.0.0.ofpak
+export:apps/editor/scenarios/fixtures/publish143/leaked,@work/out-leaked
+wait 2s
+publish:release
+publish:focus=publish
+wait 1s
+capture publish_originals_refused
+expect publish.published == no
+expect publish.message.failed == yes
+expect publish.message contains originals check
+expect publish.message contains texture/leaked.orig
+expect publish.message contains texture/fire.dds
+file work/out-leaked/leaked-1.0.0.ofpak exists
+file work/out-leaked/leaked-1.0.0.release.json absent
+file work/out-leaked/leaked-1.0.0.ofpak.minisig absent

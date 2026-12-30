@@ -77,7 +77,7 @@
       "fields": {
         "SpellID": 9005,
         "SpellLine": 247,
-        "SkillReq": "000000000000000000000000",
+        "SkillReq": "000001000000000000000000",
         "ManaUsage": 0,
         "CastTime": 0,
         "RecastTime": 0,
@@ -95,7 +95,7 @@
       "fields": {
         "SpellID": 9006,
         "SpellLine": 248,
-        "SkillReq": "000000000000000000000000",
+        "SkillReq": "000001000000000000000000",
         "ManaUsage": 0,
         "CastTime": 0,
         "RecastTime": 0,
@@ -131,7 +131,7 @@
       "fields": {
         "SpellID": 9015,
         "SpellLine": 247,
-        "SkillReq": "000005000000000000000000",
+        "SkillReq": "000003000000000000000000",
         "ManaUsage": 0,
         "CastTime": 0,
         "RecastTime": 0,
@@ -149,7 +149,7 @@
       "fields": {
         "SpellID": 9016,
         "SpellLine": 247,
-        "SkillReq": "00000a000000000000000000",
+        "SkillReq": "000005000000000000000000",
         "ManaUsage": 0,
         "CastTime": 0,
         "RecastTime": 0,
@@ -167,7 +167,7 @@
       "fields": {
         "SpellID": 9017,
         "SpellLine": 248,
-        "SkillReq": "00000a000000000000000000",
+        "SkillReq": "000005000000000000000000",
         "ManaUsage": 0,
         "CastTime": 0,
         "RecastTime": 0,

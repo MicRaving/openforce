@@ -2,6 +2,7 @@
 # The kept screen's picture is reused (its marks are compared, only what changed is repainted).
 # Run with OPENFORCE_PROFILE=1; the second phase entered PreGame line is the number.
 set covers ui
+set retired suite243, timing measurement, play it by name on a quiet machine: timing-only perf rig, no expects or golden PNG
 set window 3840 2160
 set intro off
 set timeout 400

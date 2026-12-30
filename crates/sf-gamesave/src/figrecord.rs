@@ -39,7 +39,6 @@ const ACTION_BYTES: usize = 15 * 12;
 const ABILITIES: usize = 362;
 const ABILITY_BYTES: usize = 10 * 3;
 const SCALE: usize = 515;
-const CREO: usize = 518;
 
 /// The figure kind of the current job record (`+2`): the engine's avatar mark.
 pub use sf_game::figure::KIND_AVATAR;
@@ -141,6 +140,22 @@ impl EngineDefaults {
     /// writes "no action" there (0x006C4E70, `sf_game::figure::NO_ACTION`) and the sim's
     /// `start_idle` does the same, so the record carries what the world holds (SAVE-01-T18).
     pub fn apply_modelled(&self, figure: &mut Figure, is_avatar: bool) {
+        // The creation list of the action slots (0x006FF9F5): a world figure whose slots were
+        // never filled gets the same weapon entries a fresh save writes, so a loaded record and
+        // the world that never left agree on the list (SAVE-01-T6, SPELL-01-07).
+        if figure
+            .actions
+            .iter()
+            .all(|a| *a == sf_game::spells::actions::FigureAction::empty())
+        {
+            let slots = sf_game::spells::actions::weapon_actions(figure, is_avatar);
+            if slots
+                .iter()
+                .any(|a| *a != sf_game::spells::actions::FigureAction::empty())
+            {
+                figure.actions = slots;
+            }
+        }
         if figure.scale == 0 {
             figure.scale = if is_avatar {
                 AVATAR_SCALE
@@ -176,66 +191,80 @@ impl EngineDefaults {
     pub fn record(&self, figure: &Figure, hero_block: Option<&[u8]>) -> SavedFigure {
         let is_avatar = hero_block.is_some();
         let mut saved = SavedFigure::blank();
-        let image = &mut saved.image;
-        fill(image, ACTIONS, ACTION_BYTES, 0xFF);
-        fill(image, ABILITIES, ABILITY_BYTES, 0xFF);
+        fill(&mut saved.image, ACTIONS, ACTION_BYTES, 0xFF);
+        fill(&mut saved.image, ABILITIES, ABILITY_BYTES, 0xFF);
         let strikes = figure.melee.max_damage > 0 || figure.ranged.max_damage > 0;
         // The head word (record +180) is one of the figure's own fields now (r64): the writer sets
         // it here from the same source as before - the hero block's `+0x9F` for the avatar, the
         // creature row's `Head` for a unit - and `write_engine_record` puts it down.
         let mut head_word = figure.head;
-        if let Some(block) = hero_block {
-            put(image, ACTIONS, &BLOW_ACTION);
-            fill(image, ACTIONS + 4, 8, 0);
-            if let Some(slots) = block.get(BLOCK_ABILITIES..BLOCK_ABILITIES + ABILITY_BYTES) {
-                put(image, ABILITIES, slots);
+        // The creature row word (record +518): the avatar's is 0; a unit's is decided below.
+        let mut creo_word: u16 = 0;
+        {
+            if let Some(block) = hero_block {
+                put(&mut saved.image, ACTIONS, &BLOW_ACTION);
+                fill(&mut saved.image, ACTIONS + 4, 8, 0);
+                if let Some(slots) = block.get(BLOCK_ABILITIES..BLOCK_ABILITIES + ABILITY_BYTES) {
+                    put(&mut saved.image, ABILITIES, slots);
+                }
+                if let Some(head) = block
+                    .get(BLOCK_HEAD..BLOCK_HEAD + 2)
+                    .and_then(|b| <[u8; 2]>::try_from(b).ok())
+                {
+                    head_word = u16::from_le_bytes(head);
+                }
+                put(&mut saved.image, SCALE, &AVATAR_SCALE.to_le_bytes());
+            } else {
+                let look = self
+                    .units
+                    .get(&figure.unit_id)
+                    .copied()
+                    .unwrap_or(UnitLook {
+                        creo: 0,
+                        head: 0,
+                        scale: AVATAR_SCALE,
+                    });
+                if strikes {
+                    put(&mut saved.image, ACTIONS, &BLOW_ACTION);
+                    fill(&mut saved.image, ACTIONS + 4, 8, 0);
+                }
+                head_word = look.head;
+                put(&mut saved.image, SCALE, &look.scale.to_le_bytes());
+                // The creature row word (record +518, runtime +0x208): the figure's own when its
+                // world set one (a monument production's body keeps the rune creature it was made
+                // from, which the unit row's `CreoID` 0 does not name), else the unit row's.
+                creo_word = if figure.creature != 0 {
+                    figure.creature
+                } else {
+                    look.creo
+                };
             }
-            if let Some(head) = block
-                .get(BLOCK_HEAD..BLOCK_HEAD + 2)
-                .and_then(|b| <[u8; 2]>::try_from(b).ok())
-            {
-                head_word = u16::from_le_bytes(head);
-            }
-            put(image, SCALE, &AVATAR_SCALE.to_le_bytes());
-        } else {
-            let look = self
-                .units
-                .get(&figure.unit_id)
-                .copied()
-                .unwrap_or(UnitLook {
-                    creo: 0,
-                    head: 0,
-                    scale: AVATAR_SCALE,
-                });
-            if strikes {
-                put(image, ACTIONS, &BLOW_ACTION);
-                fill(image, ACTIONS + 4, 8, 0);
-            }
-            head_word = look.head;
-            put(image, SCALE, &look.scale.to_le_bytes());
-            put(image, CREO, &look.creo.to_le_bytes());
-        }
-        // The second blow (0x2711) and the shot follow the first blow in the list; a figure
-        // without the blow starts with them.
-        let mut next = if hero_block.is_some() || strikes {
-            ACTIONS + ACTION_SIZE
-        } else {
-            ACTIONS
-        };
-        for (wanted, entry) in [
-            (figure.dual_wields, &DUAL_ACTION),
-            (figure.shoots, &SHOT_ACTION),
-        ] {
-            if wanted {
-                put(image, next, entry);
-                fill(image, next + 4, 8, 0);
-                next += ACTION_SIZE;
+            // The second blow (0x2711) and the shot follow the first blow in the list; a figure
+            // without the blow starts with them.
+            let mut next = if hero_block.is_some() || strikes {
+                ACTIONS + ACTION_SIZE
+            } else {
+                ACTIONS
+            };
+            for (wanted, entry) in [
+                (figure.dual_wields, &DUAL_ACTION),
+                (figure.shoots, &SHOT_ACTION),
+            ] {
+                if wanted {
+                    put(&mut saved.image, next, entry);
+                    fill(&mut saved.image, next + 4, 8, 0);
+                    next += ACTION_SIZE;
+                }
             }
         }
         let mut f = figure.clone();
         f.head = head_word;
+        f.creature = creo_word;
+        // The action list built above (the blow, the second blow, the shot) is the figure's own
+        // slots now: the writer puts it back as it wrote it (SPELL-01-50).
+        f.actions = sf_game::spells::actions::actions_of(&saved.image);
         self.apply_modelled(&mut f, is_avatar);
-        f.write_engine_record(image);
+        f.write_engine_record(&mut saved.image);
         saved
     }
 
@@ -252,7 +281,11 @@ impl EngineDefaults {
             .filter(|(_, f)| !f.is_free())
             .map(|(h, f)| {
                 let block = (Some(h) == avatar).then_some(hero_block);
-                (h, self.record(f, block))
+                let mut saved = self.record(f, block);
+                // A unit figure's bar and recast stamps ride in its action slots, as in the
+                // original's records (SPELL-01-50).
+                sf_game::spells::actions::write_unit_bar(world, f, h, &mut saved.image);
+                (h, saved)
             })
             .collect()
     }
@@ -270,11 +303,66 @@ fn fill(image: &mut [u8], at: usize, len: usize, value: u8) {
     }
 }
 
+/// The loader's ability-slot migration, collection half (0x006AE300, FIG-STAT-T5): the
+/// record's slots of a known kind (1..7) whose level fits the kind's cap (4 for kinds 1/2,
+/// 2 for kind 3, 3 for kinds 4..7), in record order. The engine then overwrites the whole
+/// slot block with `0xFF`; ours keeps the loaded record bytes so an unchanged resave stays
+/// the source file (SAVE-01 identity), the slots being unread by the sim (the hero block
+/// carries the abilities).
+pub(crate) fn collect_record_slots(image: &[u8]) -> Vec<[u8; 3]> {
+    let mut collected = Vec::new();
+    for i in 0..10 {
+        let at = ABILITIES + 3 * i;
+        let Some([kind, spec, level]) = image.get(at..at + 3) else {
+            break;
+        };
+        let cap = match kind {
+            1 | 2 => 4,
+            3 => 2,
+            4..=7 => 3,
+            _ => continue,
+        };
+        if *level <= cap {
+            collected.push([*kind, *spec, *level]);
+        }
+    }
+    collected
+}
+
+/// The migration at a load (0x006B3600 calls 0x006AE300 for a record whose job task is 10,
+/// the avatar): the collected slots become the hero's abilities when the player database
+/// carried none (an older save whose hero block has no slots). The hero block's slots,
+/// when present, stay the hero's.
+pub(crate) fn migrate_avatar_slots(carry: &sf_game::savegame::Carry, world: &mut World) {
+    let Some(handle) = world
+        .figures()
+        .find(|(_, f)| f.job.task == KIND_AVATAR)
+        .map(|(h, _)| h)
+    else {
+        return;
+    };
+    let Some(saved) = carry.figures.get(&handle) else {
+        return;
+    };
+    if world.xp.abilities(sf_game::avatar::HERO_OWNER).is_some() {
+        return;
+    }
+    let collected = collect_record_slots(&saved.image);
+    if !collected.is_empty() {
+        let mut slots = collected;
+        slots.resize(ABILITY_BYTES / 3, [0xFF; 3]);
+        world.xp.set_abilities(sf_game::avatar::HERO_OWNER, slots);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
     use sf_game::Cell;
+
+    /// The creature row word (record +518, runtime +0x208), kept for the assertions.
+    const CREO: usize = 518;
 
     fn figure(unit: u16) -> Figure {
         Figure {
@@ -361,5 +449,32 @@ mod tests {
             .iter()
             .all(|b| *b == 0xFF));
         assert_eq!(&saved.image[SCALE..SCALE + 2], &100u16.to_le_bytes());
+    }
+
+    #[test]
+    fn the_slot_migration_collects_only_capped_known_kinds() {
+        // 0x006AE300 (FIG-STAT-T5): kinds 1/2 cap at level 4, kind 3 at 2, kinds 4..7 at 3;
+        // anything else (an unknown kind, an over-cap level, an empty slot) is dropped.
+        let mut image = vec![0u8; 691];
+        let slots: [[u8; 3]; 10] = [
+            [1, 0, 4],
+            [3, 1, 2],
+            [3, 0, 3],
+            [8, 0, 1],
+            [0xFF; 3],
+            [4, 2, 3],
+            [5, 0, 4],
+            [2, 3, 4],
+            [0, 0, 0],
+            [7, 0, 3],
+        ];
+        for (i, s) in slots.iter().enumerate() {
+            image[ABILITIES + 3 * i..ABILITIES + 3 * i + 3].copy_from_slice(s);
+        }
+        let kept = collect_record_slots(&image);
+        assert_eq!(
+            kept,
+            vec![[1, 0, 4], [3, 1, 2], [4, 2, 3], [2, 3, 4], [7, 0, 3]]
+        );
     }
 }

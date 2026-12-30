@@ -138,10 +138,22 @@ impl ChainSection {
     }
 }
 
+/// Where a picked map cell goes (EDAUD-23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickTarget {
+    /// The Add map form's portal cell, on the from-map.
+    AddPortalCell,
+    /// A quest objective's Reach place: the quest id and the objective's index.
+    QuestReach(u32, usize),
+}
+
 /// The campaign section's state.
 pub struct CampaignEditState {
     /// The Maps view inspector's section.
     chain_section: ChainSection,
+    /// Where a picked map cell goes (EDAUD-23): the add-map form's portal cell, or a quest
+    /// objective's Reach place. `None` while no pick is being taken.
+    pending_pick: Option<PickTarget>,
     /// The install folder typed into the load form.
     install: String,
     /// The project's mod folder the edits are written into.
@@ -180,10 +192,15 @@ pub struct CampaignEditState {
     text_row: TextRowForm,
     /// The saved-game quest book's fold is shown (the toolbar's "Open a save game…", UX-18).
     pub savegame_open: bool,
+    /// The link-unit form asked for the Map tab's inspector (taken by the shell, which shows the
+    /// tab and focuses the unit's Story character field: EDAUD-22).
+    select_on_map: bool,
     /// The text table browser lists only the ids with a missing translation.
     missing_only: bool,
     /// The text view's filter (an id or a piece of text).
     text_search: String,
+    /// A Find command asked to focus the text view's filter (EDAUD-29).
+    focus_text_search: bool,
     /// The text id the browser shows in every language.
     text_pick: Option<u16>,
     edit_widget: String,
@@ -193,8 +210,26 @@ pub struct CampaignEditState {
     error: Option<String>,
     /// The quest editor and map progression pages (round 70).
     pub quest_ui: crate::campaign::quest_view::QuestUi,
+    /// A "Save the place as a marker" the quest form asked for (EDAUD-49): the name, the map
+    /// file the marker sits on, the cell and the reach. Taken by the shell, which writes it
+    /// into the project.
+    marker_add: Option<(String, String, (u16, u16), u16)>,
+    /// A marker combo's Remove the quest form asked for (EDAUD-49 review): the marker's name
+    /// and the map file it sits on. Taken by the shell, which drops it from the project.
+    marker_remove: Option<(String, String)>,
     /// The campaign's load number: a reload forgets the project History's campaign steps.
     serial: u64,
+    /// The campaign load running off the UI thread (EDAUD-46): the result carries the section's
+    /// editable state as the load started, so an edit made while it read is seen (EDAUD-46
+    /// review).
+    load_job: Option<crate::background::Job<(EditState, Result<CampaignData, String>)>>,
+    /// The chain's map parse running off the UI thread (EDAUD-46): the thread reads every map's
+    /// portals and gates and builds the progression; the result is keyed by the campaign folder
+    /// and carries the chain as the parse started, so an edit made while it read is seen
+    /// (EDAUD-46 review).
+    progression_job: Option<
+        crate::background::Job<(String, Chain, Chain, crate::campaign::progress::Progression)>,
+    >,
     /// The named edits waiting for the shell's History drain (one note per pushed step).
     steps: history::Hook,
     /// The campaign's one undo stack (one entry per edit; typing coalesces for a second).
@@ -207,8 +242,8 @@ pub struct CampaignEditState {
 }
 
 /// The campaign's editable state at one moment: what an undo step restores.
-#[derive(Clone, Debug, Default)]
-struct EditState {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EditState {
     book: crate::campaign::quest::QuestBook,
     selected: Option<u32>,
     quest_form: Option<QuestForm>,
@@ -288,12 +323,6 @@ struct AddForm {
     /// The cell of the portal on the source map (set it in the source map's file when given).
     portal_x: String,
     portal_y: String,
-    /// The "link a placed unit" form: a map file of the mod, a cell and the ids to set.
-    link_map: String,
-    link_x: String,
-    link_y: String,
-    link_npc: String,
-    link_clan: String,
     /// The "new NPC script" form: the NPC id and its first line.
     new_npc: String,
     new_tag: String,
@@ -549,15 +578,22 @@ impl CampaignEditState {
             pending_removal: None,
             text_row: TextRowForm::default(),
             savegame_open: false,
+            select_on_map: false,
             missing_only: false,
             text_search: String::new(),
+            focus_text_search: false,
             text_pick: None,
             edit_widget: String::new(),
             add: AddForm::default(),
             notice: None,
             error: None,
             quest_ui: crate::campaign::quest_view::QuestUi::default(),
+            pending_pick: None,
             serial: 0,
+            load_job: None,
+            progression_job: None,
+            marker_add: None,
+            marker_remove: None,
             steps: history::Hook::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -571,6 +607,71 @@ impl CampaignEditState {
         if let Some(dir) = dir {
             self.mod_dir = dir.display().to_string();
         }
+    }
+
+    /// The link-unit form asked for the Map tab's Story character field (the button's action; a
+    /// scripted run sets it too).
+    /// Ask for one clicked map cell (EDAUD-23): the shell arms the placement viewport's pick,
+    /// shows the Map tab, and the next click lands in [`Self::deliver_cell`]. It does not touch
+    /// `select_on_map`: that is the Story-character link's request, and a cell pick must not
+    /// focus a selected unit's NPC field with it.
+    pub fn ask_cell_pick(&mut self, target: PickTarget) {
+        self.pending_pick = Some(target);
+    }
+
+    /// The asked-for pick, taken once by the shell.
+    pub fn take_cell_pick_request(&mut self) -> Option<PickTarget> {
+        self.pending_pick.take()
+    }
+
+    /// The picked cell lands where the asker wanted it (EDAUD-23).
+    pub fn deliver_cell(&mut self, target: PickTarget, cell: (u16, u16)) {
+        match target {
+            PickTarget::AddPortalCell => {
+                self.add.portal_x = cell.0.to_string();
+                self.add.portal_y = cell.1.to_string();
+                self.notice = Some(format!(
+                    "the portal's cell is {},{} (typed into the Add map form)",
+                    cell.0, cell.1
+                ));
+            }
+            PickTarget::QuestReach(quest, index) => {
+                if self.quest_ui.set_reach_cell(quest, index, cell) {
+                    self.notice = Some(format!(
+                        "quest {quest}'s step {} now reaches {},{}",
+                        index + 1,
+                        cell.0,
+                        cell.1
+                    ));
+                } else {
+                    self.error = Some(format!(
+                        "quest {quest} has no Reach step at position {} any more",
+                        index + 1
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn ask_select_on_map(&mut self) {
+        self.select_on_map = true;
+    }
+
+    /// The request above, once: the shell shows the Map tab and focuses the field.
+    pub fn take_select_on_map(&mut self) -> bool {
+        std::mem::take(&mut self.select_on_map)
+    }
+
+    /// A "Save the place as a marker" the quest form asked for, once (EDAUD-49): the shell
+    /// writes it into the project's markers.
+    pub fn take_marker_add(&mut self) -> Option<(String, String, (u16, u16), u16)> {
+        self.marker_add.take()
+    }
+
+    /// A marker combo's Remove the quest form asked for, once (EDAUD-49 review): the shell
+    /// drops the marker from the project's markers.
+    pub fn take_marker_remove(&mut self) -> Option<(String, String)> {
+        self.marker_remove.take()
     }
 
     /// The game folder the editor reads (Settings: Project, Game folder). The section no longer
@@ -603,10 +704,167 @@ impl CampaignEditState {
 
     /// Load the install and the project's overlays, then show the first campaign's first map.
     /// A scripted run opens an NPC's dialog afterwards with the `npc:ID` step (`open_npc`).
+    /// The section's editable state as the load starts travels in the result, so an edit made
+    /// while the thread read refuses it (EDAUD-46 review).
     pub fn load(&mut self, install: &Path) {
         self.install = install.display().to_string();
         let mod_dir = self.mod_dir();
-        match CampaignData::load(install, mod_dir.as_deref()) {
+        let before = self.edit_state();
+        // The read of the install's database and its 104 maps runs off the UI thread (EDAUD-46):
+        // the panel stays live and the data is applied when the read ends.
+        let folder = install.to_path_buf();
+        self.load_job = Some(crate::background::Job::start(
+            "Loading the campaign",
+            move |report| {
+                report.step("reading GameData.cff and the maps");
+                (before, CampaignData::load(&folder, mod_dir.as_deref()))
+            },
+        ));
+    }
+
+    /// Apply the campaign load's result when its thread has ended (EDAUD-46). A thread that
+    /// never started or died without a result clears the job and says so, and a result whose
+    /// section was edited while it read is refused (EDAUD-46 review): applying would replace
+    /// the edited books and tables.
+    pub fn follow_load(&mut self) {
+        let Some(job) = self.load_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.load_job = None;
+                self.error = Some(format!("the campaign read failed: {}", failure.describe()));
+            }
+            crate::background::Polled::Done((before, loaded)) => {
+                self.load_job = None;
+                if self.edit_state() != before {
+                    self.error = Some(
+                        "the campaign read is refused: the section was edited while it read; \
+                         load again to take the folder's tables"
+                            .to_string(),
+                    );
+                } else {
+                    self.apply_load(loaded);
+                }
+            }
+        }
+    }
+
+    /// Wait for the load's thread and apply its result: the shell's scripted `campaign:` step
+    /// uses this, so the run's next steps see the data (EDAUD-46). The same refusal guards it:
+    /// an edit that moved the section while the read ran is not replaced (EDAUD-46 review).
+    pub fn follow_load_blocking(&mut self) {
+        let Some(job) = self.load_job.take() else {
+            return;
+        };
+        if let Some((before, loaded)) = job.finish() {
+            if self.edit_state() != before {
+                self.error = Some(
+                    "the campaign read is refused: the section was edited while it read; \
+                     load again to take the folder's tables"
+                        .to_string(),
+                );
+            } else {
+                self.apply_load(loaded);
+            }
+        }
+    }
+
+    pub fn cancel_load(&mut self) {
+        if let Some(job) = self.load_job.as_mut() {
+            job.cancel();
+        }
+        self.load_job = None;
+    }
+
+    /// The load the status bar names, with its progress (EDAUD-46).
+    pub(crate) fn load_job(
+        &self,
+    ) -> Option<&crate::background::Job<(EditState, Result<CampaignData, String>)>> {
+        self.load_job.as_ref()
+    }
+
+    /// Read the shown chain's maps and build the progression off the UI thread (EDAUD-46): the
+    /// progression page's "Read the maps" asks; [`Self::follow_progression`] applies. The chain
+    /// as it was asked for travels in the result, so an edit made while the thread read is seen.
+    pub fn ask_progression(&mut self) {
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        let Some(chain) = self.chains.get(self.campaign).cloned() else {
+            return;
+        };
+        let name = chain.campaign.clone();
+        let before = chain.clone();
+        self.progression_job = Some(crate::background::Job::start(
+            "Reading the chain's maps",
+            move |report| {
+                report.step("reading the maps' portals and gates");
+                let mut chain = chain;
+                chain.read_all(&data);
+                let progression = crate::campaign::progress::Progression::build(&data, &chain);
+                (name, before, chain, progression)
+            },
+        ));
+    }
+
+    /// Apply the chain parse's result when its thread has ended, for the campaign it was read
+    /// for (EDAUD-46). A thread that never started or died without a result clears the job and
+    /// says so, and a parse of a chain that was edited while it read is refused (EDAUD-46
+    /// review): the read's copy would overwrite the edits.
+    pub fn follow_progression(&mut self) {
+        let Some(job) = self.progression_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.progression_job = None;
+                self.error = Some(format!("the chain read failed: {}", failure.describe()));
+            }
+            crate::background::Polled::Done((name, before, chain, progression)) => {
+                self.progression_job = None;
+                let Some(at) = self.chains.iter().position(|c| c.campaign == name) else {
+                    return;
+                };
+                if self.chains.get(at) != Some(&before) {
+                    self.error = Some(
+                        "the chain's read is refused: the chain was edited while it read; \
+                         press Read the maps again"
+                            .to_string(),
+                    );
+                    return;
+                }
+                if let Some(slot) = self.chains.get_mut(at) {
+                    *slot = chain;
+                }
+                if self.campaign == at {
+                    self.quest_ui.progression = Some(progression);
+                    self.quest_ui.link = None;
+                }
+            }
+        }
+    }
+
+    pub fn cancel_progression(&mut self) {
+        if let Some(job) = self.progression_job.as_mut() {
+            job.cancel();
+        }
+        self.progression_job = None;
+    }
+
+    /// The chain parse the status bar names, with its progress (EDAUD-46).
+    pub fn progression_job(
+        &self,
+    ) -> Option<
+        &crate::background::Job<(String, Chain, Chain, crate::campaign::progress::Progression)>,
+    > {
+        self.progression_job.as_ref()
+    }
+
+    fn apply_load(&mut self, loaded: Result<CampaignData, String>) {
+        match loaded {
             Ok(data) => {
                 // One language setting (B8): a load keeps the language the editor shows; the text
                 // lookups fall back to the lowest language an id carries.
@@ -694,6 +952,15 @@ impl CampaignEditState {
         Ok(())
     }
 
+    /// Duplicate the quest the quest page selects (the Duplicate command, EDAUD-18).
+    pub fn duplicate_selected_quest(&mut self) -> Result<u32, String> {
+        let data = self
+            .data
+            .as_ref()
+            .ok_or_else(|| "load the campaign first (campaign:INSTALL)".to_string())?;
+        self.quest_ui.duplicate_quest(data)
+    }
+
     /// Keep the inspector's row form on the quest the list selects (a click in either view).
     fn sync_selection(&mut self) {
         let selected = self.quest_ui.selected;
@@ -760,6 +1027,52 @@ impl CampaignEditState {
     /// Show one of the four views (the rail and a script's page name both land here).
     pub fn set_view(&mut self, view: View) {
         self.view = view;
+    }
+
+    /// EDAUD-29: the Find command focuses the Texts view's filter. `false` when the view on show
+    /// has no search field.
+    pub fn request_find(&mut self) -> bool {
+        if self.view != View::Texts {
+            return false;
+        }
+        self.focus_text_search = true;
+        true
+    }
+
+    /// Whether the Quests view has a quest of the book selected (Rename and Delete can act).
+    pub fn has_selected_book_quest(&self) -> bool {
+        self.view == View::Quests
+            && self
+                .quest_ui
+                .selected
+                .is_some_and(|id| self.quest_ui.book.quest(id).is_some())
+    }
+
+    /// EDAUD-29: the Rename command focuses the selected quest's name field.
+    pub fn request_rename(&mut self) -> bool {
+        if !self.has_selected_book_quest() {
+            return false;
+        }
+        self.quest_ui.focus_name = true;
+        true
+    }
+
+    /// EDAUD-29: the Delete command removes the selected quest from the book (one project History
+    /// step on the next frame, like the quest form's own Remove button).
+    pub fn delete_selected_quest(&mut self) -> Result<String, String> {
+        if self.view != View::Quests {
+            return Err("open the Quests view to remove a quest".to_string());
+        }
+        let Some(id) = self.quest_ui.selected else {
+            return Err("no quest is selected".to_string());
+        };
+        if !self.quest_ui.book.remove_quest(id) {
+            return Err("the selected quest is not in the book".to_string());
+        }
+        self.quest_ui.selected = self.quest_ui.book.quests.first().map(|q| q.id);
+        self.quest = None;
+        self.quest_form = None;
+        Ok(format!("removed quest {id} (Undo brings it back)"))
     }
 
     /// Whether the editor has an edit to undo (its own stack; the title bar reads the History).
@@ -938,8 +1251,9 @@ impl CampaignEditState {
             };
             if objectives(&before.book) != objectives(&after.book) {
                 return format!(
-                    "\u{201c}{is}\u{201d}: {} objective(s)",
-                    objectives(&after.book)
+                    "\u{201c}{is}\u{201d}: {} objective{}",
+                    objectives(&after.book),
+                    crate::ui::widgets::plural_suffix(objectives(&after.book))
                 );
             }
             return format!("quest \u{201c}{is}\u{201d}: edited");
@@ -1204,6 +1518,8 @@ impl CampaignEditState {
                             chain.read_all(data);
                             *progress = crate::campaign::progress::Progression::build(data, chain);
                         }
+                        // The parse above stays with the write (one lock change, one read): the
+                        // page's own "Read the maps" runs off the UI thread (EDAUD-46).
                         self.notice = Some(format!(
                             "queued the gate at {},{} (script {})",
                             written.gate.0, written.gate.1, written.script_id
@@ -1258,7 +1574,7 @@ impl CampaignEditState {
     }
 
     /// The selected chain.
-    fn chain(&self) -> Option<&Chain> {
+    pub fn chain(&self) -> Option<&Chain> {
         self.chains.get(self.campaign)
     }
 
@@ -1471,14 +1787,33 @@ fn handler_views(
 
 /// The one campaign editor (UX-18). The shell calls this from `app.rs`'s main area for
 /// `Section::Campaign`; the list / centre / inspector panes carry the four views.
-pub fn show(ui: &mut egui::Ui, state: &mut CampaignEditState) {
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut CampaignEditState,
+    markers: &[crate::project::MapMarker],
+) {
+    state.follow_load();
+    // The progression page's "Read the maps" (and a stale progression) read the chain's maps
+    // off the UI thread (EDAUD-46); the result is applied when the read has ended.
+    if state.quest_ui.take_progression_request() {
+        state.ask_progression();
+    }
+    state.follow_progression();
+    // The marker asks need no data (EDAUD-49 review): a save-as and a Remove are handed to the
+    // shell even while the section is drawn without one — the shell writes the project.
+    if let Some(add) = state.quest_ui.marker_add.take() {
+        state.marker_add = Some(add);
+    }
+    if let Some(remove) = state.quest_ui.marker_remove.take() {
+        state.marker_remove = Some(remove);
+    }
     toolbar(ui, state);
     if state.data.is_none() {
         load_empty(ui, state);
         return;
     }
     status_line(ui, state);
-    workspace(ui, state);
+    workspace(ui, state, markers);
     state.sync_selection();
     // The frame's edit becomes one named step (typing coalesces for a second).
     state.sync_edit(ui.input(|i| i.time));
@@ -1588,16 +1923,34 @@ fn load_empty(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         ui.colored_label(theme.error, error);
     }
     let hint = if state.install.trim().is_empty() {
-        "The campaign editor reads the game's campaign data (its maps, their portals, the \
-         quest books in the platform scripts and the text table). Set the game folder in \
-         Settings first."
+        format!(
+            "The campaign editor reads the game's campaign data (its maps, their portals, the \
+             quest books in the platform scripts and the text table). {NO_GAME_FOLDER}",
+            NO_GAME_FOLDER = style::NO_GAME_FOLDER
+        )
     } else {
         "The campaign editor reads the game's campaign data: the chain's maps and portals, each \
          map's quest book, its dialogs and the text table."
+            .to_string()
     };
+    let reading = state.load_job().map(|job| job.line());
+    if let Some(line) = reading {
+        // The read runs off the UI thread (EDAUD-46): the panel names it and offers the Cancel
+        // that abandons the result.
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("{line} — reading…"))
+                    .small()
+                    .color(theme.mute),
+            );
+            if ui.button("Cancel").clicked() {
+                state.cancel_load();
+            }
+        });
+    }
     if style::empty_state(
         ui,
-        hint,
+        &hint,
         "Load the campaign",
         "Read the campaign (maps, portals, quests and texts) from the game folder",
     ) {
@@ -1605,8 +1958,7 @@ fn load_empty(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             let install = PathBuf::from(state.install.trim());
             state.load(&install);
         } else {
-            state.error =
-                Some("no game folder yet: choose it in Settings (rail, bottom)".to_string());
+            state.error = Some(style::NO_GAME_FOLDER.to_string());
         }
     }
     ui.add_space(style::SPACE_2);
@@ -1622,7 +1974,11 @@ fn load_empty(ui: &mut egui::Ui, state: &mut CampaignEditState) {
 }
 
 /// The three panes: the view list, the selected record and its inspector.
-fn workspace(ui: &mut egui::Ui, state: &mut CampaignEditState) {
+fn workspace(
+    ui: &mut egui::Ui,
+    state: &mut CampaignEditState,
+    markers: &[crate::project::MapMarker],
+) {
     let area = ui.available_rect_before_wrap();
     let (list_width, inspector_width) = pane_widths(area.width());
     let list_rect =
@@ -1651,7 +2007,7 @@ fn workspace(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         centre.set_clip_rect(centre.clip_rect().intersect(centre_rect));
-        centre_pane(&mut centre, state);
+        centre_pane(&mut centre, state, markers);
     }
     {
         let mut inspector = ui.new_child(
@@ -1687,7 +2043,13 @@ fn list_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     let theme = style::theme(ui.ctx());
     let caption = state
         .chain()
-        .map(|chain| format!("{} map(s)", chain.maps.len()))
+        .map(|chain| {
+            format!(
+                "{} map{}",
+                chain.maps.len(),
+                crate::ui::widgets::plural_suffix(chain.maps.len())
+            )
+        })
         .unwrap_or_default();
     widgets::pane(
         ui,
@@ -1749,7 +2111,13 @@ fn map_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                     let doors = node
                         .portals
                         .as_ref()
-                        .map(|portals| format!("{} door(s)", portals.len()))
+                        .map(|portals| {
+                            format!(
+                                "{} door{}",
+                                portals.len(),
+                                crate::ui::widgets::plural_suffix(portals.len())
+                            )
+                        })
                         .unwrap_or_else(|| "doors unread".to_string());
                     let subtitle = format!("platform {} \u{00b7} {doors}", node.platform);
                     let title = format!(
@@ -1785,7 +2153,13 @@ fn map_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                     let doors = tutorial
                         .portals
                         .as_ref()
-                        .map(|portals| format!("{} door(s)", portals.len()))
+                        .map(|portals| {
+                            format!(
+                                "{} door{}",
+                                portals.len(),
+                                crate::ui::widgets::plural_suffix(portals.len())
+                            )
+                        })
                         .unwrap_or_else(|| "doors unread".to_string());
                     let subtitle = format!("platform {} \u{00b7} {doors}", tutorial.platform);
                     let row = ListRow {
@@ -1837,7 +2211,11 @@ fn dialog_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for dialog in &scripts.dialogs {
-                let subtitle = format!("{} handler(s)", dialog.handlers.len());
+                let subtitle = format!(
+                    "{} handler{}",
+                    dialog.handlers.len(),
+                    crate::ui::widgets::plural_suffix(dialog.handlers.len())
+                );
                 let title = format!("NPC {}", dialog.npc);
                 let row = ListRow {
                     icon: Some(Icon::Book),
@@ -1868,11 +2246,12 @@ fn text_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     let Some(data) = state.data.as_ref() else {
         return;
     };
-    ui.add(
-        egui::TextEdit::singleline(&mut state.text_search)
-            .hint_text("Find a text id or a word")
-            .desired_width(f32::INFINITY),
-    );
+    let search_edit =
+        crate::ui::widgets::search_field(ui, &mut state.text_search, "Find a text id or a word");
+    if state.focus_text_search {
+        search_edit.request_focus();
+        state.focus_text_search = false;
+    }
     widgets::checkbox(
         ui,
         true,
@@ -1885,13 +2264,13 @@ fn text_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     } else {
         data.texts.keys().copied().collect()
     };
-    let needle = state.text_search.trim().to_ascii_lowercase();
+    let needle = state.text_search.trim();
     if !needle.is_empty() {
         ids.retain(|id| {
             id.to_string() == needle
                 || data.texts.get(id).is_some_and(|rows| {
                     rows.iter()
-                        .any(|row| row.content.to_ascii_lowercase().contains(&needle))
+                        .any(|row| crate::ui::widgets::search_matches(needle, &row.content))
                 })
         });
     }
@@ -1947,7 +2326,11 @@ fn text_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
 }
 
 /// The centre: the view's editor.
-fn centre_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
+fn centre_pane(
+    ui: &mut egui::Ui,
+    state: &mut CampaignEditState,
+    markers: &[crate::project::MapMarker],
+) {
     let caption = match state.view {
         View::Maps => state
             .map
@@ -2009,6 +2392,7 @@ fn centre_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                                 &mut state.quest_ui,
                                 data,
                                 language,
+                                markers,
                             );
                         });
                     if let Some(action) = action {
@@ -2017,6 +2401,11 @@ fn centre_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                             QuestDetailAction::EditTitle(id) => start_quest_draft(state, id, false),
                             QuestDetailAction::EditDetail(id) => start_quest_draft(state, id, true),
                         }
+                    }
+                    // The quest form's "Pick on map" (EDAUD-23): the shell arms the one-click
+                    // cell pick and shows the Map tab.
+                    if let Some((quest, index)) = state.quest_ui.pick_request.take() {
+                        state.ask_cell_pick(PickTarget::QuestReach(quest, index));
                     }
                 }
                 View::Dialogs => {
@@ -2062,11 +2451,12 @@ fn inspector_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                     View::Quests => {
                         draft_editor(ui, state);
                         if state.quest_form.is_none() {
+                            // Where this quest lives; the Save reminder is the header badge's
+                            // (EDAUD-37: one reminder per page).
                             ui.label(
                                 egui::RichText::new(
-                                    "This quest lives in the map's book; the one Save writes its \
-                                     quest-table row, and the row's numbers can be edited here \
-                                     afterwards.",
+                                    "This quest lives in the map's book; its quest-table \
+                                     row's numbers can be edited here afterwards.",
                                 )
                                 .small()
                                 .color(style::theme(ui.ctx()).mute),
@@ -2145,9 +2535,13 @@ fn dialog_tree(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         return;
     };
     ui.label(
-        egui::RichText::new(format!("npc {npc}: {} handler(s)", handlers.len()))
-            .small()
-            .color(theme.mute),
+        egui::RichText::new(format!(
+            "npc {npc}: {} handler{}",
+            handlers.len(),
+            crate::ui::widgets::plural_suffix(handlers.len())
+        ))
+        .small()
+        .color(theme.mute),
     );
     if handlers.is_empty() {
         ui.label(
@@ -2373,14 +2767,138 @@ fn add_map_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         .show(ui, |ui| {
             let row = |ui: &mut egui::Ui, label: &str, value: &mut String| {
                 ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).desired_width(field));
+                ui.add(crate::ui::widgets::line_edit(value).desired_width(field));
                 ui.end_row();
             };
             row(ui, "Folder", &mut state.add.campaign);
             row(ui, "Platform", &mut state.add.platform);
             row(ui, "Map stem", &mut state.add.stem);
-            row(ui, "From map", &mut state.add.from_platform);
-            row(ui, "Portal id", &mut state.add.portal_id);
+            // The chain's maps, by the name the view shows: a choice, with a typed field beside
+            // it for a map the chain could not read (EDAUD-23).
+            ui.label("From map");
+            let chain = state.chains.get(state.campaign);
+            let maps: Vec<(u32, String)> = chain
+                .map(|chain| {
+                    chain
+                        .maps
+                        .iter()
+                        .map(|map| (map.platform, format!("{} ({})", map.title, map.platform)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut from = state.add.from_platform.trim().parse::<u32>().ok();
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("campaign-add-from-map")
+                    .selected_text(
+                        from.map(|platform| {
+                            maps.iter()
+                                .find(|(p, _)| *p == platform)
+                                .map(|(_, label)| label.clone())
+                                .unwrap_or_else(|| format!("platform {platform}"))
+                        })
+                        .unwrap_or_else(|| "choose the from map".to_string()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (platform, label) in &maps {
+                            ui.selectable_value(&mut from, Some(*platform), label);
+                        }
+                    });
+                // The typed field keeps the form usable when the chain has no list (a map
+                // whose platform row the chain did not read yet).
+                ui.add(
+                    crate::ui::widgets::line_edit(&mut state.add.from_platform)
+                        .desired_width(field)
+                        .hint_text("platform number"),
+                );
+            });
+            if let Some(platform) = from {
+                if state.add.from_platform.trim() != platform.to_string() {
+                    state.add.from_platform = platform.to_string();
+                }
+            }
+            ui.end_row();
+            // The from-map's portals, once its file was read: the id and its cell arrive
+            // together (EDAUD-23). A map whose portals could not be read still adds: the id
+            // and its cell are typed instead.
+            ui.label("Portal id");
+            let portals: Vec<(u16, (u16, u16), String)> = from
+                .and_then(|platform| chain.and_then(|chain| chain.map(platform)))
+                .and_then(|map| map.portals.clone())
+                .map(|portals| {
+                    portals
+                        .iter()
+                        .map(|portal| {
+                            (
+                                portal.portal_id,
+                                portal.cell,
+                                portal
+                                    .to_title
+                                    .clone()
+                                    .unwrap_or_else(|| "no destination row".to_string()),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut portal_id = state.add.portal_id.trim().parse::<u16>().ok();
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("campaign-add-portal")
+                    .selected_text(
+                        portal_id
+                            .map(|id| {
+                                portals
+                                    .iter()
+                                    .find(|(p, _, _)| *p == id)
+                                    .map(|(id, cell, title)| {
+                                        format!("portal {id} at {},{} - {title}", cell.0, cell.1)
+                                    })
+                                    .unwrap_or_else(|| format!("portal {id}"))
+                            })
+                            .unwrap_or_else(|| {
+                                if portals.is_empty() {
+                                    "the portals were not read: type the id".to_string()
+                                } else {
+                                    "choose the portal".to_string()
+                                }
+                            }),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (id, cell, title) in &portals {
+                            if ui
+                                .selectable_label(
+                                    portal_id == Some(*id),
+                                    format!("portal {id} at {},{} - {title}", cell.0, cell.1),
+                                )
+                                .clicked()
+                            {
+                                portal_id = Some(*id);
+                            }
+                        }
+                    });
+                ui.add(
+                    crate::ui::widgets::line_edit(&mut state.add.portal_id)
+                        .desired_width(field)
+                        .hint_text("portal id"),
+                );
+            });
+            if let Some((id, cell, _)) = portal_id.and_then(|id| {
+                portals
+                    .iter()
+                    .find(|(p, _, _)| *p == id)
+                    .map(|(id, cell, title)| (*id, *cell, title.clone()))
+            }) {
+                // A chosen portal names its own cell: the form's cell fields follow it.
+                if state.add.portal_id.trim() != id.to_string() {
+                    state.add.portal_id = id.to_string();
+                }
+                if state.add.portal_x.trim() != cell.0.to_string() {
+                    state.add.portal_x = cell.0.to_string();
+                }
+                if state.add.portal_y.trim() != cell.1.to_string() {
+                    state.add.portal_y = cell.1.to_string();
+                }
+            }
+            ui.end_row();
             let pair = |ui: &mut egui::Ui, label: &str, x: &mut String, y: &mut String| {
                 ui.label(label);
                 ui.horizontal(|ui| {
@@ -2412,6 +2930,20 @@ fn add_map_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             );
         });
     ui.horizontal_wrapped(|ui| {
+        // The portal's cell is where the from-map's portal object stands: a click on that map
+        // knows it (EDAUD-23). The from-map has to be the open map.
+        if ui
+            .button("Pick the portal cell on the map")
+            .on_hover_text(
+                "Shows the Map tab; the next click's cell becomes the portal's cell. Open the \
+                 from-map first.",
+            )
+            .clicked()
+        {
+            state.ask_cell_pick(PickTarget::AddPortalCell);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Add the map to the chain").clicked() {
             add_map(state);
         }
@@ -2427,7 +2959,8 @@ fn add_map_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     });
 }
 
-/// "Link a placed unit": what the Map tab's placement cannot set.
+/// "Link a placed unit": the Map tab's inspector sets a placed unit's NPC id and side, and the
+/// map's one Save writes them with its terrain and placements (EDAUD-22/03).
 fn link_unit_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     ui.label(
         egui::RichText::new("Link a placed unit to a script or a clan")
@@ -2436,36 +2969,22 @@ fn link_unit_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     );
     ui.label(
         egui::RichText::new(
-            "A unit placed in the Map tab has no NPC id (no script reaches it) and clan 0 (neutral). Name the mod's map file and the cell it stands on.",
+            "A unit's NPC id is what quests and dialogs name it by; its side is an NPC clan. \
+             The Map tab's inspector sets both on the unit you select (Story character), and \
+             the map's Save writes them together with its terrain and placements.",
         )
         .small()
         .weak(),
     );
-    let wide = (ui.available_width() - 140.0).clamp(60.0, 250.0);
-    let narrow = (ui.available_width() - 140.0).clamp(60.0, 130.0);
-    egui::Grid::new("campaign-link-unit")
-        .num_columns(2)
-        .spacing([6.0, 4.0])
-        .show(ui, |ui| {
-            let row = |ui: &mut egui::Ui, label: &str, value: &mut String, width: f32| {
-                ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).desired_width(width));
-                ui.end_row();
-            };
-            row(ui, "Map file (in the mod)", &mut state.add.link_map, wide);
-            row(ui, "Cell x", &mut state.add.link_x, narrow);
-            row(ui, "Cell y", &mut state.add.link_y, narrow);
-            row(ui, "NPC id", &mut state.add.link_npc, narrow);
-            row(ui, "Clan (1-27)", &mut state.add.link_clan, narrow);
-        });
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Set the NPC id").clicked() {
-            link_unit(state, false);
-        }
-        if ui.button("Set the clan").clicked() {
-            link_unit(state, true);
-        }
-    });
+    if ui
+        .button("Select the unit on the map")
+        .on_hover_text(
+            "Shows the Map tab; the selected unit's NPC id and side are in the inspector",
+        )
+        .clicked()
+    {
+        state.ask_select_on_map();
+    }
 }
 
 /// "New NPC script" for the selected map.
@@ -2483,7 +3002,7 @@ fn new_script_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         .show(ui, |ui| {
             let row = |ui: &mut egui::Ui, label: &str, value: &mut String, width: f32| {
                 ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                ui.add(crate::ui::widgets::line_edit(value).desired_width(width));
                 ui.end_row();
             };
             row(ui, "NPC id", &mut state.add.new_npc, narrow);
@@ -2581,61 +3100,6 @@ fn start_campaign(state: &mut CampaignEditState) {
                 start.campaign,
                 start.stem
             ));
-            state.error = None;
-        }
-        Err(e) => state.error = Some(e),
-    }
-}
-
-/// Set a placed unit's NPC id or clan in a map file of the mod.
-fn link_unit(state: &mut CampaignEditState, clan: bool) {
-    let Some(mod_dir) = state.mod_dir() else {
-        state.error = Some("no mod folder to write into".to_string());
-        return;
-    };
-    let edit_before = state.edit_state();
-    let result = (|| -> Result<(String, String, FileSnapshot), String> {
-        let rel = state.add.link_map.trim();
-        let path = crate::package::validate::resolve_inside(&mod_dir, rel)?;
-        let bytes = crate::staged::read(&path)
-            .ok_or_else(|| format!("{}: cannot be read", path.display()))?;
-        let cell = (
-            typed_u16(&state.add.link_x, "cell x")?,
-            typed_u16(&state.add.link_y, "cell y")?,
-        );
-        let (patched, what) = if clan {
-            let value = typed_u16(&state.add.link_clan, "clan")?;
-            let value = u8::try_from(value).map_err(|_| "clan is above 255".to_string())?;
-            (
-                link::set_unit_clan(&bytes, cell, value)?,
-                format!("clan {value}"),
-            )
-        } else {
-            let value = typed_u16(&state.add.link_npc, "NPC id")?;
-            (
-                link::set_unit_npc(&bytes, cell, value)?,
-                format!("NPC id {value}"),
-            )
-        };
-        let before = snapshot_files(std::slice::from_ref(&path));
-        crate::script::buffer::write_atomic(&path, &patched)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok((
-            format!("{rel} {},{}: {what}", cell.0, cell.1),
-            format!(
-                "staged {what} on the unit at {},{} of {rel} (Save writes the map)",
-                cell.0, cell.1
-            ),
-            before,
-        ))
-    })();
-    match result {
-        Ok((name, notice, before)) => {
-            let changed = changed_files(before);
-            if !changed.is_empty() {
-                state.push_step(name, "chain", edit_before, changed);
-            }
-            state.notice = Some(notice);
             state.error = None;
         }
         Err(e) => state.error = Some(e),
@@ -2840,11 +3304,11 @@ fn text_row_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                 .spacing([6.0, 4.0])
                 .show(ui, |ui| {
                     ui.label("Id");
-                    ui.add(egui::TextEdit::singleline(&mut form.id).desired_width(90.0));
+                    ui.add(crate::ui::widgets::line_edit(&mut form.id).desired_width(90.0));
                     ui.end_row();
                     ui.label("Tag");
                     ui.add(
-                        egui::TextEdit::singleline(&mut form.tag)
+                        crate::ui::widgets::line_edit(&mut form.tag)
                             .desired_width(220.0)
                             .hint_text("a dialog tag, or empty for a quest text"),
                     );
@@ -3048,7 +3512,7 @@ fn dialog_structure_editor(
             ui.end_row();
             ui.label("Tag");
             ui.add(
-                egui::TextEdit::singleline(&mut form.tag)
+                crate::ui::widgets::line_edit(&mut form.tag)
                     .desired_width(200.0)
                     .hint_text("the text table's tag; empty = no text"),
             );
@@ -3062,14 +3526,14 @@ fn dialog_structure_editor(
             ui.end_row();
             ui.label("Answer id");
             ui.add(
-                egui::TextEdit::singleline(&mut form.answer)
+                crate::ui::widgets::line_edit(&mut form.answer)
                     .desired_width(80.0)
                     .hint_text("OfferAnswer/Answer"),
             );
             ui.end_row();
             ui.label(format!("Before line (0-{line_count}, empty = last)"));
             ui.add(
-                egui::TextEdit::singleline(&mut form.at)
+                crate::ui::widgets::line_edit(&mut form.at)
                     .desired_width(80.0)
                     .hint_text("appended"),
             );
@@ -3093,7 +3557,7 @@ fn dialog_structure_editor(
     ui.horizontal_wrapped(|ui| {
         ui.label("Call");
         ui.add(
-            egui::TextEdit::singleline(&mut form.action)
+            crate::ui::widgets::line_edit(&mut form.action)
                 .desired_width(call_width)
                 .hint_text("QuestSolve{QuestId = 9001}"),
         );
@@ -3138,14 +3602,14 @@ fn dialog_structure_editor(
             ui.end_row();
             ui.label("Answer id");
             ui.add(
-                egui::TextEdit::singleline(&mut handler_form.answer)
+                crate::ui::widgets::line_edit(&mut handler_form.answer)
                     .desired_width(80.0)
                     .hint_text("OnAnswer only"),
             );
             ui.end_row();
             ui.label("Conditions");
             ui.add(
-                egui::TextEdit::singleline(&mut handler_form.conditions)
+                crate::ui::widgets::line_edit(&mut handler_form.conditions)
                     .desired_width(f32::INFINITY)
                     .hint_text("raw Lua; empty = always true"),
             );
@@ -3317,9 +3781,10 @@ fn apply_dialog_action(
         }
         let write = crate::campaign::dialog::write_edit(&data, platform, npc, &edit)?;
         notes.push(format!(
-            "wrote {} ({} handler(s))",
+            "wrote {} ({} handler{})",
             write.file.display(),
-            write.handlers
+            write.handlers,
+            crate::ui::widgets::plural_suffix(write.handlers)
         ));
         if write.copied {
             notes.push("the install's script was copied into the mod first".to_string());
@@ -3403,14 +3868,14 @@ fn quest_form_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         .show(ui, |ui| {
             ui.label("Id");
             if form.is_new {
-                ui.add(egui::TextEdit::singleline(&mut form.id).desired_width(120.0));
+                ui.add(crate::ui::widgets::line_edit(&mut form.id).desired_width(120.0));
             } else {
                 ui.label(form.id.clone());
             }
             ui.end_row();
             let row = |ui: &mut egui::Ui, label: &str, value: &mut String| {
                 ui.label(label);
-                ui.add(egui::TextEdit::singleline(value).desired_width(120.0));
+                ui.add(crate::ui::widgets::line_edit(value).desired_width(120.0));
                 ui.end_row();
             };
             row(ui, "Parent", &mut form.parent);
@@ -3426,11 +3891,6 @@ fn quest_form_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             ui.end_row();
         });
     let mut action = None;
-    ui.label(
-        egui::RichText::new("the row is saved with the project (Ctrl+S)")
-            .small()
-            .weak(),
-    );
     ui.horizontal_wrapped(|ui| {
         if ui.button("New quest").clicked() {
             action = Some(QuestAction::New);
@@ -3546,7 +4006,12 @@ fn write_quest_form(state: &mut CampaignEditState, form: &QuestForm) {
             String::new()
         } else {
             let ids: Vec<String> = pending.iter().map(u16::to_string).collect();
-            format!(" and {} text row(s) ({})", texts.len(), ids.join(", "))
+            format!(
+                " and {} text row{} ({})",
+                texts.len(),
+                crate::ui::widgets::plural_suffix(texts.len()),
+                ids.join(", ")
+            )
         };
         Ok(format!(
             "wrote {}{note} (load the campaign again to see it)",
@@ -3577,7 +4042,9 @@ fn remove_quest(state: &mut CampaignEditState, form: &QuestForm) {
     state.quest = None;
     state.quest_form = None;
     state.error = None;
-    state.notice = Some(format!("quest {id} is removed by the Save (Ctrl+S)"));
+    state.notice = Some(format!(
+        "quest {id} is removed by the Save (Ctrl+S); undo before the Save keeps it"
+    ));
 }
 
 /// Begin editing a quest's title or detail.
@@ -3635,11 +4102,6 @@ fn draft_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             .desired_width(f32::INFINITY),
     );
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new("the one Save writes the text (Ctrl+S)")
-                .small()
-                .weak(),
-        );
         if ui.button("Cancel").clicked() {
             state.draft = None;
             state.edit_widget.clear();
@@ -3810,6 +4272,7 @@ mod tests {
         let mut state = CampaignEditState::new();
         state.mod_dir = dir.display().to_string();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         assert!(state.data.is_some(), "{:?}", state.error);
         let free = state
             .data
@@ -3874,6 +4337,7 @@ mod tests {
         };
         let mut state = CampaignEditState::new();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         assert!(state.data.is_some(), "{:?}", state.error);
         state.select_map(1);
         let corpus = state.quest_corpus();
@@ -4088,6 +4552,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// EDAUD-23: the Add map form stays usable when the chain could not read the from-map: the
+    /// platform and the portal id are typed into their fields (no list to choose from), and
+    /// the form's add takes them.
+    #[test]
+    fn the_add_map_form_takes_typed_numbers_when_the_chain_read_nothing() {
+        use crate::campaign::data::PlatformRow;
+        let dir =
+            std::env::temp_dir().join(format!("sf-campaign-add-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::staged::set_root(Some(dir.clone()));
+        crate::staged::discard();
+
+        let mut state = CampaignEditState::new();
+        state.mod_dir = dir.display().to_string();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "Campaign\\001_liannon".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 0,
+            },
+        );
+        state.data = Some(data);
+        // No chain read: no map list and no portal list to choose from. The typed fields are
+        // the way in; the combo can only name the choice.
+        assert!(state.chains.is_empty());
+        state.add = AddForm {
+            campaign: "Campaign".to_string(),
+            platform: "900".to_string(),
+            stem: "k2_Typed".to_string(),
+            from_platform: "1".to_string(),
+            portal_id: "1900".to_string(),
+            arrival_x: "10".to_string(),
+            arrival_y: "20".to_string(),
+            ..AddForm::default()
+        };
+
+        // The form draws with the typed values held (the combos' fallback names the choice).
+        let output = frame(&mut state);
+        assert!(!output.shapes.is_empty());
+        assert_eq!(state.error, None, "{:?}", state.notice);
+
+        // The add path — the button's action — takes the typed numbers.
+        add_map(&mut state);
+        let notice = state.notice.clone().unwrap_or_default();
+        assert!(notice.starts_with("staged "), "{notice}");
+        let rows = dir.join("data").join("2052.json");
+        assert!(
+            crate::staged::read(&rows).is_some(),
+            "the platform row waits for Save"
+        );
+
+        crate::staged::discard();
+        crate::staged::set_root(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Both flows wrap inside the pane: the last quest and the last map are drawn inside a
     /// 1100-point window instead of the 8-layer canvas running off it sideways
     /// (owner 2026-11-28).
@@ -4166,6 +4689,17 @@ mod tests {
         state.quest_ui.progression = None;
         state.chains = vec![chain];
         state.map = Some(1);
+        // The map flow's read runs off the UI thread (EDAUD-46): the first frame's draw asks
+        // for it (the shown progression is none), the wait applies it, and the second frame
+        // draws the flow.
+        let _ = frame_at(&mut state, egui::vec2(1100.0, 800.0));
+        for _ in 0..600 {
+            state.follow_progression();
+            if state.progression_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let output = frame_at(&mut state, egui::vec2(1100.0, 800.0));
         assert!(
             drawn_after(&output, "M7", 300.0, 1100.0),
@@ -4188,10 +4722,7 @@ mod tests {
                 ChainSection::AddMap,
                 vec!["Add the map to the chain", "First map of a new campaign"],
             ),
-            (
-                ChainSection::LinkUnit,
-                vec!["Set the NPC id", "Set the clan"],
-            ),
+            (ChainSection::LinkUnit, vec!["Select the unit on the map"]),
             (ChainSection::NewScript, vec!["Create the NPC's script"]),
         ] {
             state.chain_section = section;
@@ -4228,6 +4759,27 @@ mod tests {
             .collect()
     }
 
+    /// The centre of each text holding `needle`, groups included (a click goes there, the
+    /// Factions card's own way).
+    fn text_centers(output: &egui::FullOutput, needle: &str) -> Vec<egui::Pos2> {
+        fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().contains(needle) => {
+                    out.push(text.pos + text.galley.rect.center().to_vec2());
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| walk(shape, needle, out));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, needle, &mut out);
+        }
+        out
+    }
+
     /// Draw one frame of the panel with no window and no input.
     fn frame(state: &mut CampaignEditState) -> egui::FullOutput {
         frame_at(state, egui::vec2(1600.0, 900.0))
@@ -4235,20 +4787,307 @@ mod tests {
 
     /// [`frame`] at a chosen window size, for the pane-width checks.
     fn frame_at(state: &mut CampaignEditState, size: egui::Vec2) -> egui::FullOutput {
+        frame_with(state, size, &[])
+    }
+
+    /// [`frame_at`] with the project's markers handed in (EDAUD-49).
+    fn frame_with(
+        state: &mut CampaignEditState,
+        size: egui::Vec2,
+        markers: &[crate::project::MapMarker],
+    ) -> egui::FullOutput {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..egui::RawInput::default()
         };
         let mut output = ctx.run_pass(input.clone(), |ctx| {
-            ctx.root_ui(|ui| show(ui, state));
+            ctx.root_ui(|ui| show(ui, state, markers));
         });
         output.textures_delta.clear();
         let mut output = ctx.run_pass(input, |ctx| {
-            ctx.root_ui(|ui| show(ui, state));
+            ctx.root_ui(|ui| show(ui, state, markers));
         });
         output.textures_delta.clear();
         output
+    }
+
+    /// One panel context kept across passes, so a combo's popup survives the pass that opens
+    /// it and the next pass draws its entries to click (EDAUD-49 review).
+    struct PanelRunner {
+        ctx: egui::Context,
+        screen: egui::Rect,
+    }
+
+    impl PanelRunner {
+        fn new(size: egui::Vec2) -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                screen: egui::Rect::from_min_size(egui::Pos2::ZERO, size),
+            }
+        }
+
+        fn pass(
+            &self,
+            state: &mut CampaignEditState,
+            markers: &[crate::project::MapMarker],
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(self.screen),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = self.ctx.run_pass(input, |ctx| {
+                ctx.root_ui(|ui| show(ui, state, markers));
+            });
+            output.textures_delta.clear();
+            output
+        }
+
+        /// A click exactly as a person's arrives (the repo's own pattern, the Factions
+        /// card's): the move and the press in one pass, the release in the next. Returns the
+        /// release pass; the draw arms may act in it or in the settle pass after.
+        fn click(
+            &self,
+            state: &mut CampaignEditState,
+            markers: &[crate::project::MapMarker],
+            at: egui::Pos2,
+        ) -> egui::FullOutput {
+            let press = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = self.pass(
+                state,
+                markers,
+                vec![egui::Event::PointerMoved(at), press(true)],
+            );
+            self.pass(state, markers, vec![press(false)])
+        }
+    }
+
+    /// Where each text holding `needle` is drawn, groups included, nearest to `to`.
+    fn text_nearest(output: &egui::FullOutput, needle: &str, to: egui::Pos2) -> Option<egui::Pos2> {
+        text_centers(output, needle)
+            .into_iter()
+            .min_by_key(|pos| (*pos - to).length_sq() as i64)
+    }
+
+    /// EDAUD-46: the chain's map parse (the progression page's "Read the maps") runs off the UI
+    /// thread; the read's job is running right after the ask, and its progression is applied
+    /// for the campaign it was read for.
+    #[test]
+    fn a_chain_map_parse_runs_off_the_ui_thread() {
+        use crate::campaign::chain::{Chain, ChainPortal};
+        use crate::campaign::data::PlatformRow;
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "C\\m1".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.chains.push(Chain {
+            campaign: "C".to_string(),
+            maps: vec![crate::campaign::chain::ChainMap {
+                platform: 1,
+                title: "m1".to_string(),
+                file: "C\\m1".to_string(),
+                portals: Some(vec![ChainPortal {
+                    portal_id: 10,
+                    cell: (2, 3),
+                    angle: 0,
+                    to_platform: Some(1),
+                    arrival: Some((5, 6)),
+                    to_title: None,
+                }]),
+                missing_file: true,
+            }],
+            tutorial: None,
+            notes: Vec::new(),
+        });
+        state.quest_ui.progression_request = true;
+        state.ask_progression();
+        assert!(
+            state.progression_job().is_some(),
+            "the read's job is running; the window is not blocked"
+        );
+        for _ in 0..600 {
+            state.follow_progression();
+            if state.progression_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(state.progression_job().is_none(), "the read is applied");
+        let progression = state
+            .quest_ui
+            .progression
+            .as_ref()
+            .expect("the progression is built");
+        assert_eq!(progression.campaign, "C");
+        assert_eq!(progression.nodes.len(), 1, "{:?}", progression.nodes);
+    }
+
+    /// EDAUD-46 review: a campaign read whose thread dies without a result (a panic included)
+    /// is never mistaken for one still running — the job is cleared and the section says why.
+    #[test]
+    fn a_panicking_campaign_read_clears_its_job_and_says_so() {
+        let mut state = CampaignEditState::new();
+        state.load_job = Some(crate::background::Job::start(
+            "Loading the campaign",
+            |_: &_| -> (EditState, Result<CampaignData, String>) {
+                panic!("the campaign read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the failed slot is cleared");
+        let error = state.error.as_deref().expect("the section says why");
+        assert!(error.contains("the campaign read failed"), "{error}");
+        assert!(error.contains("panic"), "{error}");
+    }
+
+    /// EDAUD-46 review: a chain parse whose thread dies without a result clears its job and
+    /// says so too.
+    #[test]
+    fn a_panicking_chain_read_clears_its_job_and_says_so() {
+        let mut state = CampaignEditState::new();
+        state.progression_job = Some(crate::background::Job::start(
+            "Reading the chain's maps",
+            |_: &_| -> (String, Chain, Chain, crate::campaign::progress::Progression) {
+                panic!("the chain read blew up");
+            },
+        ));
+        for _ in 0..500 {
+            state.follow_progression();
+            if state.progression_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            state.progression_job().is_none(),
+            "the failed slot is cleared"
+        );
+        let error = state.error.as_deref().expect("the section says why");
+        assert!(error.contains("the chain read failed"), "{error}");
+    }
+
+    /// EDAUD-46 review: an edit made while the campaign read ran refuses the read's result —
+    /// applying would replace the edited books and tables. The edit survives, the section says
+    /// why, and nothing is loaded over it.
+    #[test]
+    fn a_campaign_read_is_refused_when_the_section_was_edited_while_it_read() {
+        use crate::campaign::quest::{Quest, QuestBook};
+        let mut state = CampaignEditState::new();
+        state.load(std::path::Path::new("Z:/no-such-install"));
+        assert!(state.load_job().is_some(), "the read is running");
+        // An edit while it reads: a quest book opens (the quest page's state moved).
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Typed while reading".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: Vec::new(),
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book;
+        for _ in 0..600 {
+            state.follow_load();
+            if state.load_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.load_job().is_none(), "the result was taken");
+        assert!(!state.is_loaded(), "the read is refused, nothing applied");
+        let error = state.error.as_deref().expect("the section says why");
+        assert!(error.contains("refused"), "{error}");
+        assert_eq!(
+            state.quest_ui.book.quests[0].name, "Typed while reading",
+            "the edit survives the refused read"
+        );
+    }
+
+    /// EDAUD-46 review: an edit made while the chain's maps were read refuses the parse — the
+    /// read's copy would overwrite the edited chain. The edit survives and the section says why.
+    #[test]
+    fn a_chain_read_is_refused_when_the_chain_was_edited_while_it_read() {
+        use crate::campaign::chain::{Chain, ChainPortal};
+        use crate::campaign::data::PlatformRow;
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "C\\m1".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.chains.push(Chain {
+            campaign: "C".to_string(),
+            maps: vec![crate::campaign::chain::ChainMap {
+                platform: 1,
+                title: "m1".to_string(),
+                file: "C\\m1".to_string(),
+                portals: Some(vec![ChainPortal {
+                    portal_id: 10,
+                    cell: (2, 3),
+                    angle: 0,
+                    to_platform: Some(1),
+                    arrival: Some((5, 6)),
+                    to_title: None,
+                }]),
+                missing_file: true,
+            }],
+            tutorial: None,
+            notes: Vec::new(),
+        });
+        state.quest_ui.progression_request = true;
+        state.ask_progression();
+        assert!(state.progression_job().is_some(), "the read is running");
+        // An edit while it reads: the chain's portal moves.
+        state.chains[0].maps[0].portals.as_mut().expect("portals")[0].cell = (9, 9);
+        for _ in 0..600 {
+            state.follow_progression();
+            if state.progression_job().is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(state.progression_job().is_none(), "the result was taken");
+        assert!(
+            state.quest_ui.progression.is_none(),
+            "the read is refused, no progression applied"
+        );
+        assert_eq!(
+            state.chains[0].maps[0].portals.as_ref().expect("portals")[0].cell,
+            (9, 9),
+            "the edit survives the refused read"
+        );
+        let error = state.error.as_deref().expect("the section says why");
+        assert!(error.contains("refused"), "{error}");
     }
 
     #[test]
@@ -4260,6 +5099,402 @@ mod tests {
         assert!(state.data.is_none());
         assert!(state.chains.is_empty());
         assert!(matches!(state.detail(), Detail::Nothing));
+    }
+
+    /// EDAUD-49: the quest editor picks a Reach place by name — the marker combo
+    /// names the marker whose cell the step reaches — and the save-as-marker row
+    /// hands a named place to the shell, which writes it into the project.
+    #[test]
+    fn a_reach_place_is_picked_by_name_and_saved_as_a_marker() {
+        use crate::campaign::data::PlatformRow;
+        use crate::campaign::quest::{Goal, Quest, QuestBook};
+
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "Campaign\\001_liannon".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.view = View::Quests;
+        state.quest_ui.platform = Some(1);
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Q".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: vec![crate::campaign::quest::Objective {
+                text: "Reach the bridge".to_string(),
+                goal: Goal::Reach {
+                    x: 120,
+                    y: 84,
+                    range: 6,
+                },
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            }],
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book.clone();
+        state.quest_ui.saved = book;
+        state.quest_ui.selected = Some(100);
+        let markers = vec![crate::project::MapMarker {
+            name: "The old bridge".to_string(),
+            map: "Campaign\\001_liannon".to_string(),
+            cell: (120, 84),
+            radius: 6,
+        }];
+
+        // The Reach step's place is the marker's cell: the combo names it.
+        let output = frame_with(&mut state, egui::vec2(1280.0, 800.0), &markers);
+        assert!(
+            !text_positions(&output, "The old bridge").is_empty(),
+            "the marker is named in the quest editor"
+        );
+
+        // The save-as row asks for a name and hands the place to the shell: the button's
+        // click is driven for real (EDAUD-49 review), the move, the press and the release as
+        // the shell's scripted click arrives.
+        let runner = PanelRunner::new(egui::vec2(1280.0, 800.0));
+        // The name is typed before the settle passes: the press is attributed through the
+        // previous pass's widgets, and a button that is only enabled in the click pass would
+        // never take it.
+        state.quest_ui.marker_name = "The gate meadow".to_string();
+        let _ = runner.pass(&mut state, &markers, Vec::new());
+        let output = runner.pass(&mut state, &markers, Vec::new());
+        let button = text_centers(&output, "Save the place as a marker")
+            .into_iter()
+            .next()
+            .expect("the save-as button is drawn");
+        let _ = runner.click(&mut state, &markers, button);
+        // The frame's ask is drained into the section's own state on the next pass.
+        let _ = runner.pass(&mut state, &markers, Vec::new());
+        let add = state.take_marker_add().expect("the click asks for the add");
+        assert_eq!(add.0, "The gate meadow");
+        assert_eq!(add.1, "Campaign\\001_liannon");
+        assert_eq!(add.2, (120, 84));
+        assert_eq!(add.3, 6);
+    }
+
+    /// EDAUD-49 review: a Reach step that stands on a marker's cell but carries another range
+    /// keeps its own range — the combo names the marker yet writes into the step only when the
+    /// user picks an entry this frame; the campaign stays clean, no edit and no History step.
+    #[test]
+    fn a_reach_step_on_a_markers_cell_keeps_its_range() {
+        use crate::campaign::data::PlatformRow;
+        use crate::campaign::quest::{Goal, Quest, QuestBook};
+
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "Campaign\\001_liannon".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.view = View::Quests;
+        state.quest_ui.platform = Some(1);
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Q".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: vec![crate::campaign::quest::Objective {
+                text: "Reach the bridge".to_string(),
+                goal: Goal::Reach {
+                    x: 120,
+                    y: 84,
+                    range: 4,
+                },
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            }],
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book.clone();
+        state.quest_ui.saved = book;
+        state.quest_ui.selected = Some(100);
+        let markers = vec![crate::project::MapMarker {
+            name: "The old bridge".to_string(),
+            map: "Campaign\\001_liannon".to_string(),
+            cell: (120, 84),
+            radius: 9,
+        }];
+
+        // Several frames: none of them may write the marker's radius into the step.
+        for _ in 0..5 {
+            let _ = frame_with(&mut state, egui::vec2(1280.0, 800.0), &markers);
+        }
+        let goal = state.quest_ui.book.quests[0].objectives[0].goal.clone();
+        let crate::campaign::quest::Goal::Reach { x, y, range } = goal else {
+            panic!("the step stays a Reach");
+        };
+        assert_eq!((x, y, range), (120, 84, 4), "the step keeps its own reach");
+        assert!(
+            !state.quest_ui.dirty(),
+            "the step is not edited behind the user's back"
+        );
+        assert!(
+            state.take_steps().is_empty(),
+            "a silent change is no History step"
+        );
+    }
+
+    /// EDAUD-49 review: two markers may share a cell with different reaches; picking one
+    /// applies its own reach, told apart by their place in the combo's list, not by the cell.
+    /// The picks are driven as real clicks through the opened combo.
+    #[test]
+    fn two_markers_on_one_cell_are_picked_by_their_place_in_the_list() {
+        use crate::campaign::data::PlatformRow;
+        use crate::campaign::quest::{Goal, Quest, QuestBook};
+
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "Campaign\\001_liannon".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.view = View::Quests;
+        state.quest_ui.platform = Some(1);
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Q".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: vec![crate::campaign::quest::Objective {
+                text: "Reach the gate".to_string(),
+                goal: Goal::Reach {
+                    x: 5,
+                    y: 5,
+                    range: 1,
+                },
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            }],
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book.clone();
+        state.quest_ui.saved = book;
+        state.quest_ui.selected = Some(100);
+        let markers = vec![
+            crate::project::MapMarker {
+                name: "Gate A".to_string(),
+                map: "Campaign\\001_liannon".to_string(),
+                cell: (12, 10),
+                radius: 3,
+            },
+            crate::project::MapMarker {
+                name: "Gate B".to_string(),
+                map: "Campaign\\001_liannon".to_string(),
+                cell: (12, 10),
+                radius: 9,
+            },
+        ];
+
+        let runner = PanelRunner::new(egui::vec2(1280.0, 800.0));
+        let _ = runner.pass(&mut state, &markers, Vec::new());
+        let output = runner.pass(&mut state, &markers, Vec::new());
+        // Open the combo: its button carries the step's current name.
+        let combo = text_centers(&output, "a named place")
+            .into_iter()
+            .next()
+            .expect("the marker combo is drawn");
+        let _ = runner.click(&mut state, &markers, combo);
+
+        // The popup lists both markers on the shared cell; pick the second.
+        let output = runner.pass(&mut state, &markers, Vec::new());
+        let gate_b = text_centers(&output, "Gate B (12,10 +9)")
+            .into_iter()
+            .next()
+            .expect("both markers are offered");
+        let _ = runner.click(&mut state, &markers, gate_b);
+
+        let goal = state.quest_ui.book.quests[0].objectives[0].goal.clone();
+        let crate::campaign::quest::Goal::Reach { x, y, range } = goal else {
+            panic!("the step stays a Reach");
+        };
+        assert_eq!(
+            (x, y, range),
+            (12, 10, 9),
+            "the second marker's own reach is applied"
+        );
+    }
+
+    /// EDAUD-49 review: the marker combo offers a Remove beside each entry; its click asks the
+    /// shell to drop that marker from the project, named by its name on its map.
+    #[test]
+    fn a_marker_is_removed_where_it_is_offered() {
+        use crate::campaign::data::PlatformRow;
+        use crate::campaign::quest::{Goal, Quest, QuestBook};
+
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                file: "Campaign\\001_liannon".to_string(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.view = View::Quests;
+        state.quest_ui.platform = Some(1);
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Q".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: vec![crate::campaign::quest::Objective {
+                text: "Reach the gate".to_string(),
+                goal: Goal::Reach {
+                    x: 5,
+                    y: 5,
+                    range: 1,
+                },
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            }],
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book.clone();
+        state.quest_ui.saved = book;
+        state.quest_ui.selected = Some(100);
+        let markers = vec![crate::project::MapMarker {
+            name: "Gate A".to_string(),
+            map: "Campaign\\001_liannon".to_string(),
+            cell: (12, 10),
+            radius: 3,
+        }];
+
+        let runner = PanelRunner::new(egui::vec2(1280.0, 800.0));
+        let _ = runner.pass(&mut state, &markers, Vec::new());
+        let output = runner.pass(&mut state, &markers, Vec::new());
+        let combo = text_centers(&output, "a named place")
+            .into_iter()
+            .next()
+            .expect("the marker combo is drawn");
+        let _ = runner.click(&mut state, &markers, combo);
+
+        // The popup offers the marker with its Remove beside it.
+        let output = runner.pass(&mut state, &markers, Vec::new());
+        let entry = text_centers(&output, "Gate A (12,10 +3)")
+            .into_iter()
+            .next()
+            .expect("the marker is offered");
+        let remove = text_nearest(&output, "Remove", entry)
+            .expect("the Remove sits beside the offered marker");
+        let _ = runner.click(&mut state, &markers, remove);
+        // The frame's ask is drained into the section's own state on the next pass.
+        let _ = runner.pass(&mut state, &markers, Vec::new());
+
+        let removed = state
+            .take_marker_remove()
+            .expect("the click asks the shell to remove");
+        assert_eq!(removed.0, "Gate A");
+        assert_eq!(removed.1, "Campaign\\001_liannon");
+        assert!(state.take_marker_remove().is_none(), "taken once");
+    }
+
+    /// EDAUD-49 review: while the quest's map has no platform row (no map file names the
+    /// marker), the save-as button is disabled with the reason — a marker with an empty map
+    /// file is one no map ever draws. The real click on it does nothing.
+    #[test]
+    fn the_save_as_marker_is_refused_without_a_map_file() {
+        use crate::campaign::data::PlatformRow;
+        use crate::campaign::quest::{Goal, Quest, QuestBook};
+
+        let mut state = CampaignEditState::new();
+        let mut data = CampaignData::default();
+        data.platforms.insert(
+            1,
+            PlatformRow {
+                // The campaign's platform row names no map file: the marker would have
+                // nowhere to sit.
+                file: String::new(),
+                kind: 1,
+                string_id: 0,
+                order: 1,
+            },
+        );
+        state.data = Some(data);
+        state.view = View::Quests;
+        state.quest_ui.platform = Some(1);
+        let mut book = QuestBook::new(901);
+        book.quests.push(Quest {
+            id: 100,
+            name: "Q".to_string(),
+            description: String::new(),
+            main: false,
+            prerequisites: Vec::new(),
+            objectives: vec![crate::campaign::quest::Objective {
+                text: "Reach the gate".to_string(),
+                goal: Goal::Reach {
+                    x: 5,
+                    y: 5,
+                    range: 1,
+                },
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            }],
+            reward: crate::campaign::quest::Reward::default(),
+            title_id: 0,
+            detail_id: 0,
+        });
+        state.quest_ui.book = book.clone();
+        state.quest_ui.saved = book;
+        state.quest_ui.selected = Some(100);
+
+        let runner = PanelRunner::new(egui::vec2(1280.0, 800.0));
+        let _ = runner.pass(&mut state, &[], Vec::new());
+        let output = runner.pass(&mut state, &[], Vec::new());
+        let button = text_centers(&output, "Save the place as a marker")
+            .into_iter()
+            .next()
+            .expect("the save-as button is drawn, disabled");
+        state.quest_ui.marker_name = "Nowhere".to_string();
+        let _ = runner.click(&mut state, &[], button);
+        assert!(
+            state.quest_ui.marker_add.is_none() && state.take_marker_add().is_none(),
+            "a disabled save-as asks for nothing"
+        );
     }
 
     #[test]
@@ -4298,6 +5533,9 @@ mod tests {
     fn a_missing_install_is_an_error_not_a_panic() {
         let mut state = CampaignEditState::new();
         state.load(Path::new("C:\\no\\such\\install"));
+        // The read runs off the UI thread (EDAUD-46); the wait-for-it path applies the error.
+        assert!(state.load_job().is_some());
+        state.follow_load_blocking();
         assert!(state.data.is_none());
         let error = state.error.clone().unwrap_or_default();
         assert!(error.contains("GameData.cff"), "{error}");
@@ -4318,6 +5556,7 @@ mod tests {
         let mut state = CampaignEditState::new();
         state.mod_dir = dir.display().to_string();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         state.open_npc(3260);
         assert_eq!(state.error, None);
         assert_eq!(state.map, Some(63));
@@ -4368,6 +5607,7 @@ mod tests {
         let mut state = CampaignEditState::new();
         state.install = install.clone();
         state.load(Path::new(&install));
+        state.follow_load_blocking();
         assert!(state.error.is_none(), "{:?}", state.error);
         let names: Vec<String> = state.chains.iter().map(|c| c.campaign.clone()).collect();
         // The install's own folders (table 2052 also names cut and test folders); the three
@@ -4442,5 +5682,44 @@ mod tests {
         }
         let output = frame(&mut state);
         assert!(!output.shapes.is_empty());
+    }
+    /// EDAUD-23: a picked cell lands where the asker wanted it - the add-map form's portal cell
+    /// fields, or a quest objective's Reach place.
+    #[test]
+    fn a_picked_cell_lands_in_the_form_that_asked() {
+        let mut state = CampaignEditState::new();
+        // The add-map form's portal cell.
+        state.ask_cell_pick(PickTarget::AddPortalCell);
+        let target = state.take_cell_pick_request().expect("the pick is asked");
+        assert_eq!(target, PickTarget::AddPortalCell);
+        assert!(state.take_cell_pick_request().is_none(), "taken once");
+        state.deliver_cell(PickTarget::AddPortalCell, (12, 34));
+        assert_eq!(state.add.portal_x, "12");
+        assert_eq!(state.add.portal_y, "34");
+
+        // A quest objective's Reach place: a fresh book on a platform with no data, one new
+        // quest, one Reach step.
+        let data = crate::campaign::data::CampaignData::default();
+        state.quest_ui.open(&data, 1);
+        state
+            .quest_ui
+            .apply_step(&data, "new=Reach the gate")
+            .expect("the new quest");
+        state
+            .quest_ui
+            .apply_step(&data, "objective=reach")
+            .expect("the Reach step");
+        let quest = state.quest_ui.selected.expect("the new quest is selected");
+        state.deliver_cell(PickTarget::QuestReach(quest, 0), (40, 50));
+        let q = state.quest_ui.book.quest(quest).expect("the quest");
+        match &q.objectives[0].goal {
+            crate::campaign::quest::Goal::Reach { x, y, .. } => {
+                assert_eq!((*x, *y), (40, 50));
+            }
+            other => panic!("the step is a Reach step, got {other:?}"),
+        }
+        // A step that is no Reach step, or a gone one, refuses with the error line.
+        state.deliver_cell(PickTarget::QuestReach(999, 0), (1, 1));
+        assert!(state.error.is_some());
     }
 }

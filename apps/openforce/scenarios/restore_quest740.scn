@@ -31,8 +31,8 @@ click hud Inventory
 wait 1s
 click charwin page questbook
 wait 1s
-# "The three Magicians" (633), row 4 (the two section headings count as rows): its steps are listed on the right.
-click charwin quest 4
+# "The three Magicians" (633), row 7 (the two section headings and their three empty lines count as rows): its steps are listed on the right.
+click charwin quest 7
 wait 1s
 expect ui.quest_chosen != null
 capture quest740_begun
@@ -40,6 +40,6 @@ setup flag P102_Mage1WonWar on
 wait_until script.quest.740 == 4 within 60s
 wait 2s
 # A solved step stays under its open parent, on the Active tab.
-click charwin quest 4
+click charwin quest 7
 wait 1s
 capture quest740_solved

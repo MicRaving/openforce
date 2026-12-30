@@ -406,8 +406,7 @@ impl World {
     /// store ([`food_store`] within [`crate::rts::economy::STORE_RADIUS`] of the farm, 22) or home (91).
     pub(crate) fn farmer_harvest(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
-        let (race, owner, building, cell) = (f.race, f.owner, f.building, f.cell);
-        let engine_race = self.engine_race(race);
+        let (engine_race, cell) = (self.engine_race(f.race), f.cell);
         let d = self.rts.workers.entry(index).or_default();
         d.phase = d.phase.saturating_add(1);
         if d.phase < FARM_STROKES {
@@ -423,6 +422,21 @@ impl World {
         if let Some(f) = self.figure_mut(index) {
             f.good = harvest_good(engine_race);
         }
+        if !self.farmer_carry(index) {
+            // Draft: with its farm gone the engine leaves the farmer in the harvest job.
+            self.civilian_idle(index);
+        }
+    }
+
+    /// The farmer's walk with its harvest (0x006DF810): a food store of its race within
+    /// [`crate::rts::economy::STORE_RADIUS`] of the farm (22), else home (91) while the farm has
+    /// life; `false` when there is nowhere to go.
+    pub(crate) fn farmer_carry(&mut self, index: u16) -> bool {
+        let Some(f) = self.figure(index) else {
+            return false;
+        };
+        let (race, owner, building) = (f.race, f.owner, f.building);
+        let engine_race = self.engine_race(race);
         let farm = self.rts.records.get(&building).map(|r| r.cell);
         let store = farm.and_then(|c| {
             food_store(engine_race)
@@ -432,7 +446,7 @@ impl World {
         if let Some(store) = store {
             if self.walk_to_building(index, jobs::FARMER_WALK_TO_STORE, store) {
                 self.rts.workers.entry(index).or_default().deliver_to = store;
-                return;
+                return true;
             }
         }
         let alive = self
@@ -442,11 +456,10 @@ impl World {
             .is_some_and(|r| r.health != 0);
         if alive && self.walk_to_building(index, jobs::FARMER_WALK_HOME_HARVEST, building) {
             self.rts.workers.entry(index).or_default().deliver_to = building;
-            return;
+            return true;
         }
-        // Draft: with its farm gone the engine leaves the farmer in the harvest job.
         self.rts.workers.entry(index).or_default().deliver_to = 0;
-        self.civilian_idle(index);
+        false
     }
 
     /// The drop (64, 0x006E8B40): the store or farm walked to gets a load and the owner 10

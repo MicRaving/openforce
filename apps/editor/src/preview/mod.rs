@@ -165,6 +165,28 @@ pub fn clip_label(kind: ClipKind) -> String {
         ClipKind::CarryMagic => "Carrying, magic".to_string(),
         ClipKind::CarryFish => "Carrying the net".to_string(),
         ClipKind::Work(job) => format!("Work (job {job})"),
+        ClipKind::Movie(key) => movie_label(key.job, key.sub),
+    }
+}
+
+/// A library's own row in words: what it is for, and the number the script keys it with.
+fn movie_label(job: u16, sub: u16) -> String {
+    use sf_render::movie_library::job as movie;
+    let what = match job {
+        movie::STRIKE => "Strike",
+        movie::STAB => "Stab",
+        movie::PUNCH => "Punch",
+        movie::AIM => "Aim",
+        movie::SHOOT => "Shoot",
+        movie::MELEE_ABILITY => "Melee ability",
+        movie::STOOP => "Setting down",
+        movie::NOTHING => "Standing with a load",
+        _ => return format!("Job {job} ({sub})"),
+    };
+    if sub == 0 {
+        what.to_string()
+    } else {
+        format!("{what} ({sub})")
     }
 }
 
@@ -193,6 +215,7 @@ fn clip_code(kind: Option<ClipKind>) -> u32 {
         Some(ClipKind::CarryFish) => 19,
         Some(ClipKind::Special(n)) => 20 + u32::from(n),
         Some(ClipKind::Work(job)) => 1000 + u32::from(job),
+        Some(ClipKind::Movie(key)) => 0x1_0000 + (u32::from(key.job) << 8) + u32::from(key.sub),
     }
 }
 
@@ -541,7 +564,8 @@ impl PreviewState {
             };
             ui.label(
                 egui::RichText::new(format!(
-                    "{clips} clip(s) · {duration} · t = {:.2} s",
+                    "{clips} clip{} · {duration} · t = {:.2} s",
+                    crate::ui::widgets::plural_suffix(clips),
                     self.clock
                 ))
                 .small()
@@ -575,8 +599,9 @@ impl PreviewState {
                 if !parts.is_empty() {
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} mesh(es): {}",
+                            "{} mesh{}: {}",
                             parts.len(),
+                            crate::ui::widgets::plural_es(parts.len()),
                             parts.join(", ")
                         ))
                         .small()

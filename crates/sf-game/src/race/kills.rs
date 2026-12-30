@@ -110,6 +110,7 @@ impl World {
         };
         if let Some(f) = self.figure_mut(risen) {
             f.flags &= !crate::spawn::SPAWN_FLAG;
+            f.raised = true;
         }
         self.handlers.spell_table.raised.insert(risen);
     }

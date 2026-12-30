@@ -32,8 +32,13 @@ const CHUNK_XDATA: u16 = 0x18;
 /// its reader (0x0071CFF0) appends the ids it finds and leaves the vector empty when there is no
 /// chunk.
 pub const CHUNK_FIELDS: u16 = 0x29;
+/// Where a figure record keeps its current job's id.
+const JOB_ID: usize = 521;
 /// Where a job record keeps its x-data key (the current job at figure record +521, key at +26).
-const JOB_XDATA_KEY: usize = 521 + 26;
+const JOB_XDATA_KEY: usize = JOB_ID + 26;
+/// The jobs whose x-data group (0x00BCA1D0, group 0x21) holds the slot index: the walk to a
+/// monument under attack (8) and the blow (40).
+const SLOT_JOBS: [u16; 2] = [8, 40];
 
 /// The x-data keys of a worker (0x006EF320, 0x006EF1B0, 0x006F1EF0): 3/4 the work area,
 /// `0x1A` the object, 5 the phase, `0x0E` the work done, `0x0F` the forester's/farmer's place in
@@ -48,7 +53,8 @@ mod xkey {
     pub const DELIVER: u8 = 0x10;
     pub const OBJECT: u8 = 0x1A;
     /// The slot index a claiming figure holds on a special (0x0070094A in the claim 0x006DEB30
-    /// and its sibling 0x006DEA40; no routine clears it).
+    /// and its sibling 0x006DEA40). A key of the x-data group of the jobs 8 and 40, dropped with
+    /// it (SAVE-01-71); the engine has no reader of it.
     pub const SLOT: u8 = 0x2E;
     /// A building's loads delivered and not worked yet (0x006DA230 / 0x006D89D0).
     pub const LOADS: u8 = 0x28;
@@ -126,6 +132,13 @@ pub(crate) fn assign_worker_keys(
         let key = word16(&saved.image, JOB_XDATA_KEY);
         if key != 0 && in_source.contains(&key) && !claimed.contains(&key) {
             claimed.insert(key);
+            continue;
+        }
+        // A source figure with no key whose worker data is what the load derives from its job
+        // (`adopt_loaded_workers`) needs no packet: the original leaves key 0 for a worker job
+        // target that is not progress (a woodcutter's search 23 or walk home 27, a stonecutter's
+        // 32/36, a shrine's 55), so an unchanged resave keeps its record and x-data bytes.
+        if key == 0 && crate::extras::derived_by_load(world, *figure, data) {
             continue;
         }
         // The world's worker data for the figure: an area, a chosen object, chain progress, the
@@ -597,6 +610,9 @@ struct PlayerAt {
     producers: usize,
     /// The two army levels (`+0x14F + side`).
     army: usize,
+    /// The monument list (`+0x151`, object ids, 0x006A1700): the span of its `u16` count and
+    /// words.
+    monuments: (usize, usize),
     /// The resource-bank flags byte (`+0x131`): bit 0 the light races' bank, bit 1 the dark ones'.
     bank: usize,
     /// The five hero figure words (`+0xC5`, HERO-01-10).
@@ -606,6 +622,9 @@ struct PlayerAt {
     /// The upgrade list (`+0x165`, `{u16 id, u8 flag}` entries, RTS-01-37): the span of its
     /// `u16` count and entries (writer 0x006A4720, the list's byte length `/ 3`).
     upgrades: (usize, usize),
+    /// The midnight list (`+0x171`, the vector of 8-byte respawn records, WORLD-01-5): the span
+    /// of its `u16` count and entries (writer 0x006A4720, reader 0x006A2F40).
+    midnight: (usize, usize),
 }
 
 /// The engine race rows of the production counters (`+0x139`, rows 0..=6). A faction's races
@@ -814,8 +833,10 @@ fn player_layout(payload: &[u8]) -> Result<Vec<PlayerAt>, SaveGameError> {
             r.take(COUNTER_RACES * COUNTER_CATEGORIES + 1)?;
             let army = r.at;
             r.take(2)?;
+            let monuments_from = r.at;
             let n = r.u16()?;
             r.take(usize::from(n) * 2)?;
+            let monuments = (monuments_from, r.at);
             let m = r.u16()?;
             for _ in 0..m {
                 r.u16()?;
@@ -827,7 +848,9 @@ fn player_layout(payload: &[u8]) -> Result<Vec<PlayerAt>, SaveGameError> {
             r.take(usize::from(n3) * 3)?;
             let upgrades = (upgrades_from, r.at);
             let n8 = r.u16()?;
+            let midnight_from = r.at - 2;
             r.take(usize::from(n8) * 8)?;
+            let midnight = (midnight_from, r.at);
             let power = r.at;
             r.take(8 + 2 + 7)?;
             Some(PlayerAt {
@@ -837,10 +860,12 @@ fn player_layout(payload: &[u8]) -> Result<Vec<PlayerAt>, SaveGameError> {
                 power,
                 producers,
                 army,
+                monuments,
                 bank,
                 heroes,
                 names,
                 upgrades,
+                midnight,
             })
         })()
         .ok_or_else(|| bad("0x15 player record cut short"))?;
@@ -925,6 +950,87 @@ pub fn read_banks(payload: &[u8]) -> Result<BTreeMap<u16, u8>, SaveGameError> {
         let bits = payload.get(p.bank).copied().unwrap_or(0) & 3;
         if bits != 0 {
             out.insert(p.slot, bits);
+        }
+    }
+    Ok(out)
+}
+
+/// Every player's midnight list (WORLD-01-5, the player record's `+0x171` vector): the slots
+/// that hold at least one entry, each with its `{unit, row, x, y}` records in list order.
+pub type MidnightLists = BTreeMap<u16, Vec<sf_game::midnight::MidnightRecord>>;
+
+/// The object ids of a player's monument list (`+0x151`).
+fn monument_words(payload: &[u8], (from, to): (usize, usize)) -> Vec<u16> {
+    payload
+        .get(from + 2..to)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|w| u16::from_le_bytes(*w))
+        .collect()
+}
+
+/// Read every player's monument list (`+0x151`), in the save's order: `(player, object)`. A
+/// bindstone stands in the list of every player that bound to it, whoever holds it (0x006BAFB0).
+pub fn read_monument_lists(payload: &[u8]) -> Result<Vec<(u16, u16)>, SaveGameError> {
+    Ok(player_layout(payload)?
+        .iter()
+        .flat_map(|p| {
+            monument_words(payload, p.monuments)
+                .into_iter()
+                .map(|object| (p.slot, object))
+        })
+        .collect())
+}
+
+/// The monument list a save writes for `player`: the source's entries in their order without the
+/// ones the world gave up, then the new ones. An id that names no monument of this world stays.
+fn monument_list_now(world: &World, player: u16, source: &[u16]) -> Vec<u16> {
+    let listed: Vec<u16> = world
+        .rts
+        .monuments
+        .iter()
+        .filter(|(_, m)| {
+            world
+                .claimed_monuments
+                .iter()
+                .any(|c| c.player == player && c.cell == m.cell)
+        })
+        .map(|(object, _)| *object)
+        .collect();
+    let mut now: Vec<u16> = source
+        .iter()
+        .copied()
+        .filter(|o| listed.contains(o) || !world.rts.monuments.contains_key(o))
+        .collect();
+    for object in listed {
+        if !now.contains(&object) {
+            now.push(object);
+        }
+    }
+    now
+}
+
+/// Read every player's midnight list (reader 0x006A2F40: a `u16` count then the 8-byte records).
+pub fn read_midnight_lists(payload: &[u8]) -> Result<MidnightLists, SaveGameError> {
+    let mut out: MidnightLists = BTreeMap::new();
+    for p in player_layout(payload)? {
+        let (from, _to) = p.midnight;
+        let n = usize::from(word16(payload, from));
+        let mut records = Vec::with_capacity(n.min(64));
+        for k in 0..n {
+            let at = from + 2 + k * 8;
+            let bytes = payload
+                .get(at..at + 8)
+                .ok_or_else(|| bad("0x15 midnight list cut short"))?;
+            match sf_game::midnight::MidnightRecord::from_bytes(bytes) {
+                Some(r) => records.push(r),
+                None => return Err(bad("0x15 midnight record cut short")),
+            }
+        }
+        if !records.is_empty() {
+            out.insert(p.slot, records);
         }
     }
     Ok(out)
@@ -1052,6 +1158,20 @@ pub fn patch_players(payload: &[u8], world: &World) -> Result<Vec<u8>, SaveGameE
             renames.push((p.names.0, p.names.1, list.concat()));
         }
     }
+    // The monument lists (`+0x151`, CAMPAIGN-01-15): rewritten only where the world's differs.
+    for p in &layout {
+        let source = monument_words(payload, p.monuments);
+        let now = monument_list_now(world, p.slot, &source);
+        if source != now {
+            let mut bytes = Vec::with_capacity(2 + now.len() * 2);
+            let n = u16::try_from(now.len()).unwrap_or(u16::MAX);
+            bytes.extend_from_slice(&n.to_le_bytes());
+            for object in &now {
+                bytes.extend_from_slice(&object.to_le_bytes());
+            }
+            renames.push((p.monuments.0, p.monuments.1, bytes));
+        }
+    }
     // The upgrade lists (RTS-01-37): rewritten only where the world's list differs from the
     // source's, so an unchanged save keeps its bytes.
     for p in &layout {
@@ -1063,6 +1183,24 @@ pub fn patch_players(payload: &[u8], world: &World) -> Result<Vec<u8>, SaveGameE
                 p.upgrades.1,
                 crate::upgradesave::write_list(&now),
             ));
+        }
+    }
+    // The midnight lists (WORLD-01-5): rewritten only where the world's list differs from the
+    // source's (a `u16` count then the 8-byte records, writer 0x006A4720).
+    for p in &layout {
+        let source = read_midnight_lists(payload)
+            .ok()
+            .and_then(|m| m.get(&p.slot).cloned())
+            .unwrap_or_default();
+        let now = world.rts.midnight.get(&p.slot).cloned().unwrap_or_default();
+        if source != now {
+            let mut bytes = Vec::with_capacity(2 + now.len() * 8);
+            let n = u16::try_from(now.len()).unwrap_or(u16::MAX);
+            bytes.extend_from_slice(&n.to_le_bytes());
+            for record in &now {
+                bytes.extend_from_slice(&record.to_bytes());
+            }
+            renames.push((p.midnight.0, p.midnight.1, bytes));
         }
     }
     renames.sort_by_key(|r| r.0);
@@ -1333,7 +1471,10 @@ const QUEUE_ENTRY: usize = 9;
 /// The production queues (`0x21` v2, the object manager's queue map `+0x4C010`, writer
 /// 0x0071DB20): `u16 count`, then per monument `{u16 object, u16 n, n x 9 bytes}`; an entry is
 /// `{u16 figure, u16 creature, u16 unit, u8 tag, u16 0}` (pushed by 0x0071C440 from the queue
-/// commands 0x006BA2A0 / 0x006BB290; unit 0 is a worker). An empty payload is an empty map.
+/// commands 0x006BA2A0 / 0x006BB290; unit 0 is a worker). An avatar on its way back has creature
+/// and unit 0 and its wait in ticks in the last word (0x006BA730, CAMPAIGN-01-16c); the reader
+/// gives the word to every entry as [`ProductionItem::Avatar`] when it is set, and the figure's
+/// kind decides (`apply`). An empty payload is an empty map.
 pub fn read_queues(payload: &[u8]) -> Result<BTreeMap<u16, Vec<Production>>, SaveGameError> {
     let mut out = BTreeMap::new();
     if payload.is_empty() {
@@ -1351,7 +1492,9 @@ pub fn read_queues(payload: &[u8]) -> Result<BTreeMap<u16, Vec<Production>>, Sav
             queue.push(Production {
                 figure: word16(e, 0),
                 creo: word16(e, 2),
-                item: if unit == 0 {
+                item: if unit == 0 && word16(e, 7) != 0 {
+                    ProductionItem::Avatar(word16(e, 7))
+                } else if unit == 0 {
                     ProductionItem::Worker
                 } else {
                     ProductionItem::Unit(unit)
@@ -1383,14 +1526,18 @@ pub fn write_queues(world: &World) -> Vec<u8> {
         w.extend_from_slice(&n.to_le_bytes());
         for p in &m.queue {
             let unit = match p.item {
-                ProductionItem::Worker | ProductionItem::Hero(_) => 0,
+                ProductionItem::Worker | ProductionItem::Hero(_) | ProductionItem::Avatar(_) => 0,
                 ProductionItem::Unit(u) => u,
+            };
+            let ticks = match p.item {
+                ProductionItem::Avatar(ticks) => ticks,
+                _ => 0,
             };
             w.extend_from_slice(&p.figure.to_le_bytes());
             w.extend_from_slice(&p.creo.to_le_bytes());
             w.extend_from_slice(&unit.to_le_bytes());
             w.push(p.tag);
-            w.extend_from_slice(&0u16.to_le_bytes());
+            w.extend_from_slice(&ticks.to_le_bytes());
         }
     }
     w
@@ -1575,10 +1722,7 @@ pub fn apply_collecting(dump: &sf_save::Dump, world: &mut World) -> Vec<String> 
                     .into_iter()
                     .filter(|(_, s)| s.amounts.iter().flatten().any(|a| *a != 0))
                     .collect();
-                world.rts.power = power
-                    .into_iter()
-                    .filter(|(_, p)| *p != (10_000, 10_000))
-                    .collect();
+                world.rts.power = power.into_iter().collect();
             }
             Err(e) => problems.push(format!("the players' goods and power: {e}")),
         }
@@ -1617,6 +1761,12 @@ pub fn apply_collecting(dump: &sf_save::Dump, world: &mut World) -> Vec<String> 
                     .collect();
             }
             Err(e) => problems.push(format!("the players' upgrades: {e}")),
+        }
+        // The midnight lists (WORLD-01-5): a player record carries its own; only non-empty ones
+        // are kept, as the world's table holds no entry for an empty list.
+        match read_midnight_lists(&c.payload) {
+            Ok(lists) => world.rts.midnight = lists,
+            Err(e) => problems.push(format!("the players' midnight lists: {e}")),
         }
     }
     world.rts.upgrading = dump
@@ -1676,6 +1826,22 @@ pub fn apply_collecting(dump: &sf_save::Dump, world: &mut World) -> Vec<String> 
         for object in missing_exit {
             world.reset_monument_exit(object);
         }
+        // The players' own lists hold more than the owners above: a bindstone another clan holds
+        // stands in the list of each player that bound to it (CAMPAIGN-01-15).
+        let lists = dump
+            .chunk(CHUNK_PLAYERS, 0)
+            .filter(|c| c.version == 23 && !is_template_player_record(&c.payload))
+            .map_or_else(Vec::new, |c| {
+                read_monument_lists(&c.payload).unwrap_or_else(|e| {
+                    problems.push(format!("the players' monument lists: {e}"));
+                    Vec::new()
+                })
+            });
+        for (player, object) in lists {
+            if let Some(cell) = world.rts.monuments.get(&object).map(|m| m.cell) {
+                world.add_claimed_monument(player, object, cell);
+            }
+        }
     }
     if let Some(c) = dump
         .chunk(CHUNK_PLAYERS, 0)
@@ -1701,6 +1867,13 @@ pub fn apply_collecting(dump: &sf_save::Dump, world: &mut World) -> Vec<String> 
                         world.heroes.summoned.iter().find(|(_, f)| **f == p.figure)
                     {
                         p.item = ProductionItem::Hero(*k);
+                    } else if let ProductionItem::Avatar(_) = p.item {
+                        let avatar = world
+                            .figure(p.figure)
+                            .is_some_and(|f| f.job.task == sf_game::figure::KIND_AVATAR);
+                        if !avatar {
+                            p.item = ProductionItem::Worker;
+                        }
                     }
                     p
                 })
@@ -1894,6 +2067,39 @@ fn clear_lost_footprints(world: &mut World, live: &BTreeMap<u16, BuildingRecord>
     }
 }
 
+/// Take the slot index (key `0x2E`) out of the packets of the figures that left its x-data group:
+/// a job change to a job of another group removes the old job's keys (0x006DF6E0 with 0x00753EF0,
+/// SAVE-01-71). `source` is the save the packets come from; a figure it did not have in one of
+/// [`SLOT_JOBS`] keeps its bytes.
+fn drop_left_slots(
+    payload: &mut [u8],
+    source: &sf_game::savegame::FigureStream,
+    world: &World,
+    holders: &BTreeMap<u16, u16>,
+) {
+    let offsets = packet_offsets(payload);
+    for (figure, saved) in &source.records {
+        let in_group = |job: u16| SLOT_JOBS.contains(&job);
+        if !in_group(word16(&saved.image, JOB_ID))
+            || holders.contains_key(figure)
+            || world.figure(*figure).is_some_and(|f| in_group(f.job.id.0))
+        {
+            continue;
+        }
+        let Some(&at) = offsets.get(&word16(&saved.image, JOB_XDATA_KEY)) else {
+            continue;
+        };
+        let Some(k) = (0..6).find(|k| payload.get(at + 4 + k) == Some(&xkey::SLOT)) else {
+            continue;
+        };
+        for at in [at + 4 + k, at + 10 + 2 * k, at + 11 + 2 * k] {
+            if let Some(b) = payload.get_mut(at) {
+                *b = 0;
+            }
+        }
+    }
+}
+
 /// The x-data chunk with the loaded workers' values written over the source's, a packet added
 /// for every worker and corpse the source had none for (`added`: key to its 32 bytes, from
 /// [`worker_packets`] and [`corpse_packets`]), beside the buildings' loads, feeds and work flag.
@@ -1987,10 +2193,9 @@ pub fn patch_xdata(
         };
         put_progress(&mut out, at, xkey::MEAT, meat);
     }
-    // The slot a claiming figure holds: the claim 0x006DEB30 writes the cell's index (0x0070094A)
-    // and nothing clears it, so a figure that left keeps the source's value and a figure that
-    // holds one now gets the key written (added when its packet had none - a claim after the
-    // source save).
+    // The slot a claiming figure holds: the claim 0x006DEB30 writes the cell's index (0x0070094A).
+    // A figure that holds one now gets the key written (added when its packet had none - a claim
+    // after the source save); one that left loses it in [`drop_left_slots`].
     for (figure, key) in written {
         let Some(index) = holders.get(figure) else {
             continue;
@@ -2071,7 +2276,16 @@ pub(crate) fn edits(
         .filter(|c| {
             c.version == 3 && !(world.rts.workers.is_empty() && world.rts.records.is_empty())
         })
-        .map(|c| patch_xdata(&c.payload, world, written, added, &holders));
+        .map(|c| {
+            let mut out = patch_xdata(&c.payload, world, written, added, &holders);
+            if let Some(source) = dump
+                .chunk(CHUNK_FIGURES, 0)
+                .and_then(|c| sf_game::savegame::FigureStream::parse(&c.payload).ok())
+            {
+                drop_left_slots(&mut out, &source, world, &holders);
+            }
+            out
+        });
     out.extend(crate::depositsave::edits(
         dump, world, xdata, dropped, deposits,
     ));
@@ -2136,6 +2350,62 @@ pub(crate) fn edits(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// A source worker whose data the load derives from its job (a woodcutter's search or walk
+    /// home, a stonecutter's, a shrine's) keeps its key 0 and gets no x-data packet; once the
+    /// job no longer explains the data, a key is given.
+    #[test]
+    fn a_derived_worker_keeps_its_missing_xdata_key() {
+        let mut world = World::new(
+            sf_game::MapGrid::flat(32),
+            sf_game::JobTable::from_millis(&[]),
+        );
+        world.insert(
+            1,
+            sf_game::Figure {
+                owner: 1,
+                cell: sf_game::Cell::new(5, 5),
+                job: sf_game::JobRecord {
+                    id: sf_game::JobId(27),
+                    task: 2,
+                    target: sf_game::JobTarget {
+                        kind: 3,
+                        index: 40,
+                        x: 0,
+                        y: 0,
+                    },
+                    walk_to: (5, 5),
+                    ..sf_game::JobRecord::default()
+                },
+                ..sf_game::Figure::default()
+            },
+        );
+        world.adopt_loaded_workers();
+        let mut stream = sf_game::savegame::FigureStream {
+            max_used: 1,
+            records: BTreeMap::from([(1, sf_game::savegame::SavedFigure::blank())]),
+        };
+        let added = assign_worker_keys(
+            &mut stream,
+            Some(&[0, 0]),
+            Some(&BTreeSet::new()),
+            0,
+            &world,
+        );
+        assert!(added.is_empty(), "a job-derived worker takes no packet");
+        assert_eq!(word16(&stream.records[&1].image, JOB_XDATA_KEY), 0);
+        // The job no longer names the work: the worker data is progress and takes a key.
+        world.figure_mut(1).unwrap().job.target = sf_game::JobTarget::default();
+        let added = assign_worker_keys(
+            &mut stream,
+            Some(&[0, 0]),
+            Some(&BTreeSet::new()),
+            0,
+            &world,
+        );
+        assert_eq!(added, vec![(1, 1)]);
+        assert_eq!(word16(&stream.records[&1].image, JOB_XDATA_KEY), 1);
+    }
 
     #[test]
     fn a_building_record_round_trips() {
@@ -2287,5 +2557,38 @@ mod template_record_tests {
             assert!(player_layout(short).is_err());
             assert!(!is_template_player_record(short));
         }
+    }
+
+    /// WORLD-01-5: a pending midnight entry rides in the player record of chunk `0x15` (the
+    /// vector `+0x171`, writer 0x006A4720 / reader 0x006A2F40) and survives the patch in both
+    /// directions; the layout stays readable for the original's reader.
+    #[test]
+    fn a_midnight_list_round_trips_through_the_players_chunk() {
+        let entry = sf_game::midnight::MidnightRecord {
+            unit: 0x50F,
+            creature: 0x1F4,
+            cell: sf_game::Cell::new(10, 10),
+        };
+        let payload = new_player_chunk(100, "HERO", 7);
+        // A new game's list is empty: the count word sits where the layout says.
+        let at = player_layout(&payload).unwrap()[0].midnight.0;
+        assert_eq!(word16(&payload, at), 0);
+        let mut world = World::new(
+            sf_game::MapGrid::flat(8),
+            sf_game::JobTable::from_millis(&[]),
+        );
+        world.rts.midnight.insert(1, vec![entry]);
+        let patched = patch_players(&payload, &world).unwrap();
+        let back = read_midnight_lists(&patched).unwrap();
+        assert_eq!(back.get(&1).map(Vec::as_slice), Some(&[entry][..]));
+        // The engine's record layout: unit, creature row, x, y, little-endian.
+        let (from, to) = player_layout(&patched).unwrap()[0].midnight;
+        assert_eq!(to - from, 2 + 8, "one entry");
+        assert_eq!(&patched[from + 2..from + 4], &0x50Fu16.to_le_bytes());
+        assert_eq!(&patched[from + 4..from + 6], &0x1F4u16.to_le_bytes());
+        assert_eq!(&patched[from + 6..from + 8], &10u16.to_le_bytes());
+        // Patching an up-to-date save changes nothing.
+        let repatched = patch_players(&patched, &world).unwrap();
+        assert_eq!(repatched, patched);
     }
 }

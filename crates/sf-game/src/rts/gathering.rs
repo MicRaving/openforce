@@ -89,9 +89,15 @@ impl World {
     /// deposit's standing place, figures ignored (0x006CF558), has at most [`ROUTE_STEPS`] steps.
     /// No route is the engine's -1, which fails the same unsigned test.
     pub(crate) fn deposit_route(&self, from: Cell, place: Cell) -> bool {
+        self.route_within(from, place, ROUTE_STEPS)
+    }
+
+    /// Whether a route from `from` to `place`, figures ignored (0x006CF558), has at most `steps`
+    /// steps.
+    pub(crate) fn route_within(&self, from: Cell, place: Cell, steps: u32) -> bool {
         crate::path::Search::new(&self.grid, |_| None)
             .steps(from, place)
-            .is_some_and(|n| n <= ROUTE_STEPS)
+            .is_some_and(|n| n <= steps)
     }
 
     /// The gatherer's search (51, 0x006EABD0, every 2000 ms): an elf's gatherer whose building
@@ -175,7 +181,7 @@ impl World {
     /// (0x1A within 25 of its building, 66) or home (61).
     pub(crate) fn gatherer_work(&mut self, index: u16) {
         let Some(f) = self.figure(index) else { return };
-        let (kind, race, owner, building) = (f.job.task, f.race, f.owner, f.building);
+        let kind = f.job.task;
         let data = self.rts.workers.get(&index).copied().unwrap_or_default();
         if data.phase == 0 {
             let add = stroke_work(kind) * GATHER_FACTOR.0 / GATHER_FACTOR.1;
@@ -197,6 +203,19 @@ impl World {
         if let Some(f) = self.figure_mut(index) {
             f.good = good::FRUIT;
         }
+        if !self.gatherer_carry(index) {
+            self.civilian_idle(index);
+        }
+    }
+
+    /// The gatherer's walk with its fruit (0x006DFC70): the elves' food store within 25 of its
+    /// building (66), else home (61) while the building has life; `false` when there is nowhere
+    /// to go.
+    pub(crate) fn gatherer_carry(&mut self, index: u16) -> bool {
+        let Some(f) = self.figure(index) else {
+            return false;
+        };
+        let (race, owner, building) = (f.race, f.owner, f.building);
         let home = self.rts.records.get(&building).map(|r| r.cell);
         let store = home
             .filter(|_| self.engine_race(race) == 3)
@@ -204,7 +223,7 @@ impl World {
         if let Some(store) = store {
             if self.walk_to_building(index, jobs::GATHERER_WALK_TO_STORE, store) {
                 self.rts.workers.entry(index).or_default().deliver_to = store;
-                return;
+                return true;
             }
         }
         let alive = self
@@ -214,10 +233,10 @@ impl World {
             .is_some_and(|r| r.health != 0);
         if alive && self.walk_to_building(index, jobs::GATHERER_WALK_HOME, building) {
             self.rts.workers.entry(index).or_default().deliver_to = building;
-            return;
+            return true;
         }
         self.rts.workers.entry(index).or_default().deliver_to = 0;
-        self.civilian_idle(index);
+        false
     }
 
     /// The drop (67, 0x006EA8D0): the fruit is delivered as 10 food (the store or home gets a
@@ -321,7 +340,7 @@ impl World {
         let Some(f) = self.figure(index) else { return };
         let (carried, owner, race) = (f.good, f.owner, f.race);
         if carried != 0 {
-            self.add_good(owner, race, carried, DELIVERY);
+            self.add_good(index, owner, race, carried, DELIVERY);
             if let Some(f) = self.figure_mut(index) {
                 f.good = 0;
             }

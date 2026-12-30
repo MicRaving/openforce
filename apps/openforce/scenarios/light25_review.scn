@@ -9,6 +9,7 @@
 #   3. night (23:00) over the lake from its south bank: the moon and the sky on the water, the
 #      light list's share on the surface (RENDER-02-08, round 48's water half);
 #   4. the same night, the world portal's own light (470,340) across the water's edge.
+# owner-review: cast shadows at noon and moon and light reflections on the night water
 set covers render
 set windowmode borderless
 set autostart on
@@ -51,13 +52,14 @@ capture review_night_lake
 
 # State 4 - the same night with an orc titan's own `Titan` fire (unit 1047) on the south bank:
 # the effect's light is what a lit-water capture needs (RENDER-02-08, the water's half of the light
-# list), but our effect list stands at 0 here - printed - so the state documents the open item: no
-# light source reaches the water in a scenario the DSL can aim. Run with `OPENFORCE_LIGHTING=new`
+# list). The titan stands at cell (333, 251), renderer (466, 352), in the view's middle. Run with `OPENFORCE_LIGHTING=new`
 # for the Modern light; the water's own term reads the same list in either mode.
-setup spawn 1047 466 352 1 1
+setup spawn 1047 333 251 1 1
 view 466.0,36.0,372.0,466.0,26.0,344.0
 wait 3s
 print render.effects.light_summary
+# expect: the titan of state 4 does not burn; source: header (state 4), EFFECT-02 (unit 1047 -> 2004)
+expect render.effects.named contains "Titan"
 wait 22s
 capture review_night_lit_water
 

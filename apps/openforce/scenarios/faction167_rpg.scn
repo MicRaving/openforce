@@ -1,0 +1,31 @@
+# faction167_rpg: an RPG map has no race monuments, so its stage has no Race column even while a
+# faction mod is enabled (FACTION-02-4, owner 2026-12-22). The next map of the list has it.
+#
+# prepare cargo test -p editor --bin editor generate_two_race_fixture -- --ignored
+# Run: cargo xtask scenarios --only faction167_rpg --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 900
+set mods target/faction167/mods_faction167
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+# The first row of the list.
+click canvas 450 235
+wait 1s
+expect lobby.map == Coop_01_rpg
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+# Where the Race box of the first seat stands on the other maps: nothing opens.
+click canvas 384 195
+wait 1s
+expect lobby.open == None
+capture faction167_rpg_stage

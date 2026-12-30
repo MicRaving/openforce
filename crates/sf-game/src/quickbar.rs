@@ -20,7 +20,10 @@ use crate::heroes::HERO_SLOTS;
 use crate::spellmemory::MEMORY_SLOTS;
 use crate::World;
 
-/// Entries of a hero column (the tables of pages 11..=15, `0x00975800`).
+/// Entries of a hero column (the tables of pages 11..=15, `0x00975800`). Nothing adds a spell
+/// behind them: the column's walk over the figure's 15 action slots (`0x00964E83`) finds only the
+/// weapon actions on a rune hero, which is created as kind 9 (`0x006BA390`) and armed by
+/// `0x006FF9F5` - the unit row's spells go to unit figures alone (`0x00700C45`, QUICKSPELL-01-11).
 pub const HERO_QUICK_ENTRIES: usize = 3;
 
 /// One column of the bar: the spell items (0 = empty) of a character's memory.

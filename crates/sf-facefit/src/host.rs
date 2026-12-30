@@ -313,7 +313,12 @@ pub fn fit_splits(drawn_edge: f32, preview_edge: f32) -> u32 {
 }
 
 /// `surface` split flatly `splits` times per edge with its vertex normals recomputed: the same
-/// shape and UVs, that many times denser, its normals the finer surface's (FACE-02-40).
+/// shape and UVs, that many times denser, its normals the finer surface's (FACE-02-40), on the
+/// side `surface`'s are on (lane face166). The game's meshes wind their triangles inwards;
+/// recomputed from the winding alone the normals pointed into the head on every HD host, so no
+/// rule that asks whether the host faces the skin's way held: [`crate::fit`] cut the skin off
+/// round the eyes wherever its border was far enough off to look, and the host's own face stayed
+/// drawn over them.
 fn densified(surface: &Surface, splits: u32) -> Surface {
     let n = splits.max(1);
     if n == 1 {
@@ -321,7 +326,20 @@ fn densified(surface: &Surface, splits: u32) -> Surface {
     }
     let chosen = vec![true; surface.triangles.len()];
     let mut out = surface.refined_subset(&chosen, n);
+    // The splits' interpolated normals say which side is out.
+    let side = std::mem::take(&mut out.normals);
     out.normals = vertex_normals(&out.positions, &out.triangles);
+    let agree: f32 = out
+        .normals
+        .iter()
+        .zip(&side)
+        .map(|(n, s)| v3::dot(*n, *s).signum())
+        .sum();
+    if agree < 0.0 {
+        for n in &mut out.normals {
+            *n = v3::scale(*n, -1.0);
+        }
+    }
     out
 }
 
@@ -787,6 +805,23 @@ mod tests {
         }
         // Split once, the surface is the same object.
         assert_eq!(densified(&drawn, 1).triangles, drawn.triangles);
+    }
+
+    /// Lane face166: a drawn surface wound inwards, with its normals turned out the way
+    /// [`Host::use_hd`] turns them, keeps them out when it is split.
+    #[test]
+    fn the_fit_surface_faces_the_way_the_drawn_one_does() {
+        let mut drawn = ridge();
+        for n in &mut drawn.normals {
+            *n = n.map(|x| -x);
+        }
+        let out = drawn.normals.first().copied().unwrap_or_default();
+        for splits in 1..=3 {
+            for n in &densified(&drawn, splits).normals {
+                let along = sf_face::v3::dot(*n, out);
+                assert!(along > 0.99, "{splits} splits: {n:?} against {out:?}");
+            }
+        }
     }
 
     #[test]

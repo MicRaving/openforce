@@ -95,9 +95,6 @@ enum Slot {
     Objects,
     /// The whole body of a `Talk`.
     Talk,
-    /// The access byte of a `TransferItem`: bit 0 set when argument 0 is non-zero, bit 1 when
-    /// argument 1 is.
-    ItemAccess,
 }
 
 struct Spec {
@@ -110,8 +107,7 @@ struct Spec {
 }
 
 use Slot::{
-    Bd, Hs, Int, ItemAccess, Kind, Objects, Owner, Str, Talk as TalkBody, Units, Wc, Wd, Wf, Wi, B,
-    H, T, W,
+    Bd, Hs, Int, Kind, Objects, Owner, Str, Talk as TalkBody, Units, Wc, Wd, Wf, Wi, B, H, T, W,
 };
 
 macro_rules! spec {
@@ -228,6 +224,10 @@ static SPECS: &[Spec] = &[
     ),
     // PlayerCashRequest: ctor 0x008DFB80 (one word); Lua ctor 0x008DFC20 (CopperPieces).
     spec!(22, "PlayerCashRequest", cond, 60, [W(0)]),
+    // PlayerHasAttrib: ctor 0x008DFE70 stores Stat, Value and BaseStatOnly at +0x20..+0x28
+    // (three words, default interval 0x3c = 60); Lua ctor 0x008C7A30
+    // (GdsConditions.lua:1009: Stat, Value, BaseStatOnly). Rest239: was missing from SPECS.
+    spec!(29, "PlayerHasAttrib", cond, 60, [W(0), W(1), W(2)]),
     // PlayerHasSkill: ctor 0x008E0130 (three words); Lua ctor 0x008E01F0 (Skill, Spec, Level).
     spec!(30, "PlayerHasSkill", cond, 60, [W(0), W(1), W(2)]),
     // RTSUnitExists: ctor 0x008E0430 (three words); Lua ctor 0x008E04F0 (UnitId, Amount,
@@ -318,12 +318,9 @@ static SPECS: &[Spec] = &[
     spec!(22, "FigureSetDialogFlag", act, [W(0), W(1)]),
     spec!(23, "QuestBegin", act, [W(0), W(1)]),
     spec!(24, "QuestSolve", act, [W(0), W(1)]),
-    spec!(
-        26,
-        "TransferItem",
-        act,
-        [Wc(0), H(0), H(1), ItemAccess, H(3)]
-    ),
+    // The byte is the script's `Flag` as it stands (0x008D5070 stores it, 0x008DC710 writes it):
+    // an `Exchange` without a give item stays an `Exchange`, which does nothing (0x0062C7A0).
+    spec!(26, "TransferItem", act, [Wc(0), H(0), H(1), B(2), H(3)]),
     // The byte is the script's `Flag` (Take 1 / Give 2): read back as argument 1, a restored
     // reward keeps its direction (playtest T11; before, the byte was a constant and skipped).
     spec!(27, "TransferMoney", act, [W(0), B(1)]),
@@ -353,6 +350,14 @@ static SPECS: &[Spec] = &[
     // the body the class's save constructor's order (CAMPAIGN-MAPS).
     // AiChangeGoal: ctor 0x008D2470 (B B); Lua ctor 0x008D24E0 (Clan, Goal).
     spec!(3, "AiChangeGoal", act, [B(0), B(1)]),
+    // AttackWave: ctor 0x008D2580 reads three bytes (SourceRace, TargetRace, Percent); Lua ctor
+    // 0x008C0690 takes the same three (GdsActions.lua:528). Rest239: was missing from SPECS.
+    spec!(4, "AttackWave", act, [B(0), B(1), B(2)]),
+    // FigureSetAnimType: ctor 0x008D3790 stores the npc word and the animation-type byte; Lua
+    // ctor 0x008C49A0 (Npc, Type).
+    spec!(21, "FigureSetAnimType", act, [W(0), B(1)]),
+    // AddBindPoint: ctor 0x008D2440 stores the two u16s; Lua ctor 0x008C02F0 (X, Y).
+    spec!(53, "AddBindPoint", act, [H(0), H(1)]),
     // ClanAttack: ctor 0x008D2880 (H B H H B); Lua ctor 0x008D2910 (Number, SourceClan,
     // TargetX, TargetY, WalkMode).
     spec!(6, "ClanAttack", act, [H(0), B(1), H(2), H(3), B(4)]),
@@ -563,15 +568,6 @@ fn args_from_body(spec: &Spec, body: &[GdField], node: &mut Node) {
                         .collect();
                 }
             }
-            // The access byte is the direction the script's `Flag` named (Take 1, Give 2,
-            // Exchange 3: bit 0 = a take item, bit 1 = a give item). The record has no other
-            // field for it, so a restored `TransferItem` took its direction from here or
-            // did nothing (r66: the owner's fish stayed in the backpack after a load).
-            Slot::ItemAccess => put(
-                &mut args,
-                2,
-                Val::Num(f64::from(word_at(std::slice::from_ref(field), 0))),
-            ),
             Slot::Wc(_) => {}
             Slot::Talk => {}
         }
@@ -776,9 +772,6 @@ fn body_from_args(spec: &Spec, node: &Node) -> Vec<GdField> {
                 });
             }
             Slot::Talk => out.extend(talk_fields(node)),
-            Slot::ItemAccess => out.push(GdField::Byte(
-                u8::from(arg_u32(node, 0) != 0) | (u8::from(arg_u32(node, 1) != 0) << 1),
-            )),
         }
     }
     out
@@ -1965,4 +1958,193 @@ pub fn graft_machines(
         added += 1;
     }
     added
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod rest239_specs {
+    use super::*;
+    use crate::model::{Node, Val};
+
+    fn node(class: &str, args: &[f64]) -> Node {
+        Node {
+            class: class.to_string(),
+            args: args.iter().map(|n| Val::Num(*n)).collect(),
+            facts: crate::pump::facts_of(class),
+            negated: false,
+            interval: None,
+            owner_npc: 0,
+            cache: None,
+            stamp: None,
+            units: Vec::new(),
+            latch: None,
+            talk: None,
+            saved: None,
+        }
+    }
+
+    /// Rest239: the four save classes the class table lacked (SCript-01-44/SCRIPT-02) keep
+    /// their constructor args on export and read them back on import.
+    #[test]
+    fn the_four_restored_classes_keep_their_args() {
+        let cond = spec_of_class("CGdsPlayerHasAttrib").unwrap();
+        assert_eq!((cond.tag, cond.cond, cond.interval), (29, true, 60));
+        let fields = body_from_args(cond, &node("CGdsPlayerHasAttrib", &[5.0, 20.0, 1.0]));
+        assert_eq!(
+            fields,
+            [GdField::Word(5), GdField::Word(20), GdField::Word(1)]
+        );
+        let mut back = node("CGdsPlayerHasAttrib", &[]);
+        args_from_body(cond, &fields, &mut back);
+        assert_eq!(back.args.len(), 3);
+        assert_eq!(back.arg(0).num(), Some(5.0));
+        assert_eq!(back.arg(1).num(), Some(20.0));
+        assert_eq!(back.arg(2).num(), Some(1.0));
+
+        let cases: Vec<(&str, u32, Vec<f64>, Vec<GdField>)> = vec![
+            (
+                "CGdsAttackWave",
+                4,
+                vec![1.0, 2.0, 50.0],
+                vec![GdField::Byte(1), GdField::Byte(2), GdField::Byte(50)],
+            ),
+            (
+                "CGdsFigureSetAnimType",
+                21,
+                vec![123.0, 7.0],
+                vec![GdField::Word(123), GdField::Byte(7)],
+            ),
+            (
+                "CGdsAddBindPoint",
+                53,
+                vec![188.0, 291.0],
+                vec![GdField::Half(188), GdField::Half(291)],
+            ),
+        ];
+        for (class, tag, args, want) in cases {
+            let spec = spec_of_class(class).unwrap();
+            assert_eq!((spec.tag, spec.cond), (tag, false), "{class}");
+            let fields = body_from_args(spec, &node(class, &args));
+            assert_eq!(fields, want, "{class}");
+            let mut back = node(class, &[]);
+            args_from_body(spec, &fields, &mut back);
+            let got: Vec<Option<f64>> = back.args.iter().map(Val::num).collect();
+            let expected: Vec<Option<f64>> = args.iter().map(|n| Some(*n)).collect();
+            assert_eq!(got, expected, "{class}");
+        }
+    }
+
+    fn collect_lua_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in read.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_lua_files(&path, out);
+            } else if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lua"))
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    fn lua_sources_root() -> Option<std::path::PathBuf> {
+        if let Some(root) = std::env::var_os("SPELLFORCE_LUA")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            if root.join("script").is_dir() {
+                return Some(root);
+            }
+        }
+        if let Some(root) = std::env::var_os("SPELLFORCE_LUA_SOURCES")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            if root.join("script").is_dir() {
+                return Some(root);
+            }
+        }
+        if let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            let root = corpus
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("lua_sources");
+            if root.join("script").is_dir() {
+                return Some(root);
+            }
+        }
+        let fallback =
+            std::path::PathBuf::from(r"D:\spellforce_reconstruction\game_data\lua_sources");
+        fallback.join("script").is_dir().then_some(fallback)
+    }
+
+    /// Every `CGds<Name>:new` / `CGds<Name>.new` construction in a Lua source.
+    fn constructed_classes(text: &str) -> Vec<String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while let Some(rel) = text[at..].find("CGds") {
+            let start = at + rel;
+            at = start + 4;
+            let mut end = start + 4;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let mut p = end;
+            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p + 4 <= bytes.len()
+                && matches!(bytes[p], b':' | b'.')
+                && &bytes[p + 1..p + 4] == b"new"
+            {
+                out.push(text[start..end].to_string());
+            }
+        }
+        out
+    }
+
+    /// Rest239 round 2: every condition and action class the shipped Lua constructs has a save
+    /// layout in `SPECS` (or is a logical condition, handled as a nested pair).
+    #[test]
+    fn every_class_the_shipped_scripts_construct_has_a_spec() {
+        let Some(root) = lua_sources_root() else {
+            eprintln!("SKIP: no shipped lua_sources root for the persist class scan");
+            return;
+        };
+        let mut files = Vec::new();
+        collect_lua_files(&root, &mut files);
+        let mut seen = std::collections::BTreeSet::new();
+        for file in files {
+            let Ok(bytes) = std::fs::read(&file) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            for class in constructed_classes(&text) {
+                seen.insert(class);
+            }
+        }
+        assert!(
+            seen.len() >= 100,
+            "expected the shipped class set, found {}",
+            seen.len()
+        );
+        let mut missing = Vec::new();
+        for class in &seen {
+            if !is_logical(class) && spec_of_class(class).is_none() {
+                missing.push(class.clone());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "shipped scripts construct classes with no persist SPECS entry: {missing:?}"
+        );
+    }
 }

@@ -384,12 +384,16 @@ fn start_lanes(root: &Path, dir: &Path, lanes: &mut [Lane]) {
 /// Print a lane's `test result:` lines, then decide whether it passes: a wholly-quarantined
 /// failure is retried once; anything else fails the step exactly as before.
 fn finish_lane(lane: &Lane) -> bool {
-    finish_lane_with(lane, cargo)
+    finish_lane_with(lane, quarantine::TESTS, cargo)
 }
 
-/// [`finish_lane`] with the retry as a parameter, so a test can watch the decision without
-/// spawning cargo.
-fn finish_lane_with(lane: &Lane, mut retry: impl FnMut(&[&str]) -> bool) -> bool {
+/// [`finish_lane`] with the retry and the quarantine list as parameters, so a test can watch the
+/// decision without spawning cargo and without depending on the live list.
+fn finish_lane_with(
+    lane: &Lane,
+    tests: &[quarantine::TestEntry],
+    mut retry: impl FnMut(&[&str]) -> bool,
+) -> bool {
     let text = std::fs::read_to_string(&lane.log).unwrap_or_default();
     for line in text.lines().filter(|l| l.starts_with("test result:")) {
         println!("[test] lane {}: {line}", lane.number);
@@ -399,7 +403,7 @@ fn finish_lane_with(lane: &Lane, mut retry: impl FnMut(&[&str]) -> bool) -> bool
         return true;
     }
     let parsed = parse_test_log(&text);
-    let targets = match retry_decision(&parsed) {
+    let targets = match retry_decision(&parsed, tests) {
         Ok(targets) => targets,
         Err(why) => {
             println!(
@@ -454,7 +458,7 @@ fn finish_lane_with(lane: &Lane, mut retry: impl FnMut(&[&str]) -> bool) -> bool
     );
     for target in &green {
         for test in &target.tests {
-            let reason = quarantine::test_is_quarantined(test)
+            let reason = quarantine::test_is_quarantined_in(tests, test)
                 .map(|e| format!("{} (since {})", e.reason, e.since))
                 .unwrap_or_default();
             println!(
@@ -627,7 +631,10 @@ fn parse_test_log(text: &str) -> TestLog {
 /// failed test in every one of them is on the quarantine list, so a wholly-quarantined failure
 /// gets its one retry. `Err(why)` is a failure that fails the step as it always did; the message
 /// goes on the console.
-fn retry_decision(parsed: &TestLog) -> Result<&[FailedTarget], String> {
+fn retry_decision<'a>(
+    parsed: &'a TestLog,
+    tests: &[quarantine::TestEntry],
+) -> Result<&'a [FailedTarget], String> {
     if !parsed.unaccounted.is_empty() {
         return Err(format!(
             "{} failure line(s) that cannot be attributed to a test binary",
@@ -647,7 +654,7 @@ fn retry_decision(parsed: &TestLog) -> Result<&[FailedTarget], String> {
         .failed
         .iter()
         .flat_map(|f| f.tests.iter())
-        .find(|t| quarantine::test_is_quarantined(t).is_none())
+        .find(|t| quarantine::test_is_quarantined_in(tests, t).is_none())
     {
         return Err(format!("`{test}` is not a known load-flaky test"));
     }
@@ -711,6 +718,15 @@ error: 1 targets failed:
     `-p sf-net --test all`
 ";
 
+    /// A sample quarantine entry: the live list is empty once its flakes are fixed, so the
+    /// retry decision tests hand their own list in, the way the production call passes `TESTS`.
+    const SAMPLE_TESTS: &[quarantine::TestEntry] = &[quarantine::TestEntry {
+        select: &["-p", "sf-net", "--test", "all"],
+        test: "nat::a_mapping_the_router_confirms_is_the_one_kept",
+        reason: "sample",
+        since: "2026-12-04",
+    }];
+
     #[test]
     fn a_quarantined_failure_is_parsed_with_its_selection_and_name() {
         let parsed = parse_test_log(ONE_FAILURE);
@@ -727,11 +743,12 @@ error: 1 targets failed:
             target
                 .tests
                 .iter()
-                .all(|t| quarantine::test_is_quarantined(t).is_some()),
+                .all(|t| quarantine::test_is_quarantined_in(SAMPLE_TESTS, t).is_some()),
             "every parsed name is on the quarantine list"
         );
         // All quarantined: the step retries this one binary with those tests filtered.
-        let targets = retry_decision(&parsed).expect("a wholly-quarantined failure is retried");
+        let targets =
+            retry_decision(&parsed, SAMPLE_TESTS).expect("a wholly-quarantined failure is retried");
         assert_eq!(targets.len(), 1);
         assert_eq!(targets.first().map(|t| t.tests.len()), Some(1));
         assert_eq!(
@@ -754,11 +771,11 @@ error: 1 targets failed:
             target
                 .tests
                 .iter()
-                .any(|t| quarantine::test_is_quarantined(t).is_none()),
+                .any(|t| quarantine::test_is_quarantined_in(SAMPLE_TESTS, t).is_none()),
             "one of the two is a real failure"
         );
         // One real failure beside a listed one: the step fails as today, no retry.
-        assert!(retry_decision(&parsed).is_err());
+        assert!(retry_decision(&parsed, SAMPLE_TESTS).is_err());
     }
 
     /// A crashed binary has a `Running` line and an "error: test failed" but no test list: it must
@@ -782,7 +799,10 @@ error: test failed, to rerun pass `-p editor --bin editor`
                 .is_empty(),
             "a crash lists no test name"
         );
-        assert!(retry_decision(&parsed).is_err(), "a crash is never retried");
+        assert!(
+            retry_decision(&parsed, SAMPLE_TESTS).is_err(),
+            "a crash is never retried"
+        );
     }
 
     /// A compile error and a target cargo names but the parser did not see are both unaccounted.
@@ -796,7 +816,7 @@ error: 1 targets failed:
         let parsed = parse_test_log(text);
         assert_eq!(parsed.failed.len(), 0);
         assert!(!parsed.unaccounted.is_empty());
-        assert!(retry_decision(&parsed).is_err());
+        assert!(retry_decision(&parsed, SAMPLE_TESTS).is_err());
     }
 
     /// A green log has nothing to retry and nothing to fail.
@@ -805,7 +825,7 @@ error: 1 targets failed:
         let parsed = parse_test_log("     Running unittests src\\lib.rs (x.exe)\n\nrunning 3 tests\ntest a ... ok\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n");
         assert!(parsed.failed.is_empty());
         assert!(parsed.unaccounted.is_empty());
-        assert!(retry_decision(&parsed).is_err());
+        assert!(retry_decision(&parsed, SAMPLE_TESTS).is_err());
     }
 
     /// A lane whose log holds one wholly-quarantined failure is retried once with exactly those
@@ -833,7 +853,7 @@ error: 1 targets failed:
         };
         // All quarantined: one retry, and its command is the binary with the tests filtered.
         let mut tried: Vec<String> = Vec::new();
-        assert!(finish_lane_with(&lane(ONE_FAILURE), |args| {
+        assert!(finish_lane_with(&lane(ONE_FAILURE), SAMPLE_TESTS, |args| {
             tried.push(args.join(" "));
             true
         }));
@@ -843,14 +863,16 @@ error: 1 targets failed:
             "one retry of the one binary, filtered to the quarantined test"
         );
         // The retry itself red: the step fails.
-        assert!(!finish_lane_with(&lane(ONE_FAILURE), |_| false));
+        assert!(!finish_lane_with(&lane(ONE_FAILURE), SAMPLE_TESTS, |_| {
+            false
+        }));
         // A real failure beside the quarantined one: no retry at all.
         let two = ONE_FAILURE.replace(
             "failures:\n    nat::a_mapping_the_router_confirms_is_the_one_kept",
             "failures:\n    nat::a_mapping_the_router_confirms_is_the_one_kept\n    protocol::a_real_regression",
         );
         let mut retried = false;
-        assert!(!finish_lane_with(&lane(&two), |_| {
+        assert!(!finish_lane_with(&lane(&two), SAMPLE_TESTS, |_| {
             retried = true;
             true
         }));

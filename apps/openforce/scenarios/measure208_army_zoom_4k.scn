@@ -1,0 +1,117 @@
+# measure208_army_zoom_4k (PERF-01-R27-measure208-3, cloth26): an army at the widest zoom, where the figures
+# stand inside the margin in which cloth neither starts nor stops (0.9 to 1.1 of 2.8 % of the
+# picture's height, PERF-01-106). The army is the one of cloth_lod27_review.
+#   off         no cloth at all: the floor
+#   full        every figure's cloth: the ceiling
+#   first_seen  the rule, decided anew at this zoom: figures below 60 pixels rest
+#   returned    the same picture after a zoom in and out: figures of the margin keep their cloth
+#   march       half a minute of marching to and fro at this zoom: cloth_up/down/back count the switches
+#   sweep       one notch in and out, eight times: the switches a playing hand causes
+# first_seen against returned is the cost of the margin; cloth_back above 0 is a flicker. The captures
+# are the still pictures of the states; the switch itself is judged live in cloth_lod27_review.
+set covers perf
+set retired a measuring rig, run by name
+set window 3840 2160
+set autostart on
+set wallclock on
+set speed 12
+set timeout 1800
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 300s
+wait_until cutscene == false within 400s
+wait 3s
+speed 1
+setup vip
+setup peace
+weather clear
+hour 12
+
+setup hero_at 190 293
+setup spawn 497 187 290 1 24
+setup spawn 638 193 296 1 24
+setup select_hero
+key space
+setup select_own
+wheel -6
+wait 6sw
+
+cloth off
+rclick frac 0.35 0.40
+wait 1sw
+measure start
+wait 10sw
+measure off
+
+cloth full
+rclick frac 0.55 0.60
+wait 1sw
+measure start
+wait 10sw
+measure full
+capture full
+
+cloth on
+rclick frac 0.35 0.40
+wait 1sw
+measure start
+wait 10sw
+measure first_seen
+capture first_seen
+
+wheel 6
+wait 4sw
+wheel -6
+wait 4sw
+rclick frac 0.55 0.60
+wait 1sw
+measure start
+wait 10sw
+measure returned
+capture returned
+
+measure start
+rclick frac 0.35 0.40
+wait 8sw
+rclick frac 0.55 0.60
+wait 8sw
+rclick frac 0.35 0.40
+wait 8sw
+rclick frac 0.55 0.60
+wait 8sw
+measure march
+
+measure start
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+wheel 1
+wait 1sw
+wheel -1
+wait 1sw
+measure sweep

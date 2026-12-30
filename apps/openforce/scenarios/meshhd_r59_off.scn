@@ -1,4 +1,4 @@
-# meshhd_r59_off: figure, conifer trunks, rock and stone well base (close) hdmodels off. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+# meshhd_r59_off: figure, conifer trunks, rock and stone well base (close) hdmodels off. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; active goldens: hero_conifer, rock_well.
 set covers render
 set window 1280 720
 set hdmodels off

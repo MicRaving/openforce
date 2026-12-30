@@ -7,17 +7,41 @@
 # 0x0072AC90 names it, `Eng_spell_IsCombatAbility` 0x0072AFB0 does not, and its cast type is 1/5 -
 # a map position), mana 50, radius `Params[1]` = 13, damage `Params[0]` = 18.
 #
-# The fixture: five goblins of the player's side (unit 783, owner 1) in one row on the Greyfell lawn
-# at (190,297), and the caster (owner 2) three cells off at (196,300). It sees five enemies, so the
-# area arm runs and orders AreaPain at the nearest one's cell on its first check; the pulse hits
-# all five at once (the run's spell notes: `radius ... value 13` and five `damage ... value 18`
-# lines in one tick). The caster is left unhurt: the goblins do not survive to answer.
+# The fixture is on open ground of the Greyfell lawn, chosen from the engine's Greyfell start
+# grid (the T-001 save's 0x1A/s0 cell array, the grid `grid_t001` compares): five goblins of the
+# player's side (unit 783, owner 1) spawn around (178,281) and the caster (owner 2, unit 948) at
+# (190,286). The goblin cells -- (178,281), (177,280), (178,280), (179,280), (177,281) -- are 13 to
+# 15 cells from the caster (engine distance 13..15, squared distance at most 205, inside the sight
+# field's square radius 15 * 15 = 225): inside the caster's vision 15 (race 118, day and night), so
+# it perceives and knows all five on the first look, and beyond the goblins' own vision 12 (race
+# 100) and hearing 4, so none of them notices the caster or starts a fight first. The cells and
+# the whole rectangle between them and the caster (177..190 x 280..286) are open (flag 0x200
+# only, no BLOCKED/BIT3/OBJECT/APRON/figure), one sector (1503) with path bits set. It sees five
+# enemies, so the area arm runs and orders AreaPain (spell 200, line 0x1C = 28, RangeMin 0,
+# RangeMax 15: the nearest goblin's cell (179,280) is 13 cells away, squared distance 157 within
+# the band) at that cell on its first check; the pulse hits all five at once (all within 2 cells
+# of the goal, radius `Params[1]` = 13, damage `Params[0]` = 18 against 16 life). The caster is
+# left unhurt: the goblins do not survive to answer.
 #
-# The captures use a pinned camera (`view`, renderer space: cell * 1.4, y up), 40 units above the
-# ground, 30 cells back, on the group's row. The sim runs at speed 0.1 so the pulse and its dead
-# are two frames, not one. The spawn slots below are the run's own (`setup` prints them): the five
-# goblins [7, 14, 15, 16, 18] and the caster [24]; the guards `unit`/`owner` fail loudly if a map
-# change moves them.
+# Why the old spot fails (group at (190,297), caster at (195,298)): since main merge 0d13ba845
+# (round 27 rules174, e96b098fb) the battle check reads the sight pass's last-look seen list
+# (0x0075C5C1 header), and 0x00750C25/0x0075083D from (195,298) perceives only three of the five
+# goblins. The two at distance 6 are beyond the caster's hearing range 5 and lie behind the map
+# object's footprint cells (193..194,295..297: BLOCKED|BIT3|APRON); original 0x00750B20 adds 500
+# for bit 3 and the horizon raise of 0x0075083D shades them. With three known enemies the area
+# arm's more-than-four gate (0x006CC10A at 0x0075C5C1) does not run, the weapon is cheaper, is out
+# of reach and the owned figure has may_move 0, so it stands down idle (0x007607A7). The 13
+# December main run passed only before rules174 read the sight list. No per-caster known-enemy
+# probe exists; the vision-range spacing above is what makes all five known before the cast.
+#
+# The captures use a pinned camera (`view`, renderer space: cell * 1.4, y up), 19 units above the
+# ground, 12.5 cells back, at (180,295) looking at the centre of the six figure cells (183.5,283);
+# chosen from the map's 0x1D object placements and start grid: the lines from (180,295) to every
+# goblin cell and the caster cross no object anchor, footprint, building or blocked cell, while
+# the old 30-cell camera at (183,253) looked across the tree and blocked cells at y 255..272. The
+# sim runs at speed 0.1 so the pulse and its dead are two frames, not one. The spawn slots below
+# are the run's own (`setup` prints them): the five goblins [7, 14, 15, 16, 18] and the caster
+# [24]; the guards `unit`/`owner` fail loudly if a map change moves them.
 set covers rts,ai
 set window 1280 720
 set autostart on
@@ -36,12 +60,12 @@ setup vip
 wait 1s
 setup reveal 0
 pan_to hero
-# The standard RTS distance the wave review measured (40 units above the ground, 30 cells back),
-# aimed at the group's row (cell (192,297) * 1.4).
-view 268.8,60.0,373.8,268.8,20.0,415.8
+# The capture camera: 19 units above the ground, 12.5 cells back, from cell (180,295) aimed at
+# (183.5,283) * 1.4.
+view 252.0,42.0,413.0,256.9,23.0,396.2
 speed 0.1
 wait 500ms
-setup spawn 783 190 297 1 5
+setup spawn 783 178 281 1 5
 wait 500ms
 # The five goblins, standing (the group the area arm needs: more than four).
 expect figure.7.unit == 783
@@ -55,10 +79,11 @@ expect figure.15.dead == false
 expect figure.16.dead == false
 expect figure.18.dead == false
 capture area_group
-setup spawn 948 196 300 2 1
+setup spawn 948 190 286 2 1
 expect figure.24.unit == 948
 expect figure.24.owner == 2
 expect figure.24.dead == false
+note five goblin cells are 13..15 cells from the caster: inside its vision 15, outside the goblins' vision 12 and hearing 4, so five are known before the cast and none attacks first
 wait 500ms
 capture area_cast
 wait 2s

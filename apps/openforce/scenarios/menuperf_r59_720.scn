@@ -3,6 +3,7 @@
 # give the ms since the mouse release; the prints below are the same numbers (scenario probe
 # menu.click_*). Not a golden scenario (the numbers differ per machine; the captures are for looking).
 set covers ui
+set retired suite243, timing measurement, play it by name on a quiet machine: timing-only perf rig, no expects or golden PNG
 set window 1280 720
 set intro off
 set timeout 400

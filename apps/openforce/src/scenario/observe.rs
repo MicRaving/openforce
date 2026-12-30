@@ -78,6 +78,12 @@ pub fn forget_notices() {
     with_log(VecDeque::clear);
 }
 
+/// How many notices the log holds (a test convenience).
+#[cfg(test)]
+pub(crate) fn notice_count() -> usize {
+    with_log(|log| log.len()).unwrap_or(0)
+}
+
 fn notices() -> Value {
     with_log(|log| {
         Value::Array(

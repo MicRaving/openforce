@@ -5,7 +5,7 @@
 //! ```text
 //!  ┌ Spell lines ────────────┬ <line> ──────────────────────────────┬ Visual effects ──────────┐
 //!  │ search · changed only   │ (the cue's live preview when asked)  │ cast / resolve / hit ...  │
-//!  │ Fire — 12 line(s)       │ school · handle · handler            │ effect name · Preview     │
+//!  │ Fire — 12 lines         │ school · handle · handler            │ effect name · Preview     │
 //!  │   Fireburst  (3 levels) │ the level rows, every stat in place  │ Show in Effects          │
 //!  │   ...                   │ the handler parameters · the hooks   │ the cue's object tree    │
 //!  └─────────────────────────┴──────────────────────────────────────┴──────────────────────────┘
@@ -74,6 +74,8 @@ pub struct SpellEditState {
     /// The spell row whose parameter grid is open (defaults to the line's first level).
     params_spell: Option<u16>,
     search: String,
+    /// A Find command asked to focus the line search (EDAUD-29).
+    focus_search: bool,
     changed_only: bool,
     notice: Option<(bool, String)>,
     /// The editable cue registrations of the mod's (or the install's) effect register file, or
@@ -106,6 +108,11 @@ impl Default for SpellEditState {
 }
 
 impl SpellEditState {
+    /// EDAUD-29: the Find command focuses the spell line search.
+    pub fn request_find(&mut self) {
+        self.focus_search = true;
+    }
+
     /// No document yet; the install form starts with `SPELLFORCE_INSTALL` when it is set.
     pub fn new() -> SpellEditState {
         SpellEditState {
@@ -119,6 +126,7 @@ impl SpellEditState {
             reveal: None,
             params_spell: None,
             search: String::new(),
+            focus_search: false,
             changed_only: false,
             notice: None,
             cue_regs: None,
@@ -140,23 +148,15 @@ impl SpellEditState {
         self.install = install.display().to_string();
         match TableDoc::load_install(install) {
             Ok(doc) => {
-                let book = SpellBook::load(doc.baseline());
-                self.selected = book.lines().next().map(|line| line.id);
-                self.params_spell = None;
                 // One mount of the install's art feeds both the cue library and the preview's
                 // meshes; a second open would read the same paks twice.
+                let book = SpellBook::load(doc.baseline());
                 let art = crate::install::open_art(install, doc.baseline()).map(Rc::new);
-                self.library = Some(match &art {
+                let library = match &art {
                     Ok(art) => EffectLibrary::load(&|path: &str| art.read(path)),
                     Err(e) => Err(e.to_string()),
-                });
-                self.art = art.ok();
-                self.cue_regs = Some(self.read_cue_regs(install));
-                self.cue_edits.clear();
-                self.book = Some(book);
-                self.doc = Some(doc);
-                self.notice = None;
-                self.stop_preview();
+                };
+                self.apply_loaded(install, doc, book, library, art.ok());
             }
             Err(e) => {
                 self.doc = None;
@@ -166,6 +166,37 @@ impl SpellEditState {
                 self.notice = Some((true, e));
                 self.stop_preview();
             }
+        }
+    }
+
+    /// Apply a document, its spell book, its effect library and its art handle, read or built
+    /// for this install (EDAUD-46): the shell's database load reads the file once for the
+    /// tables and this view both, and builds the library on the load's thread over its own
+    /// art mount — the art the preview keeps opens here, where the UI owns it.
+    pub fn apply_loaded(
+        &mut self,
+        install: &Path,
+        doc: TableDoc,
+        book: SpellBook,
+        library: Result<EffectLibrary, String>,
+        art: Option<Rc<Art>>,
+    ) {
+        self.install = install.display().to_string();
+        self.selected = book.lines().next().map(|line| line.id);
+        self.params_spell = None;
+        self.art = art;
+        self.cue_regs = Some(self.read_cue_regs(install));
+        self.cue_edits.clear();
+        self.book = Some(book);
+        self.doc = Some(doc);
+        self.library = Some(library);
+        self.notice = None;
+        self.stop_preview();
+        // The project folder named while the read ran is adopted now: its spell changes could
+        // not be read into a document that did not exist yet.
+        let dir = PathBuf::from(self.mod_dir.trim());
+        if dir.is_dir() {
+            self.adopt_mod(&dir);
         }
     }
 
@@ -184,11 +215,14 @@ impl SpellEditState {
         if self.mod_dir_read.as_deref() == Some(dir) {
             return;
         }
+        // A folder named while the document was still reading (the shared database autoload)
+        // is not recorded: the caller re-adopts when the document has arrived.
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
         self.mod_dir_read = Some(dir.to_path_buf());
-        if let Some(doc) = self.doc.as_mut() {
-            if let Err(e) = overlay::read_changes(doc, dir) {
-                self.notice = Some((true, e));
-            }
+        if let Err(e) = overlay::read_changes(doc, dir) {
+            self.notice = Some((true, e));
         }
     }
 
@@ -489,6 +523,28 @@ impl SpellEditState {
         Ok(())
     }
 
+    /// Duplicate the selected spell line (EDAUD-18): the line row and each of its spell rows to
+    /// free ids, the copy selected and revealed.
+    pub fn duplicate_selected_line(&mut self) -> Result<u16, String> {
+        let Some(selected) = self.selected else {
+            return Err("select a line to duplicate".to_string());
+        };
+        let Some(doc) = self.doc.as_mut() else {
+            return Err("no database is loaded".to_string());
+        };
+        let Some(book) = self.book.as_mut() else {
+            return Err("no database is loaded".to_string());
+        };
+        let new = edit::duplicate_line(doc, book, selected)?;
+        if self.selected != Some(new) {
+            self.stop_preview();
+        }
+        self.selected = Some(new);
+        self.reveal = Some((new, 4));
+        self.params_spell = None;
+        Ok(new)
+    }
+
     /// The selected spell line, for the project's saved session (UX-22).
     pub fn selected_line(&self) -> Option<u16> {
         self.selected
@@ -501,12 +557,70 @@ impl SpellEditState {
 
     /// Take back the document's last spell edit (Ctrl+Z through the project History).
     pub fn undo(&mut self) -> bool {
-        self.doc.as_mut().is_some_and(TableDoc::undo)
+        let undone = self.doc.as_mut().is_some_and(TableDoc::undo);
+        if undone {
+            self.sync_book_to_doc();
+        }
+        undone
     }
 
     /// Make the last undone spell edit again (Ctrl+Y through the project History).
     pub fn redo(&mut self) -> bool {
-        self.doc.as_mut().is_some_and(TableDoc::redo)
+        let redone = self.doc.as_mut().is_some_and(TableDoc::redo);
+        if redone {
+            self.sync_book_to_doc();
+        }
+        redone
+    }
+
+    /// The book follows the document's line rows: a duplicated line the Undo took back leaves
+    /// the list (the selection with it), and a duplicate the Redo brought back re-enters it
+    /// with its meta and levels read from the document's own rows.
+    fn sync_book_to_doc(&mut self) {
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let doc_lines: std::collections::BTreeSet<u16> = doc
+            .keys(super::data::SPELL_LINES)
+            .into_iter()
+            .filter_map(|key| u16::try_from(key).ok())
+            .collect();
+        let mut remove: Vec<u16> = Vec::new();
+        let mut add: Vec<super::data::LineMeta> = Vec::new();
+        if let Some(book) = self.book.as_ref() {
+            let book_lines: std::collections::BTreeSet<u16> =
+                book.lines().map(|line| line.id).collect();
+            for id in book_lines.difference(&doc_lines) {
+                remove.push(*id);
+            }
+            for id in doc_lines.difference(&book_lines) {
+                let levels: Vec<u16> = doc
+                    .keys(super::data::SPELLS)
+                    .into_iter()
+                    .filter(|key| {
+                        doc.value_of(super::data::SPELLS, *key, "SpellLine")
+                            .and_then(|v| v.as_u64())
+                            == Some(u64::from(*id))
+                    })
+                    .filter_map(|key| u16::try_from(key).ok())
+                    .collect();
+                add.push(edit::line_meta_from(doc, *id, levels));
+            }
+        }
+        let lost = self.selected.is_some_and(|id| !doc_lines.contains(&id));
+        let Some(book) = self.book.as_mut() else {
+            return;
+        };
+        for id in remove {
+            book.remove_line(id);
+        }
+        for meta in add {
+            book.insert_line(meta);
+        }
+        if lost {
+            self.selected = book.lines().next().map(|line| line.id);
+            self.stop_preview();
+        }
     }
 
     /// The edits committed since the shell last drained the History hook.
@@ -575,6 +689,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut SpellEditState) {
             return;
         }
     }
+    // The section's orientation row (EDAUD-39): the spells editor used to open on "Reset line".
+    widgets::section_header(
+        ui,
+        Icon::Spell,
+        "Spells",
+        "the game's spell lines, their levels and the effect cues",
+        |_| {},
+    );
     toolbar(ui, state);
     if let Some((is_error, text)) = &state.notice {
         let theme = style::theme(ui.ctx());
@@ -594,6 +716,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SpellEditState) {
         reveal,
         params_spell,
         search,
+        focus_search,
         changed_only,
         notice,
         cue_regs,
@@ -621,6 +744,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SpellEditState) {
             reveal,
             params_spell,
             search,
+            focus_search,
             changed_only,
             notice,
             cue_regs,
@@ -654,7 +778,7 @@ fn load_form(ui: &mut egui::Ui, state: &mut SpellEditState) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(if state.install.trim().is_empty() {
-                "No game folder yet: choose it in Settings (rail, bottom)".to_string()
+                style::NO_GAME_FOLDER.to_string()
             } else {
                 format!("Game folder: {}", state.install)
             })
@@ -688,6 +812,7 @@ fn toolbar(ui: &mut egui::Ui, state: &mut SpellEditState) {
     let Some(doc) = doc.as_mut() else {
         return;
     };
+    let mut duplicate = false;
     ui.horizontal_wrapped(|ui| {
         let line_changed = selected.is_some_and(|line| {
             book.as_ref()
@@ -705,7 +830,22 @@ fn toolbar(ui: &mut egui::Ui, state: &mut SpellEditState) {
                 }
             }
         }
-        ui.label(format!("{} field(s) changed", doc.changed_fields()));
+        if ui
+            .add_enabled(selected.is_some(), egui::Button::new("Duplicate"))
+            .on_disabled_hover_text("select a line to duplicate")
+            .on_hover_text(
+                "copy this line and its levels to free ids you can change freely (the original \
+                 stays as it is; Ctrl+D does the same)",
+            )
+            .clicked()
+        {
+            duplicate = true;
+        }
+        ui.label(widgets::plural(
+            doc.changed_fields(),
+            "field changed",
+            "fields changed",
+        ));
         ui.separator();
         let pending = doc.has_unsaved();
         ui.label(
@@ -737,6 +877,12 @@ fn toolbar(ui: &mut egui::Ui, state: &mut SpellEditState) {
                 }
             });
     });
+    if duplicate {
+        match state.duplicate_selected_line() {
+            Ok(new) => state.notice = Some((false, format!("duplicated the line (new id {new})"))),
+            Err(why) => state.notice = Some((true, why)),
+        }
+    }
 }
 
 /// The fields the three panes share for one frame: the document, the book and the panel's own
@@ -750,6 +896,7 @@ struct Spells<'a> {
     reveal: &'a mut Option<(u16, u8)>,
     params_spell: &'a mut Option<u16>,
     search: &'a mut String,
+    focus_search: &'a mut bool,
     changed_only: &'a mut bool,
     notice: &'a mut Option<(bool, String)>,
     cue_regs: &'a Option<Result<Vec<lua_cue::Reg>, String>>,
@@ -830,13 +977,13 @@ impl Spells<'_> {
     fn list_body(&mut self, ui: &mut egui::Ui) {
         let theme = style::theme(ui.ctx());
         ui.horizontal(|ui| {
-            ui.label(Icon::Search.rich(style::ICON, theme.mute));
-            ui.add(
-                crate::ui::widgets::line_edit(self.search)
-                    .desired_width(ui.available_width() - 4.0)
-                    .hint_text("line name, handle or id"),
-            )
-            .on_hover_text(
+            let search =
+                crate::ui::widgets::search_field(ui, self.search, "Line name, handle or id");
+            if *self.focus_search {
+                search.request_focus();
+                *self.focus_search = false;
+            }
+            search.on_hover_text(
                 "The lines' own names in the document's language, their handles and ids",
             );
         });
@@ -1066,7 +1213,24 @@ impl Spells<'_> {
                 return;
             }
             None => {
-                ui.label("The effect library is not loaded.");
+                // The empty state's form (EDAUD-19), centred like the other sections': the
+                // library loads with the spell editor's data, so the way out is a reload.
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(
+                        RichText::new("The effect library is not loaded")
+                            .size(style::HEADING)
+                            .color(style::theme(ui.ctx()).dim),
+                    );
+                    ui.add_space(style::SPACE_2);
+                    ui.label(
+                        RichText::new(
+                            "Reload the spells: the Spells rail item reads it with the game data.",
+                        )
+                        .small()
+                        .color(style::theme(ui.ctx()).mute),
+                    );
+                });
                 return;
             }
         };
@@ -1361,12 +1525,12 @@ fn line_name(doc: &TableDoc, line: &LineMeta) -> String {
 }
 
 fn matches_search(doc: &TableDoc, line: &LineMeta, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    line_name(doc, line).to_lowercase().contains(needle)
-        || line.handle.to_lowercase().contains(needle)
-        || line.id.to_string().contains(needle)
+    let needle = needle.trim();
+    needle.is_empty()
+        || crate::ui::widgets::search_matches(
+            needle,
+            &format!("{} {} {}", line_name(doc, line), line.handle, line.id),
+        )
 }
 
 /// The selected line: its flags, handler, per-level stats and the parameter grid.
@@ -1435,15 +1599,18 @@ fn line_detail(
         }
     }
     ui.separator();
-    level_table(ui, doc, book, line, params_spell, notice);
-    ui.label(
-        egui::RichText::new(
-            "The table scrolls sideways: Target, Effect range, Params and Reset are past its right \
-             edge at this width.",
-        )
-        .small()
-        .weak(),
-    );
+    let more_columns = is_more_columns(ui);
+    level_table(ui, doc, book, line, params_spell, notice, more_columns);
+    if more_columns {
+        ui.label(
+            egui::RichText::new(
+                "The table scrolls sideways: Target, Effect range, Params and Reset are past its \
+                 right edge at this width.",
+            )
+            .small()
+            .weak(),
+        );
+    }
     params_grid(ui, doc, book, line, params_spell, notice);
 }
 
@@ -1455,6 +1622,7 @@ fn level_table(
     line: &LineMeta,
     params_spell: &mut Option<u16>,
     notice: &mut Option<(bool, String)>,
+    more_columns: bool,
 ) {
     let theme = style::theme(ui.ctx());
     if line.levels.is_empty() {
@@ -1473,25 +1641,22 @@ fn level_table(
             // the line's levels in view at once.
             ui.spacing_mut().interact_size.y = 24.0;
             ui.spacing_mut().item_spacing.y = 3.0;
-            egui::Grid::new(("spell_level_grid", line.id))
-                .num_columns(12)
+            egui::Grid::new(("spell_level_grid", line.id, more_columns))
+                .num_columns(if more_columns { 12 } else { 10 })
                 .striped(true)
                 .spacing([6.0, 3.0])
                 .show(ui, |ui| {
-                    for header in [
-                        "Level",
-                        "Spell",
-                        "Mana",
-                        "Cast",
-                        "Recast",
-                        "Range",
-                        "Relation",
-                        "Target",
-                        "Power",
-                        "Effect range",
-                        "Params",
-                        "Reset",
-                    ] {
+                    let mut headers = vec![
+                        "Level", "Spell", "Mana", "Cast", "Recast", "Range", "Relation", "Target",
+                    ];
+                    if more_columns {
+                        // The folded columns, back on request (EDAUD-40).
+                        headers.push("Power");
+                        headers.push("Effect range");
+                    }
+                    headers.push("Params");
+                    headers.push("Reset");
+                    for header in headers {
                         let label = ui.label(RichText::new(header).strong());
                         if header == "Range" {
                             label.on_hover_text("the spell's range: minimum .. maximum");
@@ -1534,8 +1699,11 @@ fn level_table(
                         if cast_response.changed() {
                             report(edit::set_u32(doc, *spell, "CastTime", cast), notice);
                         }
-                        cast_response
-                            .on_hover_text(format!("{} tick(s) (ms * 10 / 1000)", cast / 100));
+                        cast_response.on_hover_text(format!(
+                            "{} tick{} (ms * 10 / 1000)",
+                            cast / 100,
+                            crate::ui::widgets::plural_suffix(cast / 100)
+                        ));
 
                         let mut recast =
                             edit::value_u32(doc, *spell, "RecastTime").unwrap_or(row.recast_ms);
@@ -1543,8 +1711,11 @@ fn level_table(
                         if recast_response.changed() {
                             report(edit::set_u32(doc, *spell, "RecastTime", recast), notice);
                         }
-                        recast_response
-                            .on_hover_text(format!("{} tick(s) (ms * 10 / 1000)", recast / 100));
+                        recast_response.on_hover_text(format!(
+                            "{} tick{} (ms * 10 / 1000)",
+                            recast / 100,
+                            crate::ui::widgets::plural_suffix(recast / 100)
+                        ));
 
                         let mut min =
                             edit::value_u16(doc, *spell, "RangeMin").unwrap_or(row.min_range);
@@ -1591,30 +1762,35 @@ fn level_table(
                             report(edit::set_u8(doc, *spell, "TargetType", chosen), notice);
                         }
 
-                        let mut power =
-                            edit::value_u16(doc, *spell, "EffectPower").unwrap_or(row.effect_power);
-                        if ui
-                            .add_sized(
-                                [56.0, 20.0],
-                                egui::DragValue::new(&mut power).range(0..=u16::MAX),
-                            )
-                            .changed()
-                        {
-                            report(edit::set_u16(doc, *spell, "EffectPower", power), notice);
-                        }
-                        let mut effect_range =
-                            edit::value_u16(doc, *spell, "EffectRange").unwrap_or(row.effect_range);
-                        if ui
-                            .add_sized(
-                                [56.0, 20.0],
-                                egui::DragValue::new(&mut effect_range).range(0..=u16::MAX),
-                            )
-                            .changed()
-                        {
-                            report(
-                                edit::set_u16(doc, *spell, "EffectRange", effect_range),
-                                notice,
-                            );
+                        // Power and Effect range are folded into the level's details below by
+                        // default: the table fits 1280 px without sideways scrolling (EDAUD-40);
+                        // **More columns** puts the two back in the table.
+                        if more_columns {
+                            let mut power = edit::value_u16(doc, *spell, "EffectPower")
+                                .unwrap_or(row.effect_power);
+                            if ui
+                                .add_sized(
+                                    [56.0, 20.0],
+                                    egui::DragValue::new(&mut power).range(0..=u16::MAX),
+                                )
+                                .changed()
+                            {
+                                report(edit::set_u16(doc, *spell, "EffectPower", power), notice);
+                            }
+                            let mut effect_range = edit::value_u16(doc, *spell, "EffectRange")
+                                .unwrap_or(row.effect_range);
+                            if ui
+                                .add_sized(
+                                    [56.0, 20.0],
+                                    egui::DragValue::new(&mut effect_range).range(0..=u16::MAX),
+                                )
+                                .changed()
+                            {
+                                report(
+                                    edit::set_u16(doc, *spell, "EffectRange", effect_range),
+                                    notice,
+                                );
+                            }
                         }
 
                         let selected = *params_spell == Some(*spell);
@@ -1642,6 +1818,17 @@ fn level_table(
 /// The spell editor's Advanced switch (raw milliseconds and `Parameter n`), kept by the context.
 fn advanced_flag() -> egui::Id {
     egui::Id::unique("spells_show_advanced")
+}
+
+/// The level table's **More columns** switch (EDAUD-40): Power and Effect range fold into the
+/// level's details below, so the table fits 1280 px without sideways scrolling; this puts them
+/// back into the table for someone who edits them per level.
+fn more_columns_flag() -> egui::Id {
+    egui::Id::unique("spells_more_columns")
+}
+
+fn is_more_columns(ui: &egui::Ui) -> bool {
+    ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(more_columns_flag()))
 }
 
 fn is_advanced(ui: &egui::Ui) -> bool {
@@ -1707,6 +1894,7 @@ fn params_grid(
         .map(|level| format!("level {level}"))
         .unwrap_or_else(|| "no level".to_string());
     let advanced = is_advanced(ui);
+    let more_columns = is_more_columns(ui);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(format!("Effect values - spell {spell} ({level})")).strong());
         let mut flag = advanced;
@@ -1717,7 +1905,53 @@ fn params_grid(
         {
             ui.data_mut(|d| d.insert_persisted(advanced_flag(), flag));
         }
+        // Power and Effect range live here while they are folded out of the table (EDAUD-40).
+        let mut more = more_columns;
+        if ui
+            .checkbox(&mut more, "More columns")
+            .on_hover_text(
+                "Power and Effect range back in the level table; the table then scrolls \
+                 sideways at 1280 px",
+            )
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_persisted(more_columns_flag(), more));
+        }
     });
+    if !more_columns {
+        let mut power = edit::value_u16(doc, spell, "EffectPower").unwrap_or(row.effect_power);
+        let mut effect_range =
+            edit::value_u16(doc, spell, "EffectRange").unwrap_or(row.effect_range);
+        egui::Grid::new(("spell_level_details", spell))
+            .num_columns(4)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Power");
+                if ui
+                    .add_sized(
+                        [56.0, 20.0],
+                        egui::DragValue::new(&mut power).range(0..=u16::MAX),
+                    )
+                    .changed()
+                {
+                    report(edit::set_u16(doc, spell, "EffectPower", power), notice);
+                }
+                ui.label("Effect range");
+                if ui
+                    .add_sized(
+                        [56.0, 20.0],
+                        egui::DragValue::new(&mut effect_range).range(0..=u16::MAX),
+                    )
+                    .changed()
+                {
+                    report(
+                        edit::set_u16(doc, spell, "EffectRange", effect_range),
+                        notice,
+                    );
+                }
+                ui.end_row();
+            });
+    }
     let info = book.job_of_line_info(line.id);
     if let Some(info) = info {
         ui.add(

@@ -1,0 +1,110 @@
+# apps/editor/scenarios/edinput150_input.scn - shell input guards and section commands (round 26).
+#
+# EDAUD-08 / -27 / -28: while a text field has the keyboard it keeps its own Ctrl+Z, the Map
+# tab's placement keys (Delete, Ctrl+D, Tab, Esc) and the Cutscenes free-fly camera keys. The
+# scenario types into the Map catalogue's search field, undoes the typing with Ctrl+Z, presses the
+# placement keys, then types in the Cutscenes filter and holds W and ArrowLeft in free fly: the
+# probes prove the placement, the typed undo and the camera eye did not change.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only edinput150_input --profile dev
+# Reference: golden/edinput150_input/ (captures pending for the lead's approval).
+
+set window 1280 800
+set timeout 420s
+
+newproject:Edinput150,@work/project,quest
+wait 2s
+saveproject
+wait 1s
+map:@work/project/maps/edinput150_sample.map
+wait 8s
+tab:Maps
+wait 3s
+
+# One placement edit on the seeded sample map: the first unit moved one cell east.
+place:selectfirst:units
+wait 500ms
+expect place.selection == Unit #0
+expect place.cell == 32,32
+expect place.total == 2
+place:nudge:1,0
+wait 500ms
+place:hover:5,5
+wait 500ms
+expect place.cell == 33,32
+expect place.selection == Unit #0
+expect place.total == 2
+capture before_typing
+
+# Ctrl+F focuses the palette search; typing goes into the field and Ctrl+Z undoes the field's own
+# text, not the selected unit's move.
+press:Ctrl+F
+wait 1s
+type:orc
+wait 500ms
+expect catalog.search == orc
+capture search_typed
+press:Ctrl+Z
+wait 500ms
+expect catalog.search != orc
+capture search_undone
+
+# Placement keys while the search field still has the keyboard: the selection, cell and count
+# stay as they were.
+press:Delete
+wait 300ms
+press:Ctrl+D
+wait 300ms
+press:Tab
+wait 300ms
+expect place.selection == Unit #0
+expect place.cell == 33,32
+expect place.total == 2
+# Refocus the search field and press Esc: the selection stays.
+press:Ctrl+F
+wait 1s
+press:Esc
+wait 500ms
+expect place.selection == Unit #0
+expect place.cell == 33,32
+expect place.total == 2
+capture after_placement_keys
+
+# Cutscenes free fly: hold W and ArrowLeft while the cutscene filter has the keyboard; the
+# camera eye does not move.
+tab:Cutscenes
+# The install's read runs off the UI thread (EDAUD-46); the step below refuses while the lua
+# root is still empty, so the wait covers the read (a 1s wait raced it).
+wait 30s
+cutscene:p63/n0_CutsceneTheBeginning.lua
+wait 4s
+cinematic:fly
+cinematic:eye=10,20,30
+wait 1s
+expect cinematic.eye == 10.00,20.00,30.00
+press:Ctrl+F
+wait 1s
+type:intro
+wait 500ms
+expect cinematic.filter == intro
+capture camera_typed
+hold:W
+wait 500ms
+hold:ArrowLeft
+wait 1s
+expect cinematic.eye == 10.00,20.00,30.00
+capture camera_held_in_field
+release:ArrowLeft
+release:W
+wait 500ms
+expect cinematic.eye == 10.00,20.00,30.00
+
+# The section commands are listed by the command palette.
+tab:Settings
+wait 500ms
+palette:open
+palette:type=Find in this section
+wait 500ms
+capture palette_find
+palette:close
+expect tab == Settings

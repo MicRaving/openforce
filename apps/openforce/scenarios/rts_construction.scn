@@ -11,6 +11,12 @@ set timeout 600
 wait_until cutscene == true within 120s
 speed 12
 wait_until cutscene == false within 240s
+# This scene tests the original's rise and its scaffold standing until the work is done
+# (RTS-01-22, 0x0089D5D0). The default Dynamic buildings look assembles a site in parts and
+# keeps the scaffold until the last part has settled (DESTRUCT-01-BUILDUP, ours), so switch it
+# off for this rule: off rises and sinks as the original does. (After the cutscene: loading the
+# map applies the settings file, which would switch the parts look back on.)
+buildparts off
 setup select_hero
 speed 6
 wait 1s

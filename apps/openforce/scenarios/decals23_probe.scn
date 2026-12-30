@@ -8,6 +8,7 @@
 # The A/B is the environment: OPENFORCE_DECALS=off draws the same frame without a decal
 # (`gpu::ground_decals_off`), so the pair gives the decal's own contribution, pixel by pixel.
 set covers render
+set retired suite243, covered elsewhere: only expect drawn>1 line 46 held by decal_order_r64 lines 30,44-45 and its 5 exact goldens; all 3 captures pending
 set window 1280 720
 set autostart on
 set speed 1

@@ -116,7 +116,11 @@ fn a_summon_joins_its_casters_fight() {
         let goblin = world.spawn_figure(783, cell, 0).unwrap();
         // Both stand where they are: the goblin would walk into the pet, and the caster would
         // shoot the goblin down before the pet gets there (the point is the pet's own walk).
+        // The caster is frozen from the start too: a shot is a fight, and the hit's tail gives
+        // the attacker a tenth of the share in its own hate table (0x006F4A57, COMBAT-01-06
+        // step 7), which the pet would follow before this test gives the caster any hate.
         world.figure_mut(goblin).unwrap().flags |= figure_flags::FREEZED;
+        world.figure_mut(caster).unwrap().flags |= figure_flags::FREEZED;
         {
             let life = &mut world
                 .figure_mut(goblin)
@@ -140,8 +144,7 @@ fn a_summon_joins_its_casters_fight() {
         // above 9999): the pet finds it only in its master's hate table (0x0075E982).
         let master = world.figure_mut(caster).unwrap();
         sf_game::combat::add_hate(master, goblin, 1);
-        // The caster holds still (a shot would kill the goblin before the pet arrives).
-        world.figure_mut(caster).unwrap().flags |= figure_flags::FREEZED;
+        // The caster stays frozen (a shot would kill the goblin before the pet arrives).
         let (mut hunted, mut struck) = (false, false);
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..300 {

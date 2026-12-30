@@ -27,7 +27,7 @@ use crate::direction::Direction;
 use crate::figure::{figure_flags, Cell, Figure, HateEntry};
 use crate::job::{job_flags, JobId, JobRecord, JobTarget};
 use crate::rng::GameRng;
-use crate::spells::{in_cast_range, RecastStamps, SpellCatalog, SpellRow, SpellTable, SpellTarget};
+use crate::spells::{RecastStamps, SpellCatalog, SpellRow, SpellTable, SpellTarget};
 use crate::world::{enter_job_flags, World};
 
 /// The action type of a normal melee blow (INPUT-01-04).
@@ -41,6 +41,29 @@ pub const SET_CHANCE: u16 = 11;
 // (DIALOG-01-08) are `combat.dialog_delay_ticks`; the cast wind-up constant (SPELL-01-05, the
 // engine's jobs-object word at +0x292: the cast job runs `ticks - 6` and the effect covers the
 // rest) is `combat.cast_windup_constant`.
+
+/// A blow with a movie of its own: the mark the running blow carries on its job record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialBlow {
+    /// Job flag 0x800, `kDrwAnimRoundHit`: the dwarf Warrior's `whirlwind`.
+    Whirlwind,
+    /// Job flag 0x1000, `kDrwAnimScytheHit`: the orc Spearman's `bothstaff_multiple_hit`.
+    Scythe,
+}
+
+impl SpecialBlow {
+    /// The mark in a job record's flags. The whirl wins over the wide swing (0x007DB5F0 asks for
+    /// it last), though no unit can carry both.
+    pub fn of(flags: u16) -> Option<SpecialBlow> {
+        if flags & job_flags::ROUND_HIT != 0 {
+            Some(SpecialBlow::Whirlwind)
+        } else if flags & job_flags::SCYTHE_HIT != 0 {
+            Some(SpecialBlow::Scythe)
+        } else {
+            None
+        }
+    }
+}
 
 /// What a melee swing needs rolled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +107,8 @@ pub trait RollSource {
     fn resisted(&mut self, rng: &mut GameRng, ctx: &ResistContext) -> bool;
     /// The hit roll (1..=100 style draw) of the last [`RollSource::swing`], for the `figure.attack`
     /// payload; 0 when the source does not keep it (a replay feeds the outcome, not the draw).
+    /// A plain read only: `Handlers` is `Sync` (the parallel sight pass shares `&World`), so the
+    /// world hash may call this concurrently on the same source.
     fn last_hit_roll(&self) -> u16 {
         0
     }
@@ -155,14 +180,46 @@ pub mod spell_origin {
     }
 }
 
+/// What a damage tells besides the hurt event ([`GameEvent::FigureHurt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HurtNews {
+    /// Nothing: the caller has its own event, or none.
+    Plain,
+    /// The amount, as a [`GameEvent::SpellDamage`].
+    Shown,
+    /// The amount too, and the hurt event is marked as a tick of a lasting spell (deal_damage's
+    /// last argument 1).
+    Lasting,
+}
+
+/// A damage from this on posts no hurt event (0x006F4A57: `< 32000`): the kills by script.
+const SILENT_DAMAGE: u16 = 32_000;
+/// The unit the stagger's word never throws (0x006F4A57: 0x785).
+const UNSTAGGERED_UNIT: u16 = 0x785;
+/// The spell line of the Meditation ability (0x84, "MM_Defensive_Meditation"): the action word of
+/// a figure that is about to meditate.
+const MEDITATION_LINE: u16 = 0x84;
+/// Dominate's break (line 0xA5, spell 1693, 2 s): Hypnotize, Charm and Dominate put it on their
+/// target.
+const DOMINATE_BREAK_LINE: u16 = 0xA5;
+
 /// Things that happened, for the UI, audio, scripts and tests to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GameEvent {
     /// A figure took damage (deal_damage, 0x006F4A57 posts the engine's events 5 / 0x1F for
     /// it): from a melee blow, a shot or a spell. The UI speaks its voice line 104 for an own
     /// figure (RTS-01-72).
+    ///
+    /// `damage` is what the target's spells left of it: 0 is the engine's event 0x19, which speaks
+    /// but sprays no blood. `lasting` marks a tick of a lasting spell (deal_damage's last argument,
+    /// the record's word `+0x13`), which sprays blood but speaks no line (RTS-01-73). An amount of
+    /// 32,000 or more posts nothing. `attacker` is who dealt it (the record's word `+0xA`), 0 for
+    /// none.
     FigureHurt {
+        attacker: u16,
         figure: u16,
+        damage: u16,
+        lasting: bool,
     },
     Swing {
         attacker: u16,
@@ -288,6 +345,11 @@ pub struct Handlers {
     pub(crate) spell_origin: u8,
     /// Shots released so far (COMBAT-01-09), for the scenarios.
     pub shots: u32,
+    /// The rolls a weapon hit made against a target's cast, the casts it stopped, and the sum of
+    /// the rolls' percentages (FIG-JOB-31), for the scenarios. No rule reads them.
+    pub cast_breaks: CastBreaks,
+    /// What the stagger's word did (SPELL-01-35), for the scenarios. No rule reads it.
+    pub staggers: StaggerLog,
     /// Events since the last [`World::take_events`].
     pub events: Vec<GameEvent>,
     /// The mod event bus' emission points (`script_events`, EVENTS-01 §1-3).
@@ -303,6 +365,16 @@ pub struct Handlers {
     pub(crate) fresh_attack: std::collections::BTreeSet<u16>,
 }
 
+// SAFETY: every field but the three host hooks (`rolls`, `script`'s hook, `mod_spells`' hook) is
+// plain data with no interior mutability, hence auto-`Sync`. The hooks are invoked only under
+// `&mut` (the sim thread owns the world: rolls, the script bus's ask/install, the mod-job points
+// all take `&mut`), so sharing `&Handlers` between threads - the parallel sight pass reads the
+// world on the workers - cannot reach hook state concurrently. The one `&self` hook query
+// reachable from `&Handlers` is `RollSource::last_hit_roll` (the world hash): the default answers
+// 0 and the only override (`RngRolls`) reads a plain word; the trait documents that it stays a
+// plain read. `EventHook::before_mask` is called only from `install(&mut)`.
+unsafe impl Sync for Handlers {}
+
 impl Default for Handlers {
     fn default() -> Self {
         Handlers {
@@ -314,6 +386,8 @@ impl Default for Handlers {
             no_mana: false,
             spell_origin: spell_origin::EFFECT,
             shots: 0,
+            cast_breaks: CastBreaks::default(),
+            staggers: StaggerLog::default(),
             events: Vec::new(),
             script: crate::script_events::ScriptEvents::default(),
             mod_spells: crate::spells::modjobs::ModJobs::default(),
@@ -357,6 +431,9 @@ impl crate::sync::SyncHash for Handlers {
             no_mana,
             spell_origin,
             shots,
+            // Counted for the scenario probe; no rule reads it.
+            cast_breaks: _cast_breaks,
+            staggers: _staggers,
             // Output buffer (Subsystem::Outputs).
             events: _events,
             script: _script,
@@ -395,6 +472,36 @@ impl Handlers {
         self.script.sync_hash(h);
         self.mod_spells.sync_hash(h);
     }
+}
+
+/// What [`World::break_cast`] did so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CastBreaks {
+    pub rolls: u32,
+    pub stopped: u32,
+    pub percent_sum: u32,
+}
+
+/// The words drawn for staggers by the kind of the damage, and the jobs they threw a figure out of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaggerLog {
+    /// Blades, arrows, spells and the ticks of lasting spells, in this order.
+    pub by_damage: [StaggerCount; 4],
+    /// Figures thrown out of the aim of a shot (job 71).
+    pub aims: u32,
+    /// Figures thrown out of a cast before its resolve.
+    pub casts: u32,
+    /// Figures thrown out of anything else.
+    pub others: u32,
+}
+
+/// One kind's words, how many of them threw, and the expected number of throws in 1/101 (a word
+/// `rand(100)` is 0..=100 and throws at `<= p`, so a hit with percentage `p` counts `p + 1`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaggerCount {
+    pub rolls: u32,
+    pub thrown: u32,
+    pub expected: u32,
 }
 
 /// How a figure leaves a job for idle: the variants differ in the walk goal.
@@ -447,12 +554,6 @@ pub fn cast_windup_ticks(cast_time_ms: u32, speed: u16, windup_constant: u32) ->
     let ticks = (base + 500) * 10 / 1000;
     u16::try_from(ticks.saturating_sub(windup_constant)).unwrap_or(u16::MAX)
 }
-
-/// The jobs of the engine's idle class (0x006E3940): the figure stands and waits. A talk target
-/// must be in one of them ([`World::talk_target_valid`]).
-const TALK_IDLE_JOBS: [u16; 20] = [
-    1, 19, 23, 28, 32, 42, 44, 47, 51, 52, 76, 82, 95, 104, 106, 112, 119, 126, 134, 140,
-];
 
 /// Whether a target can still be fought or cast at.
 fn usable(target: &Figure) -> bool {
@@ -543,11 +644,14 @@ impl World {
     /// (0x006D9EC0, [`World::building_attackable`], RTS-01-123), then pass the relation test:
     /// 0x006DA2C0 calls two sides hostile when their players' clan bytes (+0x14E, 0x00678D30)
     /// differ, and otherwise falls to the figure's race relation against the building's
-    /// ([`World::own_building`], which states the same rule and its one deviation).
+    /// ([`World::building_sides`]), with the r68 own-owner rule kept
+    /// ([`World::building_attack_hostile`]).
     /// `all` is command `0xFB8`'s third byte and skips the relation test, so the player can order
     /// an attack on their own or an ally's building the way the engine's attack-anything cursor
     /// (`0x00A39C80`) allows.
-    pub(crate) fn building_attack_order_valid(&self, index: u16, building: u16, all: bool) -> bool {
+    /// Public like [`World::attack_order_valid`]: the shell's click asks it for each selected
+    /// figure (`0x00A39130`), so the click's sound and the order come from one decision.
+    pub fn building_attack_order_valid(&self, index: u16, building: u16, all: bool) -> bool {
         if !self.attack_ready(index) {
             return false;
         }
@@ -565,7 +669,7 @@ impl World {
         if !self.entry_free_for(index, building) {
             return false;
         }
-        all || !self.own_building(index, building)
+        all || self.building_attack_hostile(index, building)
     }
 
     /// The object arm of the attack validator (0x006F85B2's kind-3 branch, then 0x0069B5E0's
@@ -575,16 +679,17 @@ impl World {
     /// this order: the object exists (0x00679EB0); its slot's **current power is above 0**
     /// (0x00755180); a **free slot stands in the attacker's sector** (0x006BBF70, the object's
     /// sibling of the building's entry pick, RTS-01-110); then the relation test 0x0069B5E0,
-    /// which compares the stone's holder with the attacker through the clan bytes (0x00755060
-    /// gives the holder, 0x00678D30 its clan byte): another clan is a target, the attacker's own
-    /// side is not. A stone no player holds is attackable by anyone (its owner 0 has no clan
-    /// byte). The order's `all` byte skips the relation test, the engine's attack-anything arm of
-    /// 0x006F85B2's kind-3 branch (RTS-01-123) - a script's `AttackTarget{FriendlyFire = TRUE}`
-    /// is the one caller (SCRIPT-02-37), so an own stone accepts the order then. A stone at 0
+    /// which requires the stone's slot owner to be non-zero (0x00755060) and compares it with
+    /// the attacker through the clan bytes (0x00678D30): another clan is a target, the same clan
+    /// falls to the attacker's relation race against race 0 ([`World::monument_hostile`]). A
+    /// stone no player holds is no target without the `all` byte. The order's `all` byte skips
+    /// the relation test, the engine's attack-anything arm of 0x006F85B2's kind-3 branch
+    /// (RTS-01-123) - a script's `AttackTarget{FriendlyFire = TRUE}` is the one caller
+    /// (SCRIPT-02-37), so an own stone accepts the order then. A stone at 0
     /// power refuses the order itself (RTS-01-123 corrects RTS-01-48's "still a legal order"):
     /// `attack_monument_pre`'s job-8 check and the blow's own gate stay as the second and third
-    /// reads of the same word.
-    pub(crate) fn monument_attack_order_valid(&self, index: u16, object: u16, all: bool) -> bool {
+    /// reads of the same word. Public for the shell's click (`0x00A393E0`).
+    pub fn monument_attack_order_valid(&self, index: u16, object: u16, all: bool) -> bool {
         if !self.attack_ready(index) {
             return false;
         }
@@ -595,10 +700,7 @@ impl World {
         if m.power == 0 || !self.free_monument_slot(index, object) {
             return false;
         }
-        if me.owner == 0 || m.owner == 0 {
-            return true;
-        }
-        all || self.clan_of(me.owner) != self.clan_of(m.owner)
+        all || self.monument_hostile(me, m)
     }
 
     /// Whether the figure `index` may still take a slot of the special `object`: one of its slot
@@ -660,7 +762,7 @@ impl World {
     /// right click's own pick (`looting::classify`), not part of this test.
     pub fn talk_target_valid(&self, npc: u16) -> bool {
         self.figure(npc).is_some_and(|f| {
-            usable(f) && (TALK_IDLE_JOBS.contains(&f.job.id.0) || f.job.id == JobId::GOTO)
+            usable(f) && (crate::job::is_idle_class(f.job.id.0) || f.job.id == JobId::GOTO)
         })
     }
 
@@ -747,6 +849,13 @@ impl World {
         if let Some(old) = old_job {
             self.release_on_reorder(index, old, next.id);
         }
+        // Job 141's entry is claimed when the job starts (0x006DEA40: 0x006D9EC0 picks the
+        // nearest free entry of the building, 0x006C84C0 writes it): every order path - the
+        // player's Command::Issue, a script, the battle check and a queued order - spreads its
+        // squad over the free entries instead of walking several figures to one cell.
+        let claimed_entry = (next.id == JobId::WALK_TO_ATTACK_BUILDING && next.target.kind == 2)
+            .then(|| self.claim_entry(next.target.index, index))
+            .flatten();
         let Some(f) = self.figure_mut(index) else {
             return Switched::No;
         };
@@ -763,17 +872,16 @@ impl World {
             // An attack or a cast runs to its target (FIG-JOB-05) with the manual-order bit; a
             // cast the battle AI starts carries `CHECK_BATTLE` instead (its jobs have 0xA0,
             // FIG-JOB-T3), so the figure keeps fighting afterwards (HERO-01-06).
-            JobId::MANUAL_WALK_TO_TARGET | JobId::WALK_TO_ATTACK_BUILDING => {
+            // Job 8 (the monument attack) carries the same run and manual bits as the building's.
+            JobId::MANUAL_WALK_TO_TARGET
+            | JobId::WALK_TO_ATTACK_BUILDING
+            | JobId::WALK_TO_ATTACK_MONUMENT => {
                 let manual = if next.flags & job_flags::CHECK_BATTLE != 0 {
                     0
                 } else {
                     job_flags::MANUAL_HIT_TARGET
                 };
                 old_flags | next.flags | job_flags::RUN_MODE | manual
-            }
-            // Job 8 (the monument attack) carries the same run and manual bits as the building's.
-            JobId::WALK_TO_ATTACK_MONUMENT => {
-                old_flags | next.flags | job_flags::RUN_MODE | job_flags::MANUAL_HIT_TARGET
             }
             _ => old_flags | next.flags,
         } & !job_flags::MANUAL_JOB_CHANGE;
@@ -791,6 +899,9 @@ impl World {
             next.walking_mode
         };
         job.walk_to = next.walk_to;
+        if let Some(cell) = claimed_entry {
+            job.walk_to = (cell.x, cell.y);
+        }
         job.pathing_mode = match next.id {
             JobId::GOTO | JobId::WARRIOR_NOTHING => 1,
             // A building blow walks to its entry cell itself, the ring just outside the walls
@@ -819,23 +930,17 @@ impl World {
             }
         }
         f.job = job;
-        // A continuous goto is remembered until it arrives; any other order ends it.
-        let script_goto = next.id == JobId::GOTO && next.flags & job_flags::SCRIPT_GOTO != 0;
-        f.continuing_goto = (script_goto && next.walking_mode == 2).then_some(JobRecord {
-            flags: next.flags | job_flags::MANUAL_JOB_CHANGE,
-            ..next
-        });
-        if script_goto {
-            // A script `Goto` runs the order cancel before it writes its record
-            // (`DoCmdScriptGoto` 0x006FD07C calls 0x006FA3CE in every goto mode), and the cancel
-            // empties the figure's base point (0x006FA3CE writes the zero cell through
-            // 0x006B67C0). So no scripted walker keeps a post to walk back to: a fight called off
-            // on the way stands it down where it is (`stand_down`, 0x006F471A, starts no job 6
-            // with an empty base point) and the walk goes on. Without this only mode 2 emptied it
-            // and a waypoint walker (`GdsDailyJobSequence.lua` issues `GotoNormal`) returned to
-            // the cell of its first fight after every later one (SCRIPT-01-B3).
-            f.destination = Cell::default();
-        }
+        // Every applied switch empties the previous record (0x006E2A50); a goto in walking mode
+        // 2 stores itself there once its flags are set (below, the same body).
+        f.previous_job = JobRecord::default();
+        // The switch empties the base point for whatever it applies (0x006E2A50), as the order
+        // cancel before it does (0x006FA3CE writes the zero cell through 0x006B67C0; a script
+        // `Goto`, `DoCmdScriptGoto` 0x006FD07C, runs it in every goto mode). So no ordered figure
+        // keeps a post to walk back to: a fight called off on the way stands it down where it is
+        // (`stand_down`, 0x006F471A, starts no job 6 with an empty base point) and the walk goes
+        // on. Otherwise a waypoint walker (`GdsDailyJobSequence.lua` issues `GotoNormal`)
+        // returned to the cell of its first fight after every later one (SCRIPT-01-B3).
+        f.destination = Cell::default();
         f.next_job = JobRecord::default();
         // The reach of the new action (PATH-01-T4): a blow 1..1, a cast 1..range, talk 1..3.
         if let Some(spell) = &spell {
@@ -855,27 +960,19 @@ impl World {
             f.range_max = talk_reach as u8;
         }
         enter_job_flags(f, next.id);
+        if next.id == JobId::GOTO && f.job.walking_mode == 2 {
+            f.previous_job = f.job;
+        }
         if attack {
             f.flags |= figure_flags::AGGROED;
         }
         // A new order drops the old plan and restarts the step carry.
         f.path_code = crate::direction::PathCode::default();
         f.countdown_carry = 0;
-        // A cast at a target already in range skips the walk (INPUT-01-08: 42 -> 103).
-        if let (Some(spell), Some((_, t))) = (&spell, target) {
-            if usable(&t) && in_cast_range(spell, f.cell, t.cell) {
-                begin_pre_cast(f, t.cell);
-                return Switched::Other;
-            }
-        }
-        // The same for a cast at a map position in range.
-        if let Some(spell) = spell.filter(|_| matches!(f.job.target.kind, 4 | 5)) {
-            let at = Cell::new(f.job.target.x, f.job.target.y);
-            if in_cast_range(&spell, f.cell, at) {
-                begin_pre_cast(f, at);
-                return Switched::Other;
-            }
-        }
+        // A cast already inside its band is no distance shortcut here: the order starts job 125
+        // and the walk's arrival test (the planner's goal stamp, 0x00750B96 / 0x0075083D via the
+        // goal set) decides whether the figure is already on a goal cell - in range AND with
+        // sight from the target - in this same pass (INPUT-01-08: 42 -> 103; ai225).
         match next.id {
             JobId::GOTO
             | JobId::MANUAL_WALK_TO_TARGET
@@ -884,6 +981,36 @@ impl World {
             crate::campaign::WALK_TO_PORTAL => Switched::Walk,
             _ => Switched::Other,
         }
+    }
+
+    /// Take up the goto the previous record holds (0x006ECD60, FIG-JOB-04/-09): the record is
+    /// copied over the current job, the countdown and the carries are zeroed and the handler runs
+    /// again at once. The previous record stays, so the walk survives the next fight as well.
+    /// `false` when no goto in walking mode 2 waits there.
+    pub(crate) fn resume_previous_goto(&mut self, index: u16) -> bool {
+        let waits = self
+            .figure(index)
+            .is_some_and(|f| f.previous_job.id == JobId::GOTO && f.previous_job.walking_mode == 2);
+        if !waits {
+            return false;
+        }
+        self.clear_route(index);
+        if let Some(f) = self.figure_mut(index) {
+            // The kind of the figure lives in the record's task byte: the figure's own stays.
+            let task = f.job.task;
+            f.job = JobRecord {
+                task,
+                ..f.previous_job
+            };
+            f.job.flags &= !job_flags::MANUAL_JOB_CHANGE;
+            f.path_code = crate::direction::PathCode::default();
+            f.countdown = 0;
+            f.countdown_carry = 0;
+            f.anim_length = 0;
+            f.anim_carry = 0;
+            f.flags |= figure_flags::REDO;
+        }
+        true
     }
 
     fn live_target(&self, job: &JobRecord) -> Option<(u16, Figure)> {
@@ -940,11 +1067,12 @@ impl World {
             return;
         };
         let building = attacker.job.target.index;
-        // An own or allied building takes no blow from an **unforced** order (the listed
-        // deviation, PARITY "Own buildings"): `World::own_building` is the test, and the order's
+        // An own building takes no blow from an **unforced** order (the listed deviation,
+        // PARITY "Own buildings"): `World::own_building` is the same-owner test, and the order's
         // all byte is the way past it (owner 2026-11-30: "Allow for forced orders only"). The
         // byte rides the job record (`job_flags::ATTACK_ANYTHING`, RTS-01-121), so an AI or
-        // script order without it and a fight the figure picked itself stay refused.
+        // script order without it and a fight the figure picked itself stay refused. A team-mate's
+        // building is the engine's 0x006DA2C0 rule (clan byte, then race relation), not an own one.
         if attacker.job.flags & job_flags::ATTACK_ANYTHING == 0
             && self.own_building(index, building)
         {
@@ -1006,7 +1134,15 @@ impl World {
 
     /// Reload job 40's next cycle towards `anchor` (0x006E2740's melee entry, COMBAT-01-05/08/-11):
     /// the hand of the cycle (a dual wielder alternates the slot-1 and slot-3 weapons blow by
-    /// blow), the action's speed, and the countdown and animation re-armed.
+    /// blow and swings 25 % faster), the action's speed, the countdown and animation re-armed, and
+    /// the blow's own mark. The cycle is the shot's (COMBAT-01-11): J40 stretched by the weapon
+    /// speed, the fight speed and the race's `FightSpeed`.
+    ///
+    /// A cycle with a fractional part (a race other than 100) loads each cycle from it alone,
+    /// except the first one after a walk, which adds the step carry the figure arrived with
+    /// (T-001: a wolf's 23.40-tick cycle reloads 23 / 26214 every time). A whole cycle (the
+    /// hero's 13.00 and 10.00) has the stored carry added every cycle (13 / 32516 and
+    /// 10 / 55431 repeat).
     fn reload_swing(&mut self, index: u16, anchor: Cell) {
         if let Some(me) = self.figure_mut(index) {
             crate::battle::choose_blow_hand(me);
@@ -1035,6 +1171,8 @@ impl World {
             f.anim_length = u16::try_from(cycle >> 16).unwrap_or(u16::MAX);
             f.anim_carry = (cycle & 0xFFFF) as u16;
         }
+        self.queue_blow(index, total);
+        self.mark_blow(index);
     }
 
     /// A blow against a monument or bindstone (the kind-3 arm of the swing, 0x006B7D70 ->
@@ -1073,6 +1211,32 @@ impl World {
             self.set_idle(index, IdleExit::Finished);
             return;
         }
+        self.blow_at(index, target_index, 100);
+        if self
+            .figure(target_index)
+            .is_none_or(|t| t.has_flag(figure_flags::DEAD))
+        {
+            self.set_idle(index, IdleExit::Finished);
+        }
+    }
+
+    /// One blow of `index` on `target_index` at `percent` of the weapon roll
+    /// (`Eng_figure_OnHit` 0x006E0B00's percent word: 100 the blow itself, 30 and 50 the
+    /// delayed splash arms of 0x006E0120; the roll is scaled `(roll * percent + 50) / 100`
+    /// before the modifiers). A target that is gone or unusable takes no blow and no roll.
+    fn blow_at(&mut self, index: u16, target_index: u16, percent: u32) {
+        let Some(attacker) = self.figure(index).cloned() else {
+            return;
+        };
+        let Some(target) = self.figure(target_index).cloned() else {
+            return;
+        };
+        if !usable(&target) {
+            return;
+        }
+        // The counterattack set's word is drawn before the hit roll (0x006E0B00), whether or not
+        // the blow lands then (ITEM-01-7).
+        let turned = self.counterattack_word(&target);
         let chance = hit_chance_ctx(&attacker, &target, self.hit_context(index));
         let ctx = SwingContext {
             attacker: index,
@@ -1093,16 +1257,13 @@ impl World {
             roll.raw,
             roll.hit,
         );
+        let rolled = answer.amount.unwrap_or(roll.raw);
         let roll = SwingRoll {
-            raw: answer.amount.unwrap_or(roll.raw),
+            raw: u16::try_from((u32::from(rolled) * percent + 50) / 100).unwrap_or(u16::MAX),
             hit: answer.hit.unwrap_or(roll.hit),
         };
+        let countered = roll.hit && turned;
         let mut damage = 0;
-        // A target in the counterattack set turns the blow on its maker with chance 11 in 101
-        // (`Eng_figure_OnHit` 0x006E0B00; ITEM-01-7; draft: the damage the maker takes).
-        let countered = roll.hit
-            && target.set_bonus == crate::items::set_effect::COUNTERATTACK
-            && self.rng.draw(100) < SET_CHANCE;
         if roll.hit {
             // The weapon's sharpness and the target race's blunt/slash sensitivities
             // (0x00717070; COMBAT-01-04, RACE-01-02), and the difficulty-2 owner-0 bonus
@@ -1110,20 +1271,12 @@ impl World {
             let modifiers = self.damage_modifiers(&attacker, target.race, false);
             let monster_bonus = self.monster_damage_bonus(&attacker);
             damage = reduced_damage(&attacker, &target, roll.raw, modifiers, monster_bonus);
-            // The Ghost of the Forest (0x006E7170, RACE-01-19).
-            damage = self.forest_spirit_damage(&target, damage);
-            // The abilities on attacker and target (the on-hit phase, `spells/damage.rs`).
             if damage > 0 {
+                // The hit may stop the target's cast, before anything else changes the amount
+                // (0x6E10BE; FIG-JOB-31).
+                self.break_cast(index, target_index);
+                // The abilities of attacker and target and the attacker's critical set.
                 damage = self.on_hit_phase(index, target_index, damage, true);
-            }
-            // The melee critical set: with chance 11 in 101 a blow below 0x7FFF does triple
-            // damage (0x006E0B00 read at 0x006E134F; ITEM-01-7).
-            if damage > 0
-                && damage < 0x7FFF
-                && attacker.set_bonus == crate::items::set_effect::MELEE_CRITICAL
-                && self.rng.draw(100) < SET_CHANCE
-            {
-                damage = damage.wrapping_mul(3);
             }
         }
         if roll.hit && damage > 0 {
@@ -1140,81 +1293,497 @@ impl World {
             raw: roll.raw,
             damage,
         });
-        if damage > 0 && countered {
-            self.deal_damage(0, index, damage);
-        } else if damage > 0 {
-            self.deal_damage(index, target_index, damage);
-        } else {
+        if !roll.hit {
+            self.report_miss(index, target_index);
+        }
+        if damage == 0 {
             // A miss or a glance still provokes the target (COMBAT-01-03).
             self.provoke(index, target_index, 0);
+        } else if countered {
+            // Turned back on its maker (0x006E0B00's counterattack arm): the maker takes its own
+            // roll against its **own** armour, without the abilities, from no source.
+            let modifiers = self.damage_modifiers(&attacker, attacker.race, false);
+            let monster_bonus = self.monster_damage_bonus(&attacker);
+            let own = reduced_damage(&attacker, &attacker, roll.raw, modifiers, monster_bonus);
+            self.deal_damage(0, index, own);
+        } else {
+            let back = self.riposte_share(target_index, damage);
+            self.deal_damage(index, target_index, damage.saturating_sub(back));
+            self.blow_answers(index, target_index);
+            // The riposte comes from no source, so the attacker records nobody for it. The
+            // engine calls it only when the share is not 0 (0x006E0B00 at 0x6E187F: `test ax, ax;
+            // je`), so a target without Riposte posts no miss event on the attacker.
+            if back != 0 {
+                self.deal_damage(0, index, back);
+            }
         }
-        if self
-            .figure(target_index)
-            .is_none_or(|t| t.has_flag(figure_flags::DEAD))
-        {
-            self.set_idle(index, IdleExit::Finished);
+        // The weapon's enchants are rolled for every hit, one the armour took whole included, and
+        // after the damage: a target the blow killed takes none (0x006E0B00's common tail).
+        if roll.hit {
+            self.weapon_enchants(index, target_index, countered);
         }
     }
 
-    /// Damage from `source` to `target` (COMBAT-01-06, the part the slice needs): the life word
-    /// rises, death sets the flag, and a living target may be staggered.
+    /// The hurt event of a blow or a shot that missed (0x006E0B00 at 0x6E1001, event 0x19): posted
+    /// at the roll, so a missed shot tells at its release. A hit the armour took whole posts none.
+    pub(crate) fn report_miss(&mut self, attacker: u16, figure: u16) {
+        self.handlers.events.push(GameEvent::FigureHurt {
+            attacker,
+            figure,
+            damage: 0,
+            lasting: false,
+        });
+    }
+
+    /// The counterattack set's word (`Eng_figure_OnHit` 0x006E0B00, ITEM-01-7): one `rand(100)`
+    /// for a target that wears the set, at the head of every blow and shot at it; below 11 the hit
+    /// turns on its maker.
+    pub(crate) fn counterattack_word(&mut self, target: &Figure) -> bool {
+        target.set_bonus == crate::items::set_effect::COUNTERATTACK
+            && self.rng.draw(100) < SET_CHANCE
+    }
+
+    /// A weapon hit that deals damage may stop its target's cast (0x006E0B00 at 0x6E10BE,
+    /// FIG-JOB-31): only a target occupied with a cast (0x006E0770) in a job that may stop
+    /// (0x006E3A40) is rolled for, one `rand(100)` against [`crate::combat::cast_break_chance`].
+    /// The blow, the shot at its release and the splash arms all come through here; neither the
+    /// unit nor the kind of the target matters.
+    pub(crate) fn break_cast(&mut self, attacker: u16, target: u16) {
+        let (Some(a), Some(t)) = (self.figure(attacker), self.figure(target)) else {
+            return;
+        };
+        if !crate::spells::mind::cast_may_stop(&t.job) {
+            return;
+        }
+        let chance = crate::combat::cast_break_chance(a.level, t.level);
+        let roll = self.rng.draw(100);
+        let seen = &mut self.handlers.cast_breaks;
+        seen.rolls = seen.rolls.saturating_add(1);
+        seen.percent_sum = seen.percent_sum.saturating_add(u32::from(chance));
+        if roll <= chance {
+            seen.stopped = seen.stopped.saturating_add(1);
+            self.stop_cast(target);
+        }
+    }
+
+    /// Take a figure out of its cast (0x006F0EF0 with job 3): the cast's effect ends (0x006E4590),
+    /// the order is emptied and the figure idles. Nothing was paid yet - mana and recast belong to
+    /// job 7, which no longer runs - so the figure may cast again at once.
+    pub(crate) fn stop_cast(&mut self, target: u16) {
+        self.end_cast_cue(target);
+        self.set_idle(target, IdleExit::Finished);
+    }
+
+    /// End the effect a figure's cast shows (0x006E4590: the record in x-data 0xB, which only a
+    /// figure that is not a tower's has). Jobs 103 and 43 only: the walk to a cast has none yet.
+    pub(crate) fn end_cast_cue(&mut self, figure: u16) {
+        let casting = self.figure(figure).is_some_and(|f| {
+            matches!(f.job.id, JobId::PRE_CAST | JobId::CAST) && !f.has_flag(figure_flags::TOWER)
+        });
+        if casting {
+            let tick = self.tick;
+            self.visual_effects.stop_cast_of(figure, tick);
+        }
+    }
+
+    /// Arm a job-40 cycle's delayed blow (0x006E2740 with flag 0, FIG-JOB-01): a record
+    /// joins the queue at 60 % of the cycle's whole ticks (never below 1), for an owned,
+    /// living figure. The blow itself lands through [`World::before_count`]'s swing; the
+    /// queue's service fires the splash arms (below) and persists the record in chunk
+    /// `0x27` as the engine's vector does.
+    fn queue_blow(&mut self, index: u16, cycle_total: u32) {
+        let Some(f) = self.figure(index) else {
+            return;
+        };
+        if f.owner == 0xFFFF || f.has_flag(figure_flags::RESERVED_ONLY | figure_flags::DEAD) {
+            return;
+        }
+        let ticks = ((cycle_total >> 16) * 60 / 100).max(1);
+        self.delayed.push(crate::world::DelayedEvent {
+            ticks: u16::try_from(ticks).unwrap_or(u16::MAX),
+            figure: index,
+            kind: 0,
+            cell: 0,
+        });
+    }
+
+    /// Service the delayed-event queue at the head of the figure pass (0x006E0120,
+    /// FIG-JOB-01): kind-0 records count down and leave when due - the blow's own landing
+    /// is [`World::before_count`]'s swing at the same tick, the splash arms fire here -
+    /// and the compact pass drops every other kind unserved, as the engine's tail does.
+    pub(crate) fn service_delayed(&mut self) {
+        if self.delayed.is_empty() {
+            return;
+        }
+        let records = std::mem::take(&mut self.delayed);
+        let mut keep: Vec<crate::world::DelayedEvent> = Vec::with_capacity(records.len());
+        for mut rec in records {
+            if rec.kind != 0 {
+                continue;
+            }
+            if rec.ticks == 1 {
+                self.delayed_splash(rec.figure);
+            } else {
+                rec.ticks = rec.ticks.wrapping_sub(1);
+                keep.push(rec);
+            }
+        }
+        self.delayed = keep;
+    }
+
+    /// Mark the blow that was just armed (0x006E0830, the last step of 0x006E2740; FIG-JOB-T4):
+    /// the dwarf Warrior (unit 0x4D5) with three or more enemies on the cells around it whirls,
+    /// the orc Spearman (0x4DF) with one on either cell beside its facing swings wide. The mark
+    /// stays for the whole blow, whoever steps up or falls while it swings; it picks the movie and
+    /// nothing else. What the splash itself needs is [`World::service_delayed`]'s own count.
+    pub(crate) fn mark_blow(&mut self, index: u16) {
+        let mark = match self.blow_to_come(index) {
+            Some(SpecialBlow::Whirlwind) => job_flags::ROUND_HIT,
+            Some(SpecialBlow::Scythe) => job_flags::SCYTHE_HIT,
+            None => 0,
+        };
+        if let Some(f) = self.figure_mut(index) {
+            f.job.flags = f.job.flags & !job_flags::BLOW_MARKS | mark;
+        }
+    }
+
+    /// The special blow the enemies beside the figure call for.
+    fn blow_to_come(&self, index: u16) -> Option<SpecialBlow> {
+        let f = self.figure(index)?;
+        let enemy_at = |cell: Option<Cell>| {
+            cell.is_some_and(|cell| {
+                self.figures()
+                    .any(|(_, g)| g.cell == cell && usable(g) && self.enemies(f, g))
+            })
+        };
+        match f.unit_id {
+            0x4D5 => {
+                let around = (0..8u8)
+                    .filter(|d| enemy_at(f.cell.step(Direction::new(*d))))
+                    .count();
+                (around > 2).then_some(SpecialBlow::Whirlwind)
+            }
+            0x4DF => [-1i8, 1]
+                .into_iter()
+                .any(|turn| enemy_at(f.cell.step(f.direction.turned(turn))))
+                .then_some(SpecialBlow::Scythe),
+            _ => None,
+        }
+    }
+
+    /// The splash arms of a due record (0x006E0120): unit 1237 (0x4D5) strikes every
+    /// hostile neighbour but its blow's target for 30 % when more than two hostiles stand
+    /// around it, and unit 1247 (0x4DF) strikes both beside neighbours for 50 % when both
+    /// hold a hostile. Only for an owned figure whose current action is the blow or the
+    /// second blow (the engine's action words 10000 and 0x2711).
+    fn delayed_splash(&mut self, index: u16) {
+        let Some(f) = self.figure(index).cloned() else {
+            return;
+        };
+        if f.owner == 0
+            || !matches!(
+                f.job.action_type,
+                MELEE_ACTION | crate::figure::DUAL_WIELD_ACTION
+            )
+        {
+            return;
+        }
+        let primary = if f.job.target.kind == 1 {
+            f.job.target.index
+        } else {
+            0
+        };
+        let hostile_at = |world: &Self, cell: Cell| -> Option<u16> {
+            world
+                .figures()
+                .filter(|(_, g)| g.cell == cell && usable(g))
+                .map(|(h, _)| h)
+                .find(|h| {
+                    world
+                        .figure(*h)
+                        .is_some_and(|g| match world.battle.as_ref() {
+                            Some(rules) => {
+                                rules.hostile(&f, g, |m| world.master_race(m), |o| world.clan_of(o))
+                            }
+                            None => g.owner != 0 && f.owner != g.owner,
+                        })
+                })
+        };
+        match f.unit_id {
+            1237 => {
+                let mut victims = Vec::new();
+                for d in 0..8u8 {
+                    let dir = crate::direction::Direction::new(d);
+                    let Some(cell) = f.cell.step(dir) else {
+                        continue;
+                    };
+                    if let Some(h) = hostile_at(self, cell) {
+                        victims.push(h);
+                    }
+                }
+                if victims.len() > 2 {
+                    for victim in victims {
+                        if victim != primary {
+                            self.blow_at(index, victim, 30);
+                        }
+                    }
+                }
+            }
+            1247 => {
+                let mut victims = Vec::new();
+                for turn in [-1i8, 1] {
+                    let Some(cell) = f.cell.step(f.direction.turned(turn)) else {
+                        continue;
+                    };
+                    if let Some(h) = hostile_at(self, cell) {
+                        victims.push(h);
+                    }
+                }
+                if victims.len() > 1 {
+                    for victim in victims {
+                        self.blow_at(index, victim, 50);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A plain blow's damage from `source` to `target` (COMBAT-01-06): [`World::hurt`] with neither
+    /// of the engine's two kind flags.
     pub fn deal_damage(&mut self, source: u16, target: u16, amount: u16) {
+        self.hurt(
+            source,
+            target,
+            amount,
+            crate::spells::Blow::Melee,
+            HurtNews::Plain,
+        );
+    }
+
+    /// Every damage a figure takes (deal_damage 0x006F4A57, COMBAT-01-06): a blow, an arrow, a
+    /// spell and a tick of a lasting one all pass here, so each of them draws the stagger's word
+    /// (SPELL-01-35), tells the UI and loses a quarter to an elf's wood (RACE-01-19). In order:
+    ///
+    /// 1. an idle target reacts on its next pass;
+    /// 2. the target's spells change the amount ([`World::damage_phase`]);
+    ///
+    /// An amount of 0 (as it came in or as the spells left it) is the miss event 0x19 and the
+    /// tail: nothing is drawn or dealt, an unkillable figure is restored, the source still
+    /// provokes the target and Feedback's return still goes back (0x006F4A57's zero branch,
+    /// which stands after the spell walk).
+    /// 3. what is left draws one word for the stagger, unless a tower's shooter dealt it;
+    /// 4. Death Grasp may leave one life, its word drawn only for a deadly amount;
+    /// 5. the wood of an elf takes a quarter;
+    /// 6. the life word moves, an unkillable figure is restored;
+    /// 7. both sides record it in their hate tables ([`World::record_damage`]);
+    /// 8. Feedback returns its share;
+    /// 9. death, or the stagger.
+    pub(crate) fn hurt(
+        &mut self,
+        source: u16,
+        target: u16,
+        amount: u16,
+        blow: crate::spells::Blow,
+        news: HurtNews,
+    ) {
         if self
             .figure(target)
             .is_none_or(|t| t.has_flag(figure_flags::DEAD))
         {
             return;
         }
-        // The target's spells see the blow first (COMBAT-01-06 step 3): shields fire back,
-        // Invulnerability and the abilities change the amount (`spells/damage.rs`).
-        let amount = self.damage_phase(source, target, amount, crate::spells::Blow::Melee);
+        // The wake stands before the amount is even read (0x006F4A57's first statement):
+        // even a blow that deals nothing makes an idle figure react on its next pass.
+        self.wake_idle(target);
+        // Dominate's break on either side (line 0xA5): this damage neither ends a hold nor
+        // records any hate.
+        let quiet = self.has_spell_line(target, DOMINATE_BREAK_LINE)
+            || (self.figure(source).is_some_and(usable)
+                && self.has_spell_line(source, DOMINATE_BREAK_LINE));
+        // The target's spell walk stands before the zero test in the engine (0x006F4A57): the
+        // shields, the hypnosis break and Feedback answer a hit that reaches 0 as well.
+        let phase = self.damage_phase(source, target, amount, blow, quiet);
+        let mut amount = phase.amount;
         if amount == 0 {
+            // The zero branch posts the miss event 0x19 (0x006C3A60) and goes on at the tail:
+            // no stagger, no word, no life, but the source still provokes the target (its aggro
+            // and a tenth of nothing), unkillable is restored and Feedback's share goes back.
+            self.handlers.events.push(GameEvent::FigureHurt {
+                attacker: source,
+                figure: target,
+                damage: 0,
+                lasting: news == HurtNews::Lasting,
+            });
+            self.unkillable_survives(target);
+            if !quiet {
+                self.record_damage(source, target, 0, true);
+            }
+            if let Some(back) = phase.returned {
+                self.return_feedback(source, target, back);
+            }
             return;
         }
-        // The stagger roll is consulted before the life word moves (0x006F4A57 calls 0x00717E70
-        // ahead of the damage events), for every blow whose source is not a tower's shooter
-        // (flag 0x20000), a killing blow and a source-less one included: the draw is made whether
-        // or not the target can stagger, so the shared stream moves exactly as the engine's does
-        // (SPELL-01-35). Only a survivor acts on the result.
-        let staggers = !self
-            .figure(source)
-            .is_some_and(|s| !s.is_free() && s.has_flag(figure_flags::TOWER))
-            && {
-                let life_max = self.figure(target).map_or(0, |t| t.stats.life.max());
-                self.handlers
-                    .rolls
-                    .hit_reaction(&mut self.rng, source, target, amount, life_max)
-            };
-        let Some(t) = self.figure_mut(target) else {
-            return;
-        };
-        apply_damage(t, amount);
-        // The engine posts event 5 / 0x1F here (0x006F4A57): the UI's message 104 for the figure
-        // that took the blow, whoever dealt it - a blade, a shot or a spell (RTS-01-72).
-        self.handlers
-            .events
-            .push(GameEvent::FigureHurt { figure: target });
+        // `damage.phase` (SFSF linkDealDamageHandler): the mod chain on a spell blow, after the
+        // engine's own phase and before the life word moves.
+        if blow.is_spell() && amount != 0 {
+            amount = self
+                .handlers
+                .script
+                .spell_damage_phase(source, target, amount);
+        }
+        if news != HurtNews::Plain && amount != 0 {
+            self.handlers.events.push(GameEvent::SpellDamage {
+                caster: source,
+                target,
+                damage: amount,
+            });
+        }
+        let staggers = amount != 0 && self.stagger_word(source, target, amount, blow, news);
+        // The engine's events 5 / 0x1F, or 0x19 when nothing was left: the UI's message 104 and
+        // the blood for the figure that was hit (RTS-01-72, EFFECT-02-09).
+        if amount < SILENT_DAMAGE {
+            self.handlers.events.push(GameEvent::FigureHurt {
+                attacker: source,
+                figure: target,
+                damage: amount,
+                lasting: news == HurtNews::Lasting,
+            });
+        }
+        if let Some(chance) = phase.grasp {
+            let life = self.figure(target).map_or(0, |t| {
+                u16::try_from(t.stats.life.current().max(0)).unwrap_or(u16::MAX)
+            });
+            if life <= amount && u32::from(self.rng.draw(100)) <= chance {
+                amount = life.saturating_sub(1);
+            }
+        }
+        amount = self
+            .figure(target)
+            .map_or(amount, |t| self.forest_spirit_damage(t, amount));
+        if amount != 0 {
+            if let Some(t) = self.figure_mut(target) {
+                apply_damage(t, amount);
+            }
+        }
         // The target's UNKILLABLE flag restores it before death is decided (COMBAT-01-06 step 8).
         self.unkillable_survives(target);
         let dead = self
             .figure(target)
             .is_some_and(|t| t.has_flag(figure_flags::DEAD));
-        if dead && self.dying_verdict(target, source, amount, crate::spells::Blow::Melee) {
-            return;
+        if !quiet {
+            self.record_damage(source, target, amount, !dead);
+        }
+        if let Some(back) = phase.returned {
+            self.return_feedback(source, target, back);
         }
         if dead {
+            if self.dying_verdict(target, source, amount, blow) {
+                return;
+            }
             self.forget_enemy(target);
-            self.on_death(target, source, crate::spells::Blow::Melee, amount);
-        } else if source != 0 {
-            self.provoke_by_damage(source, target, amount);
-        }
-        if dead {
+            self.on_death(target, source, blow, amount);
             self.handlers.events.push(GameEvent::Died {
                 figure: target,
                 killer: source,
             });
         } else if staggers {
             self.hit_reaction(target, source);
+        }
+    }
+
+    /// Whether damage throws its target into the hit reaction (0x006F4A57, SPELL-01-35). One
+    /// `rand(100)` (0x00717E70) is drawn for **every** damage that is left, a killing one and one
+    /// without a source included, unless a tower's shooter (flag 0x20000) dealt it; unit 0x785 is
+    /// never thrown by it. A figure about to meditate (a cast of line 0x84 that may still stop) is
+    /// thrown whatever the word and whoever dealt it.
+    fn stagger_word(
+        &mut self,
+        source: u16,
+        target: u16,
+        amount: u16,
+        blow: crate::spells::Blow,
+        news: HurtNews,
+    ) -> bool {
+        let shooter = self
+            .figure(source)
+            .is_some_and(|s| !s.is_free() && s.has_flag(figure_flags::TOWER));
+        let life_max = self.figure(target).map_or(0, |t| t.stats.life.max());
+        let thrown = !shooter
+            && self
+                .handlers
+                .rolls
+                .hit_reaction(&mut self.rng, source, target, amount, life_max);
+        if !shooter {
+            let kind = match blow {
+                _ if news == HurtNews::Lasting => 3,
+                _ if blow.is_spell() => 2,
+                _ if blow.is_ranged() => 1,
+                _ => 0,
+            };
+            if let Some(seen) = self.handlers.staggers.by_damage.get_mut(kind) {
+                seen.rolls = seen.rolls.saturating_add(1);
+                seen.thrown = seen.thrown.saturating_add(u32::from(thrown));
+                // A chance above 0 for the smallest word means the share is inside the bands.
+                if crate::effects::staggers(amount, life_max, 0) {
+                    let p = u32::from(crate::effects::stagger_chance(amount, life_max));
+                    seen.expected = seen.expected.saturating_add(p + 1);
+                }
+            }
+        }
+        self.figure(target).is_some_and(|t| {
+            (thrown && t.unit_id != UNSTAGGERED_UNIT)
+                || (t.job.action_type == MEDITATION_LINE
+                    && crate::spells::mind::cast_may_stop(&t.job))
+        })
+    }
+
+    /// Feedback sends its share of a spell back (0x006F4A57's tail): spell damage from the target
+    /// to the source, after the hate and before the target's death.
+    fn return_feedback(&mut self, source: u16, target: u16, back: crate::spells::damage::Returned) {
+        let returns = source != 0
+            && self
+                .figure(source)
+                .is_some_and(|f| crate::spells::alive(f) && !f.has_flag(figure_flags::TOWER));
+        if returns {
+            self.feedback_effect(target, source, back.spell);
+            self.hurt(
+                target,
+                source,
+                back.amount,
+                crate::spells::Blow::Spell,
+                HurtNews::Plain,
+            );
+        }
+    }
+
+    /// What the two tables keep of a damage (0x006F4A57's hate part): the target records its
+    /// attacker ([`World::provoke_by_damage`]), a dying one too, whose table shares out the kill
+    /// (`player_stats`); and while the target `survived`, the **attacker** adds a tenth of the same
+    /// share for it (0x006B6AE0; T-001: the hero's own table grows with each of its blows). A
+    /// source that is gone, dead, the target itself or a friend records nothing.
+    fn record_damage(&mut self, source: u16, target: u16, amount: u16, survived: bool) {
+        let (Some(s), Some(t)) = (self.figure(source), self.figure(target)) else {
+            return;
+        };
+        if source == 0 || source == target || !usable(s) || self.friends(s, t) {
+            return;
+        }
+        let max = u32::from(t.stats.life.max()).max(1);
+        let tenth = u32::from(amount).min(max) * 10_000 / max / 10;
+        self.provoke_by_damage(source, target, amount);
+        if let Some(s) = self.figure_mut(source).filter(|_| survived) {
+            crate::combat::add_hate(s, target, u16::try_from(tenth).unwrap_or(u16::MAX));
+        }
+    }
+
+    /// An idle figure that is hit reacts on its next pass (0x006E3A90 and 0x00700910): jobs 1, 42,
+    /// 106 and 140 wait one tick more at most.
+    fn wake_idle(&mut self, index: u16) {
+        if let Some(t) = self.figure_mut(index) {
+            if matches!(t.job.id.0, 1 | 42 | 106 | 140) {
+                t.countdown = 1;
+            }
         }
     }
 
@@ -1278,15 +1847,12 @@ impl World {
             .figure(attacker)
             .zip(self.figure(target))
             .is_some_and(|(a, t)| self.friends(a, t));
-        let Some(t) = self.figure_mut(target) else {
-            return;
-        };
         if record && !friends {
-            record_attack(t, target, attacker, damage, &rules);
+            if let Some(t) = self.figure_mut(target) {
+                record_attack(t, target, attacker, damage, &rules);
+            }
         }
-        if matches!(t.job.id.0, 1 | 42 | 106 | 140) {
-            t.countdown = 1;
-        }
+        self.wake_idle(target);
     }
 
     /// A figure died: nobody keeps it in a hate table any more and its spells end (0x006FF4DA).
@@ -1310,19 +1876,48 @@ impl World {
         self.release_targeters(target);
     }
 
-    /// A hit staggers a figure that is idle or fighting: job 111 for 3 ticks, entered at once
-    /// (before the figure's own pass of the tick), then it turns on `attacker` (FIG-JOB-04).
+    /// A hit throws a hero, the avatar, a warrior or a pet (kinds 9 to 12) into job 111 for 3
+    /// ticks, entered at once, before the figure's own pass of the tick (0x006F4A57, SPELL-01-35).
+    /// Any job that may stop (0x006E3A40) and is no walk, work or door job (0x006E3DE0) gives way:
+    /// the blow, the aim of a shot and a cast before its resolve, which are lost, as well as the
+    /// idle jobs. The recovery after a shot (74) and the resolve of a cast (7, 138) stand.
     pub fn hit_reaction(&mut self, index: u16, attacker: u16) {
         let dwell = self.jobs.dwell(JobId::CRITICAL_HIT);
+        let Some(job) = self
+            .figure(index)
+            .filter(|f| !f.is_free() && !f.has_flag(figure_flags::DEAD))
+            .filter(|f| (9..=12).contains(&f.job.task))
+            .map(|f| f.job.id)
+        else {
+            return;
+        };
+        if job == JobId::CRITICAL_HIT || !crate::world::stagger_allowed(job) {
+            return;
+        }
+        let casts = self
+            .figure(index)
+            .is_some_and(|f| crate::spells::mind::cast_may_stop(&f.job));
+        let seen = &mut self.handlers.staggers;
+        let count = if casts {
+            &mut seen.casts
+        } else if job == crate::ranged::AIM {
+            &mut seen.aims
+        } else {
+            &mut seen.others
+        };
+        *count = count.saturating_add(1);
+        // Leaving a cast ends what it shows (0x006E4590); leaving a blow marks its splash record
+        // so that the queue drops it (0x006E56D0 -> 0x006E0A80).
+        self.end_cast_cue(index);
+        if job == JobId::HIT_TARGET {
+            if let Some(rec) = self.delayed.iter_mut().find(|r| r.figure == index) {
+                rec.kind = 1;
+            }
+        }
+        let bare = self.battle.is_none();
         let Some(f) = self.figure_mut(index) else {
             return;
         };
-        if f.is_free()
-            || f.has_flag(figure_flags::DEAD)
-            || !matches!(f.job.id, JobId::WARRIOR_NOTHING | JobId::HIT_TARGET)
-        {
-            return;
-        }
         f.job.id = JobId::CRITICAL_HIT;
         // Only the run bit survives; the target is dropped.
         f.job.flags &= job_flags::RUN_MODE;
@@ -1331,14 +1926,25 @@ impl World {
         f.anim_length = dwell;
         f.anim_carry = 0;
         f.path_code = crate::direction::PathCode::default();
-        // A blow without a source leaves nobody to turn on when the stagger ends.
-        if attacker != 0 {
+        // Only a world without the battle's rules has to remember whom to turn on.
+        if bare && attacker != 0 {
             self.handlers.resume.insert(index, attacker);
         }
     }
 
-    /// Job 111 expired: fight on against the attacker, or fall idle (FIG-JOB-04).
+    /// Job 111 expired: the figure's routine job with a second round in this very pass
+    /// (0x006F14B0's case 0x6F: the base dispatch, then the REDO flag), so the battle check picks
+    /// the next action itself: the blow, the shot, a cast, a chase or the retreat (FIG-JOB-04;
+    /// T-001 shows 111 -> 40, 39 and 38). A world without the battle's rules has no check; there
+    /// the figure fights on against its attacker.
     pub(crate) fn critical_hit(&mut self, index: u16) {
+        if self.battle.is_some() {
+            self.set_idle(index, IdleExit::Finished);
+            if let Some(f) = self.figure_mut(index) {
+                f.flags |= figure_flags::REDO;
+            }
+            return;
+        }
         let resume = self.handlers.resume.remove(&index);
         match resume.filter(|t| self.figure(*t).is_some_and(usable)) {
             // The battle AI's decision first asks whether to fall back (T-001: 111 -> 38 with
@@ -1398,84 +2004,82 @@ impl World {
 
     // ---- 125 ManualWalkToTarget, 39 HuntTarget -----------------------------------------------
 
-    /// Before the walk step of job 125: arrive (attack in reach -> 40, cast in range -> 103), or
-    /// walk on. Returns whether the walk step should run.
-    pub(crate) fn manual_walk_pre(&mut self, index: u16) -> bool {
+    /// Job 125 ManualWalkToTarget: walk the approach (pathing mode 2) and begin the action on
+    /// the walk's **arrival**, the planner's already-on-a-goal-cell answer 0x20 (0x00722180 ->
+    /// 0x006D1C01: the start cell carries the goal stamp, so the figure stands in range and in
+    /// sight of the target). The engine has no distance test: with a stored plan the figure
+    /// walks the plan to its end, and only a fresh plan sees the stamp (0x007693A0 sets the
+    /// job's walk cell to the figure and REDO; the arrival dispatch then takes the job's
+    /// action). Arrival: a cast starts job 103 at the figure target or the map position, a shot
+    /// job 71, a blow job 40. A target that is gone ends the order; no goal cell is NoWay.
+    pub(crate) fn manual_walk_turn(&mut self, index: u16, planner: &mut dyn crate::world::Planner) {
         let Some(f) = self.figure(index).cloned() else {
-            return false;
+            return;
         };
         let spell = self.cast_spell(&f.job);
-        // A cast at a map position walks until the position is in range (SPELL-01-04 step 3).
-        if let Some(spell) = spell
+        // A cast at a map position: the goal is the position itself (the goal set is built
+        // around that cell; kinds 4 and 5 carry it in the target words).
+        if spell
             .as_ref()
-            .filter(|_| matches!(f.job.target.kind, 4 | 5))
+            .is_some_and(|_| matches!(f.job.target.kind, 4 | 5))
         {
             let at = Cell::new(f.job.target.x, f.job.target.y);
-            if in_cast_range(spell, f.cell, at) {
-                if let Some(f) = self.figure_mut(index) {
-                    begin_pre_cast(f, at);
+            if let Some(me) = self.figure_mut(index) {
+                me.job.walk_to = (at.x, at.y);
+            }
+            match self.walk_step(index, planner) {
+                crate::collision::Walked::Moving => {}
+                crate::collision::Walked::Arrived => {
+                    if let Some(me) = self.figure_mut(index) {
+                        begin_pre_cast(me, at);
+                    }
                 }
-                return false;
+                crate::collision::Walked::NoWay => self.walk_failed(index),
             }
-            if let Some(f) = self.figure_mut(index) {
-                f.job.walk_to = (at.x, at.y);
-            }
-            return true;
+            return;
         }
         let Some((_, target)) = self.live_target(&f.job).filter(|(_, t)| usable(t)) else {
             self.set_idle(index, IdleExit::Finished);
-            return false;
+            return;
         };
-        if let Some(spell) = spell {
-            if in_cast_range(&spell, f.cell, target.cell) {
-                if let Some(f) = self.figure_mut(index) {
-                    begin_pre_cast(f, target.cell);
+        let is_cast = spell.is_some();
+        match self.walk_step(index, planner) {
+            crate::collision::Walked::Moving => {}
+            crate::collision::Walked::Arrived => {
+                if is_cast {
+                    if let Some(me) = self.figure_mut(index) {
+                        begin_pre_cast(me, target.cell);
+                    }
+                } else if f.job.action_type == crate::figure::RANGED_ACTION {
+                    let at = f.job.target.index;
+                    self.begin_ranged(index, at);
+                    if let Some(me) = self.figure_mut(index) {
+                        me.job.flags |= job_flags::MANUAL_HIT_TARGET;
+                        me.job.pathing_mode = 1;
+                        me.job.walk_to = (me.cell.x, me.cell.y);
+                    }
+                } else {
+                    if let Some(me) = self.figure_mut(index) {
+                        face(me, target.cell);
+                        me.job.id = JobId::HIT_TARGET;
+                        me.job.pathing_mode = 1;
+                        me.job.walk_to = (me.cell.x, me.cell.y);
+                        me.path_code = crate::direction::PathCode::default();
+                        enter_job_flags(me, JobId::HIT_TARGET);
+                        me.flags |= figure_flags::REDO;
+                    }
+                    self.handlers.fresh_attack.insert(index);
                 }
-                return false;
             }
-            // A cast order stores no goal: the walk aims at the target where it stands now.
-            if let Some(f) = self.figure_mut(index) {
-                f.job.walk_to = (target.cell.x, target.cell.y);
-            }
-            return true;
+            crate::collision::Walked::NoWay => self.walk_failed(index),
         }
-        if self.attack_in_reach(&f, &target) {
-            if f.job.action_type == crate::figure::RANGED_ACTION {
-                let at = f.job.target.index;
-                self.begin_ranged(index, at);
-                if let Some(me) = self.figure_mut(index) {
-                    me.job.flags |= job_flags::MANUAL_HIT_TARGET;
-                    me.job.pathing_mode = 1;
-                    me.job.walk_to = (me.cell.x, me.cell.y);
-                }
-                return false;
-            }
-            if let Some(f) = self.figure_mut(index) {
-                face(f, target.cell);
-                f.job.id = JobId::HIT_TARGET;
-                f.job.pathing_mode = 1;
-                f.job.walk_to = (f.cell.x, f.cell.y);
-                f.path_code = crate::direction::PathCode::default();
-                enter_job_flags(f, JobId::HIT_TARGET);
-                f.flags |= figure_flags::REDO;
-            }
-            self.handlers.fresh_attack.insert(index);
-            return false;
-        }
-        true
-    }
-
-    /// After the walk step of job 125: a cast order keeps no goal.
-    pub(crate) fn manual_walk_post(&mut self, index: u16) {
-        let is_cast = self
-            .figure(index)
-            .is_some_and(|f| f.job.id == JobId::MANUAL_WALK_TO_TARGET)
-            && self
-                .figure(index)
-                .is_some_and(|f| self.cast_spell(&f.job).is_some());
+        // A cast order keeps no goal while it walks (0x007693A0 stores the figure's own cell on
+        // arrival, which begin_pre_cast does too): the stored walk cell is cleared again.
         if is_cast {
-            if let Some(f) = self.figure_mut(index) {
-                f.job.walk_to = (0, 0);
+            if let Some(me) = self.figure_mut(index) {
+                if me.job.id == JobId::MANUAL_WALK_TO_TARGET {
+                    me.job.walk_to = (0, 0);
+                }
             }
         }
     }
@@ -1551,35 +2155,40 @@ impl World {
         true
     }
 
-    /// Before the walk step of job 39: back to 40 once in reach.
-    pub(crate) fn hunt_pre(&mut self, index: u16) -> bool {
+    /// Job 39 HuntTarget: the same arrival as job 125 (0x007693A0's walk handler, job 39): the
+    /// walk ends when a fresh plan finds the figure on a goal cell of the weapon band; a shot
+    /// aims at once (job 71), a blow starts job 40. A distance in reach with a stored plan is
+    /// not an arrival - the plan is walked to its end.
+    pub(crate) fn hunt_turn(&mut self, index: u16, planner: &mut dyn crate::world::Planner) {
         let Some(f) = self.figure(index).cloned() else {
-            return false;
+            return;
         };
-        let Some((_, target)) = self.live_target(&f.job).filter(|(_, t)| usable(t)) else {
+        let Some((_, _target)) = self.live_target(&f.job).filter(|(_, t)| usable(t)) else {
             self.set_idle(index, IdleExit::Finished);
-            return false;
+            return;
         };
-        if self.attack_in_reach(&f, &target) {
-            if f.job.action_type == crate::figure::RANGED_ACTION {
-                let at = f.job.target.index;
-                let manual = f.job.flags & job_flags::MANUAL_HIT_TARGET;
-                self.begin_ranged(index, at);
-                if let Some(me) = self.figure_mut(index) {
-                    me.job.flags |= manual;
+        match self.walk_step(index, planner) {
+            crate::collision::Walked::Moving => {}
+            crate::collision::Walked::Arrived => {
+                if f.job.action_type == crate::figure::RANGED_ACTION {
+                    let at = f.job.target.index;
+                    let manual = f.job.flags & job_flags::MANUAL_HIT_TARGET;
+                    self.begin_ranged(index, at);
+                    if let Some(me) = self.figure_mut(index) {
+                        me.job.flags |= manual;
+                    }
+                } else {
+                    if let Some(me) = self.figure_mut(index) {
+                        me.job.id = JobId::HIT_TARGET;
+                        me.path_code = crate::direction::PathCode::default();
+                        enter_job_flags(me, JobId::HIT_TARGET);
+                        me.flags |= figure_flags::REDO;
+                    }
+                    self.handlers.fresh_attack.insert(index);
                 }
-                return false;
             }
-            if let Some(f) = self.figure_mut(index) {
-                f.job.id = JobId::HIT_TARGET;
-                f.path_code = crate::direction::PathCode::default();
-                enter_job_flags(f, JobId::HIT_TARGET);
-                f.flags |= figure_flags::REDO;
-            }
-            self.handlers.fresh_attack.insert(index);
-            return false;
+            crate::collision::Walked::NoWay => self.walk_failed(index),
         }
-        true
     }
 
     pub(crate) fn start_hunt(&mut self, index: u16, target: Cell) {
@@ -1611,6 +2220,11 @@ impl World {
     /// the blow's band (a manual order walks after it at once, an automatic fight goes through the
     /// check's decision, FIG-JOB-56), or stand down.
     pub(crate) fn hit_target(&mut self, index: u16) {
+        // The cycle ran out: its mark goes with it (0x006F14B0, case 0x28), and the next blow
+        // takes its own as it is armed.
+        if let Some(f) = self.figure_mut(index) {
+            f.job.flags &= !job_flags::BLOW_MARKS;
+        }
         let Some(f) = self.figure(index).cloned() else {
             return;
         };
@@ -1688,40 +2302,7 @@ impl World {
             }
             return;
         }
-        // The blow's cycle is the shot's (COMBAT-01-11): J40 stretched by the weapon speed, the
-        // fight speed and the race's `FightSpeed` (0x006E2740 serves both).
-        // The hand of this cycle: a figure with the second one-handed weapon (action 0x2711)
-        // alternates hands blow by blow and swings 25 % faster (0x006E2740's melee entry).
-        if let Some(me) = self.figure_mut(index) {
-            crate::battle::choose_blow_hand(me);
-        }
-        let f = self.figure(index).cloned().unwrap_or(f);
-        let block = crate::battle::blow_block(&f);
-        let speed = if f.dual_wields {
-            u16::try_from(u32::from(block.speed) * 125 / 100).unwrap_or(u16::MAX)
-        } else {
-            block.speed
-        };
-        let cycle = self.attack_cycle(&f, speed);
-        // A cycle with a fractional part (a race other than 100) loads each cycle from it alone,
-        // except the first one after a walk, which adds the step carry the figure arrived with
-        // (T-001: a wolf's 23.40-tick cycle reloads 23 / 26214 every time). A whole cycle (the
-        // hero's 13.00 and 10.00) has the stored carry added every cycle (13 / 32516 and
-        // 10 / 55431 repeat).
-        let measured = cycle & 0xFFFF != 0;
-        let fresh = self.handlers.fresh_attack.remove(&index);
-        let total = if fresh || !measured {
-            cycle.saturating_add(u32::from(f.countdown_carry))
-        } else {
-            cycle
-        };
-        if let Some(f) = self.figure_mut(index) {
-            face(f, target.cell);
-            f.countdown = u16::try_from(total >> 16).unwrap_or(u16::MAX);
-            f.countdown_carry = (total & 0xFFFF) as u16;
-            f.anim_length = u16::try_from(cycle >> 16).unwrap_or(u16::MAX);
-            f.anim_carry = (cycle & 0xFFFF) as u16;
-        }
+        self.reload_swing(index, target.cell);
     }
 
     // ---- 110 WalkToNPC -----------------------------------------------------------------------
@@ -2053,7 +2634,7 @@ fn effect_target(target: &JobTarget) -> crate::effects::EffectAt {
 
 /// Turn to face `target`; the previous facing is not remembered (T-001: 103 and 40 keep
 /// `last_direction`).
-fn face(f: &mut Figure, target: Cell) {
+pub(crate) fn face(f: &mut Figure, target: Cell) {
     if let Some(d) = direction_toward(f.cell, target) {
         f.direction = d;
     }
@@ -2090,6 +2671,7 @@ mod tests {
             t.stats.life.base = 100;
             t.stats.life.used = 0;
             t.job.id = JobId::WARRIOR_NOTHING;
+            t.job.task = crate::figure::KIND_UNIT;
         }
         w.start_idle(2);
         w.deal_damage(1, 2, 20);
@@ -2105,6 +2687,7 @@ mod tests {
             t.stats.life.base = 100;
             t.stats.life.used = 0;
             t.job.id = JobId::WARRIOR_NOTHING;
+            t.job.task = crate::figure::KIND_UNIT;
         }
         w.start_idle(2);
         w.deal_damage(1, 2, 1);
@@ -2113,6 +2696,181 @@ mod tests {
             JobId::WARRIOR_NOTHING,
             "1 of 100 life is below the bands"
         );
+    }
+
+    /// SPELL-01-35 (0x006F4A57): the blow, the aim of a shot and a cast before its resolve are lost
+    /// to a stagger; the recovery after a shot, the resolve of a cast, a walk, the stagger
+    /// itself and a worker's kind are not.
+    #[test]
+    fn a_hard_hit_throws_an_archer_from_its_aim_and_a_mage_from_its_cast() {
+        const PAIN: u16 = 18;
+        const SHOT: u16 = crate::figure::RANGED_ACTION;
+        let unit = crate::figure::KIND_UNIT;
+        for (job, action, kind, thrown) in [
+            (JobId::WARRIOR_NOTHING, 0, unit, true),
+            (JobId::HIT_TARGET, MELEE_ACTION, unit, true),
+            (crate::ranged::AIM, SHOT, unit, true),
+            (JobId::PRE_CAST, PAIN, unit, true),
+            (JobId::CAST, PAIN, unit, true),
+            (JobId::CAST, PAIN, crate::figure::KIND_AVATAR, true),
+            (crate::ranged::RECOVER, SHOT, unit, false),
+            (JobId::CAST_RESOLVE, PAIN, unit, false),
+            (JobId::CAST_POST_RESOLVE, PAIN, unit, false),
+            (JobId::GOTO, 0, unit, false),
+            (JobId::WARRIOR_NOTHING, 0, 1, false),
+        ] {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(RngRolls::default());
+            casting(&mut w, job, action);
+            let t = w.figure_mut(2).unwrap();
+            t.job.task = kind;
+            t.stats.life.base = 100;
+            w.deal_damage(1, 2, 20);
+            let got = w.figure(2).unwrap().job.id;
+            let want = if thrown { JobId::CRITICAL_HIT } else { job };
+            assert_eq!(got, want, "job {job:?}, kind {kind}");
+        }
+    }
+
+    /// A figure about to meditate (a cast of line 0x84) is thrown by any damage, a tower's shooter
+    /// and the smallest scratch included; unit 0x785 is thrown by nothing else.
+    #[test]
+    fn meditation_is_always_broken_and_unit_0x785_never_staggers() {
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(RngRolls::default());
+        w.figure_mut(1).unwrap().flags |= figure_flags::TOWER;
+        for (action, amount, thrown) in [(MEDITATION_LINE, 1, true), (18, 5000, false)] {
+            casting(&mut w, JobId::CAST, action);
+            w.figure_mut(2).unwrap().job.task = crate::figure::KIND_UNIT;
+            w.deal_damage(1, 2, amount);
+            assert_eq!(w.figure(2).unwrap().job.id == JobId::CRITICAL_HIT, thrown);
+        }
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(RngRolls::default());
+        for (action, thrown) in [(18, false), (MEDITATION_LINE, true)] {
+            casting(&mut w, JobId::CAST, action);
+            let t = w.figure_mut(2).unwrap();
+            t.job.task = crate::figure::KIND_UNIT;
+            t.unit_id = UNSTAGGERED_UNIT;
+            w.deal_damage(1, 2, 5000);
+            assert_eq!(w.figure(2).unwrap().job.id == JobId::CRITICAL_HIT, thrown);
+        }
+    }
+
+    /// Every damage draws the stagger's word and posts the hurt event, whatever dealt it; only a
+    /// tick of a lasting spell is marked as one, and a kill by script posts nothing (RTS-01-73).
+    #[test]
+    fn a_spell_and_a_lasting_tick_draw_and_speak_like_a_blow() {
+        use crate::spells::Blow;
+        for (blow, lasting) in [
+            (Blow::Melee, false),
+            (Blow::Ranged, false),
+            (Blow::Spell, false),
+            (Blow::Spell, true),
+        ] {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(RngRolls::default());
+            let mut mirror = w.rng;
+            w.deal_damage_as(1, 2, 40, lasting, blow);
+            mirror.draw(100);
+            assert!(mirror == w.rng, "one word for {blow:?}");
+            let hurt = GameEvent::FigureHurt {
+                attacker: 1,
+                figure: 2,
+                damage: 40,
+                lasting,
+            };
+            assert_eq!(w.handlers.events.iter().filter(|e| **e == hurt).count(), 1);
+        }
+        let mut w = duel(0, 0);
+        w.deal_damage(0, 2, SILENT_DAMAGE);
+        assert!(!w
+            .handlers
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::FigureHurt { .. })));
+    }
+
+    /// A blow that deals nothing wakes an idle target, posts the miss event 0x19 and still
+    /// provokes: 0x006F4A57 wakes first, its zero branch posts 0x19 and jumps to the tail,
+    /// where the named source plants 12,000 aggro. No word is drawn and the life is untouched.
+    #[test]
+    fn a_zero_damage_hit_wakes_posts_the_miss_and_provokes() {
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(RngRolls::default());
+        let mirror = w.rng;
+        {
+            let t = w.figure_mut(2).unwrap();
+            t.job.id = JobId::WARRIOR_NOTHING;
+            t.countdown = 7;
+        }
+        w.deal_damage(0, 2, 0);
+        let t = w.figure(2).unwrap();
+        assert_eq!(t.countdown, 1, "an idle target reacts on its next pass");
+        assert_eq!(t.stats.life.used, 0);
+        assert!(mirror == w.rng, "no word is drawn for nothing");
+        assert!(w.handlers.events.contains(&GameEvent::FigureHurt {
+            attacker: 0,
+            figure: 2,
+            damage: 0,
+            lasting: false,
+        }));
+        w.deal_damage(1, 2, 0);
+        let entry = w
+            .figure(2)
+            .unwrap()
+            .hate
+            .iter()
+            .find(|e| e.figure == 1)
+            .copied()
+            .unwrap();
+        assert_eq!(entry.aggro, 12_000);
+        assert_eq!(w.figure(2).unwrap().stats.life.used, 0);
+    }
+
+    /// Both sides remember a blow (0x006F4A57's tail): the target 12,000 aggro and its share, the
+    /// attacker a tenth of the share.
+    #[test]
+    fn the_attacker_remembers_a_tenth_of_what_its_target_does() {
+        let mut w = duel(0, 0);
+        w.deal_damage(1, 2, 2_000);
+        let entry = |f: u16, of: u16| {
+            w.figure(f)
+                .unwrap()
+                .hate
+                .iter()
+                .find(|e| e.figure == of)
+                .copied()
+                .unwrap()
+        };
+        // 2,000 of 20,000 life is 1,000 of 10,000; a fresh enemy starts with 100.
+        assert_eq!((entry(2, 1).aggro, entry(2, 1).hate), (12_000, 1_100));
+        assert_eq!((entry(1, 2).aggro, entry(1, 2).hate), (0, 100));
+    }
+
+    /// 0x006F4A57 posts the hit for every damage below 32000, the killing blow included, and
+    /// nothing for a kill by script, which deals 32767 (SOUND-01-56).
+    #[test]
+    fn a_killing_blow_is_told_and_a_script_kill_is_not() {
+        let told = |amount: u16| {
+            let mut w = duel(0, 0);
+            {
+                let t = w.figure_mut(2).unwrap();
+                t.stats.life.base = 100;
+                t.stats.life.used = 0;
+            }
+            w.deal_damage(1, 2, amount);
+            let hurt = w.handlers.events.contains(&GameEvent::FigureHurt {
+                attacker: 1,
+                figure: 2,
+                damage: amount,
+                lasting: false,
+            });
+            (hurt, w.figure(2).unwrap().has_flag(figure_flags::DEAD))
+        };
+        assert_eq!(told(1), (true, false));
+        assert_eq!(told(200), (true, true), "the killing blow");
+        assert_eq!(told(0x7FFF), (false, true), "a kill by script");
     }
 
     /// The stagger roll's draw is the engine's, hit for hit (0x006F4A57 -> 0x00717E70): one
@@ -2272,6 +3030,347 @@ mod tests {
         w
     }
 
+    /// FIG-JOB-04 (0x006E2A50, 0x6E2CDB): a goto in walking mode 2 stores the applied record in
+    /// the previous slot (T-001 tick 5096: 38 with the current flags), a fight leaves it, the idle
+    /// that follows takes the walk up again when its dwell runs out (0x006EEEB0), the arrival
+    /// empties it (0x007693A0; tick 5247) and any other applied order empties it too.
+    #[test]
+    fn a_continuous_goto_is_kept_in_the_previous_record_until_it_arrives() {
+        let walker = || {
+            let mut w = World::new(
+                crate::MapGrid::flat(48),
+                crate::JobTable::from_millis(&[(JobId::WARRIOR_NOTHING, 500)]),
+            );
+            let mut f = Figure {
+                owner: 1,
+                cell: Cell::new(10, 10),
+                ..Figure::default()
+            };
+            f.job.task = crate::figure::KIND_UNIT;
+            f.job.id = JobId::WARRIOR_NOTHING;
+            f.stats.life.base = 100;
+            f.next_job = JobRecord {
+                id: JobId::GOTO,
+                flags: job_flags::MANUAL_JOB_CHANGE | job_flags::SCRIPT_GOTO,
+                walking_mode: 2,
+                walk_to: (14, 10),
+                ..JobRecord::default()
+            };
+            w.insert(3, f);
+            w.switch_pending(3);
+            w
+        };
+        let mut w = walker();
+        let f = w.figure(3).unwrap();
+        assert_eq!(f.previous_job, f.job, "the applied record is kept");
+        assert_eq!(f.previous_job.flags & job_flags::MANUAL_JOB_CHANGE, 0);
+        assert_ne!(f.previous_job.flags & job_flags::CHECK_BATTLE, 0);
+
+        // The fight is over: idle first, the walk again when the idle's dwell has run out.
+        w.set_idle(3, IdleExit::Finished);
+        assert_eq!(w.figure(3).unwrap().job.id, JobId::WARRIOR_NOTHING);
+        let mut waited = 0;
+        while w.figure(3).unwrap().job.id == JobId::WARRIOR_NOTHING && waited < 20 {
+            w.step(&mut crate::GridPlanner);
+            waited += 1;
+        }
+        assert!((4..=7).contains(&waited), "one idle dwell, not {waited}");
+        assert_eq!(w.figure(3).unwrap().job.walk_to, (14, 10));
+        assert_eq!(w.figure(3).unwrap().previous_job.id, JobId::GOTO);
+
+        for _ in 0..200 {
+            w.step(&mut crate::GridPlanner);
+        }
+        let f = w.figure(3).unwrap();
+        assert_eq!(f.cell, Cell::new(14, 10));
+        assert_eq!(f.previous_job, JobRecord::default(), "arrived: forgotten");
+        assert_eq!(f.job.id, JobId::WARRIOR_NOTHING);
+
+        // Another order replaces it.
+        let mut w = walker();
+        w.figure_mut(3).unwrap().next_job = JobRecord {
+            id: JobId::GOTO,
+            flags: job_flags::MANUAL_JOB_CHANGE,
+            walking_mode: 1,
+            walk_to: (5, 10),
+            ..JobRecord::default()
+        };
+        w.switch_pending(3);
+        assert_eq!(w.figure(3).unwrap().previous_job, JobRecord::default());
+    }
+
+    /// 0x006EEC90: back at its base point the figure takes the kept goto up at once, with no idle
+    /// between; without one it idles.
+    #[test]
+    fn the_way_back_from_a_fight_ends_in_the_kept_goto() {
+        for kept in [true, false] {
+            let mut w = World::new(
+                crate::MapGrid::flat(48),
+                crate::JobTable::from_millis(&[(JobId::WARRIOR_NOTHING, 500)]),
+            );
+            let mut f = Figure {
+                owner: 1,
+                cell: Cell::new(10, 10),
+                destination: Cell::new(10, 10),
+                ..Figure::default()
+            };
+            f.job.task = crate::figure::KIND_UNIT;
+            f.job.id = JobId::WALK_TO_BASE_POINT;
+            f.job.walk_to = (10, 10);
+            f.stats.life.base = 100;
+            if kept {
+                f.previous_job = JobRecord {
+                    id: JobId::GOTO,
+                    walking_mode: 2,
+                    walk_to: (20, 10),
+                    ..JobRecord::default()
+                };
+            }
+            w.insert(3, f);
+            w.step(&mut crate::GridPlanner);
+            let f = w.figure(3).unwrap();
+            assert_eq!(f.destination, Cell::default());
+            let expected = if kept {
+                JobId::GOTO
+            } else {
+                JobId::WARRIOR_NOTHING
+            };
+            assert_eq!(f.job.id, expected);
+        }
+    }
+
+    /// The blow marks of 0x006E0830 (FIG-JOB-T4): the Warrior whirls among three enemies, the
+    /// Spearman swings wide with one on either cell beside its facing, nobody else does either.
+    #[test]
+    fn two_units_mark_their_blow_by_the_enemies_beside_them() {
+        // Facing east from (10, 10): the cells beside the facing are (11, 9) and (11, 11).
+        let world = |unit: u16, enemies: &[(u16, u16)]| {
+            let mut w = World::new(crate::MapGrid::flat(32), crate::JobTable::from_millis(&[]));
+            let at = |owner: u16, x: u16, y: u16| Figure {
+                owner,
+                cell: Cell::new(x, y),
+                direction: Direction::new(0),
+                ..Figure::default()
+            };
+            let mut me = at(2, 10, 10);
+            me.unit_id = unit;
+            let ahead = me.cell.step(me.direction).unwrap();
+            assert_eq!(ahead, Cell::new(11, 10), "direction 0 is east");
+            w.insert(1, me);
+            for (n, (x, y)) in enemies.iter().enumerate() {
+                w.insert(2 + n as u16, at(1, *x, *y));
+            }
+            w
+        };
+        let three = [(11, 10), (9, 10), (10, 11)];
+        let whirl = Some(SpecialBlow::Whirlwind);
+        assert_eq!(world(0x4D5, &three).blow_to_come(1), whirl);
+        assert_eq!(world(0x4D5, &three[..2]).blow_to_come(1), None);
+        assert_eq!(world(0x4DF, &three).blow_to_come(1), None);
+        let wide = Some(SpecialBlow::Scythe);
+        assert_eq!(world(0x4DF, &[(11, 11)]).blow_to_come(1), wide);
+        assert_eq!(world(0x4DF, &[(11, 9)]).blow_to_come(1), wide);
+        assert_eq!(world(777, &three).blow_to_come(1), None);
+        // Its own side does not count.
+        let mut w = world(0x4D5, &three);
+        w.figure_mut(3).unwrap().owner = 2;
+        assert_eq!(w.blow_to_come(1), None);
+    }
+
+    /// The mark belongs to one blow (0x006E2740 sets it, 0x006F14B0 and 0x006E2180 clear it): it is
+    /// taken as the blow is armed, stays while neighbours come and go, is in the lockstep hash,
+    /// and goes with the blow - to the next blow's own answer, or with the job.
+    #[test]
+    fn a_blow_keeps_the_mark_it_was_armed_with() {
+        let fighter = |owner: u16, x: u16, y: u16| {
+            let mut f = Figure {
+                owner,
+                cell: Cell::new(x, y),
+                direction: Direction::new(0),
+                ..Figure::default()
+            };
+            f.job.task = crate::figure::KIND_UNIT;
+            f.stats.life.base = 1000;
+            f.melee = crate::figure::Weapon {
+                min_damage: 1,
+                max_damage: 1,
+                min_range: 1,
+                max_range: 1,
+                speed: 100,
+                ..crate::figure::Weapon::default()
+            };
+            f
+        };
+        let staged = |unit: u16, enemies: &[(u16, u16)]| {
+            let jobs = crate::JobTable::from_millis(&[(JobId::HIT_TARGET, 1300)]);
+            let mut w = World::new(crate::MapGrid::flat(32), jobs);
+            let mut me = fighter(2, 10, 10);
+            me.unit_id = unit;
+            w.insert(1, me);
+            for (n, (x, y)) in enemies.iter().enumerate() {
+                w.insert(2 + n as u16, fighter(1, *x, *y));
+            }
+            w.begin_auto_attack(1, 2);
+            w
+        };
+        let mark = |w: &World| SpecialBlow::of(w.figure(1).unwrap().job.flags);
+        let whirl = Some(SpecialBlow::Whirlwind);
+        let three = [(11, 10), (9, 10), (10, 11)];
+
+        let mut w = staged(0x4D5, &three);
+        assert_eq!(mark(&w), None, "the job is entered, no blow is armed yet");
+        w.hit_target(1);
+        assert_eq!(w.figure(1).unwrap().anim_length, 13, "a blow is armed");
+        assert_eq!(mark(&w), whirl);
+        // A neighbour leaves in the middle of the blow: it stays a whirl.
+        w.figure_mut(4).unwrap().cell = Cell::new(20, 20);
+        assert_eq!(mark(&w), whirl);
+        // Two machines that disagree on it do not agree on the world.
+        let hash = w.sync_hash();
+        w.figure_mut(1).unwrap().job.flags &= !job_flags::BLOW_MARKS;
+        assert_ne!(w.sync_hash(), hash, "the mark is in the lockstep state");
+        w.figure_mut(1).unwrap().job.flags |= job_flags::ROUND_HIT;
+        assert_eq!(w.sync_hash(), hash);
+        // The next blow asks again: two enemies are no whirl, and a third who steps up while it
+        // swings does not make it one.
+        w.hit_target(1);
+        assert_eq!(mark(&w), None);
+        w.figure_mut(4).unwrap().cell = Cell::new(10, 11);
+        assert_eq!(mark(&w), None);
+        w.hit_target(1);
+        assert_eq!(mark(&w), whirl, "the blow after that does");
+        // No blow follows: the fight ends, the target steps away, or a hit staggers the figure.
+        let ends: [fn(&mut World); 3] = [
+            |w| w.set_idle(1, IdleExit::Finished),
+            |w| w.start_hunt(1, Cell::new(20, 20)),
+            |w| w.hit_reaction(1, 2),
+        ];
+        for end in ends {
+            let mut w = staged(0x4D5, &three);
+            w.hit_target(1);
+            assert_eq!(mark(&w), whirl);
+            end(&mut w);
+            assert_ne!(w.figure(1).unwrap().job.id, JobId::HIT_TARGET);
+            assert_eq!(mark(&w), None);
+        }
+        // The Spearman's: an enemy ahead and one beside its facing.
+        let mut w = staged(0x4DF, &[(11, 10), (11, 11)]);
+        w.hit_target(1);
+        assert_eq!(mark(&w), Some(SpecialBlow::Scythe));
+        w.figure_mut(3).unwrap().cell = Cell::new(20, 20);
+        w.hit_target(1);
+        assert_eq!(mark(&w), None);
+    }
+
+    /// The delayed-event queue (0x006E0120, FIG-JOB-01): unit 1237 splashes the hostile
+    /// neighbours but its blow's target at 30 % when more than two hostiles stand around,
+    /// unit 1247 hits both beside neighbours at 50 % only when both hold a hostile, other
+    /// kinds leave unserved, and the arming writes 60 % of the cycle.
+    #[test]
+    fn the_delayed_queue_services_its_splash_arms() {
+        fn staged(unit: u16) -> World {
+            let mut w = World::new(crate::MapGrid::flat(32), crate::JobTable::from_millis(&[]));
+            w.handlers.rolls = Box::new(Always);
+            let fighter = |owner: u16, cell: Cell| {
+                let mut f = Figure {
+                    owner,
+                    cell,
+                    level: 5,
+                    ..Figure::default()
+                };
+                f.stats.life.base = 20_000;
+                f.melee = crate::figure::Weapon {
+                    min_damage: 10,
+                    max_damage: 10,
+                    speed: 100,
+                    ..crate::figure::Weapon::default()
+                };
+                f
+            };
+            let mut a = fighter(2, Cell::new(10, 10));
+            a.unit_id = unit;
+            a.job.id = JobId::HIT_TARGET;
+            a.job.action_type = MELEE_ACTION;
+            a.job.target = JobTarget {
+                kind: 1,
+                index: 2,
+                x: 0,
+                y: 0,
+            };
+            w.insert(1, a);
+            w.insert(2, fighter(1, Cell::new(11, 10)));
+            w.insert(3, fighter(1, Cell::new(9, 10)));
+            w.insert(4, fighter(1, Cell::new(10, 11)));
+            w
+        }
+        let swings = |w: &World| -> Vec<u16> {
+            w.handlers
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    GameEvent::Swing { target, .. } => Some(*target),
+                    _ => None,
+                })
+                .collect()
+        };
+        let due = crate::world::DelayedEvent {
+            ticks: 1,
+            figure: 1,
+            kind: 0,
+            cell: 0,
+        };
+        // Unit 1237: three hostiles around (the target counted in), the neighbours but the
+        // target take the splash; a foreign-kind record leaves unserved.
+        let mut w = staged(1237);
+        w.delayed.push(due);
+        w.delayed
+            .push(crate::world::DelayedEvent { kind: 7, ..due });
+        w.service_delayed();
+        assert!(w.delayed.is_empty(), "due and foreign records leave");
+        let mut hit = swings(&w);
+        hit.sort_unstable();
+        assert_eq!(hit, vec![3, 4]);
+        // Only two hostiles around: no splash.
+        let mut w = staged(1237);
+        w.figure_mut(4).unwrap().cell = Cell::new(20, 20);
+        w.delayed.push(due);
+        w.service_delayed();
+        assert!(swings(&w).is_empty());
+        // Unit 1247 facing east: both beside cells must hold a hostile.
+        let mut w = staged(1247);
+        w.figure_mut(3).unwrap().cell = Cell::new(11, 11);
+        w.figure_mut(4).unwrap().cell = Cell::new(11, 9);
+        w.delayed.push(due);
+        w.service_delayed();
+        assert_eq!(swings(&w), vec![3, 4]);
+        let mut w = staged(1247);
+        w.figure_mut(3).unwrap().cell = Cell::new(11, 11);
+        w.delayed.push(due);
+        w.service_delayed();
+        assert!(swings(&w).is_empty(), "one beside hostile is not enough");
+        // A record counts down one per service and fires on its due service.
+        let mut w = staged(1247);
+        w.figure_mut(3).unwrap().cell = Cell::new(11, 11);
+        w.figure_mut(4).unwrap().cell = Cell::new(11, 9);
+        w.delayed
+            .push(crate::world::DelayedEvent { ticks: 2, ..due });
+        w.service_delayed();
+        assert_eq!(w.delayed.len(), 1);
+        assert_eq!(w.delayed[0].ticks, 1);
+        assert!(swings(&w).is_empty());
+        w.service_delayed();
+        assert!(w.delayed.is_empty());
+        assert_eq!(swings(&w), vec![3, 4]);
+        // The arming (0x006E2740): 60 % of the cycle's whole ticks, owned figures only.
+        let mut w = staged(1237);
+        w.queue_blow(1, 10 << 16);
+        assert_eq!(w.delayed.len(), 1);
+        assert_eq!(w.delayed[0].ticks, 6);
+        w.figure_mut(1).unwrap().owner = 0xFFFF;
+        w.queue_blow(1, 10 << 16);
+        assert_eq!(w.delayed.len(), 1, "an unowned figure arms nothing");
+    }
+
     fn lost(w: &World, slot: u16) -> u16 {
         w.figure(slot).unwrap().stats.life.used
     }
@@ -2378,6 +3477,86 @@ mod tests {
         assert!(tripled > 0 && tripled < 60);
     }
 
+    /// The riposte's share is called only when it is not 0 (0x006E0B00 at 0x6E187F), so an
+    /// ordinary blow reports one hurt on its target and none on the attacker; with Riposte the
+    /// attacker gets its share from no source and the target the rest (parity210).
+    #[test]
+    fn a_blow_without_riposte_reports_only_its_target_and_with_riposte_the_attacker_too() {
+        use crate::handlers::GameEvent;
+        fn hurts(w: &World) -> Vec<GameEvent> {
+            w.handlers
+                .events
+                .iter()
+                .filter(|e| matches!(e, GameEvent::FigureHurt { .. }))
+                .cloned()
+                .collect()
+        }
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(Quiet);
+        w.melee_swing(1);
+        let hits = hurts(&w);
+        assert_eq!(hits.len(), 1, "one hurt event for the blow");
+        let GameEvent::FigureHurt {
+            attacker,
+            figure,
+            damage,
+            lasting,
+        } = &hits[0]
+        else {
+            panic!("the filtered event is a FigureHurt")
+        };
+        assert_eq!((*attacker, *figure, *lasting), (1, 2, false));
+        assert!(*damage > 0);
+        assert!(
+            !hits
+                .iter()
+                .any(|e| matches!(e, GameEvent::FigureHurt { figure: 1, .. })),
+            "the attacker takes no riposte"
+        );
+        // The target now carries Riposte (line 0xDD, 75 %): the attacker takes a share of the
+        // blow from no source and the target the rest.
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(Quiet);
+        w.handlers.spells.insert_row(SpellRow {
+            id: 0xDD,
+            line: 0xDD,
+            requirements: [[0, 0, 1], [0; 3], [0; 3]],
+            params: [75, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            target_kind: 1,
+            relation: crate::spells::relation::ENEMY,
+            ..SpellRow::default()
+        });
+        w.add_spell(0xDD, SpellTarget::figure(2), SpellTarget::figure(2))
+            .unwrap();
+        w.melee_swing(1);
+        let hits = hurts(&w);
+        assert_eq!(hits.len(), 2, "the target and the riposting attacker");
+        let (mut on_target, mut on_attacker) = (None, None);
+        for e in &hits {
+            if let GameEvent::FigureHurt {
+                attacker,
+                figure,
+                damage,
+                lasting,
+            } = e
+            {
+                assert!(!*lasting);
+                match *figure {
+                    2 => on_target = Some((*attacker, *damage)),
+                    1 => on_attacker = Some((*attacker, *damage)),
+                    _ => {}
+                }
+            }
+        }
+        let (target_attacker, target_damage) = on_target.expect("the target is hurt");
+        assert_eq!(target_attacker, 1);
+        let (source, share) = on_attacker.expect("the attacker takes the riposte");
+        assert_eq!(source, 0, "the riposte comes from no source");
+        let full = target_damage + share;
+        assert_eq!(share, full * 75 / 100);
+        assert!(share > 0 && target_damage > 0);
+    }
+
     /// ITEM-01-7: a target in the counterattack set turns the blow on its maker now and then.
     #[test]
     fn the_counterattack_set_turns_a_blow_on_its_maker() {
@@ -2396,6 +3575,179 @@ mod tests {
                 assert!(lost(&w, 2) > victim);
             }
         }
+    }
+
+    /// Puts figure 2 of a duel into `job` with the spell order Pain.
+    fn casting(w: &mut World, job: JobId, action_type: u16) {
+        let t = w.figure_mut(2).unwrap();
+        t.job.id = job;
+        t.job.action_type = action_type;
+        t.job.action_sub = 14;
+        t.job.target = JobTarget {
+            kind: 1,
+            index: 1,
+            x: 0,
+            y: 0,
+        };
+        t.countdown = 9;
+    }
+
+    /// FIG-JOB-31 (0x006E0770 and 0x006E3A40): the roll is made for the pre-cast, the cast and
+    /// the walk to a cast, and for no other job; without the gate no word is drawn.
+    #[test]
+    fn a_hit_rolls_only_against_a_cast_that_may_stop() {
+        for (job, action, rolled) in [
+            (JobId::PRE_CAST, 18, true),
+            (JobId::CAST, 18, true),
+            (JobId::HUNT_TARGET, 18, true),
+            (JobId::HUNT_TARGET, MELEE_ACTION, false),
+            (JobId::CAST_RESOLVE, 18, false),
+            (JobId::CAST_POST_RESOLVE, 18, false),
+            (JobId::MANUAL_WALK_TO_TARGET, 18, false),
+            (JobId::HIT_TARGET, MELEE_ACTION, false),
+            (JobId::WARRIOR_NOTHING, 0, false),
+        ] {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(Quiet);
+            casting(&mut w, job, action);
+            let mut mirror = w.rng;
+            w.blow_at(1, 2, 100);
+            assert_eq!(
+                w.handlers.cast_breaks.rolls,
+                u32::from(rolled),
+                "job {job:?}"
+            );
+            if rolled {
+                let stops = mirror.draw(100) <= 15;
+                assert_eq!(w.handlers.cast_breaks.stopped, u32::from(stops));
+                assert_eq!(w.figure(2).unwrap().job.id == JobId::WARRIOR_NOTHING, stops);
+            } else {
+                assert_eq!(w.figure(2).unwrap().job.id, job);
+            }
+            assert_eq!(w.rng.draw(1000), mirror.draw(1000), "draws of job {job:?}");
+        }
+    }
+
+    /// Many hits against the formula: the share of stopped casts is (p + 1) / 101, because the draw
+    /// answers 0..=100 and p itself stops. At p = 0 one hit in 101 still does.
+    #[test]
+    fn the_share_of_stopped_casts_follows_the_formula() {
+        const HITS: u32 = 20_000;
+        for (attacker, target, chance) in [(10, 10, 15u32), (14, 10, 35), (10, 15, 5), (5, 30, 0)] {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(Quiet);
+            w.figure_mut(1).unwrap().level = attacker;
+            w.figure_mut(2).unwrap().level = target;
+            for _ in 0..HITS {
+                casting(&mut w, JobId::CAST, 18);
+                w.break_cast(1, 2);
+            }
+            let seen = w.handlers.cast_breaks;
+            assert_eq!(seen.rolls, HITS);
+            assert_eq!(seen.percent_sum, HITS * chance);
+            // Three and a half standard deviations of the count, at most 240 of 20,000.
+            let expected = HITS * (chance + 1) / 101;
+            assert!(
+                seen.stopped.abs_diff(expected) < 240,
+                "{attacker} on {target}: {} stopped, {expected} expected",
+                seen.stopped
+            );
+        }
+    }
+
+    /// The order of the draws (0x006E0B00): the cast's roll at 0x6E10BE stands before the
+    /// critical set's at 0x006E134F.
+    #[test]
+    fn the_cast_roll_stands_before_the_critical_set() {
+        let base = {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(Quiet);
+            w.blow_at(1, 2, 100);
+            lost(&w, 2)
+        };
+        let mut w = duel(crate::items::set_effect::MELEE_CRITICAL, 0);
+        w.handlers.rolls = Box::new(Quiet);
+        let (mut stopped, mut tripled) = (0, 0);
+        for _ in 0..200 {
+            casting(&mut w, JobId::CAST, 18);
+            let mut mirror = w.rng;
+            let stops = mirror.draw(100) <= 15;
+            let crit = mirror.draw(100) < SET_CHANCE;
+            w.figure_mut(2).unwrap().stats.life.used = 0;
+            w.blow_at(1, 2, 100);
+            assert_eq!(w.figure(2).unwrap().job.id != JobId::CAST, stops);
+            assert_eq!(lost(&w, 2), if crit { base * 3 } else { base });
+            stopped += u32::from(stops);
+            tripled += u32::from(crit);
+        }
+        assert!(stopped > 0 && tripled > 0);
+    }
+
+    /// The stop itself: no mana, no recast, the cast's effect ends, the ordered cast is forgotten.
+    /// The avatar, a rune hero, a pet, a plain unit and the unit 0x785 are all stopped.
+    #[test]
+    fn a_stopped_cast_costs_nothing_and_leaves_the_figure_idle() {
+        for (task, unit) in [
+            (crate::figure::KIND_AVATAR, 0),
+            (crate::figure::KIND_HERO, 0),
+            (crate::figure::KIND_PET, 0),
+            (crate::figure::KIND_UNIT, 0),
+            (crate::figure::KIND_UNIT, 0x785),
+        ] {
+            let mut w = duel(0, 0);
+            w.handlers.rolls = Box::new(Quiet);
+            w.figure_mut(1).unwrap().level = 30; // 25 above: 100 percent
+            {
+                let t = w.figure_mut(2).unwrap();
+                t.job.task = task;
+                t.unit_id = unit;
+                t.stats.mana.base = 50;
+            }
+            casting(&mut w, JobId::CAST, 18);
+            let cue = w.add_visual_effect(
+                crate::effects::kind::SPELL_CAST,
+                14,
+                crate::effects::EffectAt::Figure(2),
+                crate::effects::EffectAt::Figure(2),
+                15,
+            );
+            w.blow_at(1, 2, 100);
+            let t = w.figure(2).unwrap();
+            let idle = if task == crate::figure::KIND_PET {
+                JobId::PET_IDLE
+            } else {
+                JobId::WARRIOR_NOTHING
+            };
+            assert_eq!(t.job.id, idle, "kind {task}, unit {unit}");
+            assert_eq!(t.stats.mana.used, 0);
+            assert!(t.manual.is_none());
+            assert!(!w.handlers.recasts.contains_key(&2));
+            let stopped = w
+                .visual_effects
+                .iter()
+                .find(|(k, _)| *k == cue)
+                .and_then(|(_, r)| r.stopped);
+            assert_eq!(stopped, Some(w.tick));
+        }
+    }
+
+    /// A splash arm of 0x006E0120 is the same routine: it can stop a cast too. A splash whose
+    /// share rounds to nothing cannot.
+    #[test]
+    fn a_splash_stops_a_cast_when_it_deals_damage() {
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(Quiet);
+        w.figure_mut(1).unwrap().level = 30;
+        casting(&mut w, JobId::CAST, 18);
+        w.blow_at(1, 2, 30);
+        assert_eq!(w.handlers.cast_breaks.stopped, 1);
+
+        let mut w = duel(0, 0);
+        w.handlers.rolls = Box::new(Quiet);
+        casting(&mut w, JobId::CAST, 18);
+        w.blow_at(1, 2, 0);
+        assert_eq!(w.handlers.cast_breaks.rolls, 0);
+        assert_eq!(w.figure(2).unwrap().job.id, JobId::CAST);
     }
 
     #[test]

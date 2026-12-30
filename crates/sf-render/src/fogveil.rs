@@ -258,6 +258,9 @@ struct VeilUniform {
     fog_b: [f32; 4],
     /// The fog's colour, gamma-encoded as the scene shaders mix it (`apply_fog`).
     fog_colour: [f32; 4],
+    /// `xyz`: the linear multiplier the frame's ground light gives the veil's own mist (1 at
+    /// the golden day; FOG-01-VEIL-4). `w` unused.
+    light: [f32; 4],
 }
 
 /// The scene's distance fog, which the veil lies under (FOG-01-VEIL-2). The veil takes
@@ -615,6 +618,7 @@ impl FogVeilGpu {
         size: (u32, u32),
         sim: f32,
         fog: Option<DistanceFog>,
+        ground_light: [f32; 3],
     ) -> Option<VeilFrame> {
         let started = Instant::now();
         let mut uploaded = 0usize;
@@ -627,6 +631,7 @@ impl FogVeilGpu {
             size,
             sim,
             fog,
+            ground_light,
             &mut uploaded,
         );
         let resident = self.inner.lock().map_or(0, |i| {
@@ -660,6 +665,7 @@ impl FogVeilGpu {
         size: (u32, u32),
         sim: f32,
         fog: Option<DistanceFog>,
+        ground_light: [f32; 3],
         uploaded: &mut usize,
     ) -> Option<VeilFrame> {
         let mut inner = self.inner.lock().ok()?;
@@ -897,6 +903,7 @@ impl FogVeilGpu {
             fog_a: fog.map_or([0.0; 4], |f| f.curve),
             fog_b: fog.map_or([0.0; 4], |f| [f.end, 1.0, 0.0, 0.0]),
             fog_colour: fog.map_or([0.0; 4], |f| [f.colour[0], f.colour[1], f.colour[2], 0.0]),
+            light: [ground_light[0], ground_light[1], ground_light[2], 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         inner.last = Some(uniform);
@@ -1130,6 +1137,7 @@ struct Veil {
     fog_a: vec4<f32>, // the scene's distance fog: the curve's a, b, c, d
     fog_b: vec4<f32>, // x: the curve's e, y: 1 while the frame has fog
     fog_colour: vec4<f32>, // gamma-encoded, as the scene shaders mix it
+    light: vec4<f32>, // xyz: the linear ground-light multiplier of the veil's own mist
 };
 @group(0) @binding(0) var<uniform> veil: Veil;
 @group(0) @binding(1) var prev_level: texture_2d<f32>;
@@ -1409,8 +1417,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let dip = clamp((around - g) * 0.25 + 0.5, 0.0, 1.0);
     let wisps = smoothstep(0.36, 0.80, 0.6 * n1 + 0.4 * n2);
     let density = clamp(wisps * (0.70 + 0.30 * dip) + 0.10 * (n3 - 0.5), 0.0, 1.0);
-    let void_tone = vec3<f32>(0.0035, 0.0045, 0.0085);
-    let mist_tone = vec3<f32>(0.058, 0.066, 0.086);
+    // Our mist is the veil's own colour: the original's fog is a multiplier on the lit picture
+    // only (0x0089A79C -> 0x00891E10; unseen ground is level 0, black, explored a quarter of
+    // the lit ground; nothing of it is lit by itself, FOG-01-VEIL-4). It follows the frame's
+    // ground light (`veil.light`, 1 at the golden day): dark at night, no glow over unseen
+    // ground while the ground beside it is dark.
+    let mist_light = veil.light.rgb;
+    let void_tone = vec3<f32>(0.0035, 0.0045, 0.0085) * mist_light;
+    let mist_tone = vec3<f32>(0.058, 0.066, 0.086) * mist_light;
     let base = mix(mist_tone * 0.32, void_tone, deep_in);
     let mist = (base + mist_tone * density * (0.95 - 0.55 * deep_in)) * own;
     let luma = dot(under, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -1576,6 +1590,22 @@ mod tests {
         assert!(VEIL_WGSL.contains("(0.95 - 0.55 * deep_in)) * own;"));
         assert!(VEIL_WGSL.contains("const FOG_GAMMA: f32 = 2.2;"));
         assert!(crate::shaders::COMMON_WGSL.contains("const GAMMA: f32 = 2.2;"));
+    }
+
+    /// FOG-01-VEIL-4: the original's fog is a multiplier on the lit picture only (0x0089A79C,
+    /// 0x00891E10: unseen ground is level 0, black, explored a quarter of the lit ground; the
+    /// fog has no light of its own). Our mist is our look: it takes the frame's ground light
+    /// (`veil.light`), so it is dark at night and unchanged at the golden day, while the
+    /// explored and seen ground (the lit scene pixel) stays the scene's own.
+    #[test]
+    fn the_mist_follows_the_scene_light() {
+        assert!(VEIL_WGSL.contains(
+            "light: vec4<f32>, // xyz: the linear ground-light multiplier of the veil's own mist"
+        ));
+        assert!(VEIL_WGSL.contains("let mist_light = veil.light.rgb;"));
+        assert!(VEIL_WGSL.contains("vec3<f32>(0.058, 0.066, 0.086) * mist_light;"));
+        assert!(VEIL_WGSL.contains("vec3<f32>(0.0035, 0.0045, 0.0085) * mist_light;"));
+        assert!(!VEIL_WGSL.contains("under * mist_light"));
     }
 
     #[test]

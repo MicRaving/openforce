@@ -27,7 +27,7 @@ fn worker(kind: u8, race: u8, employed: bool) -> Figure {
         ..Figure::default()
     };
     f.job.task = kind;
-    let body = f.race;
+    let body = sf_game::rts::workers::worker_body(f.race);
     sf_game::rts::workers::dress_worker(&mut f, body, employed);
     f
 }

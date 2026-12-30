@@ -63,6 +63,8 @@ quicksave
 expect ui.notice contains "Quicksaved"
 capture marching
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 setup select_own
 expect formation.count == 1

@@ -97,7 +97,11 @@ fn goals_come_from_ai_lua_or_the_race_flags() {
 }
 
 #[test]
-fn only_animals_join_clan_zero_and_npcs_and_owned_figures_join_none() {
+fn animals_join_clan_zero_and_the_race_arm_takes_the_others_but_not_npcs_or_owned() {
+    // AI-01-03, the auto clan (0x006CD2B0): the animal faction joins clan 0; every other
+    // figure with no clan byte joins the clan of its race or the lowest free clan made for
+    // it; an npc figure and an owned figure join no strategy clan. (This replaces the older
+    // expectation that a clanless orc joined none: the engine body makes its clan.)
     let mut w = world();
     w.insert(1, figure(DEER, 0, 10, 10));
     w.insert(2, figure(ORC, 0, 12, 10));
@@ -110,10 +114,157 @@ fn only_animals_join_clan_zero_and_npcs_and_owned_figures_join_none() {
     w.tick = 11;
     w.creature_pass();
     assert_eq!(w.ai.member_of.get(&1), Some(&0));
-    assert_eq!(w.ai.member_of.get(&2), None);
+    assert_eq!(
+        w.ai.member_of.get(&2),
+        Some(&1),
+        "the lowest free clan, made for the orc"
+    );
+    assert_eq!(w.ai.clans[&1].race, ORC);
     assert_eq!(w.ai.member_of.get(&3), None);
     assert_eq!(w.ai.member_of.get(&4), None);
     assert_eq!(w.ai.clans[&0].race, ANY_RACE);
+}
+
+#[test]
+fn the_race_arm_joins_the_existing_clan_of_its_race_searching_downwards() {
+    // 0x006CCCA0 walks the clan map downwards from its count: with two orc clans standing,
+    // a clanless orc joins the higher one, not the lowest.
+    let mut w = world();
+    w.insert(1, figure(ORC, 5, 10, 10));
+    w.insert(2, figure(ORC, 9, 12, 10));
+    w.insert(3, figure(ORC, 0, 14, 10));
+    w.tick = 11;
+    w.creature_pass();
+    assert_eq!(w.ai.member_of.get(&3), Some(&9));
+}
+
+#[test]
+fn the_clan_zero_flag_admits_only_factions_four_and_the_alt() {
+    // Figure flag 0x10000 (0x006CD2B0): factions 4 and 0x12 join clan 0, any other faction
+    // gets no clan. Without the flag the orc takes the race arm instead.
+    const ALT: u8 = 120;
+    let alt = RaceBattle {
+        faction: 0x12,
+        ..RaceBattle::default()
+    };
+    let mut w = World::new(
+        MapGrid::flat(64),
+        JobTable::from_millis(&[(JobId::WARRIOR_NOTHING, 500)]),
+    );
+    w.set_battle_rules(BattleRules::from_rows(
+        &[
+            (
+                DEER,
+                RaceBattle {
+                    faction: ANIMAL_FACTION,
+                    ..RaceBattle::default()
+                },
+            ),
+            (
+                ORC,
+                RaceBattle {
+                    faction: 6,
+                    ..RaceBattle::default()
+                },
+            ),
+            (ALT, alt),
+        ],
+        &[],
+    ));
+    w.enable_creature_ai();
+    let flagged = |race: u8, x: u16| {
+        let mut f = figure(race, 0, x, 10);
+        f.flags |= CLAN_ZERO_ONLY;
+        f
+    };
+    w.insert(1, flagged(ALT, 10));
+    w.insert(2, flagged(ORC, 12));
+    w.insert(3, flagged(DEER, 14));
+    w.tick = 11;
+    w.creature_pass();
+    assert_eq!(
+        w.ai.member_of.get(&1),
+        Some(&0),
+        "faction 0x12 takes clan 0"
+    );
+    assert_eq!(
+        w.ai.member_of.get(&2),
+        None,
+        "faction 6 with the flag takes none"
+    );
+    assert_eq!(
+        w.ai.member_of.get(&3),
+        Some(&0),
+        "the animal faction takes clan 0"
+    );
+}
+
+#[test]
+fn a_pet_and_a_no_auto_clan_unit_take_no_strategy_clan() {
+    // Kind 12 (the pet) takes byte 0 only (0x006CD2B0's first arm), and a unit in GameData's
+    // +0x48 set - ours reads it as flag bit 24 - keeps clan 0 with no strategy.
+    let mut w = world();
+    let mut pet = figure(DEER, 0, 10, 10);
+    pet.job.task = crate::figure::KIND_PET;
+    w.insert(1, pet);
+    let mut beast = figure(DEER, 0, 12, 10);
+    beast.flags |= NO_AUTO_CLAN;
+    w.insert(2, beast);
+    w.tick = 11;
+    w.creature_pass();
+    assert_eq!(w.ai.member_of.get(&1), None, "a pet joins no clan");
+    assert_eq!(w.ai.member_of.get(&2), None, "a set unit joins no clan");
+}
+
+#[test]
+fn an_owned_figure_takes_its_players_clan_byte_plus_twenty_eight() {
+    // 0x006CD2B0's owned arm: clan 28 + the player's byte at +0x14E (map value 0 when no
+    // lobby wrote the seat). `assign_ai_clan` writes it; `clan_byte` reads it back.
+    let mut w = world();
+    w.set_clan(7, 3);
+    let mut owned = figure(ORC, 0, 10, 10);
+    owned.owner = 7;
+    w.insert(1, owned);
+    assert_eq!(w.assign_ai_clan(1), Some(31));
+    assert_eq!(w.figure(1).unwrap().clan, 31);
+    assert_eq!(w.clan_byte(w.figure(1).unwrap()), 31);
+    // The campaign player (no seat byte) is clan 28.
+    let mut hero = figure(ORC, 0, 12, 10);
+    hero.owner = 1;
+    w.insert(2, hero);
+    assert_eq!(w.assign_ai_clan(2), Some(PLAYER_CLAN));
+    // An unowned figure counts in its own byte.
+    let mut free = figure(ORC, 9, 14, 10);
+    free.owner = 0;
+    w.insert(3, free);
+    assert_eq!(w.clan_byte(w.figure(3).unwrap()), 9);
+}
+
+#[test]
+fn a_spawn_without_a_free_clan_takes_clan_zero() {
+    // 0x006CDD70 finds no free clan in 1..=27 and answers 0: the figure joins clan 0.
+    let mut w = world();
+    for c in 1..=MAX_AI_CLAN {
+        w.ai.vacant.insert(c, 0);
+    }
+    w.insert(1, figure(ORC, 0, 10, 10));
+    assert_eq!(w.assign_ai_clan(1), Some(0));
+    assert_eq!(w.figure(1).unwrap().clan, 0);
+}
+
+#[test]
+fn the_first_trigger_erases_only_the_raceless_vacant_clans() {
+    // 0x006CD430 -> 0x006CD220: on the platform's first AI call the clan entries with no
+    // strategy and race 0 are erased; a vacant entry with a race stands.
+    let mut w = world();
+    w.ai.vacant.insert(3, 0);
+    w.ai.vacant.insert(4, 9);
+    w.ai.first_trigger = true;
+    w.tick = 5;
+    w.creature_pass();
+    assert_eq!(w.ai.vacant.len(), 1);
+    assert_eq!(w.ai.vacant.get(&4), Some(&9));
+    assert!(!w.ai.first_trigger);
 }
 
 #[test]
@@ -1059,12 +1210,12 @@ fn a_wave_with_no_holding_picks_the_peak_in_its_own_sector() {
         player_at(&mut w, slot, x, 10);
     }
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), Cell::new(36, 12)),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), Cell::new(36, 12)),
         Cell::new(40, 8),
         "the densest player block's corner, in the wave's sector"
     );
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), Cell::new(10, 10)),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), Cell::new(10, 10)),
         Cell::default(),
         "the peak lies in another sector: no target"
     );
@@ -1088,14 +1239,14 @@ fn the_peak_is_the_densest_block_and_the_first_of_a_tie() {
     }
     let from = Cell::new(36, 12);
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), from),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), from),
         Cell::new(40, 8),
         "a tie keeps the first block in the scan"
     );
     // One more figure in the next block makes it the peak.
     player_at(&mut w, 8, 43, 20);
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), from),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), from),
         Cell::new(40, 16)
     );
 }
@@ -1109,13 +1260,13 @@ fn a_corpse_still_counts_and_a_free_slot_does_not() {
     player_at(&mut w, 2, 40, 10);
     w.figure_mut(2).unwrap().flags |= figure_flags::DEAD;
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), Cell::new(36, 12)),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), Cell::new(36, 12)),
         Cell::new(40, 8),
         "the corpse is still in the block list"
     );
     w.figure_mut(2).unwrap().owner = 0xFFFF;
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), Cell::new(36, 12)),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), Cell::new(36, 12)),
         Cell::default(),
         "a free slot is not in the block list"
     );
@@ -1130,7 +1281,7 @@ fn an_ai_clan_wave_reads_the_enemy_clans_peak() {
         w.insert(slot, figure(ORC, 5, 40 + slot, 10));
     }
     assert_eq!(
-        w.attack_target(5, Area::default(), Cell::new(36, 12)),
+        w.attack_target(5, None, Area::default(), Cell::new(36, 12)),
         Cell::new(40, 8)
     );
 }
@@ -1146,7 +1297,7 @@ fn the_peak_finds_the_densest_player_block_on_a_full_map() {
     player_at(&mut w, 154, 200, 292);
     player_at(&mut w, 155, 201, 292);
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), Cell::new(189, 278)),
+        w.attack_target(PLAYER_CLAN, None, Area::default(), Cell::new(189, 278)),
         Cell::new(200, 288)
     );
 }
@@ -1216,6 +1367,11 @@ fn an_ai_wave_with_no_target_goes_home_and_ends() {
     assert_eq!(job.id, JobId::GOTO);
     assert_eq!(job.walking_mode, 2);
     assert!(job.flags & crate::job::job_flags::RUN_MODE != 0);
+    // 0x0077E051 sets the calm bit 0x40 (0x006CB260) before the distance test, on both arms.
+    assert!(
+        w.figure(1).unwrap().ai_flags & ai_flags::SCOUT != 0,
+        "the walk home is calm from the start"
+    );
     // The walk's goal is within 5 cells of home (0x0077DFE0's squared test), not home itself.
     let goal_cell = Cell::new(job.walk_to.0, job.walk_to.1);
     let (dx, dy) = (i32::from(goal_cell.x) - 12, i32::from(goal_cell.y) - 12);
@@ -1229,6 +1385,10 @@ fn an_ai_wave_with_no_target_goes_home_and_ends() {
         "within 5 cells of home the activity ends"
     );
     assert_eq!(w.figure(1).unwrap().job.id, JobId::WARRIOR_NOTHING);
+    assert!(
+        w.figure(1).unwrap().ai_flags & ai_flags::SCOUT != 0,
+        "the stopped figure keeps the calm bit"
+    );
 }
 
 /// The friend test's clan clause (MP-02-03): two owners of the same clan take the relation
@@ -1316,10 +1476,15 @@ fn the_friend_test_reads_the_clans() {
     );
 }
 
-/// The player-of-clan find with two human teams (0x00775C80 / 0x00777920, AI-01-36, MP-02-07):
-/// `Player` (28) names the first live player of team byte 0, `Player2` (29) the first of team
-/// byte 1; a team nobody plays names nobody. A wave of each clan aims at its own team's
-/// player, and when team 0's first player falls the next of the team takes its place.
+/// The player-of-clan find with two human teams: vtable slot 21 differs by goal class (ai225,
+/// AI-01-60). The campaign goals (Agressive 0x00770BF0, Defensive 0x007739B0) name the first
+/// live player slot of the team with no object test; the multiplayer goals (0x00775C80 /
+/// 0x00777920, AI-01-36, MP-02-07) name the first live player slot of the team whose
+/// special-object list is not empty. `Player` (28) is team byte 0, `Player2` (29) team 1; a
+/// team with no live player names nobody. A player leaves its slot with its seat and its
+/// figures (the earlier version of this test released player 1 by killing its avatar alone and
+/// expected the living avatar to be the fallback - that fallback is gone, and the slot release
+/// now also removes the seat).
 #[test]
 fn a_player_clan_names_the_first_live_player_of_its_team() {
     let mut w = split_world();
@@ -1330,40 +1495,1022 @@ fn a_player_clan_names_the_first_live_player_of_its_team() {
         a.job.task = crate::figure::KIND_AVATAR;
         w.insert(slot, a);
     };
+    // An owned monument: an entry of the player's special-object list. Put in the far sector
+    // (x >= 32) so the target-map draw below still sees only the influence peak.
+    let claim = |w: &mut World, id: u16, owner: u16, x: u16| {
+        let mut m = crate::rts::monument::Monument::placed(&crate::rts::objects::SpecialObject {
+            id,
+            kind: 0x303,
+            cell: Cell::new(x, 60),
+            angle: 0,
+            capacity: 0,
+        });
+        m.owner = owner;
+        w.rts.monuments.insert(id, m);
+    };
     // Without a lobby every player clan but `Player` is empty: the campaign's single player.
     avatar_of(&mut w, 9, CAMPAIGN_PLAYER, 16);
-    assert_eq!(w.enemy_player(PLAYER_CLAN), Some(CAMPAIGN_PLAYER));
-    assert_eq!(w.enemy_player(PLAYER_CLAN + 1), None);
-    assert_eq!(w.enemy_player(5), None, "an AI clan is no player");
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp),
+        None,
+        "the multiplayer slot 21 needs a non-empty object list"
+    );
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::Agressive),
+        Some(CAMPAIGN_PLAYER),
+        "the campaign slot 21 has no object test"
+    );
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::Defensive),
+        Some(CAMPAIGN_PLAYER)
+    );
+    assert_eq!(w.enemy_player(PLAYER_CLAN + 1, GoalKind::AgressiveMp), None);
+    assert_eq!(
+        w.enemy_player(5, GoalKind::AgressiveMp),
+        None,
+        "an AI clan is no player"
+    );
+    // The player claimed the start monument: the list is not empty.
+    claim(&mut w, 100, CAMPAIGN_PLAYER, 40);
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp),
+        Some(CAMPAIGN_PLAYER)
+    );
     // Two human teams: owners 1 and 3 in team byte 0, owner 2 in team byte 1.
     w.set_clan(1, 0);
     w.set_clan(2, 1);
     w.set_clan(3, 0);
     avatar_of(&mut w, 10, 2, 20);
     avatar_of(&mut w, 11, 3, 24);
-    assert_eq!(w.enemy_player(PLAYER_CLAN), Some(1));
-    assert_eq!(w.enemy_player(PLAYER_CLAN + 1), Some(2));
-    assert_eq!(w.enemy_player(PLAYER_CLAN + 2), None, "nobody plays team 2");
+    claim(&mut w, 101, 2, 41);
+    claim(&mut w, 102, 3, 42);
+    assert_eq!(w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp), Some(1));
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN + 1, GoalKind::AgressiveMp),
+        Some(2)
+    );
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN + 2, GoalKind::AgressiveMp),
+        None,
+        "nobody plays team 2"
+    );
     let from = Cell::new(10, 10);
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), from),
+        w.attack_target(PLAYER_CLAN, Some(1), Area::default(), from),
         Cell::new(16, 8),
         "`Player` hunts team 0's players; the peak is the first densest block's corner"
     );
     assert_eq!(
-        w.attack_target(PLAYER_CLAN + 1, Area::default(), from),
+        w.attack_target(PLAYER_CLAN + 1, Some(2), Area::default(), from),
         Cell::new(16, 8),
         "`Player2` reads team 1's layer only (its player at 20, 10 is in block 16, 8)"
     );
-    // Team 0's first player falls and its slot is released: the find moves on to its team-mate,
-    // and the released corpse no longer counts in team 0's influence layer.
+    // Team 0's first player falls: its seat is released and it has no object left. The find
+    // moves on to its team-mate, and the released corpse no longer counts in the layer.
+    w.player_clans.remove(&CAMPAIGN_PLAYER);
     if let Some(f) = w.figure_mut(9) {
         f.flags |= crate::figure::figure_flags::DEAD;
         f.owner = 0xFFFF;
     }
-    assert_eq!(w.enemy_player(PLAYER_CLAN), Some(3));
+    w.rts.monuments.remove(&100);
+    assert_eq!(w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp), Some(3));
+    assert_eq!(w.enemy_player(PLAYER_CLAN, GoalKind::Agressive), Some(3));
     assert_eq!(
-        w.attack_target(PLAYER_CLAN, Area::default(), from),
+        w.attack_target(PLAYER_CLAN, Some(3), Area::default(), from),
         Cell::new(24, 8)
+    );
+}
+
+/// A campaign goal's slot 21 has no object test (0x00770BF0 / 0x007739B0): an enemy player
+/// that owns nothing is still named, by the goal's init (0x00770CC0 stores slot 21 at +0xF8).
+#[test]
+fn a_campaign_goal_names_a_live_player_without_objects() {
+    let mut w = world();
+    let clan: AiTable = [
+        ("Goal", number(4.0)),
+        ("MinimalHomePointCrew", number(1.0)),
+        ("MaximalHomePointCrew", number(10.0)),
+        ("ScoutGroupSize", number(0.0)),
+        ("Enemy", table(&[("Clan", number(28.0))])),
+        (
+            "HomePoint",
+            table(&[("x", number(30.0)), ("y", number(30.0))]),
+        ),
+        (
+            "AreaRange",
+            table(&[
+                ("x1", number(10.0)),
+                ("y1", number(10.0)),
+                ("x2", number(50.0)),
+                ("y2", number(50.0)),
+            ]),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let mut script = AiScript::default();
+    script.clans.insert(9, clan);
+    w.set_ai_script(script);
+    for i in 1..=3u16 {
+        w.insert(i, figure(ORC, 9, 29 + i, 30));
+    }
+    // Player 1 has an avatar and owns nothing at all.
+    let mut avatar = figure(ORC, 0, 16, 10);
+    avatar.owner = CAMPAIGN_PLAYER;
+    avatar.unit_id = 0;
+    avatar.job.task = crate::figure::KIND_AVATAR;
+    w.insert(9, avatar);
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::Agressive),
+        Some(CAMPAIGN_PLAYER),
+        "campaign slot 21: first live player, no object test"
+    );
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp),
+        None,
+        "the multiplayer slot 21 needs a special object"
+    );
+    w.tick = 11;
+    w.creature_pass();
+    let c = &w.ai.clans[&9];
+    assert_eq!(c.goal.kind, GoalKind::Agressive);
+    let GoalDetail::Agressive(a) = &c.goal.detail else {
+        panic!("the Agressive detail");
+    };
+    assert_eq!(a.enemy_player, CAMPAIGN_PLAYER, "the init stored slot 21");
+    assert!(!a.ready, "readiness still needs a race monument");
+    assert_eq!(
+        w.goal_enemy_player(&c.goal, PLAYER_CLAN),
+        Some(CAMPAIGN_PLAYER)
+    );
+}
+
+/// Once a campaign goal is ready the decision never asks slot 21 again (0x007708E0): a player
+/// that loses its last monument stays the enemy and the wave goes on hunting it.
+#[test]
+fn a_campaign_goal_keeps_its_target_after_the_last_monument_is_lost() {
+    let mut w = world();
+    let clan: AiTable = [
+        ("Goal", number(4.0)),
+        ("MinimalHomePointCrew", number(1.0)),
+        ("MaximalHomePointCrew", number(10.0)),
+        ("ScoutGroupSize", number(0.0)),
+        ("AttackWaitTime", number(1.0)),
+        ("Enemy", table(&[("Clan", number(28.0))])),
+        (
+            "HomePoint",
+            table(&[("x", number(30.0)), ("y", number(30.0))]),
+        ),
+        (
+            "AreaRange",
+            table(&[
+                ("x1", number(10.0)),
+                ("y1", number(10.0)),
+                ("x2", number(50.0)),
+                ("y2", number(50.0)),
+            ]),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let mut script = AiScript::default();
+    script.clans.insert(9, clan);
+    w.set_ai_script(script);
+    for i in 1..=4u16 {
+        w.insert(i, figure(ORC, 9, 29 + i, 30));
+    }
+    let mut avatar = figure(ORC, 0, 16, 10);
+    avatar.owner = CAMPAIGN_PLAYER;
+    avatar.unit_id = 0;
+    avatar.job.task = crate::figure::KIND_AVATAR;
+    w.insert(9, avatar);
+    // The player's claimed race monument: the goal becomes ready on its first decision.
+    let mut m = crate::rts::monument::Monument::placed(&crate::rts::objects::SpecialObject {
+        id: 100,
+        kind: 0x303,
+        cell: Cell::new(40, 60),
+        angle: 0,
+        capacity: 0,
+    });
+    m.owner = CAMPAIGN_PLAYER;
+    w.rts.monuments.insert(100, m);
+    for t in [11u64, 21, 31, 41, 51] {
+        w.tick = t;
+        w.creature_pass();
+    }
+    let wave = |w: &World| {
+        w.ai.clans[&9]
+            .goal
+            .groups
+            .values()
+            .find(|g| g.kind == goals::kind::ATTACK)
+            .and_then(|g| {
+                w.formation(g.formation)
+                    .map(|f| Cell::new(f.target.0, f.target.1))
+            })
+    };
+    let GoalDetail::Agressive(a) = &w.ai.clans[&9].goal.detail else {
+        panic!("the Agressive detail");
+    };
+    assert!(a.ready, "ready while the player holds the monument");
+    assert_eq!(a.enemy_player, CAMPAIGN_PLAYER);
+    assert_eq!(
+        wave(&w),
+        Some(Cell::new(30, 30)),
+        "a wave group was made and formed up on its first member"
+    );
+    // The formation has reached its form-up target (world step does this in play).
+    let fid = w.ai.clans[&9]
+        .goal
+        .groups
+        .values()
+        .find(|g| g.kind == goals::kind::ATTACK)
+        .map(|g| g.formation)
+        .expect("the wave's formation");
+    let target = w.formation(fid).expect("the formation").target;
+    w.formations.get_mut(fid).expect("the formation").leader = target;
+    w.tick = 61;
+    w.creature_pass();
+    assert_eq!(
+        wave(&w),
+        Some(Cell::new(40, 60)),
+        "the wave is out on the player's monument (the lighter entry of the map)"
+    );
+    // The last monument is lost. The wave reaches the cell it was sent to and draws again.
+    w.rts.monuments.clear();
+    let reached = w.formation(fid).expect("the formation").target;
+    w.formations.get_mut(fid).expect("the formation").leader = reached;
+    for t in [71u64, 81, 91] {
+        w.tick = t;
+        w.creature_pass();
+    }
+    let c = &w.ai.clans[&9];
+    let GoalDetail::Agressive(a) = &c.goal.detail else {
+        panic!("the Agressive detail");
+    };
+    assert!(a.ready, "ready is never re-checked (0x007708E0)");
+    assert_eq!(a.enemy_player, CAMPAIGN_PLAYER, "the stored slot is kept");
+    assert_eq!(
+        w.goal_enemy_player(&c.goal, PLAYER_CLAN),
+        Some(CAMPAIGN_PLAYER)
+    );
+    assert_eq!(
+        wave(&w),
+        Some(Cell::new(16, 8)),
+        "the wave goes on hunting the player"
+    );
+}
+
+/// The multiplayer goals' slot 21 requires the special-object list not empty (0x00775C80 /
+/// 0x00777920): an earlier live team slot without objects is skipped, and the AgressiveMP init
+/// (0x00775D70) stores the later slot at +0xF8.
+#[test]
+fn a_multiplayer_goal_skips_earlier_slots_without_objects() {
+    let mut w = mp_world();
+    let claim = |w: &mut World, id: u16, owner: u16, x: u16| {
+        let mut m = crate::rts::monument::Monument::placed(&crate::rts::objects::SpecialObject {
+            id,
+            kind: 0x303,
+            cell: Cell::new(x, 60),
+            angle: 0,
+            capacity: 0,
+        });
+        m.owner = owner;
+        w.rts.monuments.insert(id, m);
+    };
+    // Team 0: players 1 and 3, both seated; player 1 owns nothing, player 3 holds a race
+    // monument.
+    w.set_clan(1, 0);
+    w.set_clan(3, 0);
+    claim(&mut w, 101, 3, 42);
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp),
+        Some(3),
+        "player 1 is skipped: no special object"
+    );
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::Agressive),
+        Some(1),
+        "the campaign slot 21 would name player 1"
+    );
+    // A new goal 7 on the camp: the init stores slot 21's answer.
+    w.ai_change_goal(9, 7);
+    let c = &w.ai.clans[&9];
+    let GoalDetail::Agressive(a) = &c.goal.detail else {
+        panic!("the Agressive detail");
+    };
+    assert_eq!(a.enemy_player, 3, "stored from slot 21");
+    assert_eq!(w.goal_enemy_player(&c.goal, PLAYER_CLAN), Some(3));
+}
+
+/// A multiplayer goal's player who loses the last object after readiness stays the enemy
+/// (0x007708E0 re-asks slot 21 only while the stored slot is not live, and never once ready):
+/// the stored slot at +0xF8 keeps its value.
+#[test]
+fn a_multiplayer_goal_keeps_its_player_after_the_last_object_is_lost() {
+    let mut w = mp_world();
+    let claim = |w: &mut World, id: u16, owner: u16, x: u16| {
+        let mut m = crate::rts::monument::Monument::placed(&crate::rts::objects::SpecialObject {
+            id,
+            kind: 0x303,
+            cell: Cell::new(x, 60),
+            angle: 0,
+            capacity: 0,
+        });
+        m.owner = owner;
+        w.rts.monuments.insert(id, m);
+    };
+    w.set_clan(1, 0);
+    w.set_clan(3, 0);
+    claim(&mut w, 101, 3, 42);
+    w.tick = 21;
+    w.creature_pass();
+    w.ai_change_goal(9, 7);
+    for t in [31u64, 41] {
+        w.tick = t;
+        w.creature_pass();
+    }
+    let ready = |w: &World| match &w.ai.clans[&9].goal.detail {
+        GoalDetail::Agressive(a) => (a.ready, a.enemy_player),
+        _ => (false, 0),
+    };
+    assert_eq!(ready(&w), (true, 3), "ready on the stored slot 3");
+    // Player 3 loses the last object.
+    w.rts.monuments.remove(&101);
+    assert_eq!(
+        w.enemy_player(PLAYER_CLAN, GoalKind::AgressiveMp),
+        None,
+        "a fresh slot 21 call now finds nobody"
+    );
+    for t in [51u64, 61, 71, 81] {
+        w.tick = t;
+        w.creature_pass();
+    }
+    assert_eq!(
+        ready(&w),
+        (true, 3),
+        "the goal stays ready and keeps its stored player"
+    );
+    assert_eq!(
+        w.goal_enemy_player(&w.ai.clans[&9].goal, PLAYER_CLAN),
+        Some(3)
+    );
+}
+
+/// 0x00772AE0 (ai225): a non-zero `AttackGroupSize` launches a wave only when the surplus above
+/// `MinimalHomePointCrew` equals it exactly - a smaller surplus returns before the launch and a
+/// larger one falls past it; with size 0 the whole surplus leaves. Shipped Agressive tables set
+/// 1..10 on 17 campaign maps (P102, P109, P110, P111, P115, P12, P201, p203, P207, P209, p21,
+/// P211, P213, p62, P7, P77, P11).
+#[test]
+fn a_fixed_attack_group_size_waves_only_on_the_exact_surplus() {
+    let run = |members: u16, size: f64| -> Option<usize> {
+        let mut w = world();
+        let mut script = AiScript::default();
+        let clan: AiTable = [
+            ("Goal", number(4.0)),
+            ("MinimalHomePointCrew", number(1.0)),
+            ("MaximalHomePointCrew", number(10.0)),
+            ("ScoutGroupSize", number(0.0)),
+            ("AttackGroupSize", number(size)),
+            ("AttackWaitTime", number(1.0)),
+            ("Enemy", table(&[("Clan", number(5.0))])),
+            (
+                "HomePoint",
+                table(&[("x", number(30.0)), ("y", number(30.0))]),
+            ),
+            (
+                "AreaRange",
+                table(&[
+                    ("x1", number(10.0)),
+                    ("y1", number(10.0)),
+                    ("x2", number(50.0)),
+                    ("y2", number(50.0)),
+                ]),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        script.clans.insert(9, clan);
+        w.set_ai_script(script);
+        for i in 1..=members {
+            w.insert(i, figure(ORC, 9, 29 + i, 30));
+        }
+        // Enemy clan 5's figure gives the wave a peak to march to in its sector.
+        w.insert(9, figure(ORC, 5, 20, 20));
+        for t in [11u64, 21, 31, 41, 51] {
+            w.tick = t;
+            w.creature_pass();
+        }
+        w.ai.clans[&9]
+            .goal
+            .groups
+            .values()
+            .find(|g| g.kind == goals::kind::ATTACK)
+            .map(|g| g.members.len())
+    };
+    assert_eq!(run(4, 3.0), Some(3), "surplus 3 == size 3");
+    assert_eq!(run(3, 2.0), Some(2), "surplus 2 == size 2");
+    assert_eq!(run(4, 2.0), None, "surplus 3 > size 2");
+    assert_eq!(run(4, 4.0), None, "surplus 3 < size 4");
+}
+
+/// 0x0077B200 (ai225): the Attack activity's leader cell is the formation's walk cell
+/// (0x0070EE40): the target map and the influence peak are read in that cell's sector, not the
+/// figure's. The formation's walk is ordered (FormationWalk to the raw drawn target, mode 0)
+/// only when the leader cell is not (0, 0), farther than 5 cells from the target (squared
+/// distance 26, 0x0077A980) and in the same sector (0x006BC930); within 5 cells nothing is
+/// ordered. Until the leader has reached the formation's own target (the form-up, 0x0070EF9B)
+/// no new target is chosen.
+#[test]
+fn an_attack_activity_reads_the_formations_leader_cell_and_gates_the_formation_walk() {
+    let mut w = split_world();
+    // The figure stands in sector 1; its formation's leader cell is in sector 2.
+    w.insert(1, figure(ORC, 4, 10, 10));
+    w.figure_mut(1).unwrap().group_leader = 1;
+    let fid = w
+        .formations
+        .create(crate::formation::kind::LOOSE)
+        .expect("a formation");
+    {
+        let fm = w.formations.get_mut(fid).expect("the formation");
+        fm.leader = (40, 10);
+        fm.target = (40, 10);
+    }
+    w.figure_mut(1).unwrap().formation = fid;
+    // Enemy clan 5's figure in sector 2: its block's corner is (40, 8), 2 cells from the leader.
+    w.insert(9, figure(ORC, 5, 42, 10));
+    let mut goal = goals::empty_goal(GoalKind::Agressive);
+    let id = w.make_group(
+        &mut goal,
+        goals::kind::ATTACK,
+        1,
+        Activity::attack(5, Area::default()),
+    );
+    let g = goal.groups.get_mut(&id).unwrap();
+    g.members.insert(1);
+    g.leader = 1;
+    let view = ClanView {
+        id: 4,
+        home: HomePoint {
+            cell: Cell::new(10, 10),
+            range: 3,
+        },
+        enemy: 5,
+        no_scout: Vec::new(),
+    };
+    let target_of = |goal: &Goal| match &goal.groups[&id].activity {
+        Activity::Attack { preset, .. } => *preset,
+        _ => panic!("an attack activity"),
+    };
+    // One pass draws the peak (40, 8), within 5 cells of the leader (40, 10): no
+    // FormationWalk is ordered and the formation target stays (40, 10). The map has one entry,
+    // so the draw takes one random word with bound 0x006AD200(1 >> 1).
+    let mut expect = w.rng;
+    let _ = expect.draw(0);
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, expect, "the target choice draws one random word");
+    assert_eq!(
+        w.formation(fid).unwrap().target,
+        (40, 10),
+        "a drawn target within 5 cells of the leader orders no formation walk"
+    );
+    assert_eq!(
+        target_of(&goal),
+        Cell::default(),
+        "the drawn target is not stored in the activity's pre-set point"
+    );
+    // Enemy far in the same sector: block (6, 1)'s corner (48, 8), over 5 cells from the leader.
+    // The peak is read in the leader cell's sector (2), not the figure's (1).
+    w.figure_mut(9).unwrap().cell = Cell::new(50, 10);
+    let mut expect = w.rng;
+    let _ = expect.draw(0);
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, expect, "every pass past the gate draws again");
+    assert_eq!(
+        w.formation(fid).unwrap().target,
+        (48, 8),
+        "farther than 5 cells in the same sector: FormationWalk to the raw target"
+    );
+    // The formation has not reached its own target: the gate returns before the target choice,
+    // so no random word is drawn and nothing is ordered.
+    w.formations.get_mut(fid).unwrap().target = (40, 40);
+    let rng = w.rng;
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, rng, "leader not at the formation target: no draw");
+    assert_eq!(w.formation(fid).unwrap().target, (40, 40));
+}
+
+/// 0x0077B200 / 0x0077A9E0 (ai225): the target chooser is called on every pass past the arrival
+/// gate, so the wave redraws while it stands at its target and takes one random word per draw.
+/// A FormationWalk to a changed draw overwrites the formation's target and clears its plan
+/// (0x0070EACC); the group still walked and arrives at the cell it was last sent to. The
+/// pre-set point at +0x48/+0x4C (0x0077B150, the Defensive alarm cell) is returned once and
+/// cleared without a draw.
+#[test]
+fn an_attack_wave_redraws_each_pass_and_still_arrives() {
+    let mut w = split_world();
+    // Two members in sector 2 as a loose formation; the first trigger lays them out.
+    for i in 1..=2u16 {
+        w.insert(i, figure(ORC, 4, 35 + i, 10));
+    }
+    let fid = w
+        .formations
+        .create(crate::formation::kind::LOOSE)
+        .expect("a formation");
+    w.add_to_formation(1, fid);
+    w.add_to_formation(2, fid);
+    w.step_formations();
+    let f = w.formation(fid).unwrap();
+    assert_eq!(f.leader, (36, 10), "the layout takes the members' centre");
+    assert_eq!(f.target, (36, 10), "laid out with no walk target yet");
+    // One enemy player figure in sector 2: block (6, 5)'s corner is (48, 40), far from the
+    // formation and in its sector.
+    player_at(&mut w, 9, 52, 40);
+    let mut goal = goals::empty_goal(GoalKind::Agressive);
+    let id = w.make_group(
+        &mut goal,
+        goals::kind::ATTACK,
+        2,
+        Activity::attack(PLAYER_CLAN, Area::default()),
+    );
+    let g = goal.groups.get_mut(&id).unwrap();
+    g.members.insert(1);
+    g.members.insert(2);
+    g.leader = 1;
+    g.formation = fid;
+    for i in 1..=2u16 {
+        w.figure_mut(i).unwrap().group_leader = 1;
+    }
+    let view = ClanView {
+        id: 4,
+        home: HomePoint {
+            cell: Cell::new(10, 10),
+            range: 3,
+        },
+        enemy: PLAYER_CLAN,
+        no_scout: Vec::new(),
+    };
+    // First pass past the gate: one draw, and the formation is sent to the distant peak.
+    let mut expect = w.rng;
+    let _ = expect.draw(0);
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, expect);
+    assert_eq!(w.formation(fid).unwrap().target, (48, 40));
+    // While the leader is farther than 5 cells from the formation target the gate returns
+    // before the draw: no random word, no change of target.
+    let rng = w.rng;
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, rng, "gated pass draws nothing");
+    assert_eq!(w.formation(fid).unwrap().target, (48, 40));
+    // Walk the formation until the arrival gate opens (squared distance <= 26).
+    let mut steps = 0;
+    loop {
+        w.step_formations();
+        steps += 1;
+        let f = w.formation(fid).unwrap();
+        let (dx, dy) = (
+            i32::from(f.target.0) - i32::from(f.leader.0),
+            i32::from(f.target.1) - i32::from(f.leader.1),
+        );
+        if dx * dx + dy * dy <= 26 || steps > 2000 {
+            break;
+        }
+    }
+    assert!(steps <= 2000, "the formation reached the gate of (48, 40)");
+    // At the gate every pass draws again: two passes take two random words, and the draw
+    // (48, 40) lies within 5 cells, so nothing is ordered and the walk goes on.
+    for _ in 0..2 {
+        let mut expect = w.rng;
+        let _ = expect.draw(0);
+        assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+        assert_eq!(w.rng, expect, "one random word per pass past the gate");
+        assert_eq!(w.formation(fid).unwrap().target, (48, 40));
+    }
+    // Move the enemy so the draw changes: block (4, 4)'s corner (32, 32), still sector 2. The
+    // changed draw orders FormationWalk and the formation target becomes the new cell.
+    w.figure_mut(9).unwrap().cell = Cell::new(34, 34);
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(
+        w.formation(fid).unwrap().target,
+        (32, 32),
+        "a changed draw retargets the marching group"
+    );
+    // The group still arrives: keep redrawing on every pass while the formation walks.
+    for _ in 0..4000 {
+        w.step_formations();
+        if w.tick.is_multiple_of(10) {
+            let _ = w.run_activity(&view, &mut goal, id, 1);
+        }
+        w.tick += 1;
+        if w.formation(fid).unwrap().arrived() {
+            break;
+        }
+    }
+    let f = w.formation(fid).unwrap();
+    assert!(f.arrived(), "the group arrives at its target");
+    assert_eq!(f.leader, (32, 32));
+}
+
+/// 0x0077B150 / 0x0077A9E0 (ai225): the pre-set point both wave launchers hand the activity
+/// (the Defensive alarm target; the Agressive launcher always passes (0, 0)) is used once
+/// without a random draw and then cleared; the next pass past the gate draws from the map.
+#[test]
+fn a_wave_uses_its_preset_point_once_and_then_draws() {
+    let mut w = split_world();
+    player_at(&mut w, 9, 52, 40);
+    w.insert(1, figure(ORC, 4, 10, 10));
+    w.figure_mut(1).unwrap().group_leader = 1;
+    let fid = w
+        .formations
+        .create(crate::formation::kind::LOOSE)
+        .expect("a formation");
+    {
+        let fm = w.formations.get_mut(fid).unwrap();
+        fm.leader = (40, 10);
+        fm.target = (40, 10);
+    }
+    w.figure_mut(1).unwrap().formation = fid;
+    let mut goal = goals::empty_goal(GoalKind::Agressive);
+    let mut activity = Activity::attack(PLAYER_CLAN, Area::default());
+    if let Activity::Attack { preset, .. } = &mut activity {
+        *preset = Cell::new(40, 20);
+    }
+    let id = w.make_group(&mut goal, goals::kind::ATTACK, 1, activity);
+    let g = goal.groups.get_mut(&id).unwrap();
+    g.members.insert(1);
+    g.leader = 1;
+    g.formation = fid;
+    let view = ClanView {
+        id: 4,
+        home: HomePoint {
+            cell: Cell::new(10, 10),
+            range: 3,
+        },
+        enemy: PLAYER_CLAN,
+        no_scout: Vec::new(),
+    };
+    // The pre-set point (40, 20) is beyond 5 cells of the leader and same sector: FormationWalk to
+    // it, the point is cleared, and no random word is drawn.
+    let rng = w.rng;
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, rng, "the pre-set point takes no draw");
+    assert_eq!(w.formation(fid).unwrap().target, (40, 20));
+    let preset = match &goal.groups[&id].activity {
+        Activity::Attack { preset, .. } => *preset,
+        _ => panic!("an attack activity"),
+    };
+    assert_eq!(
+        preset,
+        Cell::default(),
+        "the point is cleared after one use"
+    );
+    // Past the arrival gate the map is drawn: one word.
+    w.formations.get_mut(fid).unwrap().leader = (40, 20);
+    let mut expect = w.rng;
+    let _ = expect.draw(0);
+    assert_eq!(w.run_activity(&view, &mut goal, id, 1), status::GOING_ON);
+    assert_eq!(w.rng, expect);
+    assert_eq!(
+        w.formation(fid).unwrap().target,
+        (48, 40),
+        "the map draw sends the wave to the enemy peak"
+    );
+}
+
+/// 0x00775D70 / 0x00777A10 with 0x0076C990 -> 0x0069AF70 (AI-01-55, AI-01-60): a goal 7 / 8
+/// clan's home point is its entry `clan - 2` of the map's creep-camp spawn objects (type 0x9ED),
+/// in cell order y then x; a missing entry or an entry at (0, 0) is the map's middle.
+#[test]
+fn a_goal_7_home_point_is_the_clans_spawn_camp_in_cell_order() {
+    let mut w = world();
+    w.set_ai_script(AiScript {
+        free_agressive: Some(free_agressive()),
+        ..AiScript::default()
+    });
+    // Three clans 4, 5, 6 (entries 2, 3, 4 of the list).
+    for (slot, clan) in [(1u16, 4u8), (2, 5), (3, 6)] {
+        let mut f = figure(ORC, clan, 10 + slot, 30);
+        f.stats.agility.base = 10 * slot;
+        w.insert(slot, f);
+    }
+    // The spawn camps, listed out of order: cell order by y then x is (20,5), (5,10), (10,30),
+    // so clan 4 -> index 2 (10,30), clan 5 -> index 3 (none: middle), clan 6 -> index 4 (none).
+    for (id, cell) in [
+        (1u16, Cell::new(10, 30)),
+        (2, Cell::new(20, 5)),
+        (3, Cell::new(5, 10)),
+    ] {
+        let ok = w.map_objects.place_at(
+            id,
+            crate::objects::MapObject {
+                id,
+                kind: 0x9ED,
+                cell,
+                angle: 0,
+                script_id: 0,
+                xdata: std::collections::BTreeMap::new(),
+                dialog: false,
+            },
+        );
+        assert!(ok, "camp object {id} placed");
+    }
+    // A non-camp object is not a home point.
+    w.map_objects.place_at(
+        4,
+        crate::objects::MapObject {
+            id: 4,
+            kind: 0x123,
+            cell: Cell::new(1, 1),
+            angle: 0,
+            script_id: 0,
+            xdata: std::collections::BTreeMap::new(),
+            dialog: false,
+        },
+    );
+    w.tick = 11;
+    w.creature_pass();
+    for clan in [4u8, 5, 6] {
+        w.ai_change_goal(clan, 7);
+    }
+    for (clan, expected) in [
+        (4u8, Cell::new(10, 30)),
+        (5, Cell::new(32, 32)),
+        (6, Cell::new(32, 32)),
+    ] {
+        let c = &w.ai.clans[&clan];
+        assert_eq!(c.home.cell, expected, "clan {clan} home");
+    }
+}
+
+/// 0x0077B200 (round 2 rest239): the Attack run only clears the AI flags and returns 5 for a
+/// formation member that is not its leader; the engine body has no direct building or stone
+/// strike order (ours had one before the member test). A non-leader standing beside an enemy
+/// building therefore gets no attack order.
+#[test]
+fn a_non_leader_wave_member_beside_an_enemy_building_gets_no_strike_order() {
+    let mut w = split_world();
+    for i in 1..=2u16 {
+        w.insert(i, figure(ORC, 4, 35 + i, 10));
+    }
+    let fid = w
+        .formations
+        .create(crate::formation::kind::LOOSE)
+        .expect("a formation");
+    w.add_to_formation(1, fid);
+    w.add_to_formation(2, fid);
+    for i in 1..=2u16 {
+        w.figure_mut(i).unwrap().group_leader = 1;
+    }
+    let mut player = figure(ORC, 0, 40, 10);
+    player.owner = CAMPAIGN_PLAYER;
+    w.insert(9, player);
+    w.rts.records.insert(
+        7,
+        crate::rts::construction::BuildingRecord {
+            cell: Cell::new(36, 10),
+            owner: CAMPAIGN_PLAYER,
+            kind: 1,
+            health: 100,
+            life_max: 100,
+            level: 1,
+            ..Default::default()
+        },
+    );
+    let mut goal = goals::empty_goal(GoalKind::Agressive);
+    let id = w.make_group(
+        &mut goal,
+        goals::kind::ATTACK,
+        2,
+        Activity::attack(PLAYER_CLAN, Area::default()),
+    );
+    {
+        let g = goal.groups.get_mut(&id).unwrap();
+        g.members.insert(1);
+        g.members.insert(2);
+        g.leader = 1;
+        g.formation = fid;
+    }
+    assert_eq!(
+        w.goal_enemy_player(&goal, PLAYER_CLAN),
+        Some(CAMPAIGN_PLAYER),
+        "the player slot resolves"
+    );
+    let view = ClanView {
+        id: 4,
+        home: HomePoint {
+            cell: Cell::new(10, 10),
+            range: 3,
+        },
+        enemy: PLAYER_CLAN,
+        no_scout: Vec::new(),
+    };
+    assert_eq!(w.run_activity(&view, &mut goal, id, 2), status::GOING_ON);
+    let f = w.figure(2).unwrap();
+    assert_eq!(
+        f.next_job.id,
+        JobId::NONE,
+        "the non-leader got no building attack order"
+    );
+    assert_eq!(f.job.id, JobId::WARRIOR_NOTHING);
+    assert!(
+        f.flags & figure_flags::AGGROED != 0,
+        "its figure flag was set"
+    );
+    assert_eq!(w.figure(1).unwrap().next_job.id, JobId::NONE);
+}
+
+/// Round 2 rest239, item A: an Attack wave's own orders (`0x0077B200`) are only the formation
+/// walk; the damage comes from each member's battle check: the race `Flags` bit 5 building pass
+/// (`RACE-01-10`, `0x0075C5C1`) for buildings and the stone retarget scan (`0x0075EDA1`,
+/// `RTS-01-66`/`-118`) for a held monument/bindstone, which asks no race bit. A formation
+/// member on its slot (or an Attack wave member, activity 3) reaches that check, so removing
+/// `strike_building` must not stop the stone blow:
+///   * race 100 (flags bit 5) razes the hall and the hut and damages the monument;
+///   * race 109 (flags 0x4a, no bit 5) razes neither building but still damages the monument.
+///
+/// This is the test to run once with our `ai/activities.rs` and once with main's (3fc666a79)
+/// file swapped in: main's `strike_building` also razes the two buildings with race 109.
+#[test]
+fn a_wave_razes_buildings_with_bit5_and_only_the_stone_without_it() {
+    use crate::rts::construction::building_flags;
+    use crate::rts::objects::SpecialObject;
+    use crate::rts::Monument;
+    use crate::world::GridPlanner;
+
+    const HALL: u8 = 1;
+    const HUT: u8 = 4;
+    const MONUMENT: u16 = 100;
+    const POWER: u32 = 100;
+
+    fn wave_world() -> World {
+        let jobs = JobTable::from_millis(&[
+            (JobId::WARRIOR_NOTHING, 500),
+            (JobId::NOTHING, 500),
+            (JobId::GOTO, 790),
+            (JobId::WALK_TO_ATTACK_BUILDING, 790),
+            (JobId::WALK_TO_ATTACK_MONUMENT, 790),
+            (JobId::HIT_TARGET, 1300),
+        ]);
+        let mut w = World::new(MapGrid::flat(64), jobs);
+        let row = |faction: u16| RaceBattle {
+            faction,
+            vis_day: 20,
+            vis_night: 20,
+            hear_range: 5,
+            aggro_range: 100,
+            group_size_max: 7,
+            ai_flags: 2,
+            ..RaceBattle::default()
+        };
+        // Race 0/1 = the player's side; 100 (orc) carries bit 5, 109 (spider) does not.
+        w.set_battle_rules(BattleRules::from_rows(
+            &[(0, row(1)), (1, row(1)), (100, row(2)), (109, row(2))],
+            &[((1, 2), -100), ((2, 1), -100)],
+        ));
+        w.handlers
+            .spells
+            .set_race_flags(100, crate::race::flags::ATTACKS_BUILDINGS);
+        w.handlers.spells.set_race_flags(109, 0);
+        w.enable_creature_ai();
+        let mut catalog = crate::rts::catalog::RtsCatalog::default();
+        for (id, life) in [(HALL, 120u16), (HUT, 80u16)] {
+            catalog.buildings.insert(
+                id,
+                crate::rts::catalog::BuildingDef {
+                    id,
+                    race: 1,
+                    life,
+                    cost: Vec::new(),
+                    ..crate::rts::catalog::BuildingDef::default()
+                },
+            );
+        }
+        w.rts.catalog = Some(std::sync::Arc::new(catalog));
+        w
+    }
+
+    fn wave_figure(race: u8, clan: u8, x: u16, y: u16) -> Figure {
+        let mut f = figure(race, clan, x, y);
+        f.owner = 0;
+        f.job.task = 11;
+        f.job.id = JobId::WARRIOR_NOTHING;
+        f.job.flags = job_flags::CHECK_BATTLE;
+        f.stats.strength.base = 100;
+        f.stats.life.base = 200;
+        f.stats.stamina.base = 100;
+        f.stats.walk_speed.base = 100;
+        f.stats.agility.base = 50;
+        f.melee.min_damage = 5;
+        f.melee.max_damage = 5;
+        f.melee.min_range = 1;
+        f.melee.max_range = 1;
+        f
+    }
+
+    fn complete(w: &mut World, kind: u8, cell: Cell) -> u16 {
+        let id = w
+            .place_building(CAMPAIGN_PLAYER, kind, cell, 0, &[])
+            .unwrap();
+        let rec = w.rts.records.get_mut(&id).unwrap();
+        rec.flags |= building_flags::COMPLETE;
+        rec.build_up = 0;
+        rec.build_max = 0;
+        rec.health = rec.life_max;
+        rec.life_current_max = rec.life_max;
+        id
+    }
+
+    let run = |race: u8, monument_at: Cell| -> (usize, u32) {
+        let mut w = wave_world();
+        // The player's base: a hall, a hut and a claimed monument, no defenders.
+        let hall = complete(&mut w, HALL, Cell::new(30, 25));
+        let hut = complete(&mut w, HUT, Cell::new(40, 25));
+        let mut m = Monument::placed(&SpecialObject {
+            id: MONUMENT,
+            kind: 0x303,
+            cell: monument_at,
+            angle: 0,
+            capacity: 1,
+        });
+        m.owner = CAMPAIGN_PLAYER;
+        m.power = POWER as u16;
+        m.power_max = POWER as u16;
+        w.rts.monuments.insert(MONUMENT, m);
+        // One Agressive clan of four figures of `race`, with a home point and area round the map.
+        let clan: AiTable = [
+            ("Goal", number(4.0)),
+            ("MinimalHomePointCrew", number(0.0)),
+            ("MaximalHomePointCrew", number(10.0)),
+            ("ScoutGroupSize", number(0.0)),
+            ("MaximalNumberScoutGroups", number(0.0)),
+            ("AttackGroupSize", number(0.0)),
+            ("AttackWaitTime", number(1.0)),
+            ("AttackFrequency", number(1000.0)),
+            ("Enemy", table(&[("Clan", number(28.0))])),
+            (
+                "HomePoint",
+                table(&[("x", number(5.0)), ("y", number(25.0))]),
+            ),
+            (
+                "AreaRange",
+                table(&[
+                    ("x1", number(0.0)),
+                    ("y1", number(0.0)),
+                    ("x2", number(60.0)),
+                    ("y2", number(60.0)),
+                ]),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let mut script = AiScript::default();
+        script.clans.insert(9, clan);
+        w.set_ai_script(script);
+        for (slot, x) in [(1u16, 4u16), (2, 5), (3, 6), (4, 7)] {
+            w.insert(slot, wave_figure(race, 9, x, 25));
+        }
+        let mut planner = GridPlanner;
+        let ticks = 5 * 60 * crate::TICKS_PER_SECOND;
+        let mut max_drop = 0u32;
+        for _ in 0..ticks {
+            w.step(&mut planner);
+            if let Some(m) = w.rts.monuments.get(&MONUMENT) {
+                max_drop = max_drop.max(POWER.saturating_sub(u32::from(m.power)));
+            }
+        }
+        let lost = [hall, hut]
+            .into_iter()
+            .filter(|id| w.rts.records.get(id).is_none_or(|r| r.health == 0))
+            .count();
+        let damage = max_drop;
+        println!(
+            "rest239 wave race={race} bit5={} buildings_lost={lost} monument_damage={damage}",
+            race == 100
+        );
+        (lost, damage)
+    };
+
+    let (bit5_lost, bit5_damage) = run(100, Cell::new(35, 20));
+    assert_eq!(
+        bit5_lost, 2,
+        "the bit-5 race razes the hall and the hut through the battle check's building pass"
+    );
+    assert!(
+        bit5_damage > 0,
+        "the bit-5 race also damages the held monument through the stone scan"
+    );
+    let (plain_lost, plain_damage) = run(109, Cell::new(35, 20));
+    assert_eq!(
+        plain_lost, 0,
+        "a race without bit 5 cannot melee-attack buildings (no strike order exists in 0x0077B200)"
+    );
+    assert!(
+        plain_damage > 0,
+        "the stone scan asks no race bit: the no-bit-5 wave still damages the monument"
     );
 }

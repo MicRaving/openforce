@@ -1041,3 +1041,154 @@ fn a_map_dump_carries_the_sown_fields_and_their_work_marks() {
     let again = dump.chunk(0x29, 0).expect("the captured field list");
     assert_eq!((again.version, &again.payload), (1, &chunk.payload));
 }
+
+/// Leaving a map (CAMPAIGN-01-24): the removal pass runs before the dump is written, so the dump
+/// of the left map holds no base of the player, and the stone is free. A dump from before this
+/// lane (a save that stored a base on a left map) still brings its base back for one more visit
+/// (the owner's decision: nothing is cleaned while loading); leaving that map again takes it.
+#[test]
+fn leaving_takes_the_base_off_the_map_and_an_old_dump_keeps_it_for_one_more_visit() {
+    use sf_game::figure::KIND_AVATAR;
+    use sf_game::rts::construction::{building_flags, BuildingRecord};
+    let Some(env) = env() else {
+        eprintln!("skipped: no install or corpus");
+        return;
+    };
+    let Some((mut world, doc, map)) = greyfell(&env) else {
+        eprintln!("skipped: no 000_Greyfell.map");
+        return;
+    };
+    let hero = world
+        .spawn_figure(0, Cell::new(200, 200), 1)
+        .expect("a free slot");
+    world.figure_mut(hero).expect("avatar").job.task = KIND_AVATAR;
+    let stone = world
+        .rts
+        .monuments
+        .values()
+        .find(|m| m.is_bindstone())
+        .map(|m| m.object)
+        .expect("Greyfell's bindstone");
+    if let Some(m) = world.rts.monuments.get_mut(&stone) {
+        m.owner = 1;
+        m.power = 500;
+        m.power_max = 800;
+    }
+    world.rts.records.insert(
+        900,
+        BuildingRecord {
+            cell: Cell::new(280, 250),
+            owner: 1,
+            kind: 13,
+            race: 1,
+            flags: building_flags::COMPLETE,
+            health: 100,
+            life_current_max: 100,
+            life_max: 100,
+            ..BuildingRecord::default()
+        },
+    );
+    world.rts.stocks.get_mut(1).amounts[0][usize::from(sf_game::rts::good::WOOD)] = 777;
+    world.rts.power.insert(1, (3_000, 9_000));
+    let worker = world
+        .spawn_figure(0, Cell::new(282, 250), 1)
+        .expect("a free slot");
+    // A dump from before the removal pass: the avatar is kept out (the old travel took it out
+    // first), the base, the stock and the stone stay in the map's image.
+    let map_path = retail_map_path(&map);
+    let old = platform::capture(Capture {
+        world: &world,
+        doc: &doc,
+        database: Some(&env.database),
+        player: "Grarg",
+        map_path: &map_path,
+        platform: 63,
+        avatar: Some(hero),
+        scripts: None,
+        fog: None,
+    })
+    .unwrap();
+    assert_eq!(old.stem, "000_Greyfell");
+
+    // Leaving: the pass takes the player off the map before the dump is taken.
+    let dep = world.leave_map(1, &[]).expect("the avatar leaves");
+    assert!(dep.freed.contains(&hero));
+    let fresh = env.capture(&world, &doc, &map, 63);
+    // Apply the fresh dump to a map built afresh: no player figure, the base fallen, the stone
+    // free, the slot reset.
+    let (mut left, _) = env.world(&map, 63);
+    let problems = platform::apply(&mut left, &fresh).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(
+        left.figures().all(|(_, f)| f.owner != 1),
+        "no figure of the player"
+    );
+    assert!(left.figure(hero).is_none() && left.figure(worker).is_none());
+    assert_eq!(
+        left.rts.records.get(&900).map(|r| (r.owner, r.health)),
+        Some((1, 0)),
+        "the building is kept as a ruin at health 0"
+    );
+    assert!(
+        left.rts.falling.contains_key(&900),
+        "its fall is still running"
+    );
+    assert_eq!(
+        left.rts
+            .monuments
+            .get(&stone)
+            .map(|m| (m.owner, m.power, m.power_max)),
+        Some((0, 1, 1)),
+        "the stone is free at the fresh power"
+    );
+    assert_eq!(
+        left.rts.stocks.get(1).amount(0, sf_game::rts::good::WOOD),
+        0
+    );
+    assert_eq!(
+        left.rts.power.get(&1),
+        Some(&(
+            sf_game::rts::monument::POWER_MAX,
+            sf_game::rts::monument::POWER_MAX
+        ))
+    );
+
+    // An old dump (a save that stored a base on a left map): its base comes back, nothing is
+    // cleaned while loading.
+    let (mut back, _) = env.world(&map, 63);
+    platform::apply(&mut back, &old).unwrap();
+    assert_eq!(
+        back.rts.records.get(&900).map(|r| (r.owner, r.health)),
+        Some((1, 100)),
+        "the stored base stands on the visit"
+    );
+    assert_eq!(
+        back.rts
+            .monuments
+            .get(&stone)
+            .map(|m| (m.owner, m.power, m.power_max)),
+        Some((1, 500, 800))
+    );
+    assert_eq!(
+        back.rts.stocks.get(1).amount(0, sf_game::rts::good::WOOD),
+        777
+    );
+    assert_eq!(back.rts.power.get(&1), Some(&(3_000, 9_000)));
+    assert!(back.figure(worker).is_some());
+    // Leaving that map again takes the base off it.
+    let again = back
+        .spawn_figure(0, Cell::new(200, 200), 1)
+        .expect("a free slot");
+    back.figure_mut(again).expect("avatar").job.task = KIND_AVATAR;
+    assert!(back.leave_map(1, &[]).is_some());
+    assert_eq!(
+        back.rts.records.get(&900).map(|r| (r.owner, r.health)),
+        Some((1, 0))
+    );
+    assert_eq!(back.rts.monuments.get(&stone).map(|m| m.owner), Some(0));
+    assert_eq!(
+        back.rts.stocks.get(1).amount(0, sf_game::rts::good::WOOD),
+        0
+    );
+    assert!(back.figure(worker).is_none());
+}

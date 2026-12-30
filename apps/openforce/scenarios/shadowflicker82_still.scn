@@ -1,0 +1,335 @@
+# shadowflicker82_still (lane shadowflicker82; owner 2026-12-14, Extreme lighting: "shadows
+# gradually updating and rippling over the screen, particularly visible for larger entities
+# (e.g. farmhouses), and flickering for moving foliage (e.g. bushes)").
+# A live clock (the temporal parts run as in play), Greyfell's cattle farm by day, the camera
+# still throughout; the sun pinned at noon except where it steps:
+#   s_*   Extreme as shipped: frames two frames apart, then one 10 s later (the gradual part);
+#   h_*   the same with the history off (xgi.ssgi_history 0: the noise stands still then);
+#   c_*   the contact shadows off, the history on;
+#   g_*   the global illumination off (the history with it);
+#   hi_*  Lighting High (no Extreme part at all);
+#   w_*   Extreme with the map's wind stilled (the foliage stands still; the sway's share);
+#   t_*   Extreme, wind still, the sun stepping 0.01 h (36 s of the day) per frame pair;
+#   ht_*  the same sun steps at High;
+#   g_*/gh_* Extreme/High, wind still, the live sun running (hour 10 run) at a still camera;
+#   p_*/ph_* Extreme/High, wind still: the camera jumps 20 m east and stops (the temporal
+#            parts' settling after the move, frames two frames apart);
+#   l_*   Extreme, the wind back, the live sun (hour off, speed 1: as the owner plays it);
+#   lh_*  the same live sun at High.
+# The probe (target/shadowflicker82/probe.py) measures the frame-to-frame change whole-frame
+# and in the farmhouse shadow's region; the captures are not compared (a live clock).
+set covers render
+set retired a lane's measurement run (a live clock)
+set lighting extreme
+set window 1280 720
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 120 200
+setup building 6 170 292 complete for 2
+key space
+wait 3s
+view 222.0,40.0,438.0,250.0,14.0,404.0
+wait 4s
+
+capture s_0
+wait 2f
+capture s_1
+wait 2f
+capture s_2
+wait 2f
+capture s_3
+wait 2f
+capture s_4
+wait 2f
+capture s_5
+wait 2f
+capture s_6
+wait 2f
+capture s_7
+wait 10s
+capture s_late
+print render.shadow_motion
+print render.xlight
+
+xtune xgi.ssgi_history 0
+wait 4s
+capture h_0
+wait 2f
+capture h_1
+wait 2f
+capture h_2
+wait 2f
+capture h_3
+wait 2f
+capture h_4
+wait 2f
+capture h_5
+wait 2f
+capture h_6
+wait 2f
+capture h_7
+xtune reset
+
+xtune xgi.contact 0
+wait 4s
+capture c_0
+wait 2f
+capture c_1
+wait 2f
+capture c_2
+wait 2f
+capture c_3
+wait 2f
+capture c_4
+wait 2f
+capture c_5
+xtune reset
+
+xtune xgi.gi 0
+wait 4s
+capture gi_0
+wait 2f
+capture gi_1
+wait 2f
+capture gi_2
+wait 2f
+capture gi_3
+wait 2f
+capture gi_4
+wait 2f
+capture gi_5
+xtune reset
+
+xlight off
+wait 4s
+capture hi_0
+wait 2f
+capture hi_1
+wait 2f
+capture hi_2
+wait 2f
+capture hi_3
+wait 2f
+capture hi_4
+wait 2f
+capture hi_5
+xlight on
+
+wind 0 0 0
+wait 4s
+capture w_0
+wait 2f
+capture w_1
+wait 2f
+capture w_2
+wait 2f
+capture w_3
+wait 2f
+capture w_4
+wait 2f
+capture w_5
+wait 2f
+capture w_6
+wait 2f
+capture w_7
+
+hour 12.000
+wait 2f
+capture t_0
+hour 12.002
+wait 2f
+capture t_1
+hour 12.004
+wait 2f
+capture t_2
+hour 12.006
+wait 2f
+capture t_3
+hour 12.008
+wait 2f
+capture t_4
+hour 12.010
+wait 2f
+capture t_5
+hour 12.012
+wait 2f
+capture t_6
+hour 12.014
+wait 2f
+capture t_7
+print render.shadow_motion
+
+xlight off
+hour 12.000
+wait 2f
+capture ht_0
+hour 12.002
+wait 2f
+capture ht_1
+hour 12.004
+wait 2f
+capture ht_2
+hour 12.006
+wait 2f
+capture ht_3
+hour 12.008
+wait 2f
+capture ht_4
+hour 12.010
+wait 2f
+capture ht_5
+hour 12.012
+wait 2f
+capture ht_6
+hour 12.014
+wait 2f
+capture ht_7
+xlight on
+
+hour 12 run
+speed 1
+capture gl_0
+wait 2f
+capture gl_1
+wait 2f
+capture gl_2
+wait 2f
+capture gl_3
+wait 2f
+capture gl_4
+wait 2f
+capture gl_5
+wait 2f
+capture gl_6
+wait 2f
+capture gl_7
+wait 2f
+capture gl_8
+wait 2f
+capture gl_9
+wait 2f
+capture gl_10
+wait 2f
+capture gl_11
+print render.shadow_motion
+hour 12
+
+xlight off
+hour 12 run
+speed 1
+capture glh_0
+wait 2f
+capture glh_1
+wait 2f
+capture glh_2
+wait 2f
+capture glh_3
+wait 2f
+capture glh_4
+wait 2f
+capture glh_5
+wait 2f
+capture glh_6
+wait 2f
+capture glh_7
+wait 2f
+capture glh_8
+wait 2f
+capture glh_9
+wait 2f
+capture glh_10
+wait 2f
+capture glh_11
+print render.shadow_motion
+hour 12
+xlight on
+
+view 242.0,40.0,438.0,270.0,14.0,404.0
+capture p_0
+wait 2f
+capture p_1
+wait 2f
+capture p_2
+wait 2f
+capture p_3
+wait 2f
+capture p_4
+wait 2f
+capture p_5
+wait 2f
+capture p_6
+wait 2f
+capture p_7
+wait 2f
+capture p_8
+wait 2f
+capture p_9
+xlight off
+view 222.0,40.0,438.0,250.0,14.0,404.0
+wait 2s
+view 242.0,40.0,438.0,270.0,14.0,404.0
+capture ph_0
+wait 2f
+capture ph_1
+wait 2f
+capture ph_2
+wait 2f
+capture ph_3
+wait 2f
+capture ph_4
+wait 2f
+capture ph_5
+wait 2f
+capture ph_6
+wait 2f
+capture ph_7
+wait 2f
+capture ph_8
+wait 2f
+capture ph_9
+view 222.0,40.0,438.0,250.0,14.0,404.0
+xlight on
+
+wind 0 1
+hour 12 run
+speed 1
+wait 4s
+capture l_0
+wait 1s
+capture l_1
+wait 1s
+capture l_2
+wait 1s
+capture l_3
+wait 1s
+capture l_4
+wait 1s
+capture l_5
+print render.shadow_motion
+print render.xlight
+
+xlight off
+wait 4s
+capture lh_0
+wait 1s
+capture lh_1
+wait 1s
+capture lh_2
+wait 1s
+capture lh_3
+wait 1s
+capture lh_4
+wait 1s
+capture lh_5
+print render.shadow_motion

@@ -1,0 +1,124 @@
+# faction167_two_races: the Undead and a second mod race on one shipped map (FACTION-02-4).
+#
+# Coop_02_dark (shipped). The human moves to the third start (Orcs, 363 451) and chooses the
+# Undead there - a second start for the Undead after faction167_undead's first one; a computer
+# player on the first start (Dark Elves) plays the Revenants, race 8, the editor's copy of the
+# Undead (FactionTemplate::Copy(7), its own monument kind). The load re-kinds the orc monument
+# (369, 453) to 0x1000 and the dark-elf monument (150, 381) to the Revenants' kind.
+#
+# prepare cargo test -p editor --bin editor generate_two_race_fixture -- --ignored
+# Run: cargo xtask scenarios --only faction167_two_races --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 2400
+set speed 12
+set mods target/faction167/mods_faction167
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 255
+wait 1s
+expect lobby.map == Coop_02_dark
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+# The human moves to the third start (the start-point list's third entry).
+click canvas 600 195
+wait 1s
+expect lobby.open == Some(Startpoint)
+click canvas 600 281
+wait 1s
+expect lobby.human_seat == 2
+# The first seat becomes a computer player.
+click canvas 850 195
+wait 1s
+expect lobby.open == Some(Seat(0))
+click canvas 850 223
+wait 1s
+expect lobby.slots.0 == Computer
+# The computer seat's race: the Revenants (the list's eighth entry).
+click canvas 384 195
+wait 1s
+expect lobby.open == Some(Race(0))
+capture faction167_two_list
+click canvas 384 426
+wait 1s
+expect lobby.races.0 == 8
+# The human's race on the orc start: the Undead.
+click canvas 384 257
+wait 1s
+expect lobby.open == Some(Race(2))
+click canvas 384 459
+wait 1s
+expect lobby.races.2 == 7
+capture faction167_two_stage
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Coop_02_dark
+print rts.rekinds
+expect rts.rekinds.len == 2
+expect rts.rekinds.0.x == 150
+expect rts.rekinds.0.from == 774
+expect rts.rekinds.0.to >= 4097
+expect rts.rekinds.1.x == 369
+expect rts.rekinds.1.y == 453
+expect rts.rekinds.1.from == 775
+expect rts.rekinds.1.to == 4096
+expect computer.0.race == 8
+print rts.monument_list
+wait 2s
+
+# The hero claims the Undead monument on the orc start.
+setup select_hero
+setup peace
+setup vip
+setup hero_at 365 449
+pan_to cell 369 453
+rclick cell 369 453
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_race == 7
+wait 2s
+capture faction167_two_undead
+# The Revenants' computer player claims its monument on the dark-elf start.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 1s
+speed 30
+wait_until computer.0.monuments >= 1 within 600s
+pan_to cell 150 381
+wait 2s
+print computer.0
+print rts.monument_list
+capture faction167_two_revenants
+
+# A save keeps both seats' races: the object table carries the re-kinded monuments, the load
+# re-kinds the map from it (FACTION-02-4), the computer seat keeps race 8.
+speed 12
+quicksave
+wait 2s
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+print rts.rekinds
+expect rts.rekinds.len == 2
+expect rts.rekinds.1.to == 4096
+expect computer.0.race == 8
+expect computer.0.monuments >= 1
+expect rts.monument_race == 7
+pan_to cell 369 453
+wait 2s
+capture faction167_two_reloaded

@@ -341,7 +341,7 @@ fn main() {
             &times,
             &out,
             &format!("fig{index}_u{}", figure.unit_id),
-            if std::env::var_os("PLAIN").is_none() && sf_render::is_civilian(&figure) {
+            if std::env::var_os("PLAIN").is_none() && sf_game::job::is_idle_class(figure.job.id.0) {
                 sf_render::idle_variant(index, 0)
             } else {
                 ClipKind::Idle

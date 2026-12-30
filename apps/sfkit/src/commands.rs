@@ -207,6 +207,10 @@ fn cmd_lua_migrate(ctx: &Context, params: &Value) -> R<Value> {
     crate::lua::cmd_lua_migrate(ctx, params)
 }
 
+fn cmd_lua_decompile(ctx: &Context, params: &Value) -> R<Value> {
+    crate::lua::cmd_lua_decompile(ctx, params)
+}
+
 fn cmd_assets_convert(ctx: &Context, params: &Value) -> R<Value> {
     crate::assets_convert::cmd_assets_convert(ctx, params)
 }
@@ -2507,6 +2511,48 @@ pub const COMMANDS: &[CommandSpec] = &[
         run: crate::pack::cmd_pack_patch,
     },
     CommandSpec {
+        id: "pack.list",
+        summary: "List an .ofpak: every entry with its compression (stored or zstd), original and stored sizes and crc32, the totals, the file's size and whether a ZIP reader finds a central directory at its end (docs/FORMATS.md §7A). prefix keeps only the entries under it. The browsing half of pack.patch's family.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"prefix\":{\"type\":\"string\"}},\"required\":[\"pack\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_list,
+    },
+    CommandSpec {
+        id: "pack.verify",
+        summary: "Verify an .ofpak end to end: every entry read back through its crc32, and (zip_readable in the report; require_zip true refuses a pack with no ZIP directory) the ZIP central directory a ZIP reader finds at the file's end checked against the OFPACK index, with one zstd member read through the ZIP reader. A legacy pack with no ZIP side verifies as an OFPACK and reports zip_readable false.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"require_zip\":{\"type\":\"boolean\"}},\"required\":[\"pack\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_verify,
+    },
+    CommandSpec {
+        id: "pack.extract",
+        summary: "Extract entries of an .ofpak under out, keeping their archive names as paths (all entries, or the ones named in entries). Every entry is verified against its crc32 as it is read; destinations are all checked before the first file is written, and an existing file is refused unless overwrite is true.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"overwrite\":{\"type\":\"boolean\"}},\"required\":[\"pack\",\"out\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_extract,
+    },
+    CommandSpec {
+        id: "pack.add",
+        summary: "Add or replace entries of an .ofpak from files (files: {name, file} objects): the add-or-replace half of pack.patch on its own. Kept payloads are copied by byte range, the result verified entry by entry and a temporary beside the target renamed over it only then; out writes a patched copy instead of changing the pack.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"file\":{\"type\":\"string\"}},\"required\":[\"name\",\"file\"],\"additionalProperties\":false}},\"out\":{\"type\":\"string\"}},\"required\":[\"pack\",\"files\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_add,
+    },
+    CommandSpec {
+        id: "pack.remove",
+        summary: "Remove entries from an .ofpak (remove: the entry names): the remove half of pack.patch on its own. The result is verified entry by entry and a temporary beside the target is renamed over it only then; out writes a patched copy instead of changing the pack, allow_missing reports an absent name in missing instead of refusing it.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"remove\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"out\":{\"type\":\"string\"},\"allow_missing\":{\"type\":\"boolean\"}},\"required\":[\"pack\",\"remove\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_remove,
+    },
+    CommandSpec {
+        id: "pack.export-zip",
+        summary: "Write a plain ZIP of an .ofpak's entries to out for readers that know neither OFPACK nor zstd-in-ZIP: stored entries as stored, zstd entries inflated and deflated, every entry verified as it is read. Written to a temporary beside out and renamed over it. A conversion of convenience for a current pack (7-Zip opens those as they are); the way in for a legacy pack with no ZIP side.",
+        params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"}},\"required\":[\"pack\",\"out\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_export_zip,
+    },
+    CommandSpec {
+        id: "pack.from-zip",
+        summary: "Pack an ordinary ZIP (stored, deflate or zstd members) as an .ofpak at out, optionally under prefix: the import half of export-zip, for a mod pack that arrives as a .zip. The archive is written by the in-memory packer (a mod-sized archive), to a temporary beside out renamed over it.",
+        params: "{\"type\":\"object\",\"properties\":{\"zip\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"prefix\":{\"type\":\"string\"}},\"required\":[\"zip\",\"out\"],\"additionalProperties\":false}",
+        run: crate::pack::cmd_pack_from_zip,
+    },
+    CommandSpec {
         id: "pack.hrt",
         summary: "One textures_hd.ofpak from a ready-made texture set (HRT) and an existing HD pack for what the set lacks: set (folder, .zip, .7z or Workshop .pak) and/or overlays (packs already made from the set, copied as they are; their outdated outputs are made again from set), base (the HD pack that fills the gaps, may be out), out. Own pictures no reader asks the HD tier for and UI sheets the HUD refuses are left out. Resumable through work (default <out>.work), every entry verified before the temporary file is renamed over out. plan decides and measures, writes <work>/plan.json and no pack. assets.convert's alpha rules apply.",
         params: "{\"type\":\"object\",\"properties\":{\"set\":{\"type\":\"string\"},\"overlays\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"base\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"work\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"threads\":{\"type\":\"integer\",\"minimum\":1},\"plan\":{\"type\":\"boolean\"}},\"required\":[\"out\"],\"additionalProperties\":false}",
@@ -2543,6 +2589,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         run: cmd_lua_migrate,
     },
     CommandSpec {
+        id: "lua.decompile",
+        summary: "Decompile compiled Lua 4.0 bytecode to Lua 5.5 source with the --!lua55 marker (LUA-55 section 9). input is a compiled .lua/.luac chunk or a folder; output is the .lua file or folder to write.",
+        params: "{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"},\"output\":{\"type\":\"string\"}},\"required\":[\"input\",\"output\"],\"additionalProperties\":false}",
+        run: cmd_lua_decompile,
+    },
+    CommandSpec {
         id: "face.lipsync",
         summary: "Analyse one speech clip into a lipsync track (.lip: jaw, lip and emphasis channels at 50 Hz plus viseme segments) and its viseme timeline picture, both written under the run directory. clip is a file, a virtual path (sound/speech/...) or a tag looked up in bank npc|male|female.",
         params: "{\"type\":\"object\",\"properties\":{\"clip\":{\"type\":\"string\"},\"bank\":{\"type\":\"string\",\"enum\":[\"npc\",\"male\",\"female\"]},\"install\":{\"type\":\"string\"},\"plot\":{\"type\":\"boolean\"},\"caption\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"clip\"],\"additionalProperties\":false}",
@@ -2556,8 +2608,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "face.insert",
-        summary: "FACE-02-17: fit the template face insert to figure meshes (speakers: the 174 speaking meshes, default; else every figure mesh) and write the packed head asset <gamedata>/faces/heads/<stem>.glb; a head that fails the quality gate is recorded with its reasons in faces/manifest.json and not written; heads whose sources (mesh, HD mesh, texture, rig, overrides, template) and tool version are unchanged are skipped. pictures writes read-back pictures under the run directory; full writes the unpacked version 1.",
-        params: "{\"type\":\"object\",\"properties\":{\"gamedata\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"speakers\":{\"type\":\"boolean\"},\"filter\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":0},\"threads\":{\"type\":\"integer\",\"minimum\":1},\"budget_seconds\":{\"type\":\"integer\",\"minimum\":1},\"pictures\":{\"type\":\"boolean\"},\"keep_failed\":{\"type\":\"boolean\"},\"full\":{\"type\":\"boolean\"},\"ict\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        summary: "FACE-02-17: fit the template face insert to figure meshes (speakers: the 174 speaking meshes, default; else every figure mesh) and write the packed head asset <gamedata>/faces/heads/<stem>.glb; a head that fails the quality gate is recorded with its reasons in faces/manifest.json and not written; heads whose sources (mesh, HD mesh, texture, rig, overrides, template) and tool version are unchanged are skipped. pictures writes read-back pictures under the run directory; full writes the unpacked version 1; cut cuts the heads that have lines out of their own model (version 3, FACE-02-72); dry only counts what would be written.",
+        params: "{\"type\":\"object\",\"properties\":{\"gamedata\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"speakers\":{\"type\":\"boolean\"},\"filter\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":0},\"threads\":{\"type\":\"integer\",\"minimum\":1},\"budget_seconds\":{\"type\":\"integer\",\"minimum\":1},\"pictures\":{\"type\":\"boolean\"},\"keep_failed\":{\"type\":\"boolean\"},\"full\":{\"type\":\"boolean\"},\"cut\":{\"type\":\"boolean\"},\"dry\":{\"type\":\"boolean\"},\"ict\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"additionalProperties\":false}",
         run: cmd_face_insert,
     },
     CommandSpec {
@@ -2623,6 +2675,170 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Play the cutscene the game's own trigger names: a 0-based campaign slot plus intro or outro, or credits, resolved through sf_script::cutscene_cue, then run the video.play path. Refuses an unknown trigger and an out-of-range slot by name, refuses the prelude because v1.66 ships no prelude.bik, and reports which trigger produced which file (with the campaign folder the same slot index selects).",
         params: "{\"type\":\"object\",\"properties\":{\"trigger\":{\"type\":\"string\",\"enum\":[\"campaign:0:intro\",\"campaign:0:outro\",\"campaign:1:intro\",\"campaign:1:outro\",\"campaign:2:intro\",\"campaign:2:outro\",\"credits\",\"prelude\"],\"description\":\"the game's own trigger: a 0-based campaign slot plus intro or outro, or credits - the eight triggers of the shipped engine. The prelude is listed because the engine has the slot; it is refused by name because no prelude.bik ships. There is no cue parameter here: the trigger is the name\"},\"video\":{\"type\":\"string\",\"description\":\"the .h264 or .av1 stream video.extract wrote for the file this trigger names\"},\"audio\":{\"type\":\"string\",\"description\":\"the .opus stream; required when the container has audio, refused when it has none (credits is silent)\"},\"install\":{\"type\":\"string\",\"description\":\"the installation root the trigger is resolved against; read-only\"},\"device\":{\"type\":\"boolean\",\"description\":\"play through the machine's output device (default true); false renders into a memory sink\"},\"realtime\":{\"type\":\"boolean\",\"description\":\"pace the frames at the stream's cadence (default true); false decodes without waiting\"},\"present\":{\"type\":\"boolean\",\"description\":\"draw the frames in a window at the stream's cadence (default false); needs the main thread and realtime\"},\"capture_frame\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"the frame to capture as the proof of the drawing (default: the middle of the stream)\"},\"run_dir\":{\"type\":\"string\",\"description\":\"the run directory this command writes under\"}},\"required\":[\"trigger\",\"video\"],\"additionalProperties\":false}",
         run: cmd_video_cue,
+    },
+    // MODREPO (docs/spec/MOD-REPO.md): the mod repository's authoring, browsing and
+    // maintenance commands. The handlers live in crate::mods_repo (sf-modrepo, layer 7).
+    CommandSpec {
+        id: "mods.repo.keygen",
+        summary: "Generate a throwaway Ed25519 minisign key pair for a mod repository (author, index or root): the public box and the optionally password-encrypted secret box under the run directory.",
+        params: "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"file name prefix (default modrepo)\"},\"password\":{\"type\":\"string\",\"description\":\"encrypt the secret key with it\"},\"run_dir\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_keygen,
+    },
+    CommandSpec {
+        id: "mods.repo.sign",
+        summary: "Sign one file with a secret minisign key and append the signature box to its .minisig (or out): several holders can sign one root in turn.",
+        params: "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"key\":{\"type\":\"string\",\"description\":\"the secret key box\"},\"password\":{\"type\":\"string\"},\"out\":{\"type\":\"string\",\"description\":\"the signature file (default <file>.minisig)\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"file\",\"key\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_sign,
+    },
+    CommandSpec {
+        id: "mods.repo.verify",
+        summary: "Verify a file against a minisign .minisig with a public key (bare base64, key, or the .pub box at public), reporting the key id.",
+        params: "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"sig\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"public\":{\"type\":\"string\"}},\"required\":[\"file\",\"sig\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_verify,
+    },
+    CommandSpec {
+        id: "mods.repo.release-json",
+        summary: "Turn a built .ofpak into a signed index release entry: the outer SHA-256 and mod hash from the package, the author's signature over the six-line release statement, written as JSON.",
+        params: "{\"type\":\"object\",\"properties\":{\"package\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"password\":{\"type\":\"string\"},\"urls\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"requires_openforce\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"package\",\"id\",\"version\",\"key\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_release_json,
+    },
+    CommandSpec {
+        id: "mods.repo.index-check",
+        summary: "Parse an index.json under every bound of MOD-REPO and report its repository, serial, expiry, mod and release counts and the entries dropped with a note.",
+        params: "{\"type\":\"object\",\"properties\":{\"index\":{\"type\":\"string\"}},\"required\":[\"index\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_index_check,
+    },
+    CommandSpec {
+        id: "mods.repo.index-build",
+        summary: "Validate an index document and write its normalised form to out (the index CI's build step).",
+        params: "{\"type\":\"object\",\"properties\":{\"index\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"index\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_index_build,
+    },
+    CommandSpec {
+        id: "mods.repo.index-sign",
+        summary: "Append one index-role signature to index.json.minisig (the same signing path as mods.repo.sign).",
+        params: "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"password\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"file\",\"key\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_index_sign,
+    },
+    CommandSpec {
+        id: "mods.repo.root-new",
+        summary: "Write a root.json from a root object (identity, keys, roles, thresholds, mirrors, expiry), validated by the root parser first.",
+        params: "{\"type\":\"object\",\"properties\":{\"root\":{\"type\":\"object\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"root\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_root_new,
+    },
+    CommandSpec {
+        id: "mods.repo.root-sign",
+        summary: "Append one root-role signature to root.json.minisig (the same signing path as mods.repo.sign).",
+        params: "{\"type\":\"object\",\"properties\":{\"file\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"password\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"file\",\"key\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_root_sign,
+    },
+    CommandSpec {
+        id: "mods.repo.root-verify",
+        summary: "Verify a stored repository folder: the pinned root's own signatures, the latest root of its chain, and the stored index's signature under that root's index role.",
+        params: "{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"dir\",\"repo\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_root_verify,
+    },
+    CommandSpec {
+        id: "mods.repo.repo-add",
+        summary: "Add a repository by URL: fetch its root and signature, verify the root against itself and the pinned fingerprint, and record it in the trust store.",
+        params: "{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"fingerprint\":{\"type\":\"string\",\"description\":\"the fingerprint the player saw; default: the served root's own\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"loopback\":{\"type\":\"boolean\",\"description\":\"tests only: allow a loopback http mirror\"}},\"required\":[\"url\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_repo_add,
+    },
+    CommandSpec {
+        id: "mods.repo.repo-remove",
+        summary: "Remove a repository from the trust store.",
+        params: "{\"type\":\"object\",\"properties\":{\"repo\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"repo\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_repo_remove,
+    },
+    CommandSpec {
+        id: "mods.repo.repo-list",
+        summary: "List every repository in the trust store with its URL, pin, serials, last refresh and the number of mods in its cached index.",
+        params: "{\"type\":\"object\",\"properties\":{\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_repo_list,
+    },
+    CommandSpec {
+        id: "mods.repo.refresh",
+        summary: "Refresh one repository (or every enabled one): walk the root chain, verify the index and revoked documents, check serials, and store the generation atomically. A failing repository is named and the others are unaffected.",
+        params: "{\"type\":\"object\",\"properties\":{\"repo\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"loopback\":{\"type\":\"boolean\",\"description\":\"tests only: allow a loopback http mirror\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_refresh,
+    },
+    CommandSpec {
+        id: "mods.repo.search",
+        summary: "Search the stored verified indexes by text, kind and tag; no network is contacted.",
+        params: "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\"},\"tag\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_search,
+    },
+    CommandSpec {
+        id: "mods.repo.install",
+        summary: "Install or update the named mods from the verified indexes: resolve dependencies, check the author signature and pin, download and verify every package, classify hot or restart, then apply the transaction (or prepare it when the game runs and the change is not hot).",
+        params: "{\"type\":\"object\",\"properties\":{\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"author_key\":{\"type\":\"string\",\"description\":\"the author's public key (bare base64) for a first install\"},\"accept_key\":{\"type\":\"boolean\",\"description\":\"confirm pinning that key\"},\"game_running\":{\"type\":\"boolean\"},\"lan\":{\"type\":\"boolean\"},\"loopback\":{\"type\":\"boolean\"}},\"required\":[\"ids\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_install,
+    },
+    CommandSpec {
+        id: "mods.repo.update",
+        summary: "Update every installed mod that is not pinned and has a release in the verified indexes (the mods.repo.install path).",
+        params: "{\"type\":\"object\",\"properties\":{\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"author_key\":{\"type\":\"string\"},\"accept_key\":{\"type\":\"boolean\"},\"game_running\":{\"type\":\"boolean\"},\"lan\":{\"type\":\"boolean\"},\"loopback\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_update,
+    },
+    CommandSpec {
+        id: "mods.repo.remove",
+        summary: "Remove the named mods: their packages move to their rollback slots in one transaction.",
+        params: "{\"type\":\"object\",\"properties\":{\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"ids\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_remove,
+    },
+    CommandSpec {
+        id: "mods.repo.rollback",
+        summary: "Restore one mod's previous version from its rollback slot after re-verifying its SHA-256.",
+        params: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_rollback,
+    },
+    CommandSpec {
+        id: "mods.repo.pin",
+        summary: "Pin or unpin one mod: a pinned mod gets no update offers.",
+        params: "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_pin,
+    },
+    CommandSpec {
+        id: "mods.repo.recover",
+        summary: "Undo an interrupted transaction from its journal (file operations only).",
+        params: "{\"type\":\"object\",\"properties\":{\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_recover,
+    },
+    CommandSpec {
+        id: "mods.repo.handover-show",
+        summary: "Read the LAN handover list the game wrote and report the diff against the local mods, the stale checks and the exact plan (nothing changes).",
+        params: "{\"type\":\"object\",\"properties\":{\"handover\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_handover_show,
+    },
+    CommandSpec {
+        id: "mods.repo.handover-apply",
+        summary: "Save the restore point, apply the exact handover plan (downloads from verified repositories only), delete the handover and report the --join-lan relaunch command.",
+        params: "{\"type\":\"object\",\"properties\":{\"handover\":{\"type\":\"string\"},\"fix_what_can\":{\"type\":\"boolean\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"loopback\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_handover_apply,
+    },
+    CommandSpec {
+        id: "mods.repo.gc",
+        summary: "Collect the download cache under its budget: unreferenced blobs least-recently-used first, parts older than 14 days.",
+        params: "{\"type\":\"object\",\"properties\":{\"budget\":{\"type\":\"integer\",\"minimum\":1},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_gc,
+    },
+    CommandSpec {
+        id: "mods.repo.bundle-export",
+        summary: "Copy the named mods' cached packages and their index entries into a folder (offline LAN parties).",
+        params: "{\"type\":\"object\",\"properties\":{\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"out\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"out\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_bundle_export,
+    },
+    CommandSpec {
+        id: "mods.repo.bundle-import",
+        summary: "Re-verify a bundle's packages by SHA-256 into the cache and parse its index entries.",
+        params: "{\"type\":\"object\",\"properties\":{\"in\":{\"type\":\"string\"},\"mount\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"}},\"required\":[\"in\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_bundle_import,
+    },
+    CommandSpec {
+        id: "mods.repo.originals-hashlist",
+        summary: "The SHA-256 list of a folder of original game files (hashes only), for the index CI's originals check.",
+        params: "{\"type\":\"object\",\"properties\":{\"dir\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"run_dir\":{\"type\":\"string\"}},\"required\":[\"dir\"],\"additionalProperties\":false}",
+        run: crate::mods_repo::cmd_originals_hashlist,
     },
 ];
 

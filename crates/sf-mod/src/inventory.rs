@@ -24,8 +24,11 @@
 //! The winner keeps the player's switch: if any listed entry names the id, its `enabled` is the
 //! id's, whichever source won.
 //!
-//! A folder without a manifest is not a mod: it is ignored and the note is written once per
-//! process (the merge runs at every boot, the folder is one fact).
+//! A folder without a manifest is not a mod unless it is a legacy one: a folder of the
+//! original's layout is recognised by [`crate::legacy`] and described in memory (MOD-02-50), so
+//! an unpacked original mod loads too. It is ignored (noted once per process) when it is nothing
+//! the layout recognises. One id has one source: a converted source beats a legacy folder, then
+//! the higher version, then the rules above.
 
 use crate::discover::scan_mod_folder;
 use crate::loadorder::{LoadEntry, LoadList};
@@ -48,12 +51,16 @@ pub struct InstalledMod {
     pub listed: bool,
     /// Whether the source is an `.ofpak` package.
     pub package: bool,
-    /// The manifest, when the source has one (an engine-style folder has none).
+    /// The manifest, when the source has one (an engine-style folder has none; a legacy folder
+    /// gets one synthesised in memory, `manifest.legacy`).
     pub manifest: Option<ModManifest>,
     /// Why the manifest could not be read, when it could not.
     pub problem: Option<String>,
     /// Other sources of the same id that are **not** mounted, in path order.
     pub shadowed: Vec<PathBuf>,
+    /// Whether the source is a legacy folder of the original's layout ([`crate::legacy`]): its
+    /// manifest was synthesised and nothing of it is converted.
+    pub legacy: bool,
 }
 
 impl InstalledMod {
@@ -128,19 +135,36 @@ impl Inventory {
                         usize::MAX,
                     ));
                 }
+                (None, false) => {
+                    // A folder of the original's layout, with no manifest (MOD-02-50): each mod
+                    // it holds is described in memory, and loads like an unlisted mod.
+                    let legacy = crate::legacy::detect(&source.path);
+                    for note in &legacy.notes {
+                        note_once(&mut notes, note);
+                    }
+                    let found_any = !legacy.mods.is_empty();
+                    for m in legacy.mods {
+                        let manifest = m.manifest();
+                        let enabled =
+                            !matches!(manifest.kind, ModKind::Overhaul | ModKind::Campaign);
+                        candidates.push(Candidate::legacy(manifest, m.root, enabled, usize::MAX));
+                    }
+                    if !found_any {
+                        note_once(
+                            &mut notes,
+                            &format!(
+                                "{}: no sfmod.json; it is not a mod (ignored)",
+                                source.path.display()
+                            ),
+                        );
+                    }
+                }
                 (None, true) => note_once(
                     &mut notes,
                     &format!(
                         "{}: cannot be read as a mod ({}); ignored",
                         source.path.display(),
                         source.problem.as_deref().unwrap_or("no sfmod.json")
-                    ),
-                ),
-                (None, false) => note_once(
-                    &mut notes,
-                    &format!(
-                        "{}: no sfmod.json; it is not a mod (ignored)",
-                        source.path.display()
                     ),
                 ),
             }
@@ -212,6 +236,7 @@ impl Inventory {
                     manifest: winner.manifest,
                     problem: winner.problem,
                     shadowed,
+                    legacy: winner.legacy,
                 },
             ));
         }
@@ -227,10 +252,14 @@ impl Inventory {
         Inventory { entries, notes }
     }
 
-    /// The entries as a load list (the path is absolute; a reader takes it as it is). An
+    /// The entries as a load list for `root`: each path is written **relative to that
+    /// root** when it sits under it (MODREPO-01-76), so [`LoadPlan::from_list`] joins the
+    /// root exactly once — the double join a relative root used to suffer (a relative
+    /// `OPENFORCE_MODS_ROOT` listed mods with no manifest, name or options). A path
+    /// outside the root keeps its own spelling (an absolute path is taken as it is). An
     /// overhaul or campaign found in `mods/` is left out unless the list already names it: it is
     /// played from the menu, not loaded as a mod.
-    pub fn to_list(&self) -> LoadList {
+    pub fn to_list(&self, root: &Path) -> LoadList {
         LoadList {
             entries: self
                 .entries
@@ -244,7 +273,7 @@ impl Inventory {
                 })
                 .map(|e| LoadEntry {
                     id: e.id.clone(),
-                    path: e.path.to_string_lossy().into_owned(),
+                    path: list_path(root, &e.path),
                     enabled: e.enabled,
                 })
                 .collect(),
@@ -269,6 +298,9 @@ struct Candidate {
     present: bool,
     manifest: Option<ModManifest>,
     problem: Option<String>,
+    /// A folder of the original's layout, described in memory: it ranks after every converted
+    /// source of its id (MOD-02-52).
+    legacy: bool,
 }
 
 impl Candidate {
@@ -294,19 +326,69 @@ impl Candidate {
             present,
             manifest,
             problem,
+            legacy: false,
         }
     }
 
-    /// The merge's preference key, smallest first: present, folder, listed, list position, path.
-    fn rank(&self) -> (bool, bool, bool, usize, String) {
+    /// A legacy folder's mod: its manifest was synthesised, it is a present folder.
+    fn legacy(manifest: ModManifest, path: PathBuf, enabled: bool, order: usize) -> Candidate {
+        Candidate {
+            id: manifest.id.clone(),
+            path,
+            listed: false,
+            enabled,
+            order,
+            package: false,
+            present: true,
+            manifest: Some(manifest),
+            problem: None,
+            legacy: true,
+        }
+    }
+
+    /// The merge's preference key, smallest first: present, converted before legacy, folder
+    /// before package, listed before unlisted, the higher version, the list position, the path.
+    fn rank(
+        &self,
+    ) -> (
+        bool,
+        bool,
+        bool,
+        bool,
+        std::cmp::Reverse<crate::manifest::ModVersion>,
+        usize,
+        String,
+    ) {
         (
             !self.present,
+            self.legacy,
             self.package,
             !self.listed,
+            std::cmp::Reverse(
+                self.manifest
+                    .as_ref()
+                    .map(|m| m.version)
+                    .unwrap_or_default(),
+            ),
             self.order,
             self.path.to_string_lossy().to_lowercase(),
         )
     }
+}
+
+/// A mod source's `mods.json` spelling under `root`: relative to `root` when it sits
+/// under it (with `/` separators), else its own path as written.
+fn list_path(root: &Path, path: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(root) {
+        if !relative.as_os_str().is_empty() {
+            return relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<String>>()
+                .join("/");
+        }
+    }
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn resolve(root: &Path, path: &str) -> PathBuf {
@@ -341,7 +423,7 @@ fn note_once(notes: &mut Vec<String>, message: &str) {
 )]
 mod tests {
     use super::*;
-    use crate::package;
+    use crate::{package, LoadPlan};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sfmod-inv-{name}-{}", std::process::id()));
@@ -467,7 +549,7 @@ mod tests {
         let inv = Inventory::read(&root).unwrap();
         assert_eq!(inv.entries.len(), 1);
         assert!(!inv.entries[0].enabled, "the player's switch is the id's");
-        assert!(!inv.to_list().entries[0].enabled);
+        assert!(!inv.to_list(&root).entries[0].enabled);
     }
 
     /// A folder without a manifest is not a mod; the note is written once.
@@ -503,6 +585,80 @@ mod tests {
         let inv = Inventory::read(&root).unwrap();
         assert_eq!(inv.entries.len(), 1);
         assert!(!inv.entries[0].enabled);
+    }
+
+    /// MOD-02-50: a legacy folder with no manifest is a mod, described in memory, and loads
+    /// like an unlisted one; a legacy overhaul is the menu's, not a global mod.
+    #[test]
+    fn a_legacy_folder_loads_like_an_unlisted_mod() {
+        let root = scratch("legacy");
+        let overlay = root.join("mods/Old Mod");
+        std::fs::create_dir_all(overlay.join("script")).unwrap();
+        std::fs::write(overlay.join("script/a.lua"), b"x").unwrap();
+        let inv = Inventory::read(&root).unwrap();
+        assert_eq!(inv.entries.len(), 1, "{:?}", inv.notes);
+        assert_eq!(inv.entries[0].id, "old-mod");
+        assert!(inv.entries[0].legacy);
+        assert!(inv.entries[0].enabled);
+        assert!(inv.entries[0].manifest.as_ref().is_some_and(|m| m.legacy));
+        // A legacy overhaul is left to the variant code.
+        let overhaul = root.join("mods/resurrection/SpellForce Resurrection 1.0");
+        std::fs::create_dir_all(overhaul.join("data")).unwrap();
+        std::fs::write(overhaul.join("data/GameData.cff"), b"c").unwrap();
+        let inv = Inventory::read(&root).unwrap();
+        let entry = inv
+            .get("spellforce-resurrection")
+            .expect("the legacy overhaul");
+        assert!(!entry.enabled);
+        assert!(entry.legacy);
+        // The converted package of the same id beats the legacy folder.
+        let packed = root.join("mods/spellforce-resurrection.ofpak");
+        let bytes = package::build(
+            "spellforce-resurrection",
+            "2.0",
+            None,
+            vec![(
+                "sfmod.json".to_string(),
+                br#"{"id":"spellforce-resurrection","kind":"overhaul"}"#.to_vec(),
+            )],
+        )
+        .unwrap();
+        std::fs::write(&packed, bytes).unwrap();
+        let inv = Inventory::read(&root).unwrap();
+        assert_eq!(inv.get("spellforce-resurrection").unwrap().path, packed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A nested `mods/<group>/<name>/` folder whose inner folder has its own manifest is not
+    /// legacy content: the manifest's id is the mod, and no id synthesised from the folder
+    /// name shadows it (the synthesised id once entered the written `mods.json`, and the
+    /// plan then refused the whole list over the mismatch).
+    #[test]
+    fn a_nested_folder_with_its_own_manifest_is_not_synthesised() {
+        let root = scratch("nested-manifest");
+        let inner = root.join("mods/mine/skin");
+        std::fs::create_dir_all(inner.join("texture")).unwrap();
+        std::fs::write(inner.join("texture/ui_frame.tga"), b"art").unwrap();
+        std::fs::write(
+            inner.join("sfmod.json"),
+            br#"{ "id": "mine", "version": "1.0", "name": "Mine" }"#,
+        )
+        .unwrap();
+        list(&root, &[("mine", "mods/mine/skin", true)]);
+        let inv = Inventory::read(&root).unwrap();
+        let ids: Vec<&str> = inv.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["mine"], "no synthesised second id: {:?}", inv.notes);
+        assert_eq!(inv.entries[0].path, inner);
+        assert!(inv.entries[0].listed && inv.entries[0].enabled);
+        assert!(!inv.entries[0].legacy);
+        // The list the inventory writes loads: each entry's folder declares the same id.
+        let plan = LoadPlan::from_list(inv.to_list(&root), &root);
+        assert!(
+            plan.unwrap().is_ok(),
+            "the written list is refused: {:?}",
+            inv.entries
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The list order is the load order; an unlisted mod comes after the listed ones.

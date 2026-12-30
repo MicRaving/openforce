@@ -9,8 +9,9 @@
 #             ordered onto: the goblin answers with its own war walk.
 #   A1     3. the Greyfell messenger's unit (1148) spawned beside the hero at his authored size
 #             (scale 1.0; it was 0.8 from the creature row's race).
-#   A4/A5  4. the Liannon gate opens (static open mesh + the GateLargeOpen door leaf), then closes
-#             again (CloseFx) - no mesh rotation of the frame.
+#   A4/A5  4. the Liannon gate opens (static open mesh + the GateLargeOpen door leaf) - no mesh
+#             rotation of the frame. Its script keeps it open (StayOpen), so it does not close.
+# owner-review: walk ground speed and smoothness, the goblin's war walk, the messenger's size, gate leaf motion
 set covers render
 set window 1280 720
 set windowmode borderless
@@ -48,5 +49,10 @@ setup hero_at 461 308
 wait 3s
 setup flag GreyfellLiannonGateOpen on
 wait 20s
+# expect: the Liannon gate does not open; source: header A4/A5, SCRIPT-02-06 ids as in world2_r39/gates_r64
+expect object.461.320.kind == 2014
 setup flag GreyfellLiannonGateOpen off
 wait 20s
+# expect: the gate stays open after the flag is cleared; source: script/P63/n3773.lua
+# (StayOpen = TRUE, no CloseConditions).
+expect object.461.320.kind == 2014

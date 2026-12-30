@@ -8,6 +8,8 @@
 # sound-carrying specials (weaver Special1, minion Special2, principal Special1; SOUND-01-13,
 # pMovie:AddSound): the log's sound.played names idle_npc_bladeweaver / idle_npc_blademinion.
 # The face camera gives the close view (a figure fills the frame at distance 12).
+# owner-review: the idle specials differ between figures and are kept; their voices are heard
+# no check: no probe reads which idle special a figure plays, and the header gives no cue name to assert.
 set covers sim,sound,render
 set windowmode borderless
 set autostart on

@@ -32,6 +32,9 @@ pub struct Settings {
     /// The hero's spell bar (`set hero_spells 21,2971`), instead of the kit's.
     pub hero_spells: Option<Vec<u16>>,
     pub map: Option<PathBuf>,
+    /// Start the full game on this map at once (`set start_map PATH`): the same start
+    /// `--start-map` runs from the command line (the editor's Play).
+    pub start_map: Option<PathBuf>,
     pub scripts: bool,
     pub art: bool,
     pub border_scroll: bool,
@@ -46,7 +49,7 @@ pub struct Settings {
     /// `Graphic.HDModels` from the settings file.
     pub hd_models: Option<bool>,
     /// The normal-map look forced for the run (`set normalmaps off|shipped|generated`, ours
-    /// RENDER-01-R26-visnorm31-2); unset reads `Graphic.NormalMaps` from the settings file.
+    /// RENDER-01-90); unset reads `Graphic.NormalMaps` from the settings file.
     pub normal_maps: Option<sf_render::devtweak::NormalMaps>,
     /// The segments the game folder's converted figures are said to have (set figuresegments 3|4,
     /// O5-42): what the settings screen compares Model quality with; unset reads the setup's record.
@@ -86,6 +89,9 @@ pub struct Settings {
     /// `OPENFORCE_MODS_ROOT` before the boot, so a scenario can point the game at a fixture mod
     /// set instead of the install's own `mods.json` (the `# env` header the suite also accepts).
     pub mods: Option<std::path::PathBuf>,
+    /// Join a LAN host when the game boots (`--join-lan <addr:port>`, MODREPO-01-149): the run
+    /// opens the LAN join screen and connects to that address.
+    pub join_lan: Option<String>,
     /// The whole run's wall-clock limit, seconds.
     pub timeout_s: f32,
     /// The scenario is expected to fail, and why (`set known_failure <text>`): it is reported as a
@@ -114,6 +120,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mp: Default::default(),
+            join_lan: None,
             window: (1280, 720),
             fullscreen: false,
             intro: false,
@@ -122,6 +129,7 @@ impl Default for Settings {
             hero: None,
             hero_spells: None,
             map: None,
+            start_map: None,
             scripts: true,
             art: true,
             border_scroll: false,
@@ -205,6 +213,12 @@ pub enum Target {
     Summon(usize),
     /// A map cell on the ground.
     Cell(u16, u16),
+    /// A free-game computer seat's marching wave when it attacks (`computer 0`), else its live
+    /// army centroid, else its home cell.
+    Computer(usize),
+    /// The player's own live army centroid (`army`): the camera target for a close-up of all
+    /// trained units.
+    Army,
     /// The open ground nearest the middle of the view: a free, passable cell whose pixel is not
     /// under the UI and picks no body (a right click in the world, buildq20).
     Ground,
@@ -329,6 +343,27 @@ pub enum Setup {
     Teleport(u16, u16),
     /// Leave a monster one point of life.
     OneHit(Target),
+    /// `slay UNIT`: one blow of the hero's kills every living figure of the unit, through the
+    /// sim's own damage path (a harness fixture: many deaths at one tick, FIG-JOB-60).
+    Slay(u16),
+    /// `spar UNIT UNIT`: the living figures of the two units fight each other by the game's own
+    /// attack order, each its nearest opponent, with so much life that nobody falls (a harness
+    /// fixture: the blows of a pair of figure libraries side by side, FIG-JOB-T4).
+    Spar(u16, u16),
+    /// `act UNIT JOB TICKS [GOOD]`: every living figure of the unit is in the sim job for so many
+    /// ticks, carrying the good (a harness fixture for the look of a job no order leads to).
+    Act(u16, u16, u16, u8),
+    /// `vanish UNIT`: take every living figure of the unit out of the world (the script vanish,
+    /// no blood or corpse); a capture fixture for leaving the prints of a walk alone in the
+    /// picture.
+    Vanish(u16),
+    /// `talking UNIT on|off`: every living figure of the unit carries the flag of a speaking
+    /// figure (IS_TALKING), as the script command `TalkAnimPlay` sets it.
+    Talking(u16, bool),
+    /// `variety on|off`: the Graphics page's More varied figures row (IMPROVE-C2). Drawing only.
+    Variety(bool),
+    /// `ragdolls on|off`: the Graphics page's Ragdolls row (H9). Drawing only.
+    Ragdolls(bool),
     /// `corpse_loot TARGET ITEM...`: a dead figure's loot store holds exactly these items (a
     /// harness fixture: the drop roll is random, LOOT-01-2).
     CorpseLoot(Target, Vec<u16>),
@@ -376,6 +411,11 @@ pub enum Setup {
     /// scenario whose loot gate needs "no enemy within 13" (LOOT-01) is not left waiting for a
     /// roaming pack that the fixed clock keeps in place. A harness fixture; logged with its count.
     Clear(Target),
+    /// Take the player's own workers out of the world, so the next race of a review builds alone.
+    ClearWorkers,
+    /// Keep every figure that is not the player's out of the world for the rest of the run: the map's
+    /// script brings its villagers back, and they strike a dark race's sites (RACE-01-10 bit 5).
+    Alone,
     /// Place a building of this kind for the hero's player at a cell, its cost given (a building
     /// that appears after the load, for the walking scenarios). `for OWNER` places it for that
     /// owner instead (`for 0` stands in for another side's building).
@@ -386,6 +426,9 @@ pub enum Setup {
     /// `setup building_damage KIND PERCENT`: every building of the kind stands at PERCENT damage (over 25
     /// the engine burns it, r59).
     BuildingDamage(u8, u8),
+    /// `setup fell KIND`: the owner's own order to tear down every building of the kind
+    /// (`Command::DestroyBuilding`), so a scenario sees it fall without a squad.
+    Fell(u8),
     /// The owner's figures attack a standing building of a kind (`order_attack OWNER building
     /// KIND [at X Y] [figures T ...]`): the command 0xFB8's kind-2 order (COMBAT-01-14), driven
     /// from outside for the other side. Without `at` the lowest-index standing building of the
@@ -396,6 +439,12 @@ pub enum Setup {
     /// `claim OBJECT for OWNER`: the owner holds the monument or bindstone
     /// outright (`World::grant_monument`, the fixture's stand-in for a claim).
     Claim(u16, u16),
+    /// `release OBJECT for OWNER`: the holder gives the monument or bindstone up
+    /// (`World::release_monument`, the fixture's stand-in for the release button; UI-01-118).
+    Release(u16, u16),
+    /// `bindstone OBJECT for OWNER`: the owner binds to the bindstone (`World::bind_stone`,
+    /// command 0x1F95): it becomes their active bind point, and a stone nobody holds is theirs.
+    Bindstone(u16, u16),
     /// `monument_hit OBJECT AMOUNT`: a blow of AMOUNT lands on the monument or bindstone, through
     /// the sim's own blow handler (`World::damage_monument`, 0x006B7D70 -> 0x00754CB0), so its
     /// power falls, its `MonumentHit` event fires and - over a quarter of the maximum - the flame
@@ -409,11 +458,18 @@ pub enum Setup {
     /// Mark the cells within `n` of the hero explored (0: the whole map), as a script's
     /// `RevealUnExplored` does, so the minimap has terrain to show.
     Reveal(u16),
+    /// `fog off`: switch the fog of war off for the run (every cell visible, as the developer
+    /// menu's Fog row does), so a guard scene's probes see every script effect regardless of the
+    /// player's sight (RENDER-01-79). A harness fixture.
+    FogOff,
     /// `script_reveal X Y RANGE`: the **script host** fires `RevealUnExplored{X,Y,Range}` (the
     /// client message 0x1F9C, GdsActions.lua -> `CGdsRevealUnExplored`, FOG-01). Unlike
     /// [`Setup::Reveal`] (which calls the UI path directly), this goes through the pump's
     /// `ScriptOut::Reveal`, which the app applies in `route_script_outputs`.
     ScriptReveal(u16, u16, u16),
+    /// `minimap_alert X Y TYPE`: the script's `SetMinimapAlert{X,Y,Type}` (0x1FB7, UI-01-54):
+    /// the ring with the engine's type colour and behaviour (kind 8 has its own square).
+    MinimapAlert(u16, u16, u32),
     /// Give the player `n` of a good (`wood`, `stone`, `iron`, `food`), so a scenario about a
     /// building does not have to gather its cost first.
     /// stock GOOD N [dark]: the goods on the light bank, or the dark one with dark (a race
@@ -521,6 +577,9 @@ pub enum Setup {
     /// Put a rune (an item of chunk 2003 type 2) into the hero player's rune page (`0x10`), as a
     /// rune found in the world would be (HERO-01).
     Rune(u16),
+    /// `item ITEM [N]`: N (default 1) plain items into the hero player's bag, on the page the
+    /// item table gives them (a plan item on the plans page, 0x19).
+    Item(u16, u16),
     /// Set the avatar's level (the rune board opens hero places by it, HERO-01-01).
     HeroLevel(u8),
     AbilityPoints(u16),
@@ -561,6 +620,13 @@ pub enum Setup {
     Follow(bool),
     /// Select the player's figures other than the hero (the units a `spawn` made for it).
     SelectOwn,
+    /// Select the player's live army figures (trained units, no workers or hero).
+    SelectArmy,
+    /// Select the player's live army figure of one unit id (a single-selection detail view).
+    SelectUnit(u16),
+    /// Select every player's live army figure of one unit id (a group of one kind, for the
+    /// group-button steps that press Ctrl + n on a whole spawned squad).
+    SelectUnits(u16),
     /// Select the player's hero (the harness's stand-in for the click a player makes before
     /// giving the avatar an order; the game itself starts with nothing selected, INPUT-01-22).
     SelectHero,
@@ -579,6 +645,10 @@ pub enum Setup {
     /// Mark a figure as an enemy scout (the AI's bit 0x40): it reports the player figures it
     /// sees without aggroing (AI-01-11, UI-01-54).
     Scout(Target),
+    /// Keep a spawned figure out of the strategy AI and standing where it is: the no-clan byte
+    /// 100 (AI-01-03, no strategy), so a harness dummy stays put instead of taking its race
+    /// clan's idle activity. A harness fixture for scenes whose spawned target must not wander.
+    NoAi(Target),
     /// Apply a lasting spell of the install to a figure (`spell SPELL TARGET`), as a cast would:
     /// the detail view's portrait status icons are tested with it (UI-01-81). A harness fixture.
     Spell(u16, Target),
@@ -596,7 +666,7 @@ pub enum Setup {
     /// A capture camera in front of a figure's face (faceF1-r41): the avatar (0) or figure N,
     /// or `unit <id>` (the first figure of that unit type), at a distance in metres; None gives
     /// the game's camera back.
-    FaceView(Option<(FaceTarget, f32, f32)>),
+    FaceView(Option<(FaceTarget, f32, f32, f32)>),
     /// The figure the capture camera looks at speaks a speech clip by tag, with its voice
     /// (face2-ingame: `face_say csa228rohen_007`).
     FaceSay(String),
@@ -638,6 +708,11 @@ pub enum Setup {
     /// list: the gates they open, the items they hand over, the avatar where they end). A
     /// fixture to test a late stretch of the chain on its own.
     TutorialState(u32),
+    /// `setup script_event FILE`: run a small event script of the harness's own (Lua 4.0, an NPC
+    /// script's form) in the running map's script host, so a scenario can play a script action no
+    /// shipped map reaches in reasonable time. `FILE` is relative to the repository root, like the
+    /// other fixtures.
+    ScriptEvent(PathBuf),
     /// `setup pending_update TAG`: a pending-update marker as the background check writes it,
     /// into the run's own temporary folder (`updates/pending.json`), so the menu banner and its
     /// buttons can be exercised without the network or the player's install (owner 2026-11-28).
@@ -645,6 +720,22 @@ pub enum Setup {
     /// `setup pending_automatic on|off`: the launcher's automatic-update setting as a real start
     /// reads it from the install's `openforce.cfg`, for the banner's sentence (`SETUP-01-18-3`).
     PendingAutomatic(bool),
+    /// `setup mods_hotadd <fixture dir>`: copy a campaign mod fixture into the mods folder, bump
+    /// `state.json`'s serial and run the game's own hot-add classification (MODREPO-01-121).
+    ModsHotAdd(PathBuf),
+    /// `setup mods_hotadd_cleanup <fixture dir>`: remove the copied campaign fixture and reset
+    /// the fixture mods root so the scenario can run again from a clean state.
+    ModsHotAddCleanup(PathBuf),
+    /// `setup lan_mismatch <fixture ModList>`: open the LAN mod warning screen from a fixture
+    /// host ModList (owner 2026-12-20; MODREPO-01-141).
+    LanMismatch(PathBuf),
+    /// `setup lan_fake_host <port>`: an in-process fake LAN host for `join_lan_arg`
+    /// (MODREPO-01-149): answers the joiner's `Discover` with an `Announce` and its `Hello`
+    /// with `Welcome` + `Lobby` over loopback UDP.
+    LanFakeHost(u16),
+    /// `setup lan_games <n>`: `n` made-up games as a LAN search's answer in the open browser
+    /// (`lan_browser173`, UI-01-292).
+    LanGames(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -683,6 +774,8 @@ pub enum Op {
     DevMenuRow(String),
     /// Change the sim clock's speed from here on.
     Speed(f32),
+    /// Give the run's window another size, device pixels (PERF-01-R27-perf207-7).
+    Window(u32, u32),
     /// Pin the clock the water and the clouds move by, seconds (a render capture that has to
     /// show the clouds moving).
     Clock(f32),
@@ -690,9 +783,14 @@ pub enum Op {
     /// the lightning's strength 0..1.
     Sea(SeaLook, f32),
     /// Force the weather kind (RENDER-03, ours; the review lane): `weather clear|overcast|
-    /// rain|storm|snow|fog [seconds]`. The change blends over its ramp while the run goes on;
+    /// rain|storm|snow|fog [seconds [transition]]`. The change blends over its ramp while the
+    /// run goes on, or snaps when the transition is below 1 (0x00879330's third argument);
     /// the hold (default: for the run) expires back to the map's own machine.
-    Weather(sf_render::weather::WeatherKind, Option<f32>),
+    Weather(sf_render::weather::WeatherKind, Option<f32>, Option<f32>),
+    /// `weather sim`: the run draws the weather the world's scheduler names (its rolls and what a
+    /// script activates, WORLD-01-03), where a scenario otherwise holds clear weather. Say it before
+    /// the game starts: a kind already held keeps its hold.
+    WeatherSim,
     /// The map's wind (RENDER-04): direction degrees from renderer +x (rising towards +z, so 90
     /// blows towards +z), speed in world units per second, gustiness 0..1. A harness fixture
     /// over the weather machine's own wind; it stands until the run ends.
@@ -733,6 +831,19 @@ pub enum Op {
     /// The cloth switch (RENDER-10): `cloth on|off` - capes and robe skirts swing from here on.
     /// Presentation only; the sim never reads it.
     Cloth(bool),
+    /// The cut birds (BIRDS-01, restored content): `birds on|off` - the flocks fly over the map from
+    /// the next tick on, as the Graphics page's `Birds` row switches them. Presentation only.
+    Birds(bool),
+    /// The ground traces (TRACES-01, ours): `traces on|off`, as the Graphics page's `GroundTraces`
+    /// row switches them. Presentation only.
+    Traces(bool),
+    /// The Dynamic buildings row (DESTRUCT-01): `buildparts on|off` - buildings grow in parts and
+    /// break into them, or rise and sink as in the original, from the next tick on. Presentation
+    /// only.
+    BuildParts(bool),
+    /// `measure start` (`None`) begins a stretch, `measure NAME` ends it and prints its frames, the
+    /// memory, the scene's size and the cloth (PERF-01-R27-measure208-1).
+    Measure(Option<String>),
     /// `cloth full`: the cloth on, and every figure in view running it however small
     /// (PERF-01-106); `cloth on` gives the tuning key back.
     ClothFull,
@@ -788,6 +899,11 @@ pub enum Op {
     /// `keep NAME <path>`: remember what a path reads now; a later `expect <path> == %NAME`
     /// compares against it (portalfx20: the same map after a portal against its fresh load).
     Keep(String, String),
+    /// `keep NAME <path> except PREFIX...`: the array the path reads with every string row that
+    /// begins with one of the prefixes left out. The portal guard leaves out the player's razed
+    /// buildings and freed monuments, which the removal pass takes off a map before its dump
+    /// (CAMPAIGN-01-24), so the rest of the world's effect rows still compare exactly.
+    KeepExcept(String, String, Vec<String>),
     /// `watch N <path>...`: write these values into the log every tick for `N` ticks, with the
     /// tick number, so a scenario shows a sequence (a wave spawning and dying) and not a
     /// snapshot.
@@ -896,6 +1012,9 @@ pub fn key_named(name: &str) -> Option<LiveKey> {
         }
         "ctrl" | "control" => LiveKey::Ctrl,
         "insert" => LiveKey::Insert,
+        "numpadplus" => LiveKey::NumpadPlus,
+        "numpadminus" => LiveKey::NumpadMinus,
+        "numpadstar" => LiveKey::NumpadStar,
         _ => return None,
     })
 }
@@ -1002,6 +1121,8 @@ fn base(t: &[&str]) -> Result<(Target, usize), String> {
             let y: u16 = num(t.get(2), "cell y")?;
             (Target::Cell(x, y), 3)
         }
+        "computer" => (Target::Computer(num(t.get(1), "computer seat")?), 2),
+        "army" => (Target::Army, 1),
         "monument" => (Target::Monument, 1),
         // The open ground nearest the middle of the view (a right click in the world that needs
         // no building site, buildq20's queued-plan cancel).
@@ -1209,7 +1330,7 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         }
         "hdtextures" => settings.hd_textures = Some(flag(need()?)?),
         "hdmodels" => settings.hd_models = Some(flag(need()?)?),
-        // The generated normal-map look (ours, RENDER-01-R26-visnorm31-2; owner 2026-12-06):
+        // The generated normal-map look (ours, RENDER-01-90; owner 2026-12-06):
         // off (the SF1 look), low (0.6), medium (1.0, what "on" picks) or high (1.5).
         "normalmaps" => {
             let word = need()?;
@@ -1244,6 +1365,9 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         // The run's mods root (SFSF's `sfsf/screens.json` and any other mod file live under it):
         // set as `OPENFORCE_MODS_ROOT` before the boot; relative to the working directory.
         "mods" => settings.mods = Some(std::path::PathBuf::from(need()?)),
+        // `set join_lan ADDR`: boot straight into the LAN join against that address
+        // (MODREPO-01-149), the same as `--join-lan`.
+        "join_lan" => settings.join_lan = Some(need()?.to_string()),
         "hero" => {
             let (x, y) = need()?.split_once(',').ok_or("hero is X,Y")?;
             settings.hero = Some((
@@ -1264,6 +1388,9 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
             );
         }
         "map" => settings.map = Some(PathBuf::from(need()?)),
+        // The full game on this map at once, as `--start-map` starts it from the command line
+        // (the editor's Play).
+        "start_map" => settings.start_map = Some(PathBuf::from(need()?)),
         "frame_dir" => settings.frame_dir = Some(PathBuf::from(need()?)),
         // A save fixture folder (kb-r63c item 1): its `own/` part replaces the run's save root
         // before the game reads anything, and its `readonly/` part is what the lists read besides
@@ -1409,6 +1536,13 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             }
         }
         "speed" => Op::Speed(num::<f32>(rest.first(), "speed")?.clamp(0.1, 50.0)),
+        "window" => {
+            let (w, h) = (num(rest.first(), "width")?, num(rest.get(1), "height")?);
+            if !(320..=7680).contains(&w) || !(240..=4320).contains(&h) {
+                return Err(format!("window {w} {h}: outside 320x240 to 7680x4320"));
+            }
+            Op::Window(w, h)
+        }
         "clock" => Op::Clock(num::<f32>(rest.first(), "clock")?.max(0.0)),
         "sea" => {
             let look = SeaLook::from_name(
@@ -1430,6 +1564,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 .clamp(0.0, 1.0);
             Op::Sea(look, flash)
         }
+        "weather" if rest.first() == Some(&"sim") => Op::WeatherSim,
         "weather" => {
             let name = rest
                 .first()
@@ -1443,7 +1578,12 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 .map(|token| secs(token).map_err(|_| "the weather hold is a time in seconds"))
                 .transpose()?
                 .filter(|hold| *hold > 0.0);
-            Op::Weather(kind, hold)
+            // The third number is the transition (0x00879330's third argument): below 1 snaps.
+            let transition = rest
+                .get(2)
+                .map(|token| secs(token).map_err(|_| "the weather transition is a time in seconds"))
+                .transpose()?;
+            Op::Weather(kind, hold, transition)
         }
         "wind" if rest.first() == Some(&"off") => Op::WindOff,
         "wind_schedule" if rest.first() == Some(&"off") => Op::WindScheduleOff,
@@ -1522,6 +1662,26 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             Some("off") => Op::Cloth(false),
             Some("full") => Op::ClothFull,
             _ => return Err("cloth is on|off|full".into()),
+        },
+        "measure" => match rest {
+            ["start"] => Op::Measure(None),
+            [name] => Op::Measure(Some((*name).to_string())),
+            _ => return Err("measure start | measure NAME (one word)".into()),
+        },
+        "buildparts" => match rest.first().copied() {
+            Some("on") => Op::BuildParts(true),
+            Some("off") => Op::BuildParts(false),
+            _ => return Err("buildparts is on|off".into()),
+        },
+        "birds" => match rest.first().copied() {
+            Some("on") => Op::Birds(true),
+            Some("off") => Op::Birds(false),
+            _ => return Err("birds is on|off".into()),
+        },
+        "traces" => match rest.first().copied() {
+            Some("on") => Op::Traces(true),
+            Some("off") => Op::Traces(false),
+            _ => return Err("traces is on|off".into()),
         },
         "ambient" => match rest.first().copied() {
             Some("off") => Op::Ambient(sf_render::quality::Ambient::Off),
@@ -1682,6 +1842,36 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     None => Setup::HeroBeside(only_target(args)?, 3),
                 },
                 "one_hit" => Setup::OneHit(only_target(args)?),
+                "slay" => Setup::Slay(num(args.first(), "unit id")?),
+                "spar" => Setup::Spar(
+                    num(args.first(), "unit id")?,
+                    num(args.get(1), "opponent's unit id")?,
+                ),
+                "act" => Setup::Act(
+                    num(args.first(), "unit id")?,
+                    num(args.get(1), "job")?,
+                    num(args.get(2), "ticks")?,
+                    args.get(3).map_or(Ok(0), |n| num(Some(n), "good"))?,
+                ),
+                "vanish" => Setup::Vanish(num(args.first(), "unit id")?),
+                "talking" => Setup::Talking(
+                    num(args.first(), "unit id")?,
+                    match args.get(1).copied() {
+                        Some("on") => true,
+                        Some("off") => false,
+                        _ => return Err("talking is UNIT on|off".into()),
+                    },
+                ),
+                "variety" => Setup::Variety(match args.first().copied() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err("variety is on|off".into()),
+                }),
+                "ragdolls" => Setup::Ragdolls(match args.first().copied() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err("ragdolls is on|off".into()),
+                }),
                 "corpse_loot" => {
                     let (tg, used) = target(args)?;
                     let items = args
@@ -1748,6 +1938,8 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 ),
                 "stop" => Setup::Stop,
                 "clear" => Setup::Clear(only_target(args)?),
+                "clear_workers" => Setup::ClearWorkers,
+                "alone" => Setup::Alone,
                 "building" => {
                     // `setup building KIND X Y [complete] [for OWNER]`: the hero's player
                     // without `for` (the RTS scenarios); `for 0` stands in for another side's
@@ -1769,6 +1961,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     )
                 }
                 "work" => Setup::Work(num(args.first(), "kind")?),
+                "fell" => Setup::Fell(num(args.first(), "kind")?),
                 "building_damage" => {
                     Setup::BuildingDamage(num(args.first(), "kind")?, num(args.get(1), "percent")?)
                 }
@@ -1776,6 +1969,9 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 "bow" => Setup::Bow(num(args.first(), "item")?),
                 "equip" => Setup::Equip(num(args.first(), "slot")?, num(args.get(1), "item")?),
                 "select_own" => Setup::SelectOwn,
+                "select_army" => Setup::SelectArmy,
+                "select_unit" => Setup::SelectUnit(num(args.first(), "unit id")?),
+                "select_units" => Setup::SelectUnits(num(args.first(), "unit id")?),
                 "select_hero" => Setup::SelectHero,
                 "centre_camera" => Setup::CentreCamera,
                 "memorise" => Setup::Memorise(
@@ -1798,6 +1994,17 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     }
                 }
                 "reload_settings" => Setup::ReloadSettings,
+                "mods_hotadd" => Setup::ModsHotAdd(PathBuf::from(
+                    args.first().ok_or("mods_hotadd <fixture dir>")?,
+                )),
+                "mods_hotadd_cleanup" => Setup::ModsHotAddCleanup(PathBuf::from(
+                    args.first().ok_or("mods_hotadd_cleanup <fixture dir>")?,
+                )),
+                "lan_mismatch" => Setup::LanMismatch(PathBuf::from(
+                    args.first().ok_or("lan_mismatch <fixture ModList>")?,
+                )),
+                "lan_fake_host" => Setup::LanFakeHost(num(args.first(), "port")?),
+                "lan_games" => Setup::LanGames(num(args.first(), "count")?),
                 "pending_update" => Setup::PendingUpdate(
                     args.first()
                         .ok_or("pending_update <tag> (e.g. v0.2.0)")?
@@ -1819,6 +2026,11 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     FaceTarget::Unit(num(args.get(1), "unit id")?),
                     num(args.get(2), "distance")?,
                     0.0,
+                    // Metres below the standing head: an orc stoops.
+                    args.get(3)
+                        .map(|a| num(Some(a), "drop"))
+                        .transpose()?
+                        .unwrap_or(0.0),
                 ))),
                 "face_view" => Setup::FaceView(Some((
                     FaceTarget::Figure(num(args.first(), "figure (0 = the avatar)")?),
@@ -1828,6 +2040,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                         .map(|a| num(Some(a), "angle"))
                         .transpose()?
                         .unwrap_or(0.0),
+                    0.0,
                 ))),
                 "face_force" if args.first() == Some(&"off") => Setup::FaceForce(None),
                 "face_force" if args.first().is_some_and(|a| a.parse::<f32>().is_err()) => {
@@ -1869,6 +2082,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     args.get(4).map_or(Ok(1), |n| num(Some(n), "count"))?,
                 ),
                 "scout" => Setup::Scout(only_target(args)?),
+                "no_ai" => Setup::NoAi(only_target(args)?),
                 "spell" => Setup::Spell(
                     num(args.first(), "spell")?,
                     only_target(args.get(1..).unwrap_or(&[]))?,
@@ -1923,6 +2137,25 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     }
                     let owner: u16 = num(args.get(2), "owner")?;
                     Setup::Claim(object, owner)
+                }
+                // `setup release OBJECT for OWNER`: the holder gives the monument or bindstone
+                // up (World::release_monument - the fixture's stand-in for the release button,
+                // UI-01-118).
+                "release" => {
+                    let object: u16 = num(args.first(), "object")?;
+                    if args.get(1) != Some(&"for") {
+                        return Err("release OBJECT for OWNER".into());
+                    }
+                    Setup::Release(object, num(args.get(2), "owner")?)
+                }
+                // `setup bindstone OBJECT for OWNER`: the Bind of the bindstone's window for any
+                // player, the fixture's stand-in for one who cannot walk to it.
+                "bindstone" => {
+                    let object: u16 = num(args.first(), "object")?;
+                    if args.get(1) != Some(&"for") {
+                        return Err("bindstone OBJECT for OWNER".into());
+                    }
+                    Setup::Bindstone(object, num(args.get(2), "owner")?)
                 }
                 // `monument_hit OBJECT AMOUNT`: a blow of AMOUNT on the stone (RTS-01-66).
                 "monument_hit" => {
@@ -1982,10 +2215,19 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     Some(&"all") => Setup::Reveal(0),
                     other => Setup::Reveal(num(other, "radius or 'all'")?),
                 },
+                "fog" => match args.first() {
+                    Some(&"off") => Setup::FogOff,
+                    other => return Err(format!("fog takes off, got {other:?}")),
+                },
                 "script_reveal" => Setup::ScriptReveal(
                     num(args.first(), "x")?,
                     num(args.get(1), "y")?,
                     num(args.get(2), "range")?,
+                ),
+                "minimap_alert" => Setup::MinimapAlert(
+                    num(args.first(), "x")?,
+                    num(args.get(1), "y")?,
+                    num(args.get(2), "type")?,
                 ),
                 "copper" => Setup::Copper(num(args.first(), "copper")?),
                 "xp" => Setup::Xp(num(args.first(), "xp")?),
@@ -2001,6 +2243,10 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     num(args.get(2), "item")?,
                 ),
                 "rune" => Setup::Rune(num(args.first(), "rune item")?),
+                "item" => Setup::Item(
+                    num(args.first(), "item")?,
+                    args.get(1).map_or(Ok(1), |n| num(Some(n), "count"))?,
+                ),
                 "hero_level" => Setup::HeroLevel(num(args.first(), "level")?),
                 "ability_points" => Setup::AbilityPoints(num(args.first(), "points")?),
                 "hero_ability" => Setup::HeroAbility(
@@ -2104,6 +2350,9 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 ),
                 // `setup tutorial_state N`: n3358.lua's chain jumps to Tutorial#N (r68).
                 "tutorial_state" => Setup::TutorialState(num(args.first(), "state number")?),
+                "script_event" => Setup::ScriptEvent(PathBuf::from(
+                    args.first().ok_or("script_event <fixture .lua>")?,
+                )),
                 other => return Err(format!("unknown setup '{other}'")),
             })
         }
@@ -2119,9 +2368,18 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             )
         }
         "print" => Op::Print(rest.first().ok_or("print what?")?.to_string()),
-        "keep" => match (rest.first(), rest.get(1), rest.len()) {
-            (Some(name), Some(path), 2) => Op::Keep((*name).to_string(), (*path).to_string()),
-            _ => return Err("keep NAME <path>".into()),
+        "keep" => match (rest.first(), rest.get(1), rest.get(2), rest.len()) {
+            (Some(name), Some(path), None, 2) => Op::Keep((*name).to_string(), (*path).to_string()),
+            (Some(name), Some(path), Some(&"except"), n) if n >= 4 => Op::KeepExcept(
+                (*name).to_string(),
+                (*path).to_string(),
+                rest.get(3..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|p| (*p).to_string())
+                    .collect(),
+            ),
+            _ => return Err("keep NAME <path> [except PREFIX...]".into()),
         },
         "watch" => {
             let ticks: u64 = rest
@@ -2257,6 +2515,14 @@ mod tests {
         ));
         assert!(Scenario::parse("t", "devmenu row\n").is_err());
         assert!(Scenario::parse("t", "devmenu\n").is_err());
+        // `keep ... except` names at least one prefix.
+        let keep = Scenario::parse("t", "keep W fx except BuildingLightHuman@ Build@\n").unwrap();
+        assert!(matches!(
+            keep.steps.first().map(|s| &s.op),
+            Some(Op::KeepExcept(n, p, xs))
+                if n == "W" && p == "fx" && xs == &["BuildingLightHuman@", "Build@"]
+        ));
+        assert!(Scenario::parse("t", "keep W fx except\n").is_err());
     }
 
     /// Our `RENDER-01-83`: the ground's detail-normal level is a runtime step (the setting's own
@@ -2586,6 +2852,22 @@ mod tests {
     fn a_bad_line_names_itself() {
         let e = Scenario::parse("t", "wait 1s\nclick nowhere\n").unwrap_err();
         assert!(e.starts_with("t:2:"), "{e}");
+        let resized = Scenario::parse("t", "window 1920 1080\n").unwrap();
+        assert!(matches!(
+            resized.steps.first().map(|s| &s.op),
+            Some(Op::Window(1920, 1080))
+        ));
+        assert!(Scenario::parse("t", "window 0 1080\n").is_err());
+        let measured = Scenario::parse("t", "measure start\nmeasure army\n").unwrap();
+        assert!(matches!(
+            measured.steps.first().map(|s| &s.op),
+            Some(Op::Measure(None))
+        ));
+        assert!(
+            matches!(measured.steps.get(1).map(|s| &s.op), Some(Op::Measure(Some(n))) if n == "army")
+        );
+        assert!(Scenario::parse("t", "measure\n").is_err());
+        assert!(Scenario::parse("t", "measure two words\n").is_err());
         let e = Scenario::parse("t", "key hyper\n").unwrap_err();
         assert!(e.contains("not a key"), "{e}");
     }

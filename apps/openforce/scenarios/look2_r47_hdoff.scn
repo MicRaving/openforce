@@ -3,6 +3,7 @@
 # shows the cobble continuous; ours chopped it into columns with seams. Captures at three
 # heights over the same path, plus the paved circle, so flat and near-flat spots are covered.
 set covers render
+set retired suite243, covered elsewhere: look_r47_ground; identical steps except inserted set hdtextures off; hero_rts.png golden identical hash; base already runs HD-off so cannot fail independently
 set hdtextures off
 set window 1920 1080
 set autostart on

@@ -1,0 +1,319 @@
+# strikes214_review (lane strikes214, FIG-JOB-T4, COMBAT-01-09): the figures' own blows, shots, ability and load
+# clips, live, borderless, each state held 20 s or more and ending in handover. Nobody dies: `setup spar`
+# gives the fighters so much life that both sides strike for the whole hold.
+# Each state stands on its own open grass (tile 242, passable and flat over 9x9 cells, no object within 4
+# cells; the monument at (194, 293) and the hero are out of every picture but state 9): a fixed close
+# capture camera (`view`, renderer space: x = cell x 1.4, z = cell y 1.4, y up, 55 deg vertical): the eye
+# 4.0 up and 5.5 back from the target, 6.8 units off it, so a 1.9-unit man stands about 580 px tall at
+# 2160 rows (about 450 px at the edge of a group). The hero is stood six cells behind the camera (out of
+# the picture) so `nearest hostile` names a fighter of the state; hostiles within 20 cells of the place are
+# cleared first, so no map creature wanders into a picture. Every state's place is 30 cells or more from
+# the last:
+#   1  three wolves (349) against three bears (344), spot A (380, 240): two bites
+#   2  two dark elf Assassins (428) against two dwarf throwers (1238), spot B (212, 260); the Defenders
+#      throw their hammer (ThrowHammer), the Assassins cut with the right and the left hand
+#   3  a dwarf Warrior (1237) among five goblins (259), spot C (336, 276): the whirl
+#   4  an orc Spearman (1247) with goblins beside its target, spot E (132, 244): the wide swing
+#   5  drummer (1249), hornblower (1250), battle priest (1234), elder (1235) in job 81, spot F (228, 232)
+#   6  elf rangers (456) and human crossbowmen (476) shooting at each other, spot H (184, 216)
+#   7  a human (475), an elf (454), a dwarf (1236) and an orc (1247, four cells apart: light and dark
+#      races do not fight across the gap) stand with a load (log, aria, stone, log), then set it down,
+#      spot I (304, 184)
+#   8  troll throwers (450) against an elf ranger (456), spot J (304, 276): thrown stones
+#   9  the avatar with the Fire Bow (3604) against a lesser bowman (1997), spot J again (304, 276,
+#      cleared after state 8): burning arrows (COMBAT-01-09 rule 4a). State 9 no longer stands at
+#      the start lawn (68, 256): a map guard there, figure 45 at (69, 247), is friendly to the
+#      player and not removed by `setup clear cell`; it cast IceBurst (spell 9, line 14, probe
+#      records [3,14] [4,14]) on the spawned bowman, drawing the pink cast rune circle and the
+#      blown-out white-blue IcePackFast/IceBurst block in the pictures. The bowman itself casts
+#      nothing (UnitSpells has no row for unit 1997; its items 395/500/1116 have no effect spell).
+#      The hero keeps its Iron Dagger 684 in the right hand (slot 1) while the Fire Bow goes into
+#      the left (slot 3): ITEM-01-5a (0x0062AB90) allows a one-handed weapon in slot 1 with a
+#      ranged weapon in slot 3, and RENDER-01-20 hangs slot 1 on `R Hand weapon` and slot 3 on
+#      `L Hand weapon`, so a player sees the sword in the drawing hand too. The hero is moved
+#      here with `setup hero_at`, the game camera centred on it for the right click, the pinned
+#      view remaining on the pair; the pointer is parked away so no tooltip covers the target.
+# Captures: target\scenario-runs\strikes214_review\NN_<name>.png, written where the lines below say
+# `capture <name>`.  Each fight: `wait_until figure.$x.job == 40` (a fighter of the state in its blow),
+# `wait_until blows.count >= 1`, `expect blows.idle == 0`, `print blows`, `capture`, `expect blows.idle
+# == 0` as strikes214_all does; the two shooting states have no job-40 blow and wait on `figure.$a.job
+# == 71` and `fx.arrows >= 1` instead.
+# The army units (CreoID 0: 1234..1238, 1247, 1249, 1250, 1229, 1285, 1288) have no creature row:
+# `setup spawn` builds them as the monument production does (unit plan / base unit race -> worker-rune
+# creature, the unit's own equipment): dwarf for 1234..1238, orc for 1247/1249/1250, troll for
+# 1285/1288, elf for 1229.  No unit here needs a rune hero for its body (the hero bodies 856 and 2725 of
+# strikes214_all have creature rows of their own and take the ordinary path).
+# The dark elf's `deathblow` is not here: the original sets its mark on the dead Assassin only and never plays it.
+#
+# One command:
+#   $env:OPENFORCE_GAMEDATA="<game folder>"; $env:OPENFORCE_HANDOVER="play"; target\openforce-strikes214.exe run --scenario strikes214_review
+# owner-review: whether the blows look right and land on time, the whirl, the drum, the shots, the loads
+set retired a review for the eye, run by name
+set covers render
+set windowmode borderless
+set wallclock on
+# No map scripts: Greyfell's story cutscene ('The Dark One', 'Messenger') started between states
+# 4 and 7 and laid its bars over the pictures. The review only needs the world's own figures.
+set scripts off
+set speed 12
+set timeout 1800
+set autostart on
+set hour 10
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+wait 1s
+setup vip
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup clear hero
+key space
+wait 1s
+
+# 1  spot A (380, 240): wolves 349 against bears 344
+view 532.0,59.09,330.5,532.0,55.09,336.0
+setup clear cell 380 240
+setup hero_at 380 234
+setup spawn 349 378 240 5 3
+wait 1f
+let a = nearest hostile
+setup spawn 344 382 240 6 3
+setup spar 349 344
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s1_wolves_bears_a
+wait 3s
+expect blows.idle == 0
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s1_wolves_bears_b
+wait 20s
+setup clear cell 380 240
+wait 2s
+
+# 2  spot B (212, 260): Assassins 428 against dwarf throwers 1238
+view 296.8,27.90,358.5,296.8,23.90,364.0
+setup clear cell 212 260
+setup hero_at 212 254
+setup spawn 428 210 260 5 2
+wait 1f
+let a = nearest hostile
+setup spawn 1238 214 260 6 2
+setup spar 428 1238
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s2_assassins_a
+wait 2s
+expect blows.idle == 0
+wait_until fx.arrows >= 1 within 30s
+expect blows.idle == 0
+print fx
+capture s2_hammer_b
+wait 20s
+setup clear cell 212 260
+wait 2s
+
+# 3  spot C (336, 276): dwarf Warrior 1237 among five goblins 259
+view 470.4,34.73,380.9,470.4,30.73,386.4
+setup clear cell 336 276
+setup hero_at 336 270
+setup spawn 1237 335 276 5
+wait 1f
+let a = nearest hostile
+setup spawn 259 337 276 6 5
+setup spar 1237 259
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s3_whirl_a
+wait 3s
+expect blows.idle == 0
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s3_whirl_b
+wait 20s
+setup clear cell 336 276
+wait 2s
+
+# 4  spot E (132, 244): orc Spearman 1247 with goblins 259 beside its target
+view 184.8,37.97,336.1,184.8,33.97,341.6
+setup clear cell 132 244
+setup hero_at 132 238
+setup spawn 1247 131 244 5
+wait 1f
+let a = nearest hostile
+setup spawn 259 133 244 6 5
+setup spar 1247 259
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s4_swing_a
+wait 3s
+expect blows.idle == 0
+wait_until figure.$a.job == 40 within 30s
+wait_until blows.count >= 1 within 10s
+expect blows.idle == 0
+print blows
+capture s4_swing_b
+wait 20s
+setup clear cell 132 244
+wait 2s
+
+# 5  spot F (228, 232): the ability (job 81) of the orc drummer 1249 and hornblower 1250, the dwarf
+# battle priest 1234 and elder 1235 (orcs and dwarfs three cells apart)
+view 319.2,28.21,319.3,319.2,24.21,324.8
+setup clear cell 228 232
+setup hero_at 228 226
+setup spawn 1249 226 232 5
+setup spawn 1250 227 232 5
+setup spawn 1234 230 232 5
+setup spawn 1235 231 232 5
+wait 1s
+let a = nearest hostile
+setup act 1249 81 260
+setup act 1250 81 260
+setup act 1234 81 260
+setup act 1235 81 260
+wait 2s
+expect figure.$a.job == 81
+expect figure.$a.clip != Idle
+print figure.$a
+capture s5_ability_a
+wait 5s
+expect figure.$a.job == 81
+print figure.$a
+capture s5_ability_b
+wait 15s
+setup clear cell 228 232
+wait 2s
+
+# 6  spot H (184, 216): elf rangers 456 against human crossbowmen 476 (shots: no job-40 blow)
+view 257.6,28.35,296.9,257.6,24.35,302.4
+setup clear cell 184 216
+setup hero_at 184 210
+setup spawn 456 182 216 5 2
+wait 1f
+let a = nearest hostile
+setup spawn 476 186 216 6 2
+setup spar 456 476
+wait_until figure.$a.job == 71 within 40s
+wait_until fx.arrows >= 1 within 40s
+print fx
+capture s6_shots_a
+wait 4s
+wait_until figure.$a.job == 71 within 40s
+wait_until fx.arrows >= 1 within 40s
+print fx
+capture s6_shots_b
+wait 20s
+setup clear cell 184 216
+wait 2s
+
+# 7  spot I (304, 184): human 475 (log), elf 454 (aria), dwarf 1236 (stone) and orc 1247 (log, four cells
+# to the right) stand with their loads, then set them down
+view 425.6,34.01,252.1,425.6,30.01,257.6
+setup clear cell 304 184
+setup hero_at 304 178
+setup spawn 1247 307 184 5
+wait 1f
+let o = nearest hostile
+expect figure.$o.unit == 1247
+setup spawn 475 301 184 5
+setup spawn 454 302 184 5
+setup spawn 1236 303 184 5
+wait 1s
+setup act 475 42 250 3
+setup act 454 42 250 18
+setup act 1247 42 250 3
+setup act 1236 42 250 1
+wait 2s
+expect figure.$o.job == 42
+expect figure.$o.good == 3
+expect figure.$o.clip != Idle
+print figure.$o
+capture s7_standing_load
+wait 18s
+setup act 475 10 25 3
+setup act 454 10 25 18
+setup act 1247 10 25 3
+setup act 1236 10 25 1
+wait 10f
+expect figure.$o.job == 10
+expect figure.$o.good == 3
+print figure.$o
+capture s7_setting_down
+wait 2s
+setup clear cell 304 184
+wait 2s
+
+# 8  spot J (304, 276): troll throwers 450 against elf rangers 456 (thrown stones); the camera is a
+# little left (cell 303.2) so the broad troll at the left is not cut by the frame edge.
+view 424.5,32.65,380.9,424.5,28.65,386.4
+setup clear cell 304 276
+setup hero_at 304 270
+setup spawn 450 302 276 5 2
+wait 1f
+let a = nearest hostile
+setup spawn 456 306 276 6 2
+setup spar 450 456
+wait_until figure.$a.job == 71 within 40s
+wait_until fx.arrows >= 1 within 40s
+print fx
+capture s8_stones_a
+wait 4s
+wait_until figure.$a.job == 71 within 40s
+wait_until fx.arrows >= 1 within 40s
+print fx
+capture s8_stones_b
+wait 20s
+setup clear cell 304 276
+wait 2s
+
+# 9  spot J again (304, 276): the avatar with the Fire Bow (3604) against a lesser bowman 1997;
+# the view of state 8 stays on spot J. No friendly map caster lives near this lawn, so the only
+# effect records are the hero's ArrowFire (line 3604) and the bowman's plain arrow.
+setup clear cell 304 276
+setup hero_at 302 276
+setup centre_camera
+setup bow 3604
+setup spawn 1997 306 276 0
+wait 1s
+let f = nearest hostile
+expect figure.$f.unit == 1997
+print figure.$f
+print render.effects.identity
+rclick figure $f
+move px 100 400
+wait_until hero.job == 71 within 30s
+wait 1s
+capture s9_firebow_a
+wait_until fx.arrows >= 1 within 30s
+print fx
+print render.effects.identity
+capture s9_firebow_b
+wait 5s
+print fx
+print render.effects.identity
+capture s9_firebow_c
+print hero
+print figure.$f
+expect hero.dead == false
+wait 12s
+setup clear cell 304 276
+wait 2s
+view off
+setup centre_camera
+wait 1s
+handover

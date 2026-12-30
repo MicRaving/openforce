@@ -3,7 +3,7 @@
 # `fixtures/mods_screen26`, whose one mod names the add-on loading picture for Greyfell; SFSF's
 # `createSplashScreen` rule puts that mesh where the campaign picture would be, so the loading
 # screen between the click and the map draws the mod's mesh, not the base one.
-# The capture is PENDING (no golden reference yet, brief item 4).
+# The capture loading.png is an active golden.
 set covers ui,mods
 set window 1280 720
 set intro off

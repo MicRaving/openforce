@@ -197,21 +197,24 @@ pub(crate) fn product_of_unit(doc: &TableDoc, unit: u16) -> Product {
     }
 }
 
-/// One research row as a building's product: its seven `2036` resource columns (RTS-01-37) and
+/// The seven `2036` cost columns in record order and the good each is spent as (0x00726F40:
+/// the row's word at +8 is paid as good 1, +10 as 2, +12 as 7, +14 as 19, +16 as 18, +18 as 4,
+/// +20 as 5 - RTS-01-47; the good ids are the 2044 table's).
+pub const UPGRADE_COST_COLUMNS: [(&str, u8); 7] = [
+    ("ResWood", 1),
+    ("ResStone", 2),
+    ("ResIron", 7),
+    ("ResLenya", 19),
+    ("ResAria", 18),
+    ("ResMithril", 4),
+    ("ResFood", 5),
+];
+
+/// One research row as a building's product: its seven `2036` resource columns (RTS-01-47) and
 /// its `ProductionTime` over 100 ticks.
 pub(crate) fn product_of_upgrade(doc: &TableDoc, upgrade: u16) -> Product {
     let id = i64::from(upgrade);
-    // Wood, stone, iron, lenya, aria, moonsilver, food (2036; RTS-01-37).
-    const COLUMNS: [(&str, u8); 7] = [
-        ("ResWood", 1),
-        ("ResStone", 2),
-        ("ResIron", 3),
-        ("ResLenya", 4),
-        ("ResAria", 5),
-        ("ResMithril", 6),
-        ("ResFood", 7),
-    ];
-    let costs = COLUMNS
+    let costs = UPGRADE_COST_COLUMNS
         .iter()
         .filter_map(|(field, good)| {
             let amount = u16_at(doc, UPGRADES, id, field);
@@ -725,6 +728,60 @@ pub(super) mod tests {
         assert_eq!(dwarf.nodes.len(), 1);
     }
 
+    /// Every `2036` cost column is reported as the good the engine pays it in (RTS-01-47),
+    /// not the column's own record position.
+    #[test]
+    fn a_research_rows_columns_are_the_engine_goods() {
+        let mut r = vec![0u8; 90];
+        r[0..2].copy_from_slice(&3u16.to_le_bytes()); // UpgradeID
+        r[2..4].copy_from_slice(&2u16.to_le_bytes()); // BuildingID
+        for (index, amount) in [10u16, 20, 30, 40, 50, 60, 70].iter().enumerate() {
+            let at = 8 + index * 2;
+            r[at..at + 2].copy_from_slice(&amount.to_le_bytes());
+        }
+        let db = Database::parse(&cff(&[(2029, 1, building(2, 1, 600, 0)), (2036, 1, r)])).unwrap();
+        let doc = TableDoc::new(db);
+        let trees = load(&doc);
+        let upgrade = trees.races[0].nodes[0]
+            .products
+            .iter()
+            .find(|p| p.kind == ProductKind::Upgrade)
+            .expect("building 2 sells the research");
+        assert_eq!(
+            upgrade.costs,
+            vec![
+                Cost {
+                    good: 1,
+                    amount: 10
+                },
+                Cost {
+                    good: 2,
+                    amount: 20
+                },
+                Cost {
+                    good: 7,
+                    amount: 30
+                },
+                Cost {
+                    good: 19,
+                    amount: 40
+                },
+                Cost {
+                    good: 18,
+                    amount: 50
+                },
+                Cost {
+                    good: 4,
+                    amount: 60
+                },
+                Cost {
+                    good: 5,
+                    amount: 70
+                },
+            ]
+        );
+    }
+
     #[test]
     fn a_prerequisite_of_another_race_or_no_row_is_a_note_not_a_drop() {
         let db = Database::parse(&cff(&[(
@@ -820,10 +877,11 @@ pub(super) mod tests {
                 }
             }
             println!(
-                "race {:>3} {:<28} {:>3} building(s), deepest {}",
+                "race {:>3} {:<28} {:>3} building{}, deepest {}",
                 tree.race,
                 tree.name,
                 tree.nodes.len(),
+                crate::ui::widgets::plural_suffix(tree.nodes.len()),
                 tree.nodes.iter().map(|n| n.depth).max().unwrap_or(0)
             );
             if let Some(first) = tree.nodes.first() {
@@ -834,9 +892,12 @@ pub(super) mod tests {
             }
         }
         println!(
-            "{} race(s), {buildings} building(s), {products} product(s), deepest {deepest}; \
+            "{} race{}, {buildings} building{}, {products} product{}, deepest {deepest}; \
              notes {:?}",
             trees.races.len(),
+            crate::ui::widgets::plural_suffix(trees.races.len()),
+            crate::ui::widgets::plural_suffix(buildings),
+            crate::ui::widgets::plural_suffix(products),
             trees.notes
         );
         assert!(buildings > 150, "the shipped buildings table has 207 rows");

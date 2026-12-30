@@ -99,7 +99,7 @@ unchanged and still what the original game reads.
 |---|---|---|
 | `mods.json` | mount root (the folder with `pak\` and `mod\`) | the player's mods **in load order**, `{ "mods": [{ "id", "path", "enabled"? }] }`. Later mods override earlier ones. It is merged with the `mods/` folder (next row): a mod there that the list does not name loads switched on, and one id has exactly one source. |
 | `sfmod.json` | each mod folder | `id` (required, plain name), `name`, `version` (`1.2.3`), `depends` (`["id"]` or `[{ "id", "min_version" }]`), `load_after`, `author`, `description`, `licence`. A folder without one still loads (version 0, no dependencies). |
-| `data/<chunk id>.json` | each mod folder | text overlay: `{ "rows": [{ "key", "fields": { "<field name>": value } }] }`, merged over the baseline (install → corpus/curated) **per row, per field**, in load order. A field a later mod names replaces the earlier value; a field it does not name keeps it; a row the baseline lacks is appended. A chunk where one key owns several rows (a unit's spells, equipment and loot; an item's effects; a building's costs; a spell line's effects) also accepts `{ "row_sets": [{ "key", "rows": [{ "fields": {…} }] }] }`: the key's rows are **replaced as a set** in the listed order, an empty `rows` removes them, a field a set row does not name is **zero** (the set replaces the rows, it does not patch them - the editor writes every field), and a row may leave out the identity field (or repeat the set's key). `rows` applies first, then `row_sets`; one file may not address the same key both ways. A third form, `{ "append_rows": [{ "key", "fields" }] }`, adds one record after the key's last (a merchant's stock) and restates none of the others; it applies last (the editor refuses to edit a file that has it). Fixed-row forms are refused for the variable-length outline chunks 2030/2057; those use `outline_sets` below. A row set conflicts with any other writer of its key. |
+| `data/<chunk id>.json` | each mod folder | text overlay: `{ "rows": [{ "key", "fields": { "<field name>": value } }] }`, merged over the baseline (install → corpus/curated) **per row, per field**, in load order. A field a later mod names replaces the earlier value; a field it does not name keeps it; a row the baseline lacks is appended. A chunk where one key owns several rows (a unit's spells, equipment and loot; an item's effects; a building's costs; a spell line's effects) also accepts `{ "row_sets": [{ "key", "rows": [{ "fields": {…} }] }] }`: the key's rows are **replaced as a set** in the listed order, an empty `rows` removes them, a field a set row does not name is **zero** (the set replaces the rows, it does not patch them - the editor writes every field), and a row may leave out the identity field (or repeat the set's key). `rows` applies first, then `row_sets`; one file may not address the same key both ways. A third form, `{ "append_rows": [{ "key", "fields" }] }`, adds one record after the key's last (a merchant's stock) and restates none of the others; it applies last (the editor refuses to edit a file that has it). Fixed-row forms are refused for the variable-length outline chunks 2030/2057; those use `outline_sets` below. A row set conflicts with any other writer of its key. A `Str` field's value may instead of a string be an object naming a row of the install's text table - `{"install_text": <id>}`, with an optional `"language"` (whose text of that row to take when it is not the overlay row's own `Language`), an optional `"prefix"`/`"suffix"` (the mod's own words around the resolved text) and an optional `"lower_first": true` (ours: the Polish scroll pattern lower-cases the name) - resolved **when the overlay is applied, against the baseline's text table**, never against an earlier mod's change of it, and encoded in the overlay row's own language like a literal; a language the install lacks reads the row's English text, then German, then any it has; a row the install lacks is an error naming mod, file, row and field. Old files with literal strings read exactly as before. |
 | `data/2030.json`, `data/2057.json` | each mod folder | complete outline replacement: `{ "outline_sets": [{ "key", "rows": [{ "fields": { "OutlineID", "bCastShadow"? }, "points": [[x,y],…] }] }] }`. `Count` is derived from `points`; outline ids are 1..=5, each polygon has 3..=255 signed 16-bit points, and duplicate ids are refused. An empty `rows` removes every outline of the key. The set replaces all variable records of that key in load order, at the first one's position. |
 
 The editor writes `sfmod.json` itself: saving a project (`apps/editor/src/project.rs`) sets `id`,
@@ -114,12 +114,25 @@ version (`min_version`), and a dependency cycle. A list with any error does not 
 
 **The mods folder is part of the set** (`sf_mod::Inventory`, `crates/sf-mod/src/inventory.rs`): every `mods/<name>/` with an `sfmod.json` and every `mods/<id>.ofpak` that opens
 is a mod, listed or not - a freshly published package or an unpacked folder loads at the next
-start without an entry. One mod id has **exactly one source** (a mod never loads twice): a folder
+start without an entry. One mod id has **exactly one source** (a mod never loads twice): a
+converted source beats a legacy folder, then a folder
 beats a package, a present source beats a missing one, a listed one beats an unlisted one, then
 the first path wins; the others are named in the notes and not mounted. The winner keeps the
 player's switch (`enabled` of the id's entry). An overhaul or campaign folder is the menu's, not a
 mod of the list. A folder without a manifest is ignored
-(the note is written once per process).
+(the note is written once per process) - unless it is a legacy mod:
+
+**Legacy (unconverted) mods** (`sf_mod::legacy`): a folder of the original's layout, with no
+`sfmod.json`, is recognised by what it holds and described in memory. The wrapper folder an
+archive ships with is stripped; a `data/GameData.cff` or replaced campaign maps make it an
+overhaul (a game variant), `campaign.json` a campaign, only maps a map pack, and any other game
+folder (textures, meshes, scripts, sounds) an overlay that loads like an unlisted mod. Its id
+and version come from the folder's title through `sf_mod::legacy::canonical_id` (the same
+function the setup's importer uses), so 3.0 and 4.0 of one mod - and its converted package -
+are one id, and one source of it loads (the converted one first, then the higher version). The
+copies that lose are named beside the winner in its detail panel ("An unconverted copy in
+mods\... is not used: this converted one is."), never as an error of the list. The
+walk reads file names only and is bounded. Nothing is ever written into the player's folder.
 
 The conflict report (`ConflictReport` / `RowConflict`) lists every row more than one enabled mod
 writes: the mods in load order, the winner (the last), and the fields the winner's value replaced.
@@ -226,7 +239,7 @@ the machine. Code: `sf-mod` `ModAddon` / `ModSet::addon_layers`,
 
 **The mod** comes with OpenForce, **inside the setup**: its build embeds `assets/mods/restored-content/` (our own
 Lua, our own data overlays and a manifest; no game data), and every install writes it into your mods folder as one
-package, `<install>/mods/restored-content.ofpak`, listed in `mods.json` **switched on** - with all ten options off, so
+package, `<install>/mods/restored-content.ofpak`, listed in `mods.json` **switched on** - with all twelve options off, so
 the game is the original byte for byte until you switch parts on in the game's Options > Mods. An entry your install
 already has is your choice and is kept as it is (switched on or off, in its place in the load order); a newer version
 of the mod replaces the file on the next install and keeps the entry's place and switch; a mod you removed from the Mods
@@ -234,7 +247,7 @@ page is not put back by an install (the setup's Mods page, group **Included with
 **Update** for a newer file). The packaged mod does everything the folder did (the add-on script layers, the options page,
 the bound `data/wares` overlay): `crates/sf-mod/tests/restored_wares.rs` and the scenarios `restore_wares_pack` and
 `restore_traders_pack` prove it. The folder is only the source: `xtask` and the packages carry no `mods-included` folder.
-**The layers, in the player's words** (each is a switch on the Mods page, off by default; ten in all):
+**The layers, in the player's words** (each is a switch on the Mods page, off by default; twelve in all):
 
 | option | what the player gets | platform |
 |---|---|---|
@@ -248,8 +261,10 @@ the bound `data/wares` overlay): `crates/sf-mod/tests/restored_wares.rs` and the
 | `skerg-path` | the quest "Find a different way into the fortress" appears when Skerg offers his help | 207 |
 | `versus-solo` | 22 versus maps can be played alone against the computer from the free game's list (the four whose start labels name no one race stay lobby-only) | free game |
 | `restored-wares` | scrolls for 26 cut spells and abilities (Guard, the area curses and blessings, single-target Quickness, Strength, Slowness and others, Shift Life, Riposte, Critical Hits), sixteen unique pieces of equipment and twenty-one hero runes at the merchants that sell their like (a new game; **restart needed**) | all |
+| `lost-rewards` | 19 quest rewards the shipped scripts misspell and therefore never pay (37,800 XP in all), once each | 16, 19, 21, 32, 208 |
+| `quest-book` | the campaign's last quests show as solved at the ending (in the session's last autosave) | 213 |
 
-**An option can switch a folder of data overlays** (the tenth row). Besides `addons`, `sfmod.json` may bind a folder
+**An option can switch a folder of data overlays** (the `restored-wares` row). Besides `addons`, `sfmod.json` may bind a folder
 below `data/` to a bool option:
 
 ```json
@@ -271,7 +286,9 @@ stock appears in a new game (a save keeps its merchants' goods); a save made wit
 off like a save of a game whose mod was removed: the warning names the option, and nothing is dropped (its
 items stay in the save as numbers and are written back unchanged).
 Nothing in the shipped folder is an original game file: only Lua scripts and JSON overlays of ids, numbers and our own
-texts, and the game's own names for its spell lines, scrolls and runes (`sf-mod` test `included_guard` checks the files, the corpus, embedded payloads and long prose against the install's database).
+texts, and references to the install's text rows for the game's own names of its spell lines, scrolls and runes
+(`sf-mod` test `included_guard` checks the files, the corpus, embedded payloads and long prose against the
+install's database).
 
 ## 4b. Event scripts: a mod's own entry point
 
@@ -337,7 +354,7 @@ The schema is **backward compatible**: a manifest written before `description` e
 text in `label`; such a row shows that text cut to one line, with the same text as its tooltip.
 A mod's own short labels are translated through the same `ui/text/own_text.json` mechanism as
 OpenForce's own texts (§10), keyed by their English `label` (the shipped restored-content mod ships
-them for the ten options). That file is label strings only and is never a game contribution: a mod
+them for the twelve options). That file is label strings only and is never a game contribution: a mod
 whose only extra file is it, with every option off, stays inert (`ModSet::counts`, MODS.md §4a).
 Values are stored as `Mods.<id>.<key>` exactly as before.
 
@@ -811,3 +828,63 @@ controls that change**, by the control's stable name:
   with `ui/text/own_text.json` in the mod's tree: `{"format": 1, "texts": {"General": {"ger":
   "Allgemeines"}}}` (language tags `ger eng fra spa ita rus pol`; only the entries that change;
   `ui_loader` registers it with the layouts; a bad file is logged and ignored).
+
+- A mod's whole UI is `ui/screens.json`, read by `sf_ui::mod_ui` and registered by `ui_loader` beside the layouts: screens of anchored, resolution-scaled elements (panels, buttons, labels, images, bars, lists, minimap, portrait, action grid, custom), with a `script` naming a Lua function of the mod (run in the mod's sandbox with an event handler's instruction budget) or one of the five HUD commands. The editor authors it under Assets, "Interface layouts", **Whole UI**, and `apps/editor/examples/ui-combined/` is the combined UI example.
+
+## 11. The mod repository
+
+**Design (settled 2026-12-20).** The browser lives in the setup
+programme (`apps/openforce-setup`); the game process stays offline and links no HTTP/TLS crate or
+`sf-fetch`/`sf-modrepo` (an xtask deny rule). The setup reads static signed files from
+repositories: a signed `root.json` chain (3 root holders, threshold 2), a signed `index.json`
+(new mods reviewed, updates by the pinned author key auto-merge, D3) and `revoked.json`, with
+mod packages as existing `.ofpak` files plus an outer SHA-256 and author release signatures.
+Network is off until the player enables "Online mod browsing" (D4); changes apply immediately where
+safe — a new campaign or map pack is hot-added in the running game at the menu — otherwise on
+restart via "Restart now" (D5, N4, N5). A LAN mod mismatch refuses the join with `Refusal::Mods`
+and writes a handover list the setup resolves only from verified repositories, offering any missing
+repository explicitly (N1, D10, D12, D19).
+
+The engine signs and verifies all of it: signed documents and parser bounds, the `.repo/` layout and
+files, trust, TOFU pins, rotation and revocation, refresh, download, verify, transactions, apply and
+the hot classification, the `ModList` message, handover file and relaunch protocol, and privacy.
+The minisign crates were verified on crates.io and docs.rs on 2026-12-20: `minisign-verify` 0.3.2
+(MIT, zero dependencies, verification) and `minisign` 0.11.0 (MIT, signing for sfkit and the editor
+only; pass `KeyAlgorithm::Ed25519`, because its default is SLH-DSA); the multi-signature root layout
+(one 4-line minisign box per holder concatenated) is ours.
+
+**Status: the repository engine, setup browser pages and the game's parts are in, but no public
+repository is live yet.** `crates/sf-modrepo` (layer 7) holds the signed-document parsers and
+bounds, the threshold minisign verification, the trust store, the resolver (including exact handover
+plans), download orchestration with mirror fallback, the package verification, the transaction
+driver over `sf_mod::txn`, the apply-mode decision, rollback, pin, cache collection and bundles;
+`sf_mod::{repo_state, txn, handover, apply}` is its file-only core. `sfkit mods.repo.*` is the
+command-line front over it. The setup's browser pages and the game's thin parts (Mods page button,
+apply banner, hot-add, LAN warning, `--join-lan`) build on the existing setup Mods page in section
+9. GitHub and the root-key ceremony are parked for now; Steam Workshop works instead.
+
+| `sfkit` command | what it does |
+|---|---|
+| `mods.repo.keygen` | a throwaway Ed25519 minisign key pair (public box + optionally encrypted secret box) under the run directory |
+| `mods.repo.sign` | sign one file; the box is appended to its `.minisig`, so several holders can sign one root |
+| `mods.repo.verify` | verify a `.minisig` against a public key, reporting the key id |
+| `mods.repo.release-json` | a built `.ofpak` to a signed index release entry (outer SHA-256, mod hash, the six-line statement) |
+| `mods.repo.index-check` | parse `index.json` under every bound and report counts and dropped entries |
+| `mods.repo.index-build` | validate and normalise an index document |
+| `mods.repo.index-sign` | append one index-role signature to `index.json.minisig` |
+| `mods.repo.root-new` | write and validate a `root.json` |
+| `mods.repo.root-sign` | append one root-role signature to `root.json.minisig` |
+| `mods.repo.root-verify` | verify a stored repository folder's root chain and index signature |
+| `mods.repo.repo-add` | add a repository by URL after verifying and pinning its root |
+| `mods.repo.repo-remove`, `mods.repo.repo-list` | manage and show the trust store's repositories |
+| `mods.repo.refresh` | walk the root chain, verify and store the index and revoked documents |
+| `mods.repo.search` | query the stored verified indexes (no network) |
+| `mods.repo.install`, `mods.repo.update` | resolve, verify signatures and pins, download and verify, classify hot or restart, apply (or prepare) the transaction |
+| `mods.repo.remove`, `mods.repo.rollback`, `mods.repo.pin` | one transaction each over the mods folder |
+| `mods.repo.recover` | undo an interrupted transaction |
+| `mods.repo.handover-show`, `mods.repo.handover-apply` | read the LAN handover list, diff it, build and apply the exact plan |
+| `mods.repo.gc`, `mods.repo.bundle-export`, `mods.repo.bundle-import` | cache collection and offline bundles |
+| `mods.repo.originals-hashlist` | the SHA-256 list of a folder of original files (the index CI's copyright check) |
+
+The network commands take a `loopback` switch for the test harness only: it permits plain
+`http://` to `127.0.0.1` (the fixture mirror), and a released build never turns it on.

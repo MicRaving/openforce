@@ -2,6 +2,8 @@
 # enough to judge them - the night ground pools (RENDER-02-14: the pool's height once per
 # light), the summoning fountain's loop (EFFECT-01-17) and the fall dust's loop (DESTRUCT-01).
 # Borderless fullscreen; each state holds 20 s or more.
+# owner-review: night ground pools and the fall dust loop
+# no check: night pools and the dust loop are pixels only.
 set covers render
 set windowmode borderless
 set autostart on

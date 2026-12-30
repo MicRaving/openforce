@@ -1,0 +1,41 @@
+# musicregion123: region/location music from the avatar position (SOUND-01-28).
+# The engine feeds the avatar's cell to SndSetAvatarPosition every frame (0x005BCEA0 from
+# CAppSound::Trigger 0x005BF530) and SndGetLocationTrack picks the SndDefineLocationTrack
+# circle containing it. Greyfell's Sharrowdale circles (SndTracks.lua:593-597) sit at
+# x = 425, y = 160..310, radius 45, opener 95, loop 10. The hero is put just west of the
+# circle (outside: music.region is null), then walks east into it: the region state becomes
+# [95, 10]. Needs the mixer, so it plays in a --packed or direct run, not a silent suite run.
+# requires sound :: the director's region state exists only with a mixer
+set covers audio
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+# West of the circles: (365, 230) is 60 cells from (425, 230), outside every radius-45 row.
+setup hero_at 365 230
+setup vip
+key space
+wait 1s
+print hero
+print music
+expect music.region == null
+
+# Walk east into the circle (its west edge at this latitude is x = 380).
+pan_to cell 425 230
+rclick cell 425 230
+wait_until music.region != null within 60s
+print music
+expect music.region == [95, 10]
+key space
+wait 1s
+capture region_music
+wait 2s
+print music

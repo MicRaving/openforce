@@ -51,7 +51,7 @@ wait_until phase == MainMenu within 30s
 wait 2f
 
 # The free game: the campaign autosave this run wrote is the newest character save, so the free
-# game opens its screen at once (owner 2026-12-02, UI-01-R26-netui29: no character load screen);
+# game opens its screen at once (owner 2026-12-02, UI-01-327: no character load screen);
 # Accept goes on to the stage.
 click button FreeGame
 wait_until phase == FreeGame within 90s
@@ -60,6 +60,6 @@ wait 1s
 expect lobby.stage == true
 capture stage_before_hero_choice
 
-# The stage no longer has the "predefined Avatar" button (UI-01-R26-netui29) and no control
+# The stage no longer has the "predefined Avatar" button (UI-01-327) and no control
 # opens the hero-choice page any more (docs/UNIMPLEMENTED.md); the free-game screens are proven
 # by `netui29_setup`, `netui29_nosave` and the `freegame_*` scenarios.

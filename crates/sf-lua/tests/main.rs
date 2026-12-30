@@ -23,6 +23,8 @@ mod call_cost;
 mod corpus;
 #[path = "corpus50.rs"]
 mod corpus50;
+#[path = "differential55.rs"]
+mod differential55;
 #[path = "dlc50.rs"]
 mod dlc50;
 #[path = "gds50.rs"]

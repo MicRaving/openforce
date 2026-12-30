@@ -1,5 +1,6 @@
 # cloth_r45_side: the avatar in the start robe seen from the side (the owner's unlegged.png view), HD on (review capture, not a golden).
 set covers render
+set retired suite243, covered elsewhere: cloth_r45_side_hdon lines 33-41: byte-identical goldens and explicit hdmodels on is hdon's default; cannot fail independently
 set window 1280 720
 set autostart on
 set speed 3

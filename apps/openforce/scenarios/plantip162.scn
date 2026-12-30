@@ -1,0 +1,79 @@
+# plantip162 (UI-01-333, tips170): a plan's tooltip in the window, in the original's lines
+# (0x009CF5F0, 0x009D8D40): its name with the player's count, what it requires, its cost - what is
+# missing red - then ours (life, workers, the stats block, the description). The same plan over
+# the bag, on the board and in the command row, first with nothing, then with the headquarters
+# and the goods.
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+# The load can take minutes on a busy machine.
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+setup hero_at 205 285
+key space
+wait 1s
+
+# The starter kit's plan board is not empty (RTS-01-17).
+expect rts.plan_rows != []
+# The human sawmill (building 5) needs the small headquarters (2); the armsman the forge (75) for
+# his iron and the master armory (19).
+setup item 265 1
+setup item 1259 1
+
+key i
+wait 1s
+click charwin page plans
+wait 20f
+move charwin bag 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Requires: [red Small Headquarters]
+expect ui.tip_lines contains Resources: [red Wood 80,] [red Stone 20]
+capture sawmill_nothing
+move charwin bag 1
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Resources: [red Iron 70]
+expect ui.tip_lines contains Building: [red Forge,] [red Master Armory]
+capture armsman_nothing
+move charwin board building 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Resources: [red Wood 40]
+capture board_building_nothing
+
+# The headquarters under construction and complete, a forge without a worker, the goods.
+setup building 2 217 287 complete
+setup building 75 226 285 complete
+setup building 5 205 266
+setup stock wood 2000
+setup stock stone 2000
+setup stock iron 2000
+wait 1s
+move charwin bag 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Sawmill (0+1)
+expect ui.tip_lines contains Requires: Small Headquarters
+expect ui.tip_lines contains Resources: Wood 80, Stone 20
+capture sawmill_stock
+move charwin bag 1
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Resources: Iron 70
+expect ui.tip_lines contains Building: Forge [red (Not in use),] [red Master Armory]
+capture armsman_stock
+move charwin board building 0
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Resources: Wood 40
+capture board_building_stock
+expect errors.total == 0

@@ -88,6 +88,15 @@ pub fn tile_mix(tile: u8, entry: &[u8; 14], numbers: &[u8]) -> Vec<(Ground, f32)
     merged.into_iter().filter(|(_, w)| *w > 0.0).collect()
 }
 
+/// What a walker on such a mix treads on and its share of the mix (TRACES-01-2): the step's sound
+/// and the footprint both ask here.
+pub fn walked_ground(mix: &[(Ground, f32)]) -> Option<(sf_map::ground::Ground, f32)> {
+    sf_map::ground::Ground::of_mix(mix.iter().filter_map(|(ground, weight)| match ground {
+        Ground::Landscape(n) | Ground::LandscapeD(n) => Some((*n, *weight)),
+        Ground::Flat(_) | Ground::Water => None,
+    }))
+}
+
 fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }

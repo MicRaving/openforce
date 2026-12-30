@@ -277,7 +277,7 @@ impl Shell {
         arrival: sf_game::Cell,
         via: String,
     ) -> R<()> {
-        let travel = self.prepare_travel_to(platform, arrival, via)?;
+        let travel = self.prepare_travel_to(platform, arrival, via, false)?;
         // The frozen frame the shell already holds keeps the map visible; the old game goes so
         // the build worker starts from a clean process state.
         self.game = None;
@@ -345,12 +345,14 @@ impl Shell {
     /// (CAMPAIGN-01-09). No shell phase changes: the caller installs the travel — the plain
     /// travel at once, the cloak's pan already, so the build runs behind the flight
     /// (CAMPAIGN-01-20's loading ask). `Err` leaves the world untouched, and the plain travel
-    /// can take over.
+    /// can take over. `still_seen`: the map stays on the screen for the flight, so its base and
+    /// units are put back for the eye once the dump is taken.
     pub(super) fn prepare_travel_to(
         &mut self,
         platform: u32,
         arrival: sf_game::Cell,
         via: String,
+        still_seen: bool,
     ) -> R<Travel> {
         let tables = &self
             .boot
@@ -372,7 +374,7 @@ impl Shell {
             .map_title(platform)
             .unwrap_or_else(|| platform::map_stem(&file).replace('_', " "));
         // Take everything the old map's dump needs out of the running game under one borrow.
-        let (old_map, platform_no, script, host_scripts, fog, carry, not_kept) = {
+        let (old_map, platform_no, script, host_scripts, fog, carry, seen) = {
             let Some(game) = self.game.as_deref_mut() else {
                 return Err(err(ErrorKind::Schema, "no running map to leave"));
             };
@@ -380,25 +382,32 @@ impl Shell {
                 .hero_player()
                 .ok_or_else(|| err(ErrorKind::Schema, "no player's figure to move"))?;
             let script = game.script().map(|api| api.export_player_state());
-            // The avatar's slot, before the carry takes it: nothing the host keys by it goes into
-            // the map's dump (SAVE-01-R10). The figures the scripts made `NotPersistant` stay out
-            // of the dump too ("KillOnExit").
+            // The player leaves the map as the original has it (0x007270C0, CAMPAIGN-01-24): the
+            // stones are free, the base falls, the units go, and with them the living figures the
+            // scripts made `NotPersistant` ("KillOnExit", SAVE-01-R10). Every hate entry, job
+            // target, group, formation and spell that names one goes too: the dump never names a
+            // slot the next spawn can reuse (SAVE-01-R16).
             let not_kept = game
                 .script()
                 .map(|api| api.non_persistent_figures())
                 .unwrap_or_default();
-            let avatar_slot: Vec<u16> = game
-                .world_ref()
-                .avatar()
-                .into_iter()
-                .chain(not_kept.iter().map(|(slot, _)| *slot))
-                .collect();
+            let dropped = platform::not_kept_slots(game.world_ref(), &not_kept);
+            let seen = still_seen.then(|| game.world_ref().standing_picture(player));
+            let sf_game::leave::Departure { carry, freed } = game
+                .world_for_script()
+                .leave_map(player, &dropped)
+                .ok_or_else(|| {
+                    err(
+                        ErrorKind::Schema,
+                        format!("player {player} has no avatar to move"),
+                    )
+                })?;
             // The host's machine table and run state (0x1770 plus the pump blob); a host that
             // cannot export it leaves the dump without scripts, and the revisit reruns the map's
             // scripts from their start instead of restoring the machines.
             let host_scripts =
                 game.script()
-                    .and_then(|api| match api.export_chunks_leaving(&avatar_slot) {
+                    .and_then(|api| match api.export_chunks_leaving(&freed) {
                         Ok(chunks) => Some(chunks),
                         Err(e) => {
                             eprintln!(
@@ -408,50 +417,25 @@ impl Shell {
                         }
                     });
             let fog = game.ui().and_then(|ui| ui.fog()).cloned();
-            // The figures the scripts made `NotPersistant` leave the world first, and with them
-            // every hate entry, job target, group, formation and spell that names them: the dump
-            // never names a slot the next spawn can reuse (SAVE-01-R16).
-            let dropped = platform::not_kept_slots(game.world_ref(), &not_kept);
-            game.world_for_script().drop_figures(&dropped);
-            let carry = game
-                .world_for_script()
-                .take_player_carry(player)
-                .ok_or_else(|| {
-                    err(
-                        ErrorKind::Schema,
-                        format!("player {player} has no avatar to move"),
-                    )
-                })?;
             let old_map = game.map_path().to_path_buf();
             let platform_no = game.world_for_script().platform;
-            (
-                old_map,
-                platform_no,
-                script,
-                host_scripts,
-                fog,
-                carry,
-                not_kept,
-            )
+            (old_map, platform_no, script, host_scripts, fog, carry, seen)
         };
         // The map being left keeps its dynamic state: the avatar and its companions are out of the
         // world by now and stay with the player database, so they are not in the dump
         // (CAMPAIGN-01-12).
         let mut lost: Vec<String> = Vec::new();
-        if let Some(line) = self.dump_map(&old_map, platform_no, host_scripts, fog, &not_kept) {
+        if let Some(line) = self.dump_map(&old_map, platform_no, host_scripts, fog) {
             self.note(format!("note: {line}"));
             lost.push(line);
         }
-        // The global build queue of the map being left waits for the player's return (ours).
-        let left_stem = platform::map_stem(&retail_map_path(&old_map));
-        match self.game.as_deref().map(Game::plan_record) {
-            Some(record) if !record.is_empty() => {
-                self.plan_stash.insert(left_stem, record);
-            }
-            _ => {
-                self.plan_stash.remove(&left_stem);
-            }
+        if let (Some(seen), Some(game)) = (seen, self.game.as_deref_mut()) {
+            game.world_for_script().show_again(seen);
         }
+        // The build queue of the map being left goes with the base it was for (ours). A queue an
+        // older save kept for a map lives until the player leaves that map again.
+        let left_stem = platform::map_stem(&retail_map_path(&old_map));
+        self.plan_stash.remove(&left_stem);
         let destination_stem = platform::map_stem(&file);
         let dump = self.dumps.get(&destination_stem).cloned();
         self.note(format!(
@@ -490,11 +474,10 @@ impl Shell {
         platform_no: u32,
         scripts: Option<sf_gamesave::scripts::ScriptChunks>,
         fog: Option<sf_game::fog::FogOfWar>,
-        not_kept: &[(u16, u16)],
     ) -> Option<String> {
         let since = Instant::now();
         let stem = platform::map_stem(&retail_map_path(map));
-        let outcome = self.capture_dump(map, platform_no, scripts, fog, not_kept);
+        let outcome = self.capture_dump(map, platform_no, scripts, fog);
         if let Ok(dump) = &outcome {
             self.note(format!(
                 "map dump: {} ({} chunks, {} script machines, fog {}, {} ms)",
@@ -516,7 +499,6 @@ impl Shell {
         platform_no: u32,
         scripts: Option<sf_gamesave::scripts::ScriptChunks>,
         fog: Option<sf_game::fog::FogOfWar>,
-        not_kept: &[(u16, u16)],
     ) -> R<PlatformDump> {
         let Some(game) = self.game.as_deref() else {
             return Err(err(ErrorKind::Schema, "no running map to dump"));
@@ -528,22 +510,17 @@ impl Shell {
             .boot
             .as_ref()
             .and_then(|boot| boot.catalogs.database.as_deref());
-        // The figures the scripts spawned `NotPersistant` do not stay on a map being left
-        // (SAVE-01-R10).
-        platform::capture_leaving(
-            Capture {
-                world: game.world_ref(),
-                doc: &doc,
-                database,
-                player: &self.player,
-                map_path: &map_path,
-                platform: platform_no,
-                avatar: None,
-                scripts,
-                fog,
-            },
-            not_kept,
-        )
+        platform::capture(Capture {
+            world: game.world_ref(),
+            doc: &doc,
+            database,
+            player: &self.player,
+            map_path: &map_path,
+            platform: platform_no,
+            avatar: None,
+            scripts,
+            fog,
+        })
         .map_err(|e| err(ErrorKind::Internal, format!("the platform dump: {e}")))
     }
 
@@ -624,6 +601,7 @@ impl Shell {
             target.platform,
             sf_game::Cell::new(target.x, target.y),
             format!("portal {}", change.portal_id),
+            true,
         ) {
             Ok(travel) => travel,
             Err(e) => {
@@ -683,7 +661,7 @@ impl Shell {
                     // its deep alpha, and the build — running since the pan began — finishes
                     // behind it. The travel and the worker are already in flight; the freeze
                     // only switches the shell's phase and waits the build's tail out.
-                    self.frozen_frame = Some(frame.clone());
+                    self.frozen_frame = Some(frame.kept());
                     self.cloak = Some(CloakLeg::Freeze);
                     // The old map's save session is not the new map's (CAMPAIGN-01-12); a save
                     // is refused mid-flight anyway.

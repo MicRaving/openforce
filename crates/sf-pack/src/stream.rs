@@ -207,6 +207,7 @@ pub fn pack_files(
     writer.write_all(&pool).map_err(werr)?;
 
     let mut records: Vec<EntryRecord> = Vec::with_capacity(named.len());
+    let mut heads: Vec<crate::polyglot::Head> = Vec::with_capacity(named.len());
     let mut report: Vec<PackedEntry> = Vec::with_capacity(named.len());
     let mut at = payload_offset;
     for ((name, input), (name_offset, name_length)) in named.iter().zip(name_slots) {
@@ -219,6 +220,7 @@ pub fn pack_files(
         }
         let mut hasher = Crc32::new();
         hasher.update(&bytes);
+        let crc = hasher.finish();
         let try_frame = bytes.len() >= MIN_COMPRESS_BYTES && !stored_by_extension(name);
         let frame = if try_frame {
             Some(
@@ -232,6 +234,19 @@ pub fn pack_files(
             Some(frame) if frame.len() < bytes.len() => (Compression::Zstd, frame),
             _ => (Compression::Stored, &bytes),
         };
+        // The ZIP local header stands before the payload; the record names the data
+        // (`crate::polyglot`), the same bytes `PackWriter` writes for the same entry.
+        let head = crate::polyglot::Head::new(
+            name.clone(),
+            compression,
+            crc,
+            payload.len() as u64,
+            bytes.len() as u64,
+            at,
+        );
+        let header = crate::polyglot::local_header(&head);
+        writer.write_all(&header).map_err(werr)?;
+        at += header.len() as u64;
         writer.write_all(payload).map_err(werr)?;
         records.push(EntryRecord {
             name_offset,
@@ -240,8 +255,9 @@ pub fn pack_files(
             payload_offset: at,
             stored_size: payload.len() as u64,
             original_size: bytes.len() as u64,
-            crc32: hasher.finish(),
+            crc32: crc,
         });
+        heads.push(head);
         report.push(PackedEntry {
             name: name.clone(),
             compression,
@@ -253,6 +269,10 @@ pub fn pack_files(
             return Err(PackError::Io("cancelled".to_string()));
         }
     }
+    // The ZIP central directory and end record follow the last payload (`crate::polyglot`).
+    let trailer = crate::polyglot::trailer(&heads, at);
+    writer.write_all(&trailer).map_err(werr)?;
+    at += trailer.len() as u64;
 
     let header = Header {
         version: PACK_VERSION,

@@ -244,6 +244,36 @@ impl Launcher {
         }
     }
 
+    /// Start the game with the join argument (the handover's relaunch into the lobby).
+    pub fn join(&mut self, root: &Path, address: &str) {
+        if self.playing.is_some() {
+            self.error = "the game is already running".to_string();
+            return;
+        }
+        if address.trim().is_empty() {
+            self.play(root);
+            return;
+        }
+        let game = game_path(root, sf_install::exe_dir().as_deref());
+        if !game.is_file() {
+            self.error = format!("{} is missing", game.display());
+            return;
+        }
+        match std::process::Command::new(&game)
+            .arg("--join-lan")
+            .arg(address.trim())
+            .current_dir(root)
+            .spawn()
+        {
+            Ok(child) => {
+                self.playing = Some(child);
+                self.status = format!("OpenForce is running, joining {address}");
+                self.error.clear();
+            }
+            Err(e) => self.error = format!("could not start {}: {e}", game.display()),
+        }
+    }
+
     /// Take what the game and the workers reported. Called once per frame. `install_running` is
     /// whether a setup run (an install or an import) is under way: the automatic apply waits for
     /// it, because the apply replaces the setup's own programmes and the setup would restart

@@ -174,7 +174,10 @@ mod tests {
             );
             checked += 1;
         }
-        println!("{checked} table(s) identical between the install and the corpus");
+        println!(
+            "{checked} table{} identical between the install and the corpus",
+            crate::ui::widgets::plural_suffix(checked)
+        );
         assert!(checked >= 1, "no table was found in both trees");
     }
 
@@ -254,8 +257,10 @@ mod tests {
                 .map(|(key, _)| *key)
                 .collect();
             println!(
-                "{name}: {shared} shared row(s) identical, {} row(s) only in the text {}",
+                "{name}: {shared} shared row{} identical, {} row{} only in the text {}",
+                crate::ui::widgets::plural_suffix(shared),
                 extra.len(),
+                crate::ui::widgets::plural_suffix(extra.len()),
                 if extra.is_empty() {
                     String::new()
                 } else {
@@ -267,12 +272,21 @@ mod tests {
                 // modding kit's export after the pak was built.
                 assert_eq!(extra.len(), 23, "{name}: the extra rows are measured at 23");
             } else {
-                assert!(extra.is_empty(), "{name}: {} extra row(s)", extra.len());
+                assert!(
+                    extra.is_empty(),
+                    "{name}: {} extra row{}",
+                    extra.len(),
+                    crate::ui::widgets::plural_suffix(extra.len())
+                );
             }
             compared += 1;
             rows += shared;
         }
-        println!("{compared} table(s), {rows} row(s) identical between text and bytecode");
+        println!(
+            "{compared} table{}, {rows} row{} identical between text and bytecode",
+            crate::ui::widgets::plural_suffix(compared),
+            crate::ui::widgets::plural_suffix(rows)
+        );
         assert!(compared >= 1, "no table could be compared");
     }
 

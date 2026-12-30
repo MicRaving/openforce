@@ -84,6 +84,13 @@ macro_rules! bin {
 /// The registry: package -> heavy binaries. Kept honest by `registry_matches_the_sources`.
 pub const REGISTRY: &[HeavyBin] = &[
     bin!(
+        "sf-modrepo",
+        "crates/sf-modrepo",
+        Target::Test("all"),
+        "crates/sf-modrepo/tests/fuzz.rs",
+        ["fuzz::seeded_fuzz_100k_never_panics"]
+    ),
+    bin!(
         "sfkit",
         "apps/sfkit",
         Target::Lib("sfkit"),
@@ -132,11 +139,26 @@ pub const REGISTRY: &[HeavyBin] = &[
         ["packs::tests::the_owners_real_uploads_are_recognised_and_placed"]
     ),
     bin!(
+        "openforce-setup",
+        "apps/openforce-setup",
+        Target::Bin("openforce-setup"),
+        "apps/openforce-setup/src/tools.rs",
+        ["tools::tests::real_tools_download_through_the_setup"]
+    ),
+    bin!(
         "sf-mod",
         "crates/sf-mod",
         Target::Test("real_overhaul_scripts"),
         "crates/sf-mod/tests/real_overhaul_scripts.rs",
         ["the_overhauls_scripts"]
+    ),
+    // L0's seeded handover fuzz; the registry self-check finds every `heavy:` ignore.
+    bin!(
+        "sf-mod",
+        "crates/sf-mod",
+        Target::Test("all"),
+        "crates/sf-mod/tests/handover.rs",
+        ["handover::seeded_mutation_of_a_handover_never_panics_long"]
     ),
     bin!(
         "sf-net",
@@ -302,6 +324,13 @@ pub const REGISTRY: &[HeavyBin] = &[
         ]
     ),
     bin!(
+        "sf-meshhd",
+        "crates/sf-meshhd",
+        Target::Lib("smooth"),
+        "crates/sf-meshhd/src/smooth.rs",
+        ["smooth::tests::every_figure_gets_the_surface"]
+    ),
+    bin!(
         "sf-scriptapi",
         "crates/sf-scriptapi",
         Target::Test("quest_solve_survey"),
@@ -314,6 +343,27 @@ pub const REGISTRY: &[HeavyBin] = &[
         Target::Test("rts_worker_places"),
         "crates/sf-game/tests/rts_worker_places.rs",
         ["survey_site_fill"]
+    ),
+    bin!(
+        "sf-game",
+        "crates/sf-game",
+        Target::Test("all"),
+        "crates/sf-game/tests/mirror_battle.rs",
+        ["mirror_battle::archers_and_mages_against_swordsmen_in_numbers"]
+    ),
+    bin!(
+        "sf-game",
+        "crates/sf-game",
+        Target::Lib("sf_game"),
+        "crates/sf-game/src/battle.rs",
+        ["battle::tests::battle_index_bench_prints_old_vs_new_per_pass"]
+    ),
+    bin!(
+        "sf-game",
+        "crates/sf-game",
+        Target::Lib("sf_game"),
+        "crates/sf-game/src/map.rs",
+        ["map::tests::water_guard_sweep_over_shipped_and_retail_maps"]
     ),
     bin!(
         "sf-io",
@@ -358,6 +408,16 @@ pub const REGISTRY: &[HeavyBin] = &[
         "crates/sf-audio/tests/census.rs",
         ["the_loose_file_census_decodes_every_file"],
         ["the_full_pak_census_decodes_every_payload"]
+    ),
+    bin!(
+        "sf-render",
+        "crates/sf-render",
+        Target::Test("all"),
+        "crates/sf-render/tests/buildup_parts.rs",
+        [
+            "buildup_parts::the_census_of_every_kind",
+            "buildup_parts::the_sheets_of_every_kind"
+        ]
     ),
     bin!(
         "sf-render",
@@ -764,13 +824,14 @@ mod tests {
     #[test]
     fn an_sf_render_change_owes_the_render_binary_not_the_dependents() {
         let rows = owed(&p(&["crates/sf-render\\src\\video.rs"]), REGISTRY);
-        // sf-render's own heavy binaries (the r67 spell-light survey and the video pixels), no
-        // dependent's.
+        // sf-render's own heavy binaries (cloth collision, the effects and buildup censuses and
+        // the video pixels), no dependent's.
         assert_eq!(
             labels(&rows),
             vec![
                 "sf-render/cloth_collision".to_string(),
                 "sf-render/effects_corpus".to_string(),
+                "sf-render/buildup_parts".to_string(),
                 "sf-render/video_pixels".to_string()
             ]
         );

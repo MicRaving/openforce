@@ -608,8 +608,8 @@ fn put_half(raw: &mut [u8], at: usize, v: u16) {
     }
 }
 
-/// The Attack record's fields: the enemy byte at 0, the target words at 4 and 8 (draft: the
-/// target is taken to be the words 0x0077B150 sets from its last argument), the area at 16.
+/// The Attack record's fields: the enemy byte at 0, the pre-set point dwords at 4 and 8 (the
+/// last argument of 0x0077B150, AI-01-52), the area at 16.
 const ATTACK_TARGET_X: usize = 4;
 const ATTACK_TARGET_Y: usize = 8;
 const ATTACK_AREA: usize = 16;
@@ -623,15 +623,15 @@ fn activity_image(a: &Activity) -> ActivityImage {
         Activity::Attack {
             enemy,
             area,
-            target,
+            preset,
             record,
         } => {
             let mut raw = *record;
             if let Some(b) = raw.first_mut() {
                 *b = *enemy;
             }
-            put_word(&mut raw, ATTACK_TARGET_X, u32::from(target.x));
-            put_word(&mut raw, ATTACK_TARGET_Y, u32::from(target.y));
+            put_word(&mut raw, ATTACK_TARGET_X, u32::from(preset.x));
+            put_word(&mut raw, ATTACK_TARGET_Y, u32::from(preset.y));
             for (i, v) in area_words(*area).into_iter().enumerate() {
                 put_half(&mut raw, ATTACK_AREA + 2 * i, v);
             }
@@ -690,7 +690,7 @@ fn activity_of(a: &ActivityImage, world_rng: bool) -> Activity {
             Activity::Attack {
                 enemy: raw.first().copied().unwrap_or(0),
                 area: area_of(area),
-                target: Cell::new(
+                preset: Cell::new(
                     word_at(raw, ATTACK_TARGET_X) as u16,
                     word_at(raw, ATTACK_TARGET_Y) as u16,
                 ),
@@ -1525,5 +1525,141 @@ mod tests {
         loaded.load_ai(&short).unwrap();
         assert!(loaded.computer_seats().is_empty());
         assert!(!loaded.is_free_game());
+    }
+
+    /// Item 6 (rules174): the battle check reads the stored sight lists (SIM171-OPEN). A save's
+    /// payload must carry them so a loaded world's fight continues equal to the live one; without
+    /// the trailer's list section the loaded world's lists would stay empty until each figure's
+    /// next look (up to `sim.sight_stride` = 16 ticks) and a fight's candidates would differ.
+    #[test]
+    fn sight_lists_survive_a_load_and_a_running_fight_continues_equal() {
+        use crate::battle::{BattleRules, RaceBattle};
+        use crate::figure::KIND_UNIT;
+        use crate::job::{job_flags, JobId, JobTable};
+        use crate::map::MapGrid;
+        use crate::world::GridPlanner;
+        use crate::Figure;
+
+        let row = |faction| RaceBattle {
+            faction,
+            vis_day: 20,
+            vis_night: 20,
+            hear_range: 3,
+            aggro_range: 50,
+            blunt: 100,
+            slash: 100,
+            ..RaceBattle::default()
+        };
+        let rules = BattleRules::from_rows(
+            &[(1, row(1)), (2, row(2))],
+            &[((1, 2), -100), ((2, 1), -100), ((1, 1), 100), ((2, 2), 100)],
+        );
+        let build = || {
+            let jobs = JobTable::from_millis(&[
+                (JobId::WARRIOR_NOTHING, 500),
+                (JobId::HIT_TARGET, 1300),
+                (JobId::GOTO, 100),
+                (JobId::HUNT_TARGET, 100),
+            ]);
+            let mut w = World::new(MapGrid::flat(64), jobs);
+            w.set_battle_rules(rules.clone());
+            let mk = |owner, race, x, y| {
+                let mut f = Figure {
+                    owner,
+                    race,
+                    cell: Cell::new(x, y),
+                    ..Figure::default()
+                };
+                f.stats.life.base = 100;
+                f.stats.strength.base = 50;
+                f.stats.dexterity.base = 50;
+                f.stats.agility.base = 10;
+                f.level = 5;
+                f.melee = crate::figure::Weapon {
+                    min_damage: 5,
+                    max_damage: 9,
+                    min_range: 1,
+                    max_range: 1,
+                    speed: 100,
+                    ..Default::default()
+                };
+                f.job.id = JobId::WARRIOR_NOTHING;
+                f.job.flags = job_flags::CHECK_BATTLE;
+                f.job.task = KIND_UNIT;
+                f
+            };
+            // Hero 9 (player) against beast 5 with its friend 6 beside it.
+            w.insert(9, mk(1, 1, 20, 20));
+            w.insert(5, mk(0, 2, 21, 20));
+            w.insert(6, mk(0, 2, 22, 20));
+            w
+        };
+        let mut planner = GridPlanner;
+        let mut live = build();
+        let mut loaded = build();
+        let mut running = false;
+        for _ in 0..200 {
+            live.step(&mut planner);
+            loaded.step(&mut planner);
+            let fighting = matches!(
+                live.figure(5).unwrap().job.id,
+                JobId::HIT_TARGET | JobId::HUNT_TARGET
+            ) && live.figure(9).unwrap().stats.life.current() < 100;
+            if fighting
+                && !live.ai.sight.seen_by(5).is_empty()
+                && !live.ai.sight.friends_of(5).is_empty()
+            {
+                running = true;
+                break;
+            }
+        }
+        assert!(
+            running,
+            "a fight is running and the beast's sight lists are filled: beast job {:?}, hero job {:?}, hero life {}, seen {:?}, friends {:?}, tick {}; beast target {:?} countdown {} anim {} action {}; hero target {:?} countdown {} anim {} action {}",
+            live.figure(5).unwrap().job.id,
+            live.figure(9).unwrap().job.id,
+            live.figure(9).unwrap().stats.life.current(),
+            live.ai.sight.seen_by(5),
+            live.ai.sight.friends_of(5),
+            live.tick,
+            live.figure(5).unwrap().job.target,
+            live.figure(5).unwrap().countdown,
+            live.figure(5).unwrap().anim_length,
+            live.figure(5).unwrap().job.action_type,
+            live.figure(9).unwrap().job.target,
+            live.figure(9).unwrap().countdown,
+            live.figure(9).unwrap().anim_length,
+            live.figure(9).unwrap().job.action_type,
+        );
+        let payload = live.ai_save_payload();
+        // A loaded world as if the lists had started empty, then the load from the payload.
+        loaded.ai.sight = crate::ai::SightLists::default();
+        loaded.load_ai(&payload).unwrap();
+        assert_eq!(
+            loaded.ai.sight, live.ai.sight,
+            "the trailer restores the sight lists"
+        );
+        assert!(!loaded.ai.sight.seen_by(5).is_empty());
+        assert!(!loaded.ai.sight.friends_of(5).is_empty());
+        assert_eq!(
+            loaded.sync_hash(),
+            live.sync_hash(),
+            "the loaded world equals the live one with the fight running"
+        );
+        let mut low_life = 0;
+        for t in 0..60 {
+            live.step(&mut planner);
+            loaded.step(&mut planner);
+            if live.figure(9).unwrap().stats.life.current() < 100 {
+                low_life += 1;
+            }
+            assert_eq!(
+                loaded.sync_hash(),
+                live.sync_hash(),
+                "tick {t}: the fight continues equal"
+            );
+            assert_eq!(loaded.ai.sight, live.ai.sight);
+        }
+        assert!(low_life > 0, "the fight goes on after the load");
     }
 }

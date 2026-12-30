@@ -1,0 +1,419 @@
+# buildall193 live review (owner 2026-12-25: all races, the new look as default). Borderless, wall
+# clock, about ten minutes. Per race three buildings go up at once: a small one on the left, the
+# large headquarters behind, a tower or the tallest one on the right; first from the play camera,
+# from half the headquarters' work on closer; then all three are torn down.
+# Judge: ground up, walls before the roof, nothing in the air, moving parts (cranes, blades) last,
+# no jump when the finished house takes over, the debris with the house's own texture.
+# owner-review: every race's buildings assembled in parts and falling (DESTRUCT-01-BUILDUP)
+set covers rts,render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 6
+setup peace
+# the map's villagers strike the dark races' sites (RACE-01-10 bit 5) and come back when killed
+setup alone
+setup reveal all
+buildparts on
+setup hero_at 176 300
+key space
+wait 1s
+weather clear
+hour 11
+
+# ---- human: 4, 3, 14 ----
+speed 1
+setup clear_workers
+setup building 3 200 270
+setup building 4 190 287
+setup building 14 211 287
+setup building_damage 3 0
+setup building_damage 4 0
+setup building_damage 14 0
+setup worker 1 1 194 278
+setup worker 1 1 195 279
+setup worker 1 1 196 278
+setup worker 1 1 197 279
+setup worker 1 1 198 278
+setup worker 1 1 199 279
+setup worker 1 1 200 278
+setup worker 1 1 201 279
+setup worker 1 1 202 278
+setup worker 1 1 203 279
+setup worker 1 1 204 278
+setup worker 1 1 205 279
+setup worker 1 1 188 291
+setup worker 1 1 189 291
+setup worker 1 1 190 291
+setup worker 1 1 208 291
+setup worker 1 1 209 291
+setup worker 1 1 210 291
+setup worker 1 1 211 291
+setup worker 1 1 212 291
+setup worker 1 1 186 293
+setup worker 1 1 187 293
+setup worker 1 1 188 293
+setup worker 1 1 189 293
+setup worker 1 1 190 293
+setup worker 1 1 208 293
+setup worker 1 1 209 293
+setup worker 1 1 210 293
+setup worker 1 1 211 293
+setup worker 1 1 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture human_start
+wait 14s
+capture human_20s
+wait_until rts.complete.4 >= 1 within 200s
+wait_until rts.complete.14 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.3 >= 1 within 200s
+wait 3s
+capture human_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 4
+wait 1s
+setup fell 14
+wait 1s
+setup fell 3
+wait 2s
+capture human_fall
+wait 4s
+view off
+
+# ---- dwarf: 44, 43, 51 ----
+speed 1
+setup clear_workers
+setup building 43 200 270
+setup building 44 190 287
+setup building 51 211 287
+setup building_damage 43 0
+setup building_damage 44 0
+setup building_damage 51 0
+setup worker 1 2 194 278
+setup worker 1 2 195 279
+setup worker 1 2 196 278
+setup worker 1 2 197 279
+setup worker 1 2 198 278
+setup worker 1 2 199 279
+setup worker 1 2 200 278
+setup worker 1 2 201 279
+setup worker 1 2 202 278
+setup worker 1 2 203 279
+setup worker 1 2 204 278
+setup worker 1 2 205 279
+setup worker 1 2 188 291
+setup worker 1 2 189 291
+setup worker 1 2 190 291
+setup worker 1 2 208 291
+setup worker 1 2 209 291
+setup worker 1 2 210 291
+setup worker 1 2 211 291
+setup worker 1 2 212 291
+setup worker 1 2 186 293
+setup worker 1 2 187 293
+setup worker 1 2 188 293
+setup worker 1 2 189 293
+setup worker 1 2 190 293
+setup worker 1 2 208 293
+setup worker 1 2 209 293
+setup worker 1 2 210 293
+setup worker 1 2 211 293
+setup worker 1 2 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture dwarf_start
+wait 14s
+capture dwarf_20s
+wait_until rts.complete.44 >= 1 within 200s
+wait_until rts.complete.51 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.43 >= 1 within 200s
+wait 3s
+capture dwarf_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 44
+wait 1s
+setup fell 51
+wait 1s
+setup fell 43
+wait 2s
+capture dwarf_fall
+wait 4s
+view off
+
+# ---- elf: 28, 22, 199 ----
+speed 1
+setup clear_workers
+setup building 22 200 270
+setup building 28 190 287
+setup building 199 211 287
+setup building_damage 22 0
+setup building_damage 28 0
+setup building_damage 199 0
+setup worker 1 3 194 278
+setup worker 1 3 195 279
+setup worker 1 3 196 278
+setup worker 1 3 197 279
+setup worker 1 3 198 278
+setup worker 1 3 199 279
+setup worker 1 3 200 278
+setup worker 1 3 201 279
+setup worker 1 3 202 278
+setup worker 1 3 203 279
+setup worker 1 3 204 278
+setup worker 1 3 205 279
+setup worker 1 3 188 291
+setup worker 1 3 189 291
+setup worker 1 3 190 291
+setup worker 1 3 208 291
+setup worker 1 3 209 291
+setup worker 1 3 210 291
+setup worker 1 3 211 291
+setup worker 1 3 212 291
+setup worker 1 3 186 293
+setup worker 1 3 187 293
+setup worker 1 3 188 293
+setup worker 1 3 189 293
+setup worker 1 3 190 293
+setup worker 1 3 208 293
+setup worker 1 3 209 293
+setup worker 1 3 210 293
+setup worker 1 3 211 293
+setup worker 1 3 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture elf_start
+wait 14s
+capture elf_20s
+wait_until rts.complete.28 >= 1 within 200s
+wait_until rts.complete.199 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.22 >= 1 within 200s
+wait 3s
+capture elf_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 28
+wait 1s
+setup fell 199
+wait 1s
+setup fell 22
+wait 2s
+capture elf_fall
+wait 4s
+view off
+
+# ---- troll: 77, 76, 202 ----
+speed 1
+setup clear_workers
+setup building 76 200 270
+setup building 77 218 269
+setup building 202 190 287
+setup building_damage 76 0
+setup building_damage 77 0
+setup building_damage 202 0
+setup worker 1 4 194 278
+setup worker 1 4 195 279
+setup worker 1 4 196 278
+setup worker 1 4 197 279
+setup worker 1 4 198 278
+setup worker 1 4 199 279
+setup worker 1 4 200 278
+setup worker 1 4 201 279
+setup worker 1 4 202 278
+setup worker 1 4 203 279
+setup worker 1 4 204 278
+setup worker 1 4 205 279
+setup worker 1 4 188 291
+setup worker 1 4 189 291
+setup worker 1 4 190 291
+setup worker 1 4 208 291
+setup worker 1 4 209 291
+setup worker 1 4 210 291
+setup worker 1 4 211 291
+setup worker 1 4 212 291
+setup worker 1 4 186 293
+setup worker 1 4 187 293
+setup worker 1 4 188 293
+setup worker 1 4 189 293
+setup worker 1 4 190 293
+setup worker 1 4 208 293
+setup worker 1 4 209 293
+setup worker 1 4 210 293
+setup worker 1 4 211 293
+setup worker 1 4 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture troll_start
+wait 14s
+capture troll_20s
+wait_until rts.complete.77 >= 1 within 200s
+wait_until rts.complete.202 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.76 >= 1 within 200s
+wait 3s
+capture troll_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 77
+wait 1s
+setup fell 202
+wait 1s
+setup fell 76
+wait 2s
+capture troll_fall
+wait 4s
+view off
+
+# ---- orc: 61, 60, 71 ----
+speed 1
+setup clear_workers
+setup building 60 200 270
+setup building 61 190 287
+setup building 71 211 287
+setup building_damage 60 0
+setup building_damage 61 0
+setup building_damage 71 0
+setup worker 1 5 194 278
+setup worker 1 5 195 279
+setup worker 1 5 196 278
+setup worker 1 5 197 279
+setup worker 1 5 198 278
+setup worker 1 5 199 279
+setup worker 1 5 200 278
+setup worker 1 5 201 279
+setup worker 1 5 202 278
+setup worker 1 5 203 279
+setup worker 1 5 204 278
+setup worker 1 5 205 279
+setup worker 1 5 188 291
+setup worker 1 5 189 291
+setup worker 1 5 190 291
+setup worker 1 5 208 291
+setup worker 1 5 209 291
+setup worker 1 5 210 291
+setup worker 1 5 211 291
+setup worker 1 5 212 291
+setup worker 1 5 186 293
+setup worker 1 5 187 293
+setup worker 1 5 188 293
+setup worker 1 5 189 293
+setup worker 1 5 190 293
+setup worker 1 5 208 293
+setup worker 1 5 209 293
+setup worker 1 5 210 293
+setup worker 1 5 211 293
+setup worker 1 5 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture orc_start
+wait 14s
+capture orc_20s
+wait_until rts.complete.61 >= 1 within 200s
+wait_until rts.complete.71 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.60 >= 1 within 200s
+wait 3s
+capture orc_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 61
+wait 1s
+setup fell 71
+wait 1s
+setup fell 60
+wait 2s
+capture orc_fall
+wait 4s
+view off
+
+# ---- darkelf: 88, 87, 197 ----
+speed 1
+setup clear_workers
+setup building 87 200 270
+setup building 88 190 287
+setup building 197 211 287
+setup building_damage 87 0
+setup building_damage 88 0
+setup building_damage 197 0
+setup worker 1 6 194 278
+setup worker 1 6 195 279
+setup worker 1 6 196 278
+setup worker 1 6 197 279
+setup worker 1 6 198 278
+setup worker 1 6 199 279
+setup worker 1 6 200 278
+setup worker 1 6 201 279
+setup worker 1 6 202 278
+setup worker 1 6 203 279
+setup worker 1 6 204 278
+setup worker 1 6 205 279
+setup worker 1 6 188 291
+setup worker 1 6 189 291
+setup worker 1 6 190 291
+setup worker 1 6 208 291
+setup worker 1 6 209 291
+setup worker 1 6 210 291
+setup worker 1 6 211 291
+setup worker 1 6 212 291
+setup worker 1 6 186 293
+setup worker 1 6 187 293
+setup worker 1 6 188 293
+setup worker 1 6 189 293
+setup worker 1 6 190 293
+setup worker 1 6 208 293
+setup worker 1 6 209 293
+setup worker 1 6 210 293
+setup worker 1 6 211 293
+setup worker 1 6 212 293
+pan_to cell 200 280
+move px 60 330
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 6s
+print rts.construction
+capture darkelf_start
+wait 14s
+capture darkelf_20s
+wait_until rts.complete.88 >= 1 within 200s
+wait_until rts.complete.197 >= 1 within 200s
+view 290.0,37.0,366.0,280.5,26.5,386.0
+wait_until rts.complete.87 >= 1 within 200s
+wait 3s
+capture darkelf_done
+view 280.0,58.0,346.0,280.0,24.5,381.0
+wait 1s
+setup fell 88
+wait 1s
+setup fell 197
+wait 1s
+setup fell 87
+wait 2s
+capture darkelf_fall
+wait 4s
+view off

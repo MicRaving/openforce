@@ -415,8 +415,8 @@ fn the_world_difficulty_drives_the_hit_context_and_the_monster_bonus() {
 }
 
 /// RACE-01-19: the Ghost of the Forest — a race-3 (elf) figure of a hero-like job kind (9..=12)
-/// with ten trees within fifteen cells carries FOREST_SPIRIT, and a covered unit under it takes
-/// three quarters of a blow.
+/// with ten trees within fifteen cells carries FOREST_SPIRIT, and a figure under it, whatever its
+/// unit, takes three quarters of any damage, a spell's included (0x006F4A57).
 #[test]
 fn the_ghost_of_the_forest_needs_ten_trees() {
     let mut world = sf_game::World::new(
@@ -445,25 +445,29 @@ fn the_ghost_of_the_forest_needs_ten_trees() {
     world.forest_spirit_pass();
     let mut f = world.figure(1).cloned().unwrap();
     assert!(!f.has_flag(sf_game::figure::figure_flags::FOREST_SPIRIT));
-    // The tenth tree: the flag comes on, and the covered unit's blow is cut to 75 %.
+    // The tenth tree: the flag comes on, and every damage is cut to 75 %.
     world.rts.objects.resources.insert(20, tree(30, 25));
     world.forest_spirit_pass();
     f = world.figure(1).cloned().unwrap();
     assert!(f.has_flag(sf_game::figure::figure_flags::FOREST_SPIRIT));
     assert_eq!(world.forest_spirit_damage(&f, 100), 75);
+    // An elf outside the six units of the mana rule, hit by a spell and by a blow.
+    if let Some(elf) = world.figure_mut(1) {
+        elf.unit_id = 10;
+        elf.stats.life.base = 1000;
+    }
+    world.deal_spell_damage(0, 1, 100, false);
+    assert_eq!(world.figure(1).unwrap().stats.life.used, 75);
+    world.deal_damage(0, 1, 100);
+    assert_eq!(world.figure(1).unwrap().stats.life.used, 150);
     // A tree beyond the radius does not count: remove one inside and the flag drops.
     world.rts.objects.resources.remove(&20);
     world.rts.objects.resources.insert(21, tree(60, 60));
     world.forest_spirit_pass();
     f = world.figure(1).cloned().unwrap();
     assert!(!f.has_flag(sf_game::figure::figure_flags::FOREST_SPIRIT));
-    // An uncovered unit (a human) is never reduced even with the flag.
-    let mut human = Figure {
-        unit_id: 10,
-        ..f.clone()
-    };
-    human.flags |= sf_game::figure::figure_flags::FOREST_SPIRIT;
-    assert_eq!(world.forest_spirit_damage(&human, 100), 100);
+    // Without the flag nothing is taken off.
+    assert_eq!(world.forest_spirit_damage(&f, 100), 100);
 }
 
 /// RACE-01-24: the orcs' drummers (units 553 and 1249) carry War Cry (spell 1607, line 148) in

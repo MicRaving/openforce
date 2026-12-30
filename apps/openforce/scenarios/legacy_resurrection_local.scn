@@ -1,0 +1,46 @@
+# legacy_resurrection_local (MOD-02-50, -56): the owner's real Resurrection 3.0, unpacked and
+# mounted as it is - no conversion, no sfmod.json - through a directory junction (3.8 GB are
+# never copied). Local only: it needs the download, and its captures are not goldens (the run
+# reads the owner's own download, which no other machine has). The command below creates the
+# junction once; `# requires` skips the run where the download is absent.
+# requires file:D:/Downloads/SpellForce_Resurrection_3.0 :: the owner's unpacked Resurrection 3.0
+# prepare cargo test -p openforce --test overhaul_variant generate_resurrection_junction -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/legacy/resurrection_root
+set covers ui,campaign
+set window 1280 720
+set intro off
+set speed 6
+set timeout 3600
+
+wait_until phase == MainMenu within 120s
+click button CustomCampaigns
+wait_until custom_list == true within 120s
+expect custom_legacy contains "SpellForce Resurrection"
+click button Select(0)
+wait 10f
+capture resurrection_list
+
+# A new Order game from Custom Campaigns: the pre-game flow over the 3.0 database.
+click button Start
+wait_until phase == PreGame within 300s
+expect variant.id == "spellforce-resurrection"
+expect variant.legacy == true
+click button NewCharacter
+wait_until phase == CharCreate within 30s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == Loading within 180s
+wait_until phase == InGame within 1200s
+
+# Greyfell, then 60 s of play. Escape skips the opening cutscene (the game runs the sim ahead
+# until it ends), so a long opening does not eat the scenario's time limit.
+wait_until cutscene == true within 240s
+speed 12
+key escape
+wait_until cutscene == false within 180s
+setup select_hero
+speed 6
+wait 60s
+capture resurrection_greyfell

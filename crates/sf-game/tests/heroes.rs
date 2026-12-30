@@ -354,6 +354,8 @@ fn a_hero_is_summoned_fights_dies_and_comes_again() {
     let ac = world.figure(avatar).unwrap().cell;
     let spot = world.stand_near(avatar, Cell::new(ac.x, ac.y + 2));
     let wolf2 = world.spawn_unit(&units, 750, spot, 0, 0).expect("a wolf");
+    // It lives long enough to hit the avatar: only then has the avatar a hate entry to share.
+    world.figure_mut(wolf2).unwrap().stats.life.base = 200;
     let hc = world.figure(hero).unwrap().cell;
     println!(
         "guard: avatar {ac:?} hero {hc:?} wolf {spot:?} d {}",

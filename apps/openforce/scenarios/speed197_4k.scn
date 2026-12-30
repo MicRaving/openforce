@@ -1,0 +1,21 @@
+# speed197_4k: the game speed's note at 4K (CORE-01-15).
+set covers ui
+set retired suite243, covered elsewhere: same steps as speed197 at 3840x2160; expect line 19 held by speed197:22-23; note_4k has no active golden; cannot fail on its own
+set window 3840 2160
+set autostart on
+set timeout 900
+set map map/campaign2/P101_Mirraw_Thur.map
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 2
+wait 2s
+setup select_hero
+setup reveal all
+setup peace
+repeat 3 key numpadplus
+wait 1s
+expect game_speed.running == 3
+capture note_4k

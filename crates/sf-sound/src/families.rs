@@ -2,9 +2,7 @@
 //! The game's sound families on the mixing API: UI samples, work, spells, footsteps and the
 //! ambience loops (`docs/spec/SOUND-01.md` SOUND-01-5..-9).
 
-use crate::ambience;
 use crate::combat::CueTable;
-use crate::footsteps;
 use crate::ui::UiCue;
 use crate::work::WorkCue;
 use crate::{CueKind, SoundSystem, Vec3};
@@ -36,15 +34,13 @@ impl SoundSystem {
         self.play_script_cue(table, cue, position, false)
     }
 
-    /// A walking figure's footstep at its place.
+    /// A walking figure's footstep at its place; the cue is [`crate::variety::step_cue`]'s.
     pub fn play_step(
         &mut self,
         table: &CueTable,
-        model_name: &str,
-        avatar: bool,
+        cue: &str,
         position: Vec3,
     ) -> R<Option<crate::VoiceId>> {
-        let cue = footsteps::footstep_cue(model_name, avatar);
         self.play_script_cue(table, cue, position, false)
     }
 
@@ -58,7 +54,8 @@ impl SoundSystem {
         self.play_script_cue(table, cue, position, true)
     }
 
-    /// An environment-collection loop (`atmo_<category>_loop_wind`) from `SndEnvSounds.lua`, 2D.
+    /// An `atmo_*` file from `sound/` played round and round, 2D (an effect's own bed; the rows of
+    /// `SndEnvSounds.lua` are [`SoundSystem::play_env_one_shot`]'s).
     pub fn play_env_loop(&mut self, cue: &str) -> R<crate::VoiceId> {
         self.play_cue_looped(CueKind::Environment, cue)
     }
@@ -68,14 +65,5 @@ impl SoundSystem {
     /// `-1..1` (the engine's `0..1` recentred).
     pub fn play_env_one_shot(&mut self, cue: &str, gain: f32, pan: f32) -> R<crate::VoiceId> {
         self.play_cue_flat(CueKind::Environment, cue, gain, pan)
-    }
-
-    /// The map's wind loop for a landscape category, 2D (`SndEnvSounds.lua`'s
-    /// `atmo_<category>_loop_wind`). `None` for a category the script gives no loop.
-    pub fn play_wind_loop(&mut self, category: &str) -> R<Option<crate::VoiceId>> {
-        let Some(cue) = ambience::wind_cue(category) else {
-            return Ok(None);
-        };
-        self.play_env_loop(cue).map(Some)
     }
 }

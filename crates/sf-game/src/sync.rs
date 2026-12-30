@@ -421,6 +421,11 @@ fn hash_figure(h: &mut SyncHasher, f: &Figure) {
         // bytes (the same answer `hunt_origin` gets).
         target_byte: _target_byte,
         seen_by_clans: _seen_by_clans,
+        // The action slots and the raise mark (SPELL-01-07/50): both mirror state already hashed
+        // elsewhere (the unit's spell bar and recast map, the spell table's raised set), so they
+        // stay out of the hash and the pins keep their values.
+        actions: _actions,
+        raised: _raised,
         hate,
         melee,
         ranged,
@@ -438,13 +443,14 @@ fn hash_figure(h: &mut SyncHasher, f: &Figure) {
         clan,
         board_place,
         scale,
+        // The creature row word (+0x208): fixed at creation from the tables both peers read and
+        // never written again; its only sim-visible effect is the midnight record's second word,
+        // which is hashed with the list (WORLD-01-5). Out of the hash, so the pins keep theirs.
+        creature: _creature,
         good,
         job,
         next_job,
         previous_job,
-        // A mode-2 goto a fight interrupted (SCRIPT-01-B1): it decides whether the figure
-        // resumes it, so it is hashed (ours, not in the engine record, not saved).
-        continuing_goto,
         order_queue,
         manual,
         hold,
@@ -549,10 +555,9 @@ fn hash_figure(h: &mut SyncHasher, f: &Figure) {
     hash_job(h, job);
     hash_job(h, next_job);
     hash_job(h, previous_job);
-    h.u8(u8::from(continuing_goto.is_some()));
-    if let Some(g) = continuing_goto {
-        hash_job(h, g);
-    }
+    // The place of a retired flag (a second copy of the goto now kept in `previous_job`), so the
+    // recorded hashes stay comparable.
+    h.u8(0);
     h.len(order_queue.len());
     for j in order_queue {
         hash_job(h, j);
@@ -716,12 +721,18 @@ impl World {
             // the option off (the default, owner 11-24) and a peer whose flag or queue differs is
             // caught while it is on.
             order_stagger: _order_stagger,
+            // Hashed below, only while the option is on (FORMATION-01-11).
+            formation_fight: _formation_fight,
+            formation_assaults: _formation_assaults,
             regen_food: _regen_food,
             // The bindstone's bullets (WORLD-01-6): hashed in the spells subsystem while the
             // engine's option word is on (a networked game); a single-player world keeps the word
             // 0 and both are out of the hash, so the free-game pin holds.
             monument_bullets_on: _monument_bullets_on,
             monument_shots: _monument_shots,
+            // The delayed-event queue (0x006E0120, FIG-JOB-01): sim state, saved in chunk
+            // 0x27, hashed in the core below.
+            delayed,
             // The coarse node graph, updated in place (PATH-01-13) and carried by the save
             // (PATH-01-14). Not hashed itself: peers with one history hold one table, and the
             // hashed routes name its nodes.
@@ -735,6 +746,14 @@ impl World {
             footprints: _footprints,
             platform,
             avatar_head,
+            // The player database's hero-block type word (SAVE-01-63): read from the hero block
+            // on a load and written to fresh saves, a constant of the running game like the
+            // engine's player database, which its checksum sums do not cover (CORE-01-10). It is
+            // sim-relevant since parity212 - the kill reward reads it as the group key (group 1
+            // shares the base among the members, FIG-STAT-T6 rule 2) - and is set from the game
+            // kind and the map path at the build (4 versus, 1 co-op, 3/4/7 the campaign), the
+            // same on every peer in a lobby game, so peers agree without hashing it.
+            avatar_type: _avatar_type,
             difficulty,
             auto_attack,
             // Ours: switched on by the app's setting after a load, as the rule's own mode is
@@ -746,11 +765,13 @@ impl World {
             hunt_origin,
             bind_points,
             foreign_bind_points,
+            active_bind_points,
             map_start,
             // Load-time configuration (where a new campaign places the avatar, SCRIPT-01-60):
             // read by `campaign_start_place` only, before the first tick.
             default_arrival: _default_arrival,
             respawns,
+            avatar_fell,
             // Output buffers: see Subsystem::Outputs.
             respawn_notices: _respawn_notices,
             respawned: _respawned,
@@ -785,9 +806,21 @@ impl World {
         }
         h.debug(bind_points);
         h.debug(foreign_bind_points);
+        h.debug(active_bind_points);
         h.debug(map_start);
         h.debug(respawns);
+        // Only while an avatar is down, so the pins of a world without a death stand.
+        if !avatar_fell.is_empty() {
+            h.debug(avatar_fell);
+        }
         h.debug(map_change);
+        h.len(delayed.len());
+        for e in delayed {
+            h.u16(e.ticks);
+            h.u16(e.figure);
+            h.u8(e.kind);
+            h.u8(e.cell);
+        }
     }
 
     fn sync_figures(&self, h: &mut SyncHasher) {
@@ -820,6 +853,11 @@ impl World {
             for slot in &self.plan_queue {
                 h.u16(*slot);
             }
+        }
+        // "Formations fight on the way" (ours, FORMATION-01-11): nothing while it is off.
+        if self.formation_fight {
+            h.u8(2);
+            h.debug(&self.formation_assaults);
         }
     }
 }

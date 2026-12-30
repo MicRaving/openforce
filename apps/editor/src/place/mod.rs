@@ -71,15 +71,36 @@ pub fn details(
 
 /// The viewport's placement input: a click places or selects, a held button drags the selected
 /// record, Ctrl+wheel turns the held type or the selection, Shift+wheel explains that nothing is
-/// stored to size, Del deletes, Ctrl+D duplicates, Tab cycles the records under the cursor and Esc
-/// lets go.
+/// stored to size, Del deletes, Ctrl+D duplicates, Ctrl+C/V copy and paste the selection
+/// (EDAUD-48), Tab cycles the records under the cursor and Esc lets go. Every key is ignored
+/// while a text field has the keyboard (EDAUD-27).
 ///
 /// The shell calls this only while the placement tool owns the pointer: the terrain brush must
 /// not take the same click (the Map tab switches its tool while a pick is held).
 /// Returns whether an edit was made (the shell's undo routing and the scene's signature).
 pub fn handle_input(ctx: &egui::Context, place: &mut PlaceState, map: &mut OpenMap) -> bool {
+    // While a text field has the keyboard it owns the keys and its own undo (EDAUD-27): Esc,
+    // Del, Ctrl+D and Tab stay with the field, like the arrow keys below.
+    let typing = crate::ui::shortcuts::typing(ctx);
+    // A picker's armed cell pick (EDAUD-23): the click's cell is delivered and nothing is
+    // placed or selected; Esc lets go without a cell, wherever the pointer hovers.
+    if place.cell_pick {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            place.cell_pick = false;
+            place.status = Some("the cell pick is cancelled".to_string());
+            return false;
+        }
+        if let Some(hover) = place.hover {
+            if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+                place.cell_pick = false;
+                place.picked_cell = Some(hover);
+                place.status = Some(format!("cell {},{} picked", hover.0, hover.1));
+            }
+        }
+        return false;
+    }
     // Esc first lets go of the held type, then clears the selection.
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         if place.held.take().is_some() {
             place.status = Some("let go: the cursor selects again".to_string());
         } else {
@@ -94,14 +115,25 @@ pub fn handle_input(ctx: &egui::Context, place: &mut PlaceState, map: &mut OpenM
         return false;
     };
     let mut edited = false;
-    if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
-        edited |= place.delete_selected(map);
-    }
-    if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
-        edited |= place.duplicate_selected(map);
-    }
-    if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
-        place.cycle_at(map, hover);
+    if !typing {
+        if ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            edited |= place.delete_selected(map);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::D)) {
+            edited |= place.duplicate_selected(map);
+        }
+        // The placement clipboard (EDAUD-48): Ctrl+C copies the selection with its group, Ctrl+V
+        // pastes it at the cursor - one edit, judged by the same placement rule, in this map or
+        // across maps (the clipboard survives a map change).
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::C)) {
+            place.copy_selection(map);
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) {
+            edited |= place.paste_clipboard(map, hover);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            place.cycle_at(map, hover);
+        }
     }
     // The wheel: Ctrl turns, Shift says why it cannot size. A plain wheel stays the camera's.
     let (scroll, ctrl, shift) = ctx.input(|i| {
@@ -114,7 +146,7 @@ pub fn handle_input(ctx: &egui::Context, place: &mut PlaceState, map: &mut OpenM
     // Kitbashing keys (EDITOR-PLACE-06), only while no text field has the keyboard: the arrows
     // nudge the selection one cell, `[` / `]` turn it (or the held type) by 15 degrees, Shift
     // makes the turn 1 degree. A cell and a whole degree are the finest the record stores.
-    if !ctx.egui_wants_keyboard_input() {
+    if !typing {
         let (dx, dy, turn, fine) = ctx.input(|i| {
             let pressed = |key| i32::from(i.key_pressed(key));
             (
@@ -227,7 +259,10 @@ pub fn handle_input(ctx: &egui::Context, place: &mut PlaceState, map: &mut OpenM
             let moved = pointer.is_some_and(|pos| pos.distance(start) > BOX_THRESHOLD);
             if moved || from != hover {
                 let n = place.select_box(map, from, hover, shift);
-                place.status = Some(format!("{n} record(s) in the box"));
+                place.status = Some(format!(
+                    "{n} record{} in the box",
+                    crate::ui::widgets::plural_suffix(n)
+                ));
             } else if !shift {
                 place.clear_selection();
             }
@@ -441,6 +476,24 @@ pub fn script_step(place: &mut PlaceState, map: &mut OpenMap, text: &str) -> Res
                 Ok(())
             } else {
                 Err("nothing duplicated".to_string())
+            }
+        }
+        "copy" => {
+            // The clipboard (EDAUD-48): Ctrl+C as a scripted step, so a capture can show a
+            // paste.
+            place.copy_selection(map);
+            Ok(())
+        }
+        "paste" => {
+            // `paste:X,Y`: Ctrl+V at a cell as a scripted step (EDAUD-48).
+            let at = cell(rest)?;
+            if place.paste_clipboard(map, at) {
+                Ok(())
+            } else {
+                Err(place
+                    .status
+                    .clone()
+                    .unwrap_or_else(|| "nothing pasted".to_string()))
             }
         }
         "undo" => {

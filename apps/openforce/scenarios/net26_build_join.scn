@@ -25,8 +25,6 @@ click button Focus(Password)
 text owl
 click button Join
 wait_until mp.me >= 2 within 60s
-click button Box(Team(1))
-click button Pick(Team(1),2)
 wait 2s
 click button Ready
 wait_until mp.waiting == "" within 60s
@@ -49,14 +47,14 @@ move site 61
 wait 10f
 expect rts.preview.fits == true
 click site 61
-wait_until mp.session.buildings contains "1:88:58,352" within 120s
-wait_until mp.session.buildings contains "2:61:174,449" within 120s
+wait_until mp.session.buildings contains "1:88:61,348" within 120s
+wait_until mp.session.buildings contains "2:61:427,185" within 120s
 print mp.session.buildings
 wait_until mp.session.tick >= 600 within 600s
 print mp.session.digest.600
 # Still both, at the same cells, after the compared ticks.
-expect mp.session.buildings contains "1:88:58,352"
-expect mp.session.buildings contains "2:61:174,449"
+expect mp.session.buildings contains "1:88:61,348"
+expect mp.session.buildings contains "2:61:427,185"
 expect mp.session.desync == 0
 expect errors.total == 0
 capture net26_build

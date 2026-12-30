@@ -1,0 +1,16 @@
+# A game runs and the change is not hot: Ready - Restart now.
+set window 1100 940
+set timeout 300s
+set game running
+set:content=hide
+repo:refresh
+repo:wait:refresh
+wait:90
+repo:open:greyfell_extended
+repo:install
+repo:wait:plan
+wait:10
+repo:accept
+repo:wait:done
+wait:10
+capture:done_restart

@@ -710,8 +710,9 @@ mod tests {
             usize::from(chunk.payload.first().copied().unwrap_or(0))
         );
         eprintln!(
-            "Greyfell water: {} source(s), deepest depth {}",
+            "Greyfell water: {} source{}, deepest depth {}",
             list.len(),
+            crate::ui::widgets::plural_suffix(list.len()),
             list.sources().iter().map(|s| s.depth).max().unwrap_or(0)
         );
     }

@@ -71,6 +71,7 @@ fn staged(db: &Database, strings: &UiStrings) -> QuestbookData {
             state: *state,
             solved: *solved,
             order: u32::try_from(order).unwrap(),
+            sort: row.u32("SortOrder").unwrap(),
         });
     }
     QuestbookData::new(entries, QuestTexts::from_strings(strings))
@@ -95,12 +96,12 @@ fn the_quest_page_is_drawn_over_the_inventory_window() {
     assert_eq!(data.texts.tab_solved, "Solved Quests");
 
     window.set_page(Page::Questbook);
-    // Click the first row of the centre list as the pointer would: the heading is row 0, the
-    // first main quest row 1.
+    // Click the first quest row of the centre list as the pointer would: the heading is row 0,
+    // its empty line row 1 (0x009C7BD0, UI-01-380) and the first main quest row 2.
     let line = i32::from(fonts.get(6).unwrap().table().line_height());
     let (x, y) = (
         questbook::WINDOW_POS.0 + 360,
-        questbook::WINDOW_POS.1 + 64 + line + 2,
+        questbook::WINDOW_POS.1 + 64 + 2 * line + 2,
     );
     window.click(x, y, &data, &fonts);
     assert!(window.chosen().is_some(), "a click on a quest row picks it");

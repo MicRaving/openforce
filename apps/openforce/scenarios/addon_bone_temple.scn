@@ -9,19 +9,26 @@
 # This is the window capture CUTSCENE-01-14 leaves open.
 set covers campaign,ui
 # The panel lists savegames of level 25 and up and stays shut with none (saves26c, SAVE-01-64,
-# SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one.
-set save_fixture target/scenario-saves/importhero
+# SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one
+# of the base folder: only such a hero starts on P201 (0x00595E10 case 9, SAVE-01-81).
+set save_fixture target/scenario-saves/importown
 set window 1280 720
 set intro on
 set timeout 1500
 
 wait_until phase == MainMenu within 90s
+# Wait for every warmed pre-game slot (including Shadow of the Phoenix's) before the click.
+wait_until menu.warm == true within 240s
 click button StartCampaign(ShadowOfThePhoenix)
-wait_until phase == PreGame within 10s
+# A wall-clock budget (no sim time passes in the menu), so a loaded machine needs the 35 s of
+# import_own_save; `menu_click_latency` times the click.
+wait_until phase == PreGame within 35s
 click button ImportCharacter
 wait_until pregame.import == true within 10s
-wait 1s
-# The import panel (r49): the first listed avatar is chosen, its Accept (canvas 936,705) imports it.
+# The list builds in the background; pick its first row, then wait until Accept is on
+# (UI-01-84 r3 / SAVE-01-78: nothing is picked on open).
+click canvas 600 147
+wait_until pregame.import_accept == true within 10s
 click px 1168 660
 
 # The slot's intro movie (intro3); any key skips it.

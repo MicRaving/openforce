@@ -224,6 +224,33 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     ax * bx + ay * by + az * bz
 }
 
+/// One triangle's normal as the engine's smooth-normal rebuild (`mesh_smooth_normals`,
+/// 0x005F5F30) forms it: the cross product of the second and first position edges - the
+/// left-handed convention the winding audit uses - normalised unless its squared length is
+/// within `FLT_EPSILON` of zero (the engine's own test).
+fn triangle_normal(a: &MeshVertex, b: &MeshVertex, c: &MeshVertex) -> [f32; 3] {
+    let first = sub3(b.position, a.position);
+    let second = sub3(c.position, a.position);
+    let n = cross3(second, first);
+    let len2 = dot3(n, n);
+    if len2 < -f32::EPSILON || len2 > f32::EPSILON {
+        let inv = 1.0 / (f64::from(len2)).sqrt() as f32;
+        [n[0] * inv, n[1] * inv, n[2] * inv]
+    } else {
+        n
+    }
+}
+
+/// Normalise a normal in place, the engine's way (a squared length of exactly zero stays zero).
+fn normalise3(n: [f32; 3]) -> [f32; 3] {
+    let len2 = dot3(n, n);
+    if len2 == 0.0 {
+        return n;
+    }
+    let inv = 1.0 / (f64::from(len2)).sqrt() as f32;
+    [n[0] * inv, n[1] * inv, n[2] * inv]
+}
+
 /// Is `p` inside the closed `[min, max]` box?
 fn within(p: [f32; 3], min: [f32; 3], max: [f32; 3]) -> bool {
     let [px, py, pz] = p;
@@ -404,6 +431,61 @@ impl SubMesh {
     /// value.
     pub fn material_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         material_bounds_from_block(&self.material_raw)
+    }
+
+    /// The smooth normal of one vertex, from the triangles that use it: the engine's
+    /// `mesh_smooth_normals` (0x005F5F30) accumulation restricted to this vertex - every
+    /// triangle adds its normalised second-edge cross product, then the sum is normalised (a
+    /// zero sum stays zero). `None` for an out-of-range vertex or one no triangle uses.
+    pub fn smoothed_normal(&self, vertex: usize) -> Option<[f32; 3]> {
+        self.vertices.get(vertex)?;
+        let mut sum = [0.0f32; 3];
+        let mut used = false;
+        for tri in &self.triangles {
+            let [ia, ib, ic] = tri.indices;
+            if ![ia, ib, ic].contains(&(vertex as u16)) {
+                continue;
+            }
+            let [a, b, c] = tri.indices.map(|i| self.vertices.get(i as usize));
+            let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                continue;
+            };
+            used = true;
+            let n = triangle_normal(a, b, c);
+            for (s, d) in sum.iter_mut().zip(n) {
+                *s += d;
+            }
+        }
+        used.then(|| normalise3(sum))
+    }
+
+    /// Rebuild every normal from the triangle list exactly as the engine's
+    /// `mesh_smooth_normals` (0x005F5F30) does: nothing when there is no triangle, every normal
+    /// zeroed, each triangle's normal added to its three vertices, every vertex normalised (a
+    /// zero normal stays zero). Triangles with an out-of-range index are skipped (the reader's
+    /// `validate` refuses them).
+    pub fn rebuild_normals(&mut self) {
+        if self.triangles.is_empty() {
+            return;
+        }
+        let mut sums = vec![[0.0f32; 3]; self.vertices.len()];
+        for tri in &self.triangles {
+            let [a, b, c] = tri.indices.map(|i| self.vertices.get(i as usize));
+            let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                continue;
+            };
+            let n = triangle_normal(a, b, c);
+            for i in tri.indices {
+                if let Some(slot) = sums.get_mut(i as usize) {
+                    for (s, d) in slot.iter_mut().zip(n) {
+                        *s += d;
+                    }
+                }
+            }
+        }
+        for (v, n) in self.vertices.iter_mut().zip(sums) {
+            v.normal = normalise3(n);
+        }
     }
 }
 

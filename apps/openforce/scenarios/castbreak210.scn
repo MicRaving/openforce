@@ -1,0 +1,57 @@
+# castbreak210 (lane parity210, FIG-JOB-31): a mage hit by a fighter can lose its spell.
+#
+# The weapon hit (0x006E0B00 at 0x006E10BE) that deals damage rolls once against a target that is
+# occupied with a cast: 15 percent at equal levels, 5 more per level the target is below the
+# attacker, 2 less per level it is above (0x007176B0). The roll is rand(100) <= p over 0..=100, so
+# the expected share is (p + 1) / 101.
+#
+# The fixture: four mages of owner 2 (unit 143, level 8, Pain 335: cast 1 s, recast 2 s, range 15)
+# against four melee orcs of owner 1 (unit 754, level 12) on the Greyfell lawn. Four a side keeps
+# free goal cells round the mages when the in-band AI cast (COMBAT-01-10) shoots from range. p = 15 + 4 * 5 =
+# 35, so about 36 of 100 rolled hits stop the cast. `fx.cast_rolls` counts the rolls,
+# `fx.casts_stopped` the casts lost and `fx.cast_percent_sum` the sum of the rolls' p. A mage that
+# was stopped has paid no mana and casts again at its next battle check.
+set covers rts,ai
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+wait 2s
+# The avatar out of the way: a VIP is left alone and joins no fight.
+setup hero_at 200 305
+setup vip
+wait 1s
+setup reveal 0
+view 268.8,60.0,373.8,268.8,20.0,415.8
+expect fx.cast_rolls == 0
+
+setup spawn 143 195 297 2 4
+setup spawn 754 190 297 1 4
+speed 1
+wait_until fx.cast_rolls >= 1 within 60s
+capture castbreak_fight
+wait_until fx.casts_stopped >= 1 within 60s
+print fx.cast_rolls
+print fx.casts_stopped
+capture castbreak_stopped
+
+# A second and a third group, so that the counts are more than a handful.
+speed 3
+setup spawn 143 195 297 2 4
+setup spawn 754 190 297 1 4
+wait 20s
+setup spawn 143 195 297 2 4
+setup spawn 754 190 297 1 4
+wait 30s
+print fx.cast_rolls
+print fx.casts_stopped
+print fx.cast_percent_sum
+# Some casts are lost, and not every hit stops one.
+expect fx.cast_rolls >= 10
+expect fx.casts_stopped >= 1
+capture castbreak_end

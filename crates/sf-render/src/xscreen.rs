@@ -193,6 +193,12 @@ struct Params {
     view: [[f32; 4]; 4],
     /// The last frame's view.
     prev_view: [[f32; 4]; 4],
+    /// Extreme's wide and near cascade boxes, for the sun visibility sampled in
+    /// `cs_screen` (lane shadowflicker82 follow-up; the temporal accumulation).
+    far_vp: [[f32; 4]; 4],
+    near_vp: [[f32; 4]; 4],
+    /// The cascades' half widths (near, far) for the visibility estimate's penumbra.
+    cascade_half: [f32; 4],
 }
 
 const COMPUTE_WGSL: &str = r#"
@@ -207,6 +213,9 @@ struct Params {
     sun_view: vec4<f32>,
     view: mat4x4<f32>,
     prev_view: mat4x4<f32>,
+    far_vp: mat4x4<f32>,
+    near_vp: mat4x4<f32>,
+    cascade_half: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var t_depth: texture_depth_2d;
@@ -219,6 +228,100 @@ struct Params {
 @group(0) @binding(6) var<storage, read_write> eye_state: vec4<f32>;
 // The last frame's result (RENDER-01-R38-xgi38-2): the temporal accumulation reads it.
 @group(0) @binding(7) var<storage, read> prev_screen: array<vec4<f32>>;
+// The sun's visibility (lane shadowflicker82 follow-up): this frame's single-tap reading
+// at each texel's world point, sampled in `cs_screen` from the two cascades; the blur
+// accumulates it over frames (reprojected, depth-gated, clamped to this frame's
+// neighbourhood) and the world shaders blend toward the accumulated value, so a caster
+// texel flipping coverage under the gliding sun no longer steps the shade frame to frame.
+@group(0) @binding(8) var t_far: texture_depth_2d;
+@group(0) @binding(9) var t_near: texture_depth_2d;
+@group(0) @binding(10) var s_compare: sampler_comparison;
+@group(0) @binding(11) var<storage, read_write> sun_raw: array<vec4<f32>>;
+@group(0) @binding(12) var<storage, read> sun_prev: array<vec4<f32>>;
+@group(0) @binding(13) var<storage, read_write> sun_out: array<vec4<f32>>;
+
+// The map's depth at `uv`, blended over the four texel centres round it (the world
+// shaders' blocker read, `xlight::x_blocker_depth`).
+fn vis_depth(map: texture_depth_2d, uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(map));
+    let top = vec2<i32>(size) - vec2<i32>(1);
+    let p = uv * size - vec2<f32>(0.5);
+    let base = vec2<i32>(floor(p));
+    let f = p - vec2<f32>(base);
+    var sum = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let o = vec2<i32>(k & 1, k >> 1);
+        let q = clamp(base + o, vec2<i32>(0), top);
+        let side = select(vec2<f32>(1.0) - f, f, o == vec2<i32>(1));
+        sum = sum + textureLoad(map, q, 0) * (side.x * side.y);
+    }
+    return sum;
+}
+
+fn vis_disc(i: u32, n: u32) -> vec2<f32> {
+    let r = sqrt((f32(i) + 0.5) / f32(n));
+    let a = f32(i) * 2.39996323;
+    return vec2<f32>(cos(a), sin(a)) * r;
+}
+
+// The sun's share at (uv, z) in one cascade of half width `half`, PCSS-lite (lane
+// shadowflicker82 follow-up): the world shaders' blocker search and penumbra at fewer
+// taps (4 + 8), so the accumulated value the blur keeps is the same soft shadow they
+// draw, averaged over frames - a single-tap source flattened the penumbra away.
+fn vis_cascade(map: texture_depth_2d, uv: vec2<f32>, z: f32, half: f32) -> f32 {
+    let size = vec2<f32>(textureDimensions(map));
+    let texel = 1.0 / size.x;
+    let search = max(0.45 / (2.0 * half), texel * 2.0);
+    var depth = 0.0;
+    var found = 0.0;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let d = vis_depth(map, uv + vis_disc(i, 4u) * search);
+        let w = smoothstep(0.0, 0.0002, (z - 0.00005) - d);
+        depth = depth + d * w;
+        found = found + w;
+    }
+    if (found < 0.01) {
+        return textureSampleCompareLevel(map, s_compare, uv, z - 0.00005);
+    }
+    let gap = max(z - depth / max(found, 1e-4), 0.0) * 1200.0 * min(found, 1.0);
+    let width = max(min(gap * 0.045, 0.7) / (2.0 * half), texel * 1.2);
+    var lit = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        lit = lit + textureSampleCompareLevel(map, s_compare, uv + vis_disc(i, 8u) * width, z - 0.00005);
+    }
+    return lit / 8.0;
+}
+
+// The sun's share at a world point: the near cascade round the focus, the wide beyond it.
+fn sun_vis_at(world: vec3<f32>) -> f32 {
+    if (p.sun_view.w < 0.5) {
+        return 1.0;
+    }
+    let fp = p.far_vp * vec4<f32>(world, 1.0);
+    let fn2 = fp.xyz / fp.w;
+    let np = p.near_vp * vec4<f32>(world, 1.0);
+    let nn = np.xyz / np.w;
+    let rim = max(abs(nn.x), abs(nn.y));
+    let near_share = 1.0 - smoothstep(0.82, 0.95, rim);
+    var acc = 0.0;
+    if (near_share > 0.0) {
+        var near = 1.0;
+        if (nn.z < 1.0 && nn.z > 0.0) {
+            let uv = vec2<f32>(nn.x * 0.5 + 0.5, 0.5 - nn.y * 0.5);
+            near = vis_cascade(t_near, uv, nn.z, p.cascade_half.x);
+        }
+        acc = acc + near * near_share;
+    }
+    if (near_share < 1.0) {
+        var far = 1.0;
+        if (fn2.z < 1.0 && fn2.z > 0.0) {
+            let uv = vec2<f32>(fn2.x * 0.5 + 0.5, 0.5 - fn2.y * 0.5);
+            far = vis_cascade(t_far, uv, fn2.z, p.cascade_half.y);
+        }
+        acc = acc + far * (1.0 - near_share);
+    }
+    return acc;
+}
 
 const W: i32 = 960;
 const H: i32 = 540;
@@ -285,6 +388,7 @@ fn cs_screen(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = depth_at(q);
     if (d >= 1.0) {
         raw[index] = vec4<f32>(1.0, p.lens.y, 0.0, 0.0);
+        sun_raw[index] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
         return;
     }
     let c = view_at(q);
@@ -397,6 +501,12 @@ fn cs_screen(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(pack2x16float(gathered.rg)),
         bitcast<f32>(pack2x16float(vec2<f32>(gathered.b, contact))),
     );
+    let world = (p.inv_view * vec4<f32>(c, 1.0)).xyz;
+    // The world shaders stand their lookup off the surface along its normal
+    // (`SHADOW_NORMAL_OFFSET` 0.06, lane shadowflicker82 follow-up): without it the
+    // accumulated reading self-shadows foliage the drawn shadow leaves lit.
+    let world_n = normalize((p.inv_view * vec4<f32>(n, 0.0)).xyz);
+    sun_raw[index] = vec4<f32>(sun_vis_at(world + world_n * 0.06), 0.0, 0.0, 0.0);
 }
 
 // Where the view-space point `c` of this frame stood in the last frame's 960 x 540 image, and
@@ -471,6 +581,28 @@ fn cs_blur(@builtin(global_invocation_id) id: vec3<u32>) {
         bitcast<f32>(pack2x16float(gi.rg)),
         bitcast<f32>(pack2x16float(vec2<f32>(gi.b, contact))),
     );
+    // The sun visibility's own accumulation (lane shadowflicker82 follow-up): the same
+    // reprojected, depth-gated history as the occlusion above, held to this frame's
+    // neighbourhood so a moved caster's shade cannot ghost past a quarter of its range.
+    var sun_acc = sun_raw[(q.y * W + q.x)].x;
+    var sun_valid = 0.0;
+    if (p.extra.y > 0.0 && p.time.w > 0.5 && centre.y < p.lens.y * 0.99) {
+        let uv = (vec2<f32>(q) + vec2<f32>(0.5)) / vec2<f32>(f32(W), f32(H));
+        let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let c = vec3<f32>(ndc.x * centre.y * p.lens.w / p.lens.z, ndc.y * centre.y / p.lens.z, centre.y);
+        let then = reproject(c);
+        if (then.x >= 0.0) {
+            let at = clamp(vec2<i32>(then.xy), vec2<i32>(0), vec2<i32>(W - 1, H - 1));
+            let old = prev_screen[at.y * W + at.x];
+            let same = 1.0 - smoothstep(0.02, 0.06, abs(old.y - then.z) / max(then.z, 0.1));
+            let keep = p.extra.y * same;
+            let cur = sun_raw[(q.y * W + q.x)].x;
+            let old_sun = sun_prev[at.y * W + at.x].x;
+            sun_acc = mix(cur, clamp(old_sun, cur - 0.25, cur + 0.25), keep);
+            sun_valid = select(0.0, 1.0, keep > 0.001);
+        }
+    }
+    sun_out[(q.y * W + q.x)] = vec4<f32>(sun_acc, sun_valid, 0.0, 0.0);
 }
 
 // The eye: the log-average luminance of the finished picture, followed slowly.
@@ -684,7 +816,12 @@ pub struct Screen {
     screen_group: wgpu::BindGroup,
     /// The light in the air (`crate::xvolume`): its pass, its uniform and its image.
     volume_pipeline: wgpu::ComputePipeline,
+    /// The same over a multisampled depth (the drawn frame's; lane xlight62).
+    volume_ms_pipeline: wgpu::ComputePipeline,
     volume_group: wgpu::BindGroup,
+    /// The sun's wide map and its sampler, for the per-frame groups over the frame's depth.
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
     volume: wgpu::Buffer,
     air: wgpu::Buffer,
     blur_group: wgpu::BindGroup,
@@ -698,6 +835,13 @@ pub struct Screen {
     held: Mutex<Held>,
     /// The last frame's result (the temporal accumulation's history).
     prev: wgpu::Buffer,
+    /// The sun visibility buffers (lane shadowflicker82 follow-up): this frame's reading,
+    /// the last frame's accumulation, and the accumulation the world shaders read.
+    /// `sun_raw` is read only by the passes' bind groups, never on the CPU.
+    #[allow(dead_code)]
+    sun_raw: wgpu::Buffer,
+    sun_prev: wgpu::Buffer,
+    sun_out: wgpu::Buffer,
     /// The HDR chain's wide bloom (`crate::xbloom`).
     bloom: crate::xbloom::Bloom,
 }
@@ -708,6 +852,7 @@ impl Screen {
         frame_bgl: &wgpu::BindGroupLayout,
         shadow_map: wgpu::BindingResource<'_>,
         shadow_sampler: wgpu::BindingResource<'_>,
+        near_map: wgpu::BindingResource<'_>,
     ) -> Self {
         let texture = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat| {
             device
@@ -780,6 +925,21 @@ impl Screen {
             screen_bytes,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
+        let sun_raw = buffer(
+            "sf-render xscreen sun raw",
+            screen_bytes,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let sun_prev = buffer(
+            "sf-render xscreen sun previous",
+            screen_bytes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let sun_out = buffer(
+            "sf-render xscreen sun accumulated",
+            screen_bytes,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
         let readback = Arc::new(buffer(
             "sf-render xscreen readback",
             16,
@@ -832,6 +992,10 @@ impl Screen {
                 (2, view(&history_view)),
                 (3, wgpu::BindingResource::Sampler(&sampler)),
                 (4, raw.as_entire_binding()),
+                (8, shadow_map.clone()),
+                (9, near_map.clone()),
+                (10, shadow_sampler.clone()),
+                (11, sun_raw.as_entire_binding()),
             ],
         );
         let blur_group = group(
@@ -841,6 +1005,9 @@ impl Screen {
                 (4, raw.as_entire_binding()),
                 (5, out.as_entire_binding()),
                 (7, prev.as_entire_binding()),
+                (11, sun_raw.as_entire_binding()),
+                (12, sun_prev.as_entire_binding()),
+                (13, sun_out.as_entire_binding()),
             ],
         );
         let volume = buffer(
@@ -853,18 +1020,36 @@ impl Screen {
             u64::from(crate::xvolume::WIDTH * crate::xvolume::HEIGHT) * 16,
             wgpu::BufferUsages::STORAGE,
         );
-        let air_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sf-render xvolume"),
-            source: wgpu::ShaderSource::Wgsl(crate::xvolume::source().into()),
-        });
-        let volume_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("sf-render xvolume"),
-            layout: None,
-            module: &air_module,
-            entry_point: Some("cs_volume"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
+        let volume_compute = |source: String| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("sf-render xvolume"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("sf-render xvolume"),
+                layout: None,
+                module: &module,
+                entry_point: Some("cs_volume"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let volume_pipeline = volume_compute(crate::xvolume::source());
+        let volume_ms_pipeline = volume_compute(crate::xvolume::source_multisampled());
+        // Owned copies of the sun map and its sampler for the frame's own groups.
+        let (air_shadow_view, air_shadow_sampler) = match (&shadow_map, &shadow_sampler) {
+            (wgpu::BindingResource::TextureView(view), wgpu::BindingResource::Sampler(sampler)) => {
+                ((*view).clone(), (*sampler).clone())
+            }
+            _ => (
+                depth.clone(),
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("sf-render xvolume shadow sampler"),
+                    compare: Some(wgpu::CompareFunction::LessEqual),
+                    ..Default::default()
+                }),
+            ),
+        };
         let volume_group = group(
             &volume_pipeline,
             &[
@@ -1013,7 +1198,10 @@ impl Screen {
             adapt_pipeline,
             screen_group,
             volume_pipeline,
+            volume_ms_pipeline,
             volume_group,
+            shadow_view: air_shadow_view,
+            shadow_sampler: air_shadow_sampler,
             volume,
             air,
             blur_group,
@@ -1033,6 +1221,9 @@ impl Screen {
                 scratch: None,
             }),
             prev,
+            sun_raw,
+            sun_prev,
+            sun_out,
             bloom: crate::xbloom::Bloom::new(device),
         }
     }
@@ -1052,6 +1243,12 @@ impl Screen {
         &self.out
     }
 
+    /// The accumulated sun visibility the Extreme world shaders blend toward (lane
+    /// shadowflicker82 follow-up): `(visibility, history valid, 0, 0)` per texel.
+    pub fn sun_hist(&self) -> &wgpu::Buffer {
+        &self.sun_out
+    }
+
     /// Occlusion and bounce from the depth image, after it is drawn and before the world is.
     /// `lens` is `(near, far, 1 / tan(fov_y / 2), aspect)`; `now_vp` this frame's
     /// view-projection.
@@ -1065,6 +1262,9 @@ impl Screen {
         now_vp: &crate::math::Mat4,
         volume: &crate::xvolume::Volume,
         frame_dt: Option<f32>,
+        far_vp: &crate::math::Mat4,
+        near_vp: &crate::math::Mat4,
+        cascade_half: [f32; 2],
     ) {
         queue.write_buffer(&self.volume, 0, bytemuck::bytes_of(volume));
         let mut held = self
@@ -1127,11 +1327,21 @@ impl Screen {
                 ],
                 view: view.to_arrays(),
                 prev_view: prev_view.to_arrays(),
+                far_vp: far_vp.to_arrays(),
+                near_vp: near_vp.to_arrays(),
+                cascade_half: [cascade_half[0], cascade_half[1], 0.0, 0.0],
             }),
         );
         // The history of the temporal accumulation: this frame's blur reads the last result.
         if tuned.temporal > 0.0 {
             encoder.copy_buffer_to_buffer(&self.out, 0, &self.prev, 0, self.prev.size());
+            encoder.copy_buffer_to_buffer(
+                &self.sun_out,
+                0,
+                &self.sun_prev,
+                0,
+                self.sun_prev.size(),
+            );
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("sf-render xscreen occlusion"),
@@ -1144,8 +1354,55 @@ impl Screen {
         pass.set_pipeline(&self.blur_pipeline);
         pass.set_bind_group(0, &self.blur_group, &[]);
         pass.dispatch_workgroups(x, y, 1);
-        pass.set_pipeline(&self.volume_pipeline);
-        pass.set_bind_group(0, &self.volume_group, &[]);
+    }
+
+    /// The light in the air (`crate::xvolume`), once the scene is drawn: along each view ray up
+    /// to `depth` (the drawn frame's, `true` when multisampled), else up to the screen image's
+    /// depth (lane xlight62).
+    fn air(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: Option<(&wgpu::TextureView, bool)>,
+    ) {
+        let frame_group = depth.map(|(view, multisampled)| {
+            let pipeline = if multisampled {
+                &self.volume_ms_pipeline
+            } else {
+                &self.volume_pipeline
+            };
+            let entries = [
+                (0, self.params.as_entire_binding()),
+                (1, wgpu::BindingResource::TextureView(view)),
+                (2, self.volume.as_entire_binding()),
+                (3, wgpu::BindingResource::TextureView(&self.shadow_view)),
+                (4, wgpu::BindingResource::Sampler(&self.shadow_sampler)),
+                (5, self.air.as_entire_binding()),
+            ]
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+            (
+                pipeline,
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sf-render xvolume frame group"),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                }),
+            )
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("sf-render xvolume"),
+            timestamp_writes: None,
+        });
+        match &frame_group {
+            Some((pipeline, group)) => {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+            }
+            None => {
+                pass.set_pipeline(&self.volume_pipeline);
+                pass.set_bind_group(0, &self.volume_group, &[]);
+            }
+        }
         pass.dispatch_workgroups(
             crate::xvolume::WIDTH.div_ceil(8),
             crate::xvolume::HEIGHT.div_ceil(8),
@@ -1271,8 +1528,10 @@ impl Screen {
             .history = true;
     }
 
-    /// After the whole scene is in the linear `target`: adapt the exposure to it and put the
-    /// curve over it. `peak` is the display's top over white.
+    /// After the whole scene is in the linear `target` (`size` pixels): the light in the air
+    /// along each view ray up to `depth` (the drawn frame's, `true` when multisampled; `None`
+    /// takes the screen image's), then adapt the exposure to the picture and put the curve over
+    /// it. `peak` is the display's top over white.
     #[allow(clippy::too_many_arguments)]
     pub fn finish(
         &self,
@@ -1280,12 +1539,14 @@ impl Screen {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        width: u32,
-        height: u32,
+        size: (u32, u32),
         peak: f32,
+        depth: Option<(&wgpu::TextureView, bool)>,
     ) {
         use crate::devtweak::{lab, Lab};
         use crate::xtune::{get, on, K};
+        let (width, height) = size;
+        self.air(device, encoder, depth);
         let hdr = on(K::Hdr);
         // The curve's peak and the HDR grade's rows, then the lighting lab's tone-curve switch,
         // saturation and contrast (lane xlab36).
@@ -1315,7 +1576,7 @@ impl Screen {
         ];
         queue.write_buffer(&self.grade, 0, bytemuck::cast_slice(&grade));
         // The HDR chain's wide bloom, on the linear picture before the eye reads it, only with
-        // the Bloom setting on (RENDER-01-R26-xgi53-1): Extreme honours the setting like every
+        // the Bloom setting on (RENDER-01-91): Extreme honours the setting like every
         // other lighting level. Phase 4 used the cautious bloom, which the caller then skips.
         if hdr && crate::quality::bloom() {
             self.bloom

@@ -1,0 +1,54 @@
+# rightclick210 (round 26, parity210): two right clicks of the original that centre the view.
+# The monument button (`<>btToggleMonumentB`): a right click shows the button's monument, and the
+# next of the player's when the view stands within ten units of it (0x009EDA40, UI-01-276; the
+# tutorial's text 22622). The large portrait: a right click shows the one thing selected
+# (0x00A47C80, UI-01-346). Neither changes the selection.
+# Base (c331e2d3e): both clicks ended over the interface without effect.
+set covers rts,ui,input,camera
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+# Centre on the hero (the fixture, not Space): Space is the battle watch, which with an enemy
+# in view (the avatar's 80-cell sight, FOG-01-AVATAR, 0x0089A4EF..0x0089A632) selects and
+# centres on it instead of the hero (UI-01-283, INPUT-02-04, 0x009EFF30).
+setup centre_camera
+wait 1s
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+setup select_hero
+expect selection.len == 1
+
+# Away from the monument: the right click on its button brings the view to it.
+pan_to cell 170 170
+wait 10f
+click right hud Monument
+wait 20f
+print camera.cell
+expect camera.x >= 129
+expect camera.x <= 133
+expect camera.y >= 121
+expect camera.y <= 126
+expect selection.len == 1
+capture monument_shown
+
+# Away again: the right click on the large portrait brings the view to the avatar.
+pan_to cell 170 170
+wait 10f
+expect camera.x >= 160
+click right canvas 87 680
+wait 20f
+print camera.cell
+print camera.hero
+expect camera.x <= 150
+expect camera.y <= 150
+expect selection.len == 1
+capture portrait_shown

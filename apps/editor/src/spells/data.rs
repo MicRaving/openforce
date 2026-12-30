@@ -127,6 +127,22 @@ impl SpellBook {
         self.lines.get(&id)
     }
 
+    /// Add a line the document gained (the Duplicate button's copy): its meta, the spell rows
+    /// of its levels inserted beside it.
+    pub fn insert_line(&mut self, meta: LineMeta) {
+        self.lines.insert(meta.id, meta);
+    }
+
+    /// Add (or replace) one spell row the document gained (a duplicated level's copy).
+    pub fn insert_row(&mut self, row: SpellRow) {
+        self.rows.insert(row.id, row);
+    }
+
+    /// Forget a line the document lost (a duplicate the Undo took back).
+    pub fn remove_line(&mut self, id: u16) {
+        self.lines.remove(&id);
+    }
+
     /// One spell row by id.
     pub fn row(&self, spell: u16) -> Option<&SpellRow> {
         self.rows.get(&spell)

@@ -6,6 +6,7 @@
 #   4. the HD ground: the flat meadow, the cobble path and the steep cliff face.
 # HD textures are on; run the same script with `set hdtextures off` (objhd_r48_hdoff.scn) for the
 # other half of the ground review.
+# owner-review: crane motion, chest lid, gate opening and the HD ground
 set covers render
 set windowmode borderless
 set hdtextures on
@@ -39,13 +40,19 @@ setup object 132 260 867
 wait 2s
 setup empty_chest 132 260
 wait 24s
+# expect: the chest is not opened; source: header state 2, objanim_r48.scn
+expect chests.0.open == true
 
 # 3. the Liannon gate, opened.
 setup hero_at 470 330
 view 600,90,390,645,55,448
 wait 3s
+# expect: the Liannon gate does not start closed; source: gates_r47_greyfell.scn
+expect object.461.320.kind == 2114
 setup flag GreyfellLiannonGateOpen on
 wait 24s
+# expect: the Liannon gate does not open; source: header state 3, gates_r47_greyfell.scn
+expect object.461.320.kind == 2014
 
 # 4. the HD ground: flat meadow, cobble path, steep cliff.
 view 95.2,44.0,372.0,95.2,30.0,366.8

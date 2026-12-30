@@ -5,6 +5,8 @@
 # MAP-01-T2 round 48). Compare with Screenshots/start_original.png and orig_ground.png: round
 # cobbles, a soft ragged path edge, no rectangles.
 # Borderless at the monitor's size (a review, not a golden); each view held 25 s to be judged.
+# owner-review: path edges soft and ragged, round cobbles, no cell rectangles or diagonal streaks
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

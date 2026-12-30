@@ -42,6 +42,9 @@ pub struct MouthFix {
     pub tongue_flatten: f32,
     /// The widest gap between the inner lips at rest before the seal (head widths).
     pub lip_gap: f32,
+    /// The fitted lip separation's excess over the painted one at rest before the
+    /// outer seal (head widths; avatarface80).
+    pub lip_outer_gap: f32,
 }
 
 /// The skin within this distance of the lips' meeting line closes the rest gap, fading to
@@ -59,8 +62,9 @@ pub const LIP_SEAL_DEPTH: f32 = 0.02;
 /// the mouth's width the gap between the inner lip pairs (none at the corners 60 and 64) is
 /// interpolated; a narrow-face vertex within [`LIP_SEAL_REACH`] of the middle between them moves
 /// half the gap toward it, fading with the distance. The shapes keep their carried deltas, so the
-/// jaw opens the mouth from closed lips. Returns the widest gap, head widths.
-fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
+/// jaw opens the mouth from closed lips. Returns the widest inner gap and (from
+/// [`seal_outer`]) the widest outer contact gap, head widths.
+fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3, jaw_open: Option<&[V3]>) -> (f32, f32) {
     let hw = fit.head_width;
     let reach = LIP_SEAL_REACH * hw;
     let at = |i: usize| {
@@ -70,7 +74,7 @@ fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
             .copied()
     };
     let (Some(left), Some(right)) = (at(60), at(64)) else {
-        return 0.0;
+        return (0.0, 0.0);
     };
     let origin = v3::scale(v3::add(left, right), 0.5);
     let across = |q: V3| v3::dot(v3::sub(q, origin), side);
@@ -78,7 +82,7 @@ fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
     let mut stations: Vec<(f32, V3, V3)> = vec![(across(left), left, [0.0; 3])];
     for (a, b) in [(61, 67), (62, 66), (63, 65)] {
         let (Some(upper), Some(lower)) = (at(a), at(b)) else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         stations.push((
             across(v3::scale(v3::add(upper, lower), 0.5)),
@@ -93,7 +97,7 @@ fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
         .map(|s| v3::dot(s.2, up).max(0.0))
         .fold(0.0f32, f32::max);
     let (Some(first), Some(last)) = (stations.first().copied(), stations.last().copied()) else {
-        return 0.0;
+        return (0.0, 0.0);
     };
     let station = |s: f32| -> Option<(V3, V3)> {
         if s < first.0 - reach || s > last.0 + reach {
@@ -118,6 +122,7 @@ fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
         })
     };
     let n = fit.positions.len().min(NARROW_VERTICES);
+    let parted = fit.positions.clone();
     for v in 0..n {
         let q = fit.positions[v];
         let Some((middle, gap)) = station(across(q)) else {
@@ -157,7 +162,302 @@ fn seal_lips(fit: &mut Fit, forward: V3, up: V3, side: V3) -> f32 {
             v3::add(q, step)
         };
     }
-    widest / hw
+    ease_seal(&parted, &mut fit.positions, &fit.narrow_triangles);
+    let outer = seal_outer(fit, forward, up, side, jaw_open);
+    (widest / hw, outer)
+}
+
+/// How often [`ease_seal`] looks for crossings the seal makes (ours).
+const EASE_ROUNDS: usize = 12;
+
+/// The seal gives way where it pushes skin through skin (FACE-02-32 B; ours, lane face166). At
+/// the corners the lips roll into each other and closing them crossed the two inner surfaces
+/// (28 to 49 of the crossings at rest in sight of the front, none with the lips parted). A
+/// vertex of a triangle that crosses another now and did not with the lips `parted` keeps half
+/// its way, round by round; the lips between the corners stay closed.
+fn ease_seal(parted: &[V3], sealed: &mut [V3], triangles: &[[u32; 3]]) {
+    let same = |v: u32| v;
+    // Where the seal moved skin, before and after: only triangles in that box can cross anew.
+    let mut lo = [f32::MAX; 3];
+    let mut hi = [f32::MIN; 3];
+    let moves = |t: &[u32; 3]| {
+        t.iter()
+            .any(|v| parted.get(*v as usize) != sealed.get(*v as usize))
+    };
+    for v in triangles.iter().filter(|t| moves(t)).flatten() {
+        for p in [parted.get(*v as usize), sealed.get(*v as usize)]
+            .into_iter()
+            .flatten()
+        {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    let mouth: Vec<[u32; 3]> = triangles
+        .iter()
+        .filter(|t| {
+            (0..3).all(|k| {
+                let at = |v: &u32| parted.get(*v as usize).map_or(f32::NAN, |p| p[k]);
+                t.iter().any(|v| at(v) <= hi[k]) && t.iter().any(|v| at(v) >= lo[k])
+            })
+        })
+        .copied()
+        .collect();
+    let before: std::collections::BTreeSet<(usize, usize)> =
+        crate::check::crossing_pairs(parted, &mouth, None, &same)
+            .into_iter()
+            .collect();
+    for _ in 0..EASE_ROUNDS {
+        let made: std::collections::BTreeSet<u32> =
+            crate::check::crossing_pairs(sealed, &mouth, None, &same)
+                .into_iter()
+                .filter(|p| !before.contains(p))
+                .flat_map(|(a, b)| mouth[a].into_iter().chain(mouth[b]))
+                .collect();
+        if made.is_empty() {
+            return;
+        }
+        for v in made {
+            let v = v as usize;
+            if let (Some(p), Some(s)) = (parted.get(v), sealed.get_mut(v)) {
+                *s = v3::lerp(*p, *s, 0.5);
+            }
+        }
+    }
+}
+
+/// How often [`ease_jaw`] looks for crossings the jaw makes (ours).
+const JAW_ROUNDS: usize = 24;
+/// Skin the jaw moves by less than this share of its largest motion is skin beside the jaw - the
+/// temple, in front of the ear (ours).
+const JAW_BESIDE: f32 = 0.1;
+
+/// Opening the jaw moves neighbouring skin alike where it would push it through itself
+/// (FACE-02-56; ours, lane face166). The carried shape is as uneven as the fit under it, and a
+/// single crease that rolls over fails a head (`red_legion_soldier`: one pair of triangles).
+/// A vertex of a triangle that crosses another with the jaw at 1 or 0.6 and does not at rest
+/// takes half its motion from its neighbours' mean, round by round. `source` names a vertex's
+/// UV twins alike. Where that does not part them and the jaw hardly moves the skin
+/// ([`JAW_BESIDE`]), its motion is halved instead: at the insert's edge by the ear two layers lie
+/// nearly on each other at rest and any motion crosses them (`boss_raith`, `shorthair_brown`).
+/// The shape is returned untouched if that leaves as many crossings as before.
+pub(crate) fn ease_jaw(rest: &[V3], jaw: &mut [V3], triangles: &[[u32; 3]], source: &[u32]) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let same = |v: u32| source.get(v as usize).copied().unwrap_or(v);
+    let before: BTreeSet<(usize, usize)> =
+        crate::check::crossing_pairs(rest, triangles, None, &same)
+            .into_iter()
+            .collect();
+    let made = |jaw: &[V3]| -> Vec<(usize, usize)> {
+        [1.0f32, 0.6]
+            .into_iter()
+            .flat_map(|w| {
+                let posed: Vec<V3> = rest
+                    .iter()
+                    .zip(jaw)
+                    .map(|(p, d)| v3::add(*p, v3::scale(*d, w)))
+                    .collect();
+                crate::check::crossing_pairs(&posed, triangles, None, &same)
+            })
+            .filter(|p| !before.contains(p))
+            .collect()
+    };
+    let mut pairs = made(jaw);
+    let first = pairs.len();
+    if first == 0 {
+        return;
+    }
+    let mut near: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    let mut twins: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for t in triangles {
+        for k in 0..3 {
+            twins.entry(same(t[k])).or_default().insert(t[k]);
+            let round = near.entry(same(t[k])).or_default();
+            round.insert(t[(k + 1) % 3]);
+            round.insert(t[(k + 2) % 3]);
+        }
+    }
+    let saved = jaw.to_vec();
+    let beside = JAW_BESIDE * jaw.iter().map(|d| v3::len(*d)).fold(0.0f32, f32::max);
+    for round in 0..2 * JAW_ROUNDS {
+        let moved: BTreeSet<u32> = pairs
+            .iter()
+            .flat_map(|(a, b)| triangles[*a].into_iter().chain(triangles[*b]))
+            .map(same)
+            .collect();
+        let old = jaw.to_vec();
+        if round >= JAW_ROUNDS {
+            for v in moved.iter().flat_map(|s| &twins[s]) {
+                if let Some(d) = jaw.get_mut(*v as usize) {
+                    if v3::len(*d) < beside {
+                        *d = v3::scale(*d, 0.5);
+                    }
+                }
+            }
+            pairs = made(jaw);
+            if pairs.is_empty() {
+                return;
+            }
+            continue;
+        }
+        for s in &moved {
+            let round = &near[s];
+            let sum = round
+                .iter()
+                .filter_map(|v| old.get(*v as usize))
+                .fold([0.0; 3], |a, d| v3::add(a, *d));
+            let mean = v3::scale(sum, 1.0 / round.len().max(1) as f32);
+            for v in &twins[s] {
+                if let Some(d) = jaw.get_mut(*v as usize) {
+                    *d = v3::lerp(*d, mean, 0.5);
+                }
+            }
+        }
+        pairs = made(jaw);
+        if pairs.is_empty() {
+            return;
+        }
+    }
+    if pairs.len() >= first {
+        jaw.copy_from_slice(&saved);
+    }
+}
+
+/// Avatarface80: the outer contact seal. The inner seal above closes the lips'
+/// inner edges, but the proportion field can stretch the mouth vertically on a
+/// head whose host mouth carries a deep groove (red_ponytail: the fitted lower
+/// lip landmark stands 0.027 hw below its painted target, against 0.007-0.014 hw
+/// on the heads beside it), dropping and recessing the lower lip so the tongue
+/// shows between the lips at rest, above and in the game window alike, although
+/// the inner edges meet. Where the fitted *lower* lip landmark misses its
+/// painted target by more than 0.015 hw downward, the lower lip band's vertices
+/// move toward the identity place scaled to the painted separation (the target
+/// lip thickness over the identity one), 9/10 of the way, faded at the band's
+/// edges; depth recessed past the identity place by more than 0.004 hw moves
+/// back toward it. The upper lip is never moved: its modest positive residuals
+/// (0.01-0.017 hw on most heads) part nothing - the overlap at rest is what
+/// closes the mouth - and moving it down put the lips through each other at
+/// `jawOpen` on 47 heads when this seal first ran on both lips (measured). The
+/// correction is jaw-trialled below: applied, counted against the uncorrected
+/// fit's narrow-skin crossings at `jawOpen` 1, and reverted whole if it adds
+/// any (stern_grey's stretched mouth measures none visible from front-above
+/// and its jaw broke under the correction: 20 crossings, 1 at half strength;
+/// red_ponytail's jaw takes the full correction with none added).
+/// Compression toward the middle is left alone - closed lips are the rest pose
+/// either way. Returns the fitted separation's excess over the painted one, head
+/// widths.
+fn seal_outer(fit: &mut Fit, forward: V3, up: V3, side: V3, jaw_open: Option<&[V3]>) -> f32 {
+    let hw = fit.head_width;
+    let centre = |pos: &[[f32; 3]]| -> Option<V3> {
+        let a = pos.get(LANDMARK_68[62] as usize).copied()?;
+        let b = pos.get(LANDMARK_68[66] as usize).copied()?;
+        Some(v3::scale(v3::add(a, b), 0.5))
+    };
+    let (Some(id_centre), Some(fit_centre)) = (centre(&fit.identity), centre(&fit.positions))
+    else {
+        return 0.0;
+    };
+    let landmark = |name: &str| fit.landmarks.iter().find(|l| l.name == name);
+    let (Some(upper_lm), Some(lower_lm)) = (landmark("upper_lip"), landmark("lower_lip")) else {
+        return 0.0;
+    };
+    let mean_up = |ict: &[u32], pos: &[[f32; 3]], c: V3| -> f32 {
+        let m = ict
+            .iter()
+            .filter_map(|v| pos.get(*v as usize).copied())
+            .fold([0.0f32; 3], v3::add);
+        let m = v3::scale(m, 1.0 / ict.len().max(1) as f32);
+        v3::dot(v3::sub(m, c), up) / hw
+    };
+    let upper_id = mean_up(&upper_lm.ict, &fit.identity, id_centre);
+    let lower_id = mean_up(&lower_lm.ict, &fit.identity, id_centre);
+    let upper_fit = mean_up(&upper_lm.ict, &fit.positions, fit_centre);
+    let lower_fit = mean_up(&lower_lm.ict, &fit.positions, fit_centre);
+    let upper_tgt = v3::dot(v3::sub(upper_lm.target, fit_centre), up) / hw;
+    let lower_tgt = v3::dot(v3::sub(lower_lm.target, fit_centre), up) / hw;
+    let id_sep = upper_id - lower_id;
+    let tgt_sep = upper_tgt - lower_tgt;
+    let excess = ((upper_fit - lower_fit) - tgt_sep).max(0.0);
+    if id_sep <= 1e-9 {
+        return excess;
+    }
+    let ratio = (tgt_sep / id_sep).clamp(0.4, 1.15);
+    let correct_lower = lower_fit - lower_tgt < -0.015;
+    // Jaw-safety trial (avatarface80): the correction is applied, the narrow
+    // skin's crossings at `jawOpen` 1 are counted against the uncorrected fit's,
+    // and a correction that adds crossings is reverted whole. Stern_grey's
+    // stretched mouth (residual -0.024 hw) measures no visible parting from
+    // front-above and its jaw broke under the full correction (20 crossings,
+    // 1 at half strength); red_ponytail's jaw takes the full correction with
+    // none added. Without a jaw delta to pose with, the correction stands.
+    let (saved, crossings_before) = match jaw_open {
+        Some(delta) if correct_lower => {
+            let posed: Vec<V3> = fit
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, p)| delta.get(i).map_or(*p, |d| v3::add(*p, *d)))
+                .collect();
+            let before = crate::check::crossings(&posed, &fit.narrow_triangles, None, &|v| v);
+            (Some(fit.positions.clone()), before)
+        }
+        _ => (None, 0),
+    };
+    let n = fit
+        .positions
+        .len()
+        .min(NARROW_VERTICES)
+        .min(fit.identity.len());
+    for v in 0..n {
+        let rel_id = v3::sub(fit.identity[v], id_centre);
+        let side_id = v3::dot(rel_id, side) / hw;
+        let h_id = v3::dot(rel_id, up) / hw;
+        let d_id = v3::dot(rel_id, forward) / hw;
+        if side_id.abs() > 0.22 || h_id.abs() > 0.09 || d_id.abs() > 0.07 {
+            continue;
+        }
+        let fade_side = 1.0 - v3::smoothstep(0.18, 0.22, side_id.abs());
+        let fade_h = 1.0 - v3::smoothstep(0.07, 0.09, h_id.abs());
+        let w = (fade_side * fade_h).min(1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let rel = v3::sub(fit.positions[v], fit_centre);
+        let h_fit = v3::dot(rel, up) / hw;
+        let d_fit = v3::dot(rel, forward) / hw;
+        let mut shift_h = 0.0f32;
+        if h_id < 0.0 && correct_lower {
+            shift_h = (h_id * ratio - h_fit) * 0.9 * w;
+        }
+        let mut shift_d = 0.0f32;
+        if h_id < 0.0 && correct_lower && (d_fit - d_id).abs() > 0.004 {
+            shift_d = (d_id - d_fit) * 0.9 * w;
+        }
+        if shift_h != 0.0 || shift_d != 0.0 {
+            fit.positions[v] = v3::add(
+                fit.positions[v],
+                v3::add(
+                    v3::scale(up, shift_h * hw),
+                    v3::scale(forward, shift_d * hw),
+                ),
+            );
+        }
+    }
+    if let (Some(saved_positions), Some(delta)) = (&saved, jaw_open) {
+        let posed: Vec<V3> = fit
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| delta.get(i).map_or(*p, |d| v3::add(*p, *d)))
+            .collect();
+        let after = crate::check::crossings(&posed, &fit.narrow_triangles, None, &|v| v);
+        if after > crossings_before {
+            fit.positions = saved_positions.clone();
+        }
+    }
+    excess
 }
 
 /// The most the open jaw flattens the tongue, head widths (ours).
@@ -209,8 +509,10 @@ pub fn place(
 ) -> MouthFix {
     let hw = fit.head_width;
     let n = fit.positions.len();
+    let (lip_gap, lip_outer_gap) = seal_lips(fit, forward, up, side, jaw_open.as_deref());
     let mut out = MouthFix {
-        lip_gap: seal_lips(fit, forward, up, side),
+        lip_gap,
+        lip_outer_gap,
         ..MouthFix::default()
     };
     let p = |fit: &Fit, i: u32| fit.positions[i as usize];
@@ -479,4 +781,107 @@ pub fn place(
     }
     let _ = NARROW_VERTICES;
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two sheets one over the other: closing them past each other gives way where they meet,
+    /// and a sheet that only comes near stays closed.
+    #[test]
+    fn the_seal_gives_way_where_it_crosses() {
+        // Triangle 0 lies flat; triangle 1 stands over it on edge.
+        let triangles = [[0u32, 1, 2], [3, 4, 5]];
+        let flat = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let over = |z: f32| [[0.2, 0.2, z], [0.4, 0.2, z], [0.3, 0.3, z + 1.0]];
+        let at = |z: f32| -> Vec<V3> { flat.into_iter().chain(over(z)).collect() };
+        let parted = at(0.1);
+        let mut through = at(-0.15);
+        ease_seal(&parted, &mut through, &triangles);
+        assert!(through[3][2] > 0.0 && through[3][2] < 0.1, "{through:?}");
+        assert_eq!(
+            crate::check::crossings(&through, &triangles, None, &|v| v),
+            0
+        );
+        let mut near = at(0.02);
+        ease_seal(&parted, &mut near, &triangles);
+        assert_eq!(near, at(0.02));
+    }
+
+    /// A strip whose one vertex sinks far through the sheet under it: its motion joins its
+    /// neighbours' and the crossing is gone; a UV twin moves with it.
+    #[test]
+    fn a_crease_of_the_jaw_is_smoothed() {
+        let rest: Vec<V3> = vec![
+            [-9.0, -9.0, 0.0],
+            [9.0, -9.0, 0.0],
+            [0.0, 9.0, 0.0],
+            [0.0, 0.0, 0.3],
+            [1.0, 0.0, 0.3],
+            [0.0, 1.0, 0.3],
+            [-1.0, 0.0, 0.3],
+            [0.0, 0.0, 0.3],
+        ];
+        let triangles = [[0u32, 1, 2], [3, 4, 5], [7, 5, 6]];
+        let source = [0u32, 1, 2, 3, 4, 5, 6, 3];
+        let mut jaw = vec![[0.0f32; 3]; 8];
+        jaw[3][2] = -0.9;
+        jaw[7][2] = -0.9;
+        ease_jaw(&rest, &mut jaw, &triangles, &source);
+        let posed: Vec<V3> = rest
+            .iter()
+            .zip(&jaw)
+            .map(|(p, d)| v3::add(*p, *d))
+            .collect();
+        assert_eq!(
+            crate::check::crossings(&posed, &triangles, None, &|v| source[v as usize]),
+            0,
+            "{jaw:?}"
+        );
+        assert!(
+            jaw[3][2] < 0.0,
+            "the motion is evened, not dropped: {jaw:?}"
+        );
+        assert_eq!(jaw[3], jaw[7]);
+        assert_eq!(jaw[1], [0.0; 3]);
+    }
+
+    /// Two layers a hair apart beside the jaw: the upper one sinks through the lower alike, so
+    /// evening its motion parts nothing; it stays where it is, and the jaw itself still moves.
+    #[test]
+    fn skin_beside_the_jaw_stays_where_moving_it_crosses_it() {
+        let rest: Vec<V3> = vec![
+            [-9.0, -9.0, 0.0],
+            [9.0, -9.0, 0.0],
+            [0.0, 9.0, 0.0],
+            [0.0, 0.0, 0.01],
+            [1.0, 0.0, 0.2],
+            [0.0, 1.0, 0.2],
+            [90.0, 0.0, 0.0],
+            [91.0, 0.0, 0.0],
+            [90.0, 1.0, 0.0],
+        ];
+        let triangles = [[0u32, 1, 2], [3, 4, 5], [6, 7, 8]];
+        let source: Vec<u32> = (0..9).collect();
+        let mut jaw = vec![[0.0f32; 3]; 9];
+        for v in 3..6 {
+            jaw[v][2] = -0.05;
+        }
+        for v in 6..9 {
+            jaw[v][2] = -1.0;
+        }
+        ease_jaw(&rest, &mut jaw, &triangles, &source);
+        let posed: Vec<V3> = rest
+            .iter()
+            .zip(&jaw)
+            .map(|(p, d)| v3::add(*p, *d))
+            .collect();
+        assert_eq!(
+            crate::check::crossings(&posed, &triangles, None, &|v| v),
+            0,
+            "{jaw:?}"
+        );
+        assert_eq!(jaw[6], [0.0, 0.0, -1.0]);
+    }
 }

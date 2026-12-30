@@ -41,8 +41,10 @@ pub(super) fn options_from(args: &Args, audio: AudioMode) -> R<ShellOptions> {
         install,
         corpus,
         map: args.value("map").map(PathBuf::from),
+        start_map: args.value("start-map").map(PathBuf::from),
         audio,
         border_scroll: !args.flag("no-border-scroll"),
+        join_lan: args.value("join-lan").map(str::to_string),
         mp: Default::default(),
         config,
         tuning: if args.flag("no-tuning") {
@@ -226,6 +228,9 @@ pub fn run(args: &Args) -> R<()> {
     if scenario.is_some() && session.is_none() {
         std::env::set_var(crate::scenario::screenpin::ENV, "1");
     }
+    // `--start-map FILE` (or a scenario's `set start_map`): the full game on that map at once,
+    // taken before the options move into the shell.
+    let start_map = shell_options.start_map.clone();
     let mut shell = Shell::new(shell_options);
     shell.async_load = true;
     // The updater's background check (owner 2026-11-28): a real player's start only. A
@@ -239,6 +244,19 @@ pub fn run(args: &Args) -> R<()> {
         shell.enable_intro(rundir::run_root(&cwd, args.value("run-dir"), "intro")?);
     }
     shell.boot()?;
+    // `--start-map FILE`: the full game on that map at once (the editor's Play) - the campaign
+    // or free-game start without the menus, the map's scripts and HUD running.
+    if let Some(map) = start_map.as_deref() {
+        if args.value("freegame").is_some() {
+            return Err(err(
+                ErrorKind::Schema,
+                "--start-map and --freegame are two starts; pass one",
+            ));
+        }
+        shell
+            .start_full_game(map)
+            .map_err(|e| err(ErrorKind::Schema, e))?;
+    }
     // `--freegame STEM`: start the free game on that map at once (the editor's "Try on a
     // skirmish map" launches a mod this way, EDT-04). No menu, no pre-game step: the ready-made
     // hero and the map's own seats.
@@ -286,7 +304,9 @@ pub fn run(args: &Args) -> R<()> {
     // player's answer starts the game; a decline keeps the file in the save list.
     shell.offer_crash_save();
     let report = guard_live(&mut shell, |shell| {
-        run_live(&Scene::empty(), &options, shell, max_frames)
+        let report = run_live(&Scene::empty(), &options, shell, max_frames);
+        shell.say_goodbye();
+        report
     })?;
     eprintln!(
         "spellforce: closed after {} frame(s) ({})",
@@ -362,8 +382,10 @@ mod tests {
             campaign_dir: None,
             corpus: None,
             map: None,
+            start_map: None,
             audio: AudioMode::Off,
             mp: Default::default(),
+            join_lan: None,
             border_scroll: false,
             config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
             tuning: TuningSource::None,

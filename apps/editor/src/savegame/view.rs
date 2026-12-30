@@ -37,6 +37,7 @@ use crate::campaign::data::{campaign_of, CampaignData, DEFAULT_LANGUAGE};
 use crate::campaign::scripts::{scan_platform, MapScripts};
 use crate::savegame::book::{
     is_human, platform_of_dump, platform_of_map_path, ApplyReport, QuestSave, QuestState,
+    WriteReport,
 };
 use crate::savegame::rules::{self, Flags, Plan, QuestTree};
 use crate::ui::icons::Icon;
@@ -92,6 +93,15 @@ pub struct SaveQuestState {
     campaign_quests: Option<(String, BTreeSet<u32>)>,
     notice: Option<String>,
     error: Option<String>,
+    /// The discard button's second click: a discard is not undoable, so the first click asks
+    /// (EDAUD-17).
+    confirm_discard: bool,
+    /// The project History's hook: one step per applied edit (EDAUD-02), so the book's edits
+    /// are undone by key like every other editor's, not only by the panel's button.
+    steps: crate::ui::history::Hook,
+    /// Bumped whenever the open save changes (opened or closed): the shell forgets the
+    /// history's SaveGame steps when it does, as a new save has none of them.
+    open_serial: u64,
 }
 
 /// A state edit the panel shows before it is applied.
@@ -135,6 +145,9 @@ impl SaveQuestState {
             campaign_quests: None,
             notice: None,
             error: None,
+            confirm_discard: false,
+            steps: crate::ui::history::Hook::new(),
+            open_serial: 0,
         }
     }
 
@@ -216,6 +229,7 @@ impl SaveQuestState {
                 self.scope = Scope::All;
                 self.scripts.clear();
                 self.campaign_quests = None;
+                self.open_serial = self.open_serial.wrapping_add(1);
                 if self.data.is_none() {
                     self.load_data();
                 }
@@ -225,8 +239,15 @@ impl SaveQuestState {
                 self.selected = None;
                 self.pending = None;
                 self.error = Some(e);
+                self.open_serial = self.open_serial.wrapping_add(1);
             }
         }
+    }
+
+    /// Bumped whenever the open save changed (opened or closed): the shell forgets the project
+    /// History's SaveGame steps when it does (EDAUD-02).
+    pub fn save_serial(&self) -> u64 {
+        self.open_serial
     }
 
     /// Stage a state edit: compute the rules' writes, or the one row when they are off, and keep
@@ -284,18 +305,26 @@ impl SaveQuestState {
         };
         let report: ApplyReport = save.apply(pending.player, &pending.plan);
         self.notice = Some(if report.changed {
+            // One applied edit is one project History step (EDAUD-02): the name the dock's row
+            // and the title bar's undo hover read.
+            self.steps.note(
+                crate::ui::history::Owner::SaveGame,
+                format!("quest {} -> {}", pending.quest, pending.target.label()),
+            );
             let created = match report.created {
                 0 => String::new(),
-                n => format!(", {n} new row(s) at the next running index"),
+                n => format!(
+                    ", {n} new row{} at the next running index",
+                    crate::ui::widgets::plural_suffix(n)
+                ),
             };
-            format!(
-                "quest {} -> {} ({}): {} write(s){created}; press \"Write the edited save\" to keep \
+            format!("quest {} -> {} ({}): {} write{}{created}; press \"Write the edited save\" to keep \
                  it",
                 pending.quest,
                 pending.target.label(),
                 pending.edit.label(),
                 report.writes
-            )
+            , crate::ui::widgets::plural_suffix(report.writes))
         } else {
             format!(
                 "quest {} -> {}: nothing changed",
@@ -320,17 +349,36 @@ impl SaveQuestState {
         self.stage(player, quest, QuestState(state));
     }
 
-    /// Undo the last applied edit.
-    pub fn undo(&mut self) {
+    /// Undo the last applied edit; `true` when one was undone (the project History's routing
+    /// reads it, EDAUD-02).
+    pub fn undo(&mut self) -> bool {
         let Some(save) = &mut self.save else {
-            return;
+            return false;
         };
         if save.undo() {
             self.pending = None;
             self.error = None;
             self.notice = Some("the last edit was undone".to_string());
+            true
         } else {
             self.notice = Some("there is no edit to undo".to_string());
+            false
+        }
+    }
+
+    /// Bring the last undone edit back (EDAUD-02); `true` when one was brought back.
+    pub fn redo(&mut self) -> bool {
+        let Some(save) = &mut self.save else {
+            return false;
+        };
+        if save.redo() {
+            self.pending = None;
+            self.error = None;
+            self.notice = Some("the undone edit was brought back".to_string());
+            true
+        } else {
+            self.notice = Some("there is no undone edit to bring back".to_string());
+            false
         }
     }
 
@@ -339,18 +387,25 @@ impl SaveQuestState {
         self.save.as_ref().is_some_and(QuestSave::can_undo)
     }
 
-    /// Write the edited book to the output field's path.
+    /// Whether the open save has an undone edit to bring back (EDAUD-02).
+    pub fn can_redo(&self) -> bool {
+        self.save.as_ref().is_some_and(QuestSave::can_redo)
+    }
+
+    /// Take the steps the book committed since the shell last drained them (once per frame).
+    pub fn take_steps(&mut self) -> Vec<crate::ui::history::Step> {
+        self.steps.take()
+    }
+
+    /// Whether the open save has edits the one Save (or the panel's Write) has not written yet:
+    /// the "Save your work first?" guard covers them like every other editor's.
+    pub fn has_unsaved(&self) -> bool {
+        self.save.as_ref().is_some_and(QuestSave::is_dirty)
+    }
+
+    /// Write the edited book to the output field's path and say so in the panel.
     pub fn write(&mut self) {
-        let Some(save) = &self.save else {
-            self.error = Some("no save is open".to_string());
-            return;
-        };
-        let out = self.output.trim();
-        if out.is_empty() {
-            self.error = Some("no output file: the edited save needs a new name".to_string());
-            return;
-        }
-        match save.write(Path::new(out)) {
+        match self.write_now() {
             Ok(report) => {
                 self.notice = Some(if report.changed {
                     let added = match report.added {
@@ -375,6 +430,23 @@ impl SaveQuestState {
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    /// The write the one Save runs for the book: to the output field's path, which must be named
+    /// (`Err` names the file that still needs a name). A written book is no longer unsaved.
+    pub fn write_now(&mut self) -> Result<WriteReport, String> {
+        let Some(save) = &self.save else {
+            return Err("no save is open".to_string());
+        };
+        let out = self.output.trim().to_string();
+        if out.is_empty() {
+            return Err("no output file: the edited save needs a new name".to_string());
+        }
+        let report = save.write(Path::new(&out))?;
+        if let Some(save) = &mut self.save {
+            save.mark_written();
+        }
+        Ok(report)
     }
 
     /// A quest's title in the chosen language, else the id.
@@ -462,12 +534,13 @@ impl SaveQuestState {
                 return false;
             }
         }
-        let needle = self.filter.trim().to_lowercase();
-        if needle.is_empty() {
-            return true;
-        }
         let _ = player;
-        quest.to_string().contains(&needle) || self.title(quest).to_lowercase().contains(&needle)
+        let _ = player;
+        // The shared rule: every word in the id or the title (EDAUD-15).
+        crate::ui::widgets::search_matches(
+            self.filter.trim(),
+            &format!("{} {}", quest, self.title(quest)),
+        )
     }
 }
 
@@ -739,7 +812,11 @@ fn panel(ui: &mut egui::Ui, state: &mut SaveQuestState) {
 fn open_form(ui: &mut egui::Ui, state: &mut SaveQuestState) {
     ui.label(
         egui::RichText::new(if state.install.trim().is_empty() {
-            "No game folder yet: quest titles stay ids until Settings names one.".to_string()
+            // The one shared sentence, with this section's own consequence (EDAUD-19).
+            format!(
+                "{} Quest titles stay ids until then.",
+                crate::ui::style::NO_GAME_FOLDER
+            )
         } else {
             format!("Game folder: {}", state.install)
         })
@@ -830,24 +907,39 @@ fn open_form(ui: &mut egui::Ui, state: &mut SaveQuestState) {
         {
             state.undo();
         }
+        // A discard re-reads the save and drops every edit; it is not undoable, so the first
+        // click only asks (EDAUD-17; the undoable deletes ask nothing).
         if widgets::button(
             ui,
             ButtonKind::Danger,
             Some(Icon::Trash),
-            "Discard edits",
+            if dirty && state.confirm_discard {
+                "Discard every edit?"
+            } else {
+                "Discard edits"
+            },
             dirty,
-            if dirty {
-                "read the save again and drop every edit"
+            if dirty && state.confirm_discard {
+                "click again: read the save again and drop every edit (there is no undo)"
+            } else if dirty {
+                "the edits are not undoable: the first click asks, the second discards"
             } else {
                 "there is no edit to discard"
             },
         )
         .clicked()
         {
-            let path = state.save.as_ref().map(|s| s.source_path().to_path_buf());
-            if let Some(path) = path {
-                state.open_path(&path);
+            if state.confirm_discard {
+                let path = state.save.as_ref().map(|s| s.source_path().to_path_buf());
+                if let Some(path) = path {
+                    state.open_path(&path);
+                }
+                state.confirm_discard = false;
+            } else {
+                state.confirm_discard = true;
             }
+        } else if !dirty {
+            state.confirm_discard = false;
         }
         if dirty {
             widgets::badge(ui, BadgeTone::Accent, "edited, not written");
@@ -984,23 +1076,7 @@ fn filter_row(ui: &mut egui::Ui, state: &mut SaveQuestState) {
             state.campaign_quests = None;
         }
         ui.separator();
-        ui.add(
-            crate::ui::widgets::line_edit(&mut state.filter)
-                .desired_width(180.0)
-                .hint_text("filter: id or title"),
-        );
-        if widgets::button(
-            ui,
-            ButtonKind::Ghost,
-            Some(Icon::Close),
-            "Clear",
-            true,
-            "empty the filter",
-        )
-        .clicked()
-        {
-            state.filter.clear();
-        }
+        crate::ui::widgets::search_field(ui, &mut state.filter, "Filter: id or title");
     });
 }
 
@@ -1062,11 +1138,18 @@ fn book_panel(ui: &mut egui::Ui, state: &mut SaveQuestState) {
     }
     let selected = state.selected;
     let mut clicked = None;
+    // The rows beyond the cap wait for the scope's filter (a book of an old save can hold
+    // thousands; EDAUD-45): the drawn count says so instead of drawing them all.
+    const MAX_ROWS: usize = 800;
+    let (shown, hidden) = match rows.get(..MAX_ROWS) {
+        Some(shown) if rows.len() > MAX_ROWS => (shown, rows.len() - MAX_ROWS),
+        _ => (&rows[..], 0usize),
+    };
     egui::ScrollArea::vertical()
         .id_salt("savequest_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for row in &rows {
+            for row in shown {
                 let indent = "    ".repeat(row.depth);
                 let mark = if row.main { "* " } else { "" };
                 let title = format!("{indent}{mark}{}  {}", row.quest, row.title);
@@ -1095,6 +1178,16 @@ fn book_panel(ui: &mut egui::Ui, state: &mut SaveQuestState) {
                 if widgets::list_row(ui, id, content).clicked() {
                     clicked = Some((row.player, row.quest));
                 }
+            }
+            if hidden > 0 {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "… {hidden} more row{}: narrow the scope or the filter to see them",
+                        crate::ui::widgets::plural_suffix(hidden)
+                    ))
+                    .weak()
+                    .small(),
+                );
             }
         });
     if let Some((player, quest)) = clicked {
@@ -1406,9 +1499,13 @@ fn apply(state: &mut SaveQuestState, action: Action) {
                 }
             }
         }
-        Action::ApplyPending => state.apply_pending(),
+        Action::ApplyPending => {
+            state.apply_pending();
+        }
         Action::CancelPending => state.cancel_pending(),
-        Action::Undo => state.undo(),
+        Action::Undo => {
+            state.undo();
+        }
     }
 }
 
@@ -1491,6 +1588,40 @@ mod tests {
         assert!(error.contains("read "), "{error}");
         assert!(state.save().is_none());
         assert!(!state.reveal);
+    }
+
+    /// The book's write is the one Save's: after it the open save is no longer unsaved (the
+    /// save-first guard would otherwise keep asking), and a write with no output path names the
+    /// file that still needs a name (EDAUD-01).
+    #[test]
+    fn writing_the_book_marks_it_written() {
+        let path = temp("written.sav");
+        std::fs::write(&path, image()).unwrap();
+        let mut state = SaveQuestState::new();
+        state.install.clear();
+        open(&mut state, &path).unwrap();
+        state.selected = Some((HUMAN_PLAYER, 424));
+        state.stage(HUMAN_PLAYER, 424, QuestState::SOLVED);
+        state.apply_pending();
+        assert!(
+            state.save().is_some_and(QuestSave::is_dirty),
+            "an applied edit waits: {:?}",
+            state.error
+        );
+        let out = state.output.clone();
+        let report = state.write_now().unwrap();
+        assert!(report.changed);
+        assert!(Path::new(&out).is_file(), "{out}");
+        assert!(
+            !state.save().unwrap().is_dirty(),
+            "the written book owes nothing"
+        );
+        // The same write with no output field says what is missing.
+        state.output.clear();
+        let error = state.write_now().unwrap_err();
+        assert!(error.contains("needs a new name"), "{error}");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&out);
     }
 
     /// The panel draws a whole frame with a book open — the header, the tree, the detail pane and

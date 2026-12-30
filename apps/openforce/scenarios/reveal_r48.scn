@@ -7,8 +7,9 @@
 #   ranged   a script fires RevealUnExplored(190, 271, Range 10): a ten-cell disc clears;
 #   all      a script fires RevealUnExplored(190, 297, Range 0): the whole map clears.
 #
-# The cell (190, 271) is 26 cells south of the hero - beyond the sight (20) and its three-cell
-# rim - so it is cloaked before the script fires, the way `fog2_r39_shots` uses it. Every state
+# The cell (190, 387) is 90 cells south of the hero - beyond the avatar's 80-cell sight
+# (FOG-01-AVATAR) and its three-cell rim - so it is cloaked before the script fires. (Under the
+# old 20-cell race sight the cell stood 26 cells south, which the 80-cell sight now shows.) Every state
 # is pinned at sim ticks and proved with `fog.revision` (a reveal bumps it) and
 # `minimap.explored` (the explored-cell count).
 set covers render
@@ -30,14 +31,14 @@ print minimap.explored
 print fog.lit_cells
 
 # Stand the camera over the cell the script will reveal: cloaked before.
-pan_to cell 190 276
+pan_to cell 190 387
 wait 20t
 print tick
 print minimap.explored
 capture reveal_before
 
-# A. A script fires RevealUnExplored(190, 271, Range = 10) - a ten-cell disc clears.
-setup script_reveal 190 271 10
+# A. A script fires RevealUnExplored(190, 387, Range = 10) - a ten-cell disc clears.
+setup script_reveal 190 387 10
 wait 20t
 print tick
 print fog.revision
@@ -47,7 +48,7 @@ capture reveal_ranged
 expect minimap.explored > 2500
 
 # B. A script fires RevealUnExplored(190, 297, Range = 0) - the whole map clears.
-setup script_reveal 190 297 0
+setup script_reveal 190 387 0
 wait 20t
 print tick
 print fog.revision

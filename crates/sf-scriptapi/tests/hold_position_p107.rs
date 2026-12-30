@@ -114,3 +114,46 @@ fn the_wundbrand_dwarf_is_held_by_its_platform_script() {
     assert_eq!(f.destination, sf_game::Cell::default());
     assert_eq!(f.ai_flags & 0x88, 0);
 }
+
+/// `0x006F98A2`, the validity test in front of HoldPosition: a free slot, a dead or reserved
+/// figure and a summoned pet (kind 12) are left as they were; the other figure is held.
+#[test]
+fn hold_position_skips_free_dead_reserved_and_pet_figures() {
+    use sf_game::figure::figure_flags;
+    use sf_game::{Cell, Figure, JobTable, MapGrid};
+    let make = |owner: u16, flags: u32, task: u8| {
+        let mut w = World::new(MapGrid::flat(16), JobTable::from_millis(&[]));
+        let mut f = Figure {
+            owner,
+            cell: Cell::new(3, 3),
+            destination: Cell::new(4, 4),
+            ai_flags: 0x88,
+            flags,
+            ..Figure::default()
+        };
+        f.job.task = task;
+        w.insert(1, f);
+        w
+    };
+    for (owner, flags, task, why) in [
+        (0xFFFFu16, 0u32, 11u8, "a free slot"),
+        (1, figure_flags::DEAD, 11, "a dead figure"),
+        (1, figure_flags::RESERVED_ONLY, 11, "a reserved figure"),
+        (1, 0, sf_game::figure::KIND_PET, "a pet"),
+    ] {
+        let mut w = make(owner, flags, task);
+        sf_scriptapi::figures::hold_position(&mut w, 1, false);
+        let f = w.figure(1).unwrap();
+        assert_eq!(
+            f.destination,
+            Cell::new(4, 4),
+            "{why}: the base point stays"
+        );
+        assert_eq!(f.ai_flags, 0x88, "{why}: the AI byte stays");
+    }
+    let mut w = make(1, 0, 11);
+    sf_scriptapi::figures::hold_position(&mut w, 1, false);
+    let f = w.figure(1).unwrap();
+    assert_eq!(f.destination, Cell::default(), "the held figure stands");
+    assert_eq!(f.ai_flags & 0x88, 0, "FreeWill FALSE clears the bits");
+}

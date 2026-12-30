@@ -42,6 +42,9 @@ pub enum Tab {
     Assets,
     /// The project's mod settings and the package (§4.11, M-E8 options).
     ModSettings,
+    /// The editor's own settings (UX-03): game and mod folder, interface scale, language,
+    /// keyboard shortcuts, autosave and its snapshots, startup and the recent projects.
+    Settings,
 }
 
 /// The tabs, in the order the old ribbon drew them (the rail's order is [`Section`]'s).
@@ -85,8 +88,6 @@ pub enum Route {
     /// The Assets hub's Import page, named by the old `Import` navigation word (the shell used
     /// to open a window here; since UX-20 it shows the hub on that page).
     ImportWindow,
-    /// The Settings window (game folder, interface scale, autosave, recent projects, startup).
-    SettingsWindow,
     /// Play is an action, not a section: save the map and start the game on it.
     Play,
 }
@@ -107,7 +108,7 @@ impl Route {
     pub fn tab_of(self) -> Option<Tab> {
         match self {
             Route::Tab(tab, _) => Some(tab),
-            Route::ImportWindow | Route::SettingsWindow | Route::Play => None,
+            Route::ImportWindow | Route::Play => None,
         }
     }
 }
@@ -247,8 +248,8 @@ impl Section {
             // The Assets hub: browse, import, interface skins and interface layouts (UX-20).
             Section::Assets => Some(Route::tab(Tab::Assets)),
             Section::Project => Some(Route::tab(Tab::ModSettings)),
-            // The Settings window: game folder, interface scale, autosave, recent projects (UX-03).
-            Section::Settings => Some(Route::SettingsWindow),
+            // The Settings tab: game folder, interface scale, autosave, recent projects (UX-03).
+            Section::Settings => Some(Route::tab(Tab::Settings)),
         }
     }
 
@@ -319,7 +320,7 @@ impl Section {
 
 impl Tab {
     /// Every tab, in the rail's order (the sessions' words and the tests read it).
-    pub const ALL: [Tab; 10] = [
+    pub const ALL: [Tab; 11] = [
         Tab::Map,
         Tab::Data,
         Tab::Factions,
@@ -330,6 +331,7 @@ impl Tab {
         Tab::Scripts,
         Tab::Assets,
         Tab::ModSettings,
+        Tab::Settings,
     ];
 
     /// The tab a saved session's word names (`data`, `game data`, `mod-settings`, …).
@@ -353,6 +355,7 @@ impl Tab {
             Tab::Scripts => "Scripts",
             Tab::Assets => "Assets",
             Tab::ModSettings => "Project",
+            Tab::Settings => "Settings",
         }
     }
 
@@ -369,6 +372,7 @@ impl Tab {
             Tab::Scripts => "scripts",
             Tab::Assets => "assets",
             Tab::ModSettings => "mod-settings",
+            Tab::Settings => "settings",
         }
     }
 
@@ -417,6 +421,11 @@ impl Tab {
                 "The project's mod id, display name, version, dependencies, content files and \
                  the package it exports."
             }
+            Tab::Settings => {
+                "The editor's own settings: the game and mod folder, interface scale, language, \
+                 keyboard shortcuts, autosave and its snapshots, startup and recent projects, \
+                 with a page each and one search."
+            }
         }
     }
 
@@ -460,10 +469,13 @@ pub fn locate(name: &str) -> Option<Route> {
         "ui layouts" | "interface layouts" | "layouts" => {
             Route::on(Tab::Assets, Focus::Assets(crate::assets::Page::Layouts))
         }
+        "packs" | "pack" | "ofpak" => {
+            Route::on(Tab::Assets, Focus::Assets(crate::assets::Page::Packs))
+        }
         "project" | "mod settings" | "modsettings" => Route::tab(Tab::ModSettings),
-        // The Settings window (UX-03). `--section settings` used to mean Mod settings, which the
+        // The Settings tab (UX-03). `--section settings` used to mean Mod settings, which the
         // Project item and the `mod settings` name still reach.
-        "settings" | "editor settings" => Route::SettingsWindow,
+        "settings" | "editor settings" => Route::tab(Tab::Settings),
         "play" => Route::Play,
         _ => return None,
     };
@@ -525,7 +537,7 @@ mod tests {
         }
         assert_eq!(locate("data"), Some(Route::tab(Tab::Data)));
         assert_eq!(locate("mod-settings"), Some(Route::tab(Tab::ModSettings)));
-        assert_eq!(locate("settings"), Some(Route::SettingsWindow));
+        assert_eq!(locate("settings"), Some(Route::tab(Tab::Settings)));
         assert_eq!(locate("nonsense"), None);
     }
 
@@ -545,7 +557,7 @@ mod tests {
         assert_eq!(locate("Cutscenes"), Some(Route::tab(Tab::Cinematics)));
         assert_eq!(locate("Assets"), Some(Route::tab(Tab::Assets)));
         assert_eq!(locate("Factions"), Some(Route::tab(Tab::Factions)));
-        assert_eq!(locate("Settings"), Some(Route::SettingsWindow));
+        assert_eq!(locate("Settings"), Some(Route::tab(Tab::Settings)));
     }
 
     #[test]
@@ -581,9 +593,9 @@ mod tests {
             assert!(Icon::ALL.contains(&section.icon()), "{}", section.title());
             assert_eq!(section.enabled(), section.route().is_some());
         }
-        // Every rail item opens something now; Settings opens its own window (UX-03).
+        // Every rail item opens something now; Settings opens its own tab (UX-03).
         assert!(Section::ALL.iter().all(|section| section.enabled()));
-        assert_eq!(Section::Settings.route(), Some(Route::SettingsWindow));
+        assert_eq!(Section::Settings.route(), Some(Route::tab(Tab::Settings)));
         assert!(Section::Settings.summary().contains("autosave"));
     }
 
@@ -624,10 +636,11 @@ mod tests {
             .chain(std::iter::once(Tab::Factions.id()))
             .chain(std::iter::once(Tab::Spells.id()))
             .chain(std::iter::once(Tab::Assets.id()))
+            .chain(std::iter::once(Tab::Settings.id()))
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        assert_eq!(ids.len(), TABS.len() + 3);
+        assert_eq!(ids.len(), TABS.len() + 4);
     }
 
     #[test]
@@ -708,7 +721,13 @@ mod tests {
         assert_eq!(Tab::from_id("mod settings"), Some(Tab::ModSettings));
         assert_eq!(Tab::from_id(""), None);
         assert_eq!(Tab::from_id("nonsense"), None);
-        assert_eq!(Tab::ALL.len(), 10);
+        assert_eq!(Tab::ALL.len(), 11);
+        assert_eq!(Tab::from_id("settings"), Some(Tab::Settings));
+        assert_eq!(Section::of_tab(Tab::Settings), Some(Section::Settings));
+        assert_eq!(Tab::Settings.title(), "Settings");
+        assert_eq!(Tab::Settings.id(), "settings");
+        assert!(!Tab::Settings.summary().is_empty());
+        assert!(Tab::Settings.implemented());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 # The start NPCs have their dialogs removed by n0.lua (PleaseRemoveDialog_*): no dialog opens before
 # story progress, so this is the portal proof.
 set covers ui,campaign
+set retired suite243, covered elsewhere: expect map.platform==203 line 30 and pictures portal_blackwater line 24 / onyx_arrival line 31 held by addon_chain2 lines 39-53
 set window 1280 720
 set autostart on
 set timeout 900

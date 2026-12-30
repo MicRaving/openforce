@@ -53,14 +53,25 @@ pub(super) struct PoseState {
     pub(super) drawn: Option<DrawnPose>,
     /// The sim second the die movie began (r44): it runs at its own speed from there.
     pub(super) death_start: Option<f64>,
+    /// Which of its deaths the figure died, chosen when it is first drawn dead: a body does not
+    /// jump to another when the setting changes (FIG-JOB-60).
+    pub(super) death: Option<u8>,
+    /// The fall in the death movie the figure plays, with its variant (H9, ours).
+    pub(super) fall: Option<(u8, sf_render::figure_motion::FallWindow)>,
     /// Which variant of a many-variant movie (talk, critical hit) the figure draws, and since
     /// when (0x008AEDD0 picks one each time the movie is selected; vis-fig-r50).
     pub(super) movie: sf_render::MovieChoice,
-    /// The special the "nothing" job picked, with the state it was picked in (the job id and
-    /// the job's and the figure's flags, FIG-JOB-T4 rule 6): the engine picks when it applies
-    /// a movie and a looped special is not re-picked while it plays, so the figure keeps this
-    /// until its job or flags change and redraws one when it re-enters the idle.
-    pub(super) idle_pick: Option<(sf_game::JobId, u16, u32, ClipKind)>,
+    /// The idle movie the "nothing" job picked, with the state it was picked in and the movie's
+    /// length (FIG-JOB-T4 rule 6): the engine picks when it applies a movie (0x007DBE10) and
+    /// keeps it while the job and flags stand until the applied movie has run out its length;
+    /// then it picks anew at that moment's step (0x007DC050), so a standing figure changes
+    /// between its library's idlespecials.
+    pub(super) idle_pick: Option<sf_render::IdlePick>,
+    /// The style of the shot the figure draws or releases (0x007DB5F0, draw object +0x131).
+    pub(super) shot: Option<sf_render::movie_library::ShotStyle>,
+    /// The tick the running hurt movie began: another hit inside job 111 neither restarts it nor
+    /// draws another (0x007DC050).
+    pub(super) hurt_start: Option<i64>,
 }
 
 /// The inputs of one pose, kept to pose the same mesh again for the pick.
@@ -166,6 +177,24 @@ pub(super) struct LatePose {
 /// weight, carried good and rest pose ([`PoseState::uploaded`]).
 pub(super) type PoseKey = ((ClipKind, u8), u32, i32, u8, Option<u8>, i32);
 
+/// Where a settled body lies, as the upload key's number: its slide, its height and its lean, each
+/// rounded to 1/2000. The ground under a body may be moved for a building. Bit 29 keeps it apart
+/// from a falling body's 60ths of a second, bit 28 is the size's.
+fn settled_key(rest: &sf_render::RestPose) -> i32 {
+    let parts = [
+        rest.slide[0],
+        rest.slide[1],
+        rest.lift,
+        rest.slope[0],
+        rest.slope[1],
+    ];
+    let mixed = parts.iter().fold(0x811C_9DC5_u32, |h, v| {
+        let v = (v * 2000.0).round() as i32 as u32;
+        (h.rotate_left(5) ^ v).wrapping_mul(0x9E37_79B1)
+    });
+    (mixed >> 4) as i32 | 1 << 29
+}
+
 /// The fewest poses a frame shares out among threads (fewer are posed in place).
 const POSE_PARALLEL_MIN: usize = 8;
 
@@ -197,6 +226,37 @@ pub(super) fn pose_fps() -> f32 {
 const SYNC_FIGURES_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 
 impl Game {
+    /// Switch the variety of figures (IMPROVE-C2). The figures on the map were loaded without the
+    /// movies of other libraries when it was off: those are made on a thread of their own, and until
+    /// they are ready a figure dies its own library's death. The log says how long it took.
+    pub(crate) fn set_figure_variety(&self, on: bool) {
+        sf_render::figure_look::set_enabled(on);
+        let Some(art) = self
+            .figure_art()
+            .filter(|art| on && art.lacks_carried_clips())
+        else {
+            return;
+        };
+        let art = art.detached();
+        let make = move || {
+            let began = std::time::Instant::now();
+            let libraries = art.make_carried_clips();
+            eprintln!(
+                "spellforce: varied figures: the movies of {libraries} libraries made in {} ms",
+                began.elapsed().as_millis()
+            );
+        };
+        if sf_render::frame_tick_budget() > 0 {
+            // A scenario's run does not depend on when a thread is done.
+            make();
+        } else {
+            // Without a thread the figures loaded from now on have them.
+            let _ = std::thread::Builder::new()
+                .name("carried-clips".into())
+                .spawn(make);
+        }
+    }
+
     /// The effect meshes and layers the renderer's effects pass draws with.
     pub fn effect_art(&self) -> Option<std::sync::Arc<sf_render::effects::EffectArt>> {
         self.effects
@@ -253,6 +313,11 @@ impl Game {
                     turn,
                     model: fig.model.and_then(|m| self.live.models.get(m)),
                     clip: self.poses.get(&fig.index).and_then(|p| p.clip),
+                    variant: self
+                        .poses
+                        .get(&fig.index)
+                        .and_then(|p| p.drawn)
+                        .map_or(0, |d| d.to.1),
                     rest,
                 })
             })
@@ -303,11 +368,15 @@ impl Game {
             aspect,
             day,
             fog_level: fog_level.as_ref().map(|f| f as &dyn Fn(Cell) -> u8),
+            // The loot shimmer's option (LOOT-01-10): the original's `Graphic.ShowLoot`, on by
+            // default (the settings ctor 0x007B0D10 reads it with fallback 1).
+            show_loot: self.settings.int("Graphic", "ShowLoot", 1) != 0,
             binds: &binds,
             scene_effects: &scene_effects,
             building_bones: Some(&self.live.building_bones),
             gate_leaf_names: &gate_leaf_names,
             hits: &self.hit_fx,
+            blood: Blood::of(&self.settings),
         };
         crate::perf_probe::lap("effects_figures");
         let mut out = view.frame(&input);
@@ -351,6 +420,25 @@ impl Game {
                 ));
             }
         }
+        // The ground click's `Cursor` dust (EFFECT-02-16, 0x007A58F0): the move tool's puff at
+        // the clicked cell for its 1.0 s window, at every tier like the original (game
+        // feedback, not one of our picture improvements; lead 2026-12-20).
+        {
+            for (k, (cell, since)) in self.rts.click_dusts.iter().enumerate() {
+                let age = ((clock - *since as f64).max(0.0) / 10.0) as f32;
+                if age >= sf_render::live::CURSOR_EFFECT_SECONDS {
+                    continue;
+                }
+                effects.push(sf_render::live::SceneEffect {
+                    effect: "Cursor",
+                    frame: sf_render::live::cell_effect_frame(&self.live.heights, *cell, 0),
+                    cell: *cell,
+                    power: 1.0,
+                    window: Some((age, sf_render::live::CURSOR_EFFECT_SECONDS)),
+                    key: 0x20_0000 + k as u32,
+                });
+            }
+        }
         // The buildings' effect slots (RENDER-01-37 item 3): the race lanterns (lit by day
         // and occupancy, power 1 night / 0 day) and the working smoke, at their bones.
         // A pinned hour (the scenario hour step, OPENFORCE_HOUR) moves the lanterns with the light.
@@ -362,6 +450,24 @@ impl Game {
             &self.falling_drop(),
         ));
         effects.extend(self.monument_flames());
+        // The parts of a building landing in place (DESTRUCT-01-BUILDUP): the data's `Build`
+        // dust, small, at the part's foot.
+        for dust in self.live.buildup.puffs(clock / 10.0) {
+            let Some(record) = self.world.rts.records.get(&dust.building) else {
+                continue;
+            };
+            if !self.cloak_shows_building(record.cell) {
+                continue;
+            }
+            effects.push(sf_render::live::SceneEffect {
+                effect: "Build",
+                frame: dust.frame,
+                cell: record.cell,
+                power: 0.8,
+                window: Some((dust.age, sf_render::buildup::PUFF_SECONDS)),
+                key: 0x30_0000 + dust.key,
+            });
+        }
         (effects, fades)
     }
 
@@ -565,11 +671,7 @@ impl Game {
                 }
             });
             let bust = self.hero_slot_bust(owner, place);
-            let avatar = crate::ingame::figure_bust(
-                &self.live,
-                self.figure_art.as_ref().map(|(a, _)| a),
-                self.hero,
-            );
+            let avatar = self.bust_of(self.hero);
             let Some(ui) = self.ui.as_mut() else {
                 return;
             };
@@ -659,11 +761,13 @@ impl Game {
                 crate::ingame::BUST_YAW,
             ))
         });
+        let class = crate::ingame::figure_class(&self.world, self.hero, self.hero);
         let avatar = crate::ingame::figure_bust(
             &self.live,
             self.figure_art.as_ref().map(|(a, _)| a),
             self.hero,
-        );
+        )
+        .map(|b| b.with_class(class));
         ui.set_inventory_characters(present, index, avatar, board_busts);
         ui.set_inventory_hero(key, bust);
     }
@@ -712,8 +816,17 @@ impl Game {
             redrawn.push(slot);
             // A figure on its headed drawing goes back to its own first (FACE-02-36).
             self.face_head_release_now(slot);
-            if let Some(at) = self.live.figures.iter().position(|f| f.index == slot) {
-                self.live.retire_figure(at);
+            // A figure of the same unit keeps its old body, posed and moving, until the scene
+            // hand-over: the renderer still holds that node and mesh. A new owner of the slot
+            // (another unit, a shape change) hides the old body at once and draws nothing until
+            // the hand-over (SLOT-BODY).
+            let before = self.drawn_as.get(&slot).copied();
+            let has_old = self.live.figures.iter().any(|f| f.index == slot);
+            let keeps_old = has_old && before.is_some_and(|(unit, _)| unit == figure.unit_id);
+            if !keeps_old {
+                if let Some(at) = self.live.figures.iter().position(|f| f.index == slot) {
+                    self.live.retire_figure(at);
+                }
             }
             // A rune hero wears its figure's own head and sex (r64), not the avatar's.
             let look = |avatar: sf_render::HeroLook| {
@@ -725,17 +838,17 @@ impl Game {
                 }
             };
             let art = self.figure_art.as_ref().map(|(a, l)| (a, look(*l)));
+            // Staged hidden: it joins the live figures at the scene hand-over. The old body kept
+            // above is still in `figures`, so its node and mesh are not free for this one.
             self.live
-                .push_figure(slot, &figure, Some(self.hero), art, &self.world);
-            let before = self
-                .drawn_as
+                .push_pending_figure(slot, &figure, Some(self.hero), art, &self.world);
+            self.drawn_as
                 .insert(slot, (figure.unit_id, figure.equipment));
             self.poses.remove(&slot);
             // A figure in a new outfit is the same figure where it was: it keeps its drawn motion
             // (a fresh one stands on the cell, up to a cell from the walking body - the avatar's
             // 0.1.8 jumps, and any other figure's snap).
-            let redressed = before.is_some_and(|(unit, _)| unit == figure.unit_id)
-                && self.motions.contains_key(&slot);
+            let redressed = keeps_old && self.motions.contains_key(&slot);
             if !redressed {
                 self.motions.insert(
                     slot,
@@ -981,7 +1094,7 @@ impl Game {
         // wait in `late_poses` until `Game::late_mesh_updates` hears which nodes are drawn.
         let late = sf_render::late_poses();
         self.late_poses.clear();
-        let seconds = crate::scenario::animation_seconds(self.started, self.sim_tick());
+        let seconds = self.animation_seconds();
         let target = self.pose_centre();
         let mut jobs: Vec<PoseJob<'_>> = Vec::new();
         // The living figures' drawn points, for the ragdolls' nudge (H9): only read when the
@@ -1047,39 +1160,14 @@ impl Game {
             // the dead monster up again.
             let lying = figure.has_flag(sf_game::figure::figure_flags::DEAD)
                 && figure.job.id != sf_game::JobId::DIE;
-            // The corpse settles into the rest pose seeded at its death tick (FIG-JOB-14): the
-            // drawn yaw turns to the seeded fall bearing and the roll and slide ease in over the
-            // settle, laid on top of the held die frame.
-            let mut rest = sf_render::RestPose::default();
-            let mut rest_key = 0i32;
             // A corpse whose save carried no pose (a retail save, DOC-13) draws the settled
             // no-killer pose derived from its own record; one that died in this run draws the
             // seeded pose.
-            let ragdoll_corpse = figure
+            let corpse = figure
                 .corpse_pose()
-                .filter(|_| self.ragdolls && figure.has_flag(sf_game::figure::figure_flags::DEAD));
-            if let Some(corpse) = ragdoll_corpse {
-                // Ragdolls (H9, ours): the thrown body, from the death tick on; render only.
-                let since = sf_render::figure_motion::seconds_since_death(&corpse, tick, alpha);
-                let (yaw, pose) =
-                    sf_render::figure_motion::ragdoll_rest(&corpse, heading, since, state.nudge);
-                heading = yaw;
-                rest = pose;
-                rest_key = if since >= sf_render::figure_motion::RAGDOLL_REST_SECONDS {
-                    // Settled: walkers may nudge it a little; the body is not moved otherwise.
-                    let body = [x + rest.slide[0], y + rest.slide[1]];
-                    for w in &walkers {
-                        state.nudge = sf_render::figure_motion::nudge_from(state.nudge, body, *w);
-                    }
-                    10_000
-                        + (state.nudge[0] * 2000.0) as i32 * 4001
-                        + (state.nudge[1] * 2000.0) as i32
-                } else {
-                    (since * 60.0) as i32 + 1
-                };
-            }
+                .filter(|_| figure.has_flag(sf_game::figure::figure_flags::DEAD));
             // With the ragdolls off the corpse is the original's: the die movie's last frame, in
-            // the place and heading it died in. The seeded rest pose of FIG-JOB-14 (a turn, a
+            // the place and heading it died in, turned with the ground (below). The seeded rest pose of FIG-JOB-14 (a turn, a
             // roll, a slide) was ours and is no longer drawn (r44 figanim, FIG-JOB-15).
             let mut kind = if lying {
                 ClipKind::Die
@@ -1099,38 +1187,87 @@ impl Game {
             {
                 kind = ClipKind::Idle;
             }
-            if kind == ClipKind::Idle && sf_render::is_civilian(figure) {
-                // The "nothing" job's movie: the talking, war or special variant (FIG-JOB-T4
-                // rule 6). A speaker plays its talk movie, a dialog's listener its talking idle,
-                // a fighting civilian its war idle, everyone else the special the pick drew.
-                // The engine picks when it applies a movie (0x007DBE10), so the special is not
-                // re-drawn while it plays: keep the picked one until the figure's job or talk
-                // state changes and re-pick from the current step when it re-enters the idle.
-                let pick_state = (figure.job.id, figure.job.flags, figure.flags);
-                let fresh = state
-                    .idle_pick
-                    .is_none_or(|(job, job_flags, flags, _)| pick_state != (job, job_flags, flags));
-                if fresh {
-                    state.idle_pick = Some((
-                        figure.job.id,
-                        figure.job.flags,
-                        figure.flags,
-                        sf_render::nothing_clip(
+            // The tick this step of the job began.
+            let job_start =
+                tick as i64 + i64::from(figure.countdown) - i64::from(figure.anim_length);
+            // The movies the figure's library registers by weapon, blow, shot and load
+            // (0x007DB5F0, 0x007DBE10; FIG-JOB-T4). A model without a library keeps `kind`.
+            let mut standing_with_load = false;
+            let mut idle_repicked = false;
+            if !lying {
+                use sf_render::movie_library as movies;
+                let load = movies::load_modifier(figure.good);
+                let by_library = match kind {
+                    ClipKind::Attack => model.blow_kind(
+                        figure.job.action_type == sf_game::figure::DUAL_WIELD_ACTION,
+                        movies::stabs(fig.index, job_start as u32),
+                        sf_game::handlers::SpecialBlow::of(figure.job.flags),
+                    ),
+                    ClipKind::Aim => {
+                        let ends = tick as i64 + i64::from(figure.countdown);
+                        let shot = movies::ShotStyle::of_draw(fig.index, job_start, ends);
+                        state.shot = Some(shot);
+                        model.shot_kind(true, shot.second)
+                    }
+                    ClipKind::Shoot => {
+                        let shot = movies::ShotStyle::of_release(state.shot, fig.index, job_start);
+                        state.shot = Some(shot);
+                        model.shot_kind(false, shot.second)
+                    }
+                    ClipKind::Work(10 | 30) => {
+                        model.job_kind(movies::job::STOOP, load.unwrap_or(0))
+                    }
+                    ClipKind::Idle if figure.job.id.0 == movies::job::MELEE_ABILITY => {
+                        model.job_kind(movies::job::MELEE_ABILITY, 0)
+                    }
+                    // A load is asked for before the talk, the war and the specials: a library
+                    // without a movie for it stands in its plain idle.
+                    ClipKind::Idle => load
+                        .and_then(|load| model.job_kind(movies::job::NOTHING, load))
+                        .inspect(|_| standing_with_load = true),
+                    _ => None,
+                };
+                kind = by_library.unwrap_or(kind);
+            }
+            if standing_with_load {
+                state.idle_pick = None;
+            } else if kind == ClipKind::Idle && sf_game::job::is_idle_class(figure.job.id.0) {
+                // The idle class's movie (0x006E3940: job 1, WarriorNothing 42 and the other
+                // stand-and-wait jobs; every one is draw job 1 through 0x007DAB80, FIG-JOB-T4
+                // rule 6): the talking, war or special variant. A speaker plays its talk movie,
+                // a dialog's listener its talking idle, a fighting figure its war idle, everyone
+                // else the special the pick drew. The engine picks when it applies a movie
+                // (0x007DBE10), keeps it while the job and flags stand and the movie plays
+                // (0x007DC050), and picks anew at the current step once the applied movie has
+                // run out its length, so the special drawn changes over time. Owned figures
+                // (the avatar, soldiers) in job 42 take this arm too.
+                let holds = state.idle_pick.is_some_and(|p| {
+                    p.holds(figure.job.id, figure.job.flags, figure.flags, seconds)
+                });
+                if !holds {
+                    state.idle_pick = Some(sf_render::IdlePick {
+                        job: figure.job.id,
+                        job_flags: figure.job.flags,
+                        flags: figure.flags,
+                        kind: sf_render::nothing_clip(
                             figure.job.flags,
                             figure.flags,
                             fig.index,
                             tick as u32,
                         ),
-                    ));
+                        since: seconds,
+                        length: 0.0,
+                    });
+                    idle_repicked = true;
                 }
-                kind = state.idle_pick.map_or(kind, |(_, _, _, picked)| picked);
+                kind = state.idle_pick.map_or(kind, |p| p.kind);
                 // (the war idle is shared with every other idle figure, below)
             } else {
-                // Not the nothing job's idle (another clip, or a non-civilian's plain idle):
-                // the next entry re-picks (the engine's movie change re-runs the pick).
+                // Not the idle class's idle (another clip, or a job outside 0x006E3940): the
+                // next entry re-picks (the engine's movie change re-runs the pick).
                 state.idle_pick = None;
             }
-            // The war idle reaches **every** idle figure, not only a civilian (lights21, the
+            // The war idle reaches **every** idle figure, not only the idle class (lights21, the
             // owner's "staves and wands are drawn pointing back"): the draw job of every idle
             // sim job is 1 (`0x007DAB80` returns 1 for a job with no movie of its own, job 42
             // WarriorNothing included), and the movie pick's job-1 branch (0x007DB5F0) reads the
@@ -1139,14 +1276,16 @@ impl Game {
             // hand bone is animated (174 keys against the plain idle's 2) and holds a staff
             // upright. The owner's six-race save stands its armed heroes in job 42 with WAR set
             // (0x00b0), so the original draws them upright while ours drew the plain idle.
-            if kind == ClipKind::Idle && war_idle(figure) {
+            if kind == ClipKind::Idle && !standing_with_load && war_idle(figure) {
                 kind = ClipKind::IdleWar;
             }
-            // The talk movies of a figure the "nothing" job's pick does not reach (round 47,
-            // talk-r47 item 2): the avatar and every other non-civilian speaker otherwise stand
-            // in their plain idle while they speak.
-            if let Some(talk) = talk_clip_override(kind, figure.flags) {
-                kind = talk;
+            // The talk movies of a figure the idle class's pick does not reach (round 47,
+            // talk-r47 item 2): a speaker in a job outside the idle list otherwise stands in
+            // its plain idle while it speaks.
+            if !standing_with_load {
+                if let Some(talk) = talk_clip_override(kind, figure.flags) {
+                    kind = talk;
+                }
             }
             // A wounded walker limps (0x007DB5F0 job 2; FIG-JOB-T4 rule 10).
             if matches!(kind, ClipKind::Walk | ClipKind::Run | ClipKind::War) {
@@ -1176,9 +1315,20 @@ impl Game {
             // loops where the human's stretches over the stroke, and the human's and dark elf's
             // smith movie is the looped hold/hammer pair.
             let looped = model.clip_looped(kind);
-            let (variant, variant_time) = if count > 1 {
-                let job_start =
-                    tick as i64 + i64::from(figure.countdown) - i64::from(figure.anim_length);
+            let job_start = if kind == ClipKind::Hit {
+                *state.hurt_start.get_or_insert(job_start)
+            } else {
+                state.hurt_start = None;
+                job_start
+            };
+            let (variant, variant_time) = if kind == ClipKind::Die {
+                // The engine's libraries have one death; ours may have a second (FIG-JOB-60). The
+                // body keeps the one it died, through the corpse's jobs and a save.
+                let death = *state.death.get_or_insert_with(|| {
+                    sf_render::figure_look::death_of(fig.index, corpse.as_ref(), count)
+                });
+                (death, None)
+            } else if count > 1 {
                 let seeds = &mut self.movie_seeds;
                 let mut drawn = false;
                 let (v, t) = state.movie.step(
@@ -1190,7 +1340,14 @@ impl Game {
                     |v| model.variant_duration(kind, v),
                     |n| {
                         drawn = true;
-                        seeds.pick(model.animset(), n)
+                        match kind {
+                            // Of the figure and its blow, so a replay shows the same one.
+                            ClipKind::Movie(_) => {
+                                let began = if looped { tick as i64 } else { job_start };
+                                sf_render::movie_library::blow_variant(fig.index, began as u32, n)
+                            }
+                            _ => seeds.pick(model.animset(), n),
+                        }
                     },
                 );
                 // `OPENFORCE_MOVIE_LOG=1`: every variant drawn (a review aid).
@@ -1207,11 +1364,27 @@ impl Game {
                 (0, None)
             };
             let duration = model.variant_duration(kind, variant);
+            if idle_repicked {
+                // The pick's length is the resolved movie's: a special the library does not
+                // register resolves to its idle, whose length then runs the pick out.
+                if let Some(pick) = state.idle_pick.as_mut() {
+                    pick.length = duration;
+                }
+            }
             // The resolve movie spans jobs 7 and 138 without a restart (0x007DAB80).
             let resolve_seconds = state.cast_chain.step(kind, seconds);
+            let clamped = model.clip_clamped(kind);
             let clock = ClipClock {
                 countdown: figure.countdown,
-                anim_length: figure.anim_length,
+                // A movie at its own speed runs from its start, which for the hurt may be an
+                // earlier step of the job.
+                anim_length: if clamped {
+                    (tick as i64 - job_start)
+                        .saturating_add(i64::from(figure.countdown))
+                        .clamp(0, i64::from(u16::MAX)) as u16
+                } else {
+                    figure.anim_length
+                },
                 alpha,
                 travelled,
                 walked_cells: motion.map_or(0.0, FigureMotion::walked_cells),
@@ -1223,19 +1396,20 @@ impl Game {
                     self.figure_art
                         .as_ref()
                         .map_or(1.0, |(a, _)| a.unit_clip_scale(figure.unit_id))
-                }),
+                }) * (1.0 + fig.grow()),
                 seconds,
                 offset: f32::from(fig.index) * 0.37,
                 resolve_seconds,
                 work_looped: looped,
+                clamped,
             };
-            let time = if kind == ClipKind::Die && ragdoll_corpse.is_none() {
+            let sim_now = (tick as f64 + f64::from(alpha.clamp(0.0, 1.0)))
+                * f64::from(sf_render::figure_motion::TICK_SECONDS);
+            let time = if kind == ClipKind::Die {
                 // The die movie is registered without a play mode, so it runs clamped at its own
                 // speed from the moment job 41 begins (`kGdJobDie`, `object_figure_init.lua`;
                 // the movie is not restarted by the corpse jobs, 0x007DAB80), not stretched over
                 // the job's two seconds. A corpse never seen dying holds the last frame.
-                let sim_now = (tick as f64 + f64::from(alpha.clamp(0.0, 1.0)))
-                    * f64::from(sf_render::figure_motion::TICK_SECONDS);
                 if state.death_start.is_none() && !lying {
                     let in_job = (f64::from(figure.anim_length.saturating_sub(figure.countdown))
                         + f64::from(alpha.clamp(0.0, 1.0)))
@@ -1254,7 +1428,98 @@ impl Game {
             };
             if kind != ClipKind::Die {
                 state.death_start = None;
+                state.death = None;
+                state.fall = None;
             }
+            let grow = fig.grow();
+            let mut rest = sf_render::RestPose::default();
+            // The rest and the size as one number for the upload key.
+            let mut rest_key = if grow == 0.0 { 0 } else { 1 << 28 };
+            if let Some(corpse) = corpse.filter(|_| self.ragdolls && kind == ClipKind::Die) {
+                // Ragdolls (H9, ours): the blow carries the falling body; render only. The clock is
+                // the movie's own, so the body goes with its fall, and a corpse never seen dying
+                // lies where it came to rest.
+                let fall = match state.fall {
+                    Some((v, fall)) if v == variant => fall,
+                    _ => {
+                        let fall = model.clip_variant(kind, variant).map_or(
+                            sf_render::figure_motion::FallWindow {
+                                start: 0.0,
+                                end: 0.0,
+                            },
+                            |(_, movie)| sf_render::figure_motion::FallWindow::of(movie),
+                        );
+                        state.fall = Some((variant, fall));
+                        fall
+                    }
+                };
+                let since = state
+                    .death_start
+                    .map_or(f32::MAX, |start| (sim_now - start) as f32);
+                let heights = &self.live.heights;
+                // The ragdoll is laid on the point the base transform draws (motion.position);
+                // after Die's end the sim's corpse cell can be one step away and Stance::Dead
+                // glides the drawn base there at 1.5 cells/s, so using the raw cell here sampled
+                // the ground at the destination and made a thrown body jump.
+                let (bx, by) = motion.map_or((x, y), |m| {
+                    let p = m.position();
+                    (
+                        p[0] * sf_render::std_camera::CELL_SIZE,
+                        p[1] * sf_render::std_camera::CELL_SIZE,
+                    )
+                });
+                let ground = heights.world_height(bx, by);
+                let (yaw, pose) = sf_render::figure_motion::ragdoll_rest(
+                    &corpse,
+                    heading,
+                    since,
+                    fall,
+                    state.nudge,
+                    |[dx, dy]| heights.world_height(bx + dx, by + dy) - ground,
+                );
+                heading = yaw;
+                rest = pose;
+                rest_key += if since >= fall.at_rest() {
+                    // Settled: walkers may nudge it a little; the body is not moved otherwise.
+                    let body = [bx + rest.slide[0], by + rest.slide[1]];
+                    for w in &walkers {
+                        state.nudge = sf_render::figure_motion::nudge_from(state.nudge, body, *w);
+                    }
+                    settled_key(&rest)
+                } else {
+                    (since * 60.0) as i32 + 1
+                };
+            } else if kind == ClipKind::Die {
+                // Without the ragdolls the body is the original's: the movie as it is, turned with
+                // the ground under its hip from the moment it dies (0x008AAF50, FIG-JOB-62). A
+                // ragdoll follows the ground by itself, above.
+                let heights = &self.live.heights;
+                let (x, y, ground) = motion.map_or((x, y, heights.world_height(x, y)), |m| {
+                    sf_render::drawn_position(heights, m.position())
+                });
+                let hip = model
+                    .bone_points_variant(
+                        Some((kind, variant)),
+                        time,
+                        &[sf_render::BoneLookup::Name("Pelvis")],
+                    )
+                    .first()
+                    .copied()
+                    .flatten()
+                    .map_or([0.0; 2], |[hx, hy, _]| {
+                        let turn = heading - sf_render::figure_model::MESH_FORWARD_YAW;
+                        let (sin, cos) = turn.sin_cos();
+                        let size = 1.0 + grow;
+                        [(hx * cos - hy * sin) * size, (hx * sin + hy * cos) * size]
+                    });
+                rest = sf_render::figure_motion::slope_rest(hip, heading, |[dx, dy]| {
+                    heights.world_height(x + dx, y + dy) - ground
+                });
+                if rest != sf_render::RestPose::default() {
+                    rest_key += settled_key(&rest);
+                }
+            }
+            rest.grow = grow;
             // Every figure the frame draws is posed at [`POSE_FPS`] (perf-r47): the engine poses
             // every drawn figure every frame (`UpdateAnims` 0x007DBE10). A distance floor keyed
             // on the camera's own eye made a cutscene's wide shot - every figure far from the
@@ -1344,6 +1609,8 @@ impl Game {
         out.extend(self.live.building_flag_updates(seconds));
         // The farm animals idle in their pens (RENDER-01-37 item 3).
         out.extend(self.live.building_animal_updates(seconds));
+        // The cut birds beat their wings (BIRDS-01, restored content).
+        out.extend(self.live.bird_updates(seconds));
         // The debris of fallen buildings (DESTRUCT-01, render-only): the solver steps on the
         // sim clock, the posed pieces ride the frame's mesh updates.
         out.extend(self.live.collapse.updates(
@@ -1352,6 +1619,11 @@ impl Game {
             &mut self.live.base_transforms,
             self.world.tick,
             alpha,
+        ));
+        // The parts of buildings under construction (DESTRUCT-01-BUILDUP), on the sim clock too.
+        out.extend(self.live.buildup.updates(
+            &mut self.live.scene,
+            sf_render::buildup::sim_seconds(self.world.tick, alpha),
         ));
         // The map objects whose mesh ships its own clip (RENDER-01-31): a gate, a stone wall, a
         // crane, a flag plays it once from the moment it appears.
@@ -1382,7 +1654,7 @@ impl Game {
             })
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let seconds = crate::scenario::animation_seconds(self.started, self.sim_tick());
+        let seconds = self.animation_seconds();
         let mut line = format!("{},{alpha:.4},{seconds:.4}", self.sim_tick());
         for (_, index) in near.iter().take(6) {
             let (px, py) = self
@@ -1435,5 +1707,33 @@ impl Game {
             );
         }
         posed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settled_key;
+    use sf_render::RestPose;
+
+    /// The ground under a settled body is moved for a building: the body is posed again.
+    #[test]
+    fn a_settled_body_is_posed_again_when_its_ground_moves() {
+        let lies = RestPose {
+            slide: [0.4, -0.2],
+            lift: 0.1,
+            slope: [0.05, 0.0],
+            ..RestPose::default()
+        };
+        let key = settled_key(&lies);
+        assert_eq!(key, settled_key(&lies));
+        let (mut raised, mut leant, mut pushed) = (lies, lies, lies);
+        raised.lift += 0.02;
+        leant.slope[1] += 0.02;
+        pushed.slide[0] += 0.02;
+        for moved in [raised, leant, pushed] {
+            assert_ne!(key, settled_key(&moved));
+        }
+        // Clear of a falling body's numbers and of the size's bit.
+        assert!(key >= 1 << 29 && key & (1 << 28) == 0);
     }
 }

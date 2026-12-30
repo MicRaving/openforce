@@ -39,6 +39,17 @@ pub struct Place {
 /// History hook; this state only holds the map's book and what the view shows.
 #[derive(Default)]
 pub struct QuestUi {
+    /// A "Pick on map" the quest form asked for (EDAUD-23): the quest id and the objective
+    /// index whose Reach place the picked cell becomes. Taken by the campaign view.
+    pub pick_request: Option<(u32, usize)>,
+    /// The name typed for a "Save the place as a marker" (EDAUD-49).
+    pub marker_name: String,
+    /// A named place to add to the project: the name, the map file the marker sits on, the
+    /// cell and the reach (EDAUD-49). Taken by the campaign view.
+    pub marker_add: Option<(String, String, (u16, u16), u16)>,
+    /// A marker to remove from the project: its name and the map file it sits on, as the
+    /// marker combo's Remove asked (EDAUD-49 review). Taken by the campaign view.
+    pub marker_remove: Option<(String, String)>,
     pub platform: Option<u32>,
     pub book: QuestBook,
     /// The book as last written (or read from the mod): what a write replaces.
@@ -53,12 +64,21 @@ pub struct QuestUi {
     /// Scroll the list to [`Self::selected`] on the next draw (a Go/select step picked it out of
     /// view).
     pub scroll_selected: bool,
+    /// A Rename command asked to focus the selected quest's name field (EDAUD-29).
+    pub focus_name: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
     // Map progression.
     pub progression: Option<Progression>,
+    /// "Read the maps" clicked (or the shown progression gone stale): the campaign state reads
+    /// the chain's maps off the UI thread and applies the progression when done (EDAUD-46).
+    pub(crate) progression_request: bool,
     pub link: Option<usize>,
     pub lock: Lock,
+    /// The first objective row's Remove button, its centre in window points the last frame the
+    /// form was drawn (the `probe quests.objective-remove` of a click step): a press there must
+    /// reach the button, not the row's drag hit (EDAUD-49 review).
+    pub objective_remove_at: Option<egui::Pos2>,
 }
 
 /// The story characters a map's bytes carry: one per NPC id, named by its unit's catalogue name.
@@ -85,6 +105,11 @@ fn characters_of(data: &CampaignData, bytes: &[u8]) -> Vec<Character> {
 }
 
 impl QuestUi {
+    /// The map read the progression page asked for, once (EDAUD-46).
+    pub fn take_progression_request(&mut self) -> bool {
+        std::mem::take(&mut self.progression_request)
+    }
+
     /// The Map tab saved a map: when it is the quest page's map (same file name), read its story
     /// characters again, so a unit linked in the left bar is in the pickers at once
     /// (EDITOR-CAMPAIGN 3a). Returns whether the list was refreshed.
@@ -154,10 +179,12 @@ impl QuestUi {
             });
         }
         self.notice = Some(format!(
-            "{}: {} quest(s) in the mod, {} character(s) with an NPC id",
+            "{}: {} quest{} in the mod, {} character{} with an NPC id",
             data.map_title(platform),
             self.book.quests.len(),
-            self.characters.len()
+            crate::ui::widgets::plural_suffix(self.book.quests.len()),
+            self.characters.len(),
+            crate::ui::widgets::plural_suffix(self.characters.len())
         ));
         self.error = None;
     }
@@ -209,7 +236,41 @@ impl QuestUi {
         id
     }
 
+    /// Duplicate the selected quest (the Duplicate command, EDAUD-18): a copy under a fresh id
+    /// with the same objectives, named `<name> (copy)`.
+    pub fn duplicate_quest(&mut self, data: &CampaignData) -> Result<u32, String> {
+        let table: BTreeSet<u32> = data.quests.keys().copied().collect();
+        let Some(selected) = self.selected else {
+            return Err("no quest is selected".to_string());
+        };
+        let id = self
+            .book
+            .duplicate_quest(&table, selected)
+            .ok_or_else(|| format!("quest {selected} is not in the book"))?;
+        self.selected = Some(id);
+        Ok(id)
+    }
+
     /// Write the book into the mod.
+    /// The picked cell becomes a Reach objective's place (EDAUD-23). `false` when the quest or
+    /// the objective is gone, or the step is no Reach step.
+    pub fn set_reach_cell(&mut self, quest: u32, index: usize, cell: (u16, u16)) -> bool {
+        let Some(q) = self.book.quest_mut(quest) else {
+            return false;
+        };
+        let Some(objective) = q.objectives.get_mut(index) else {
+            return false;
+        };
+        match &mut objective.goal {
+            Goal::Reach { x, y, .. } => {
+                *x = cell.0;
+                *y = cell.1;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn write(&mut self, data: &CampaignData) {
         let mut book = self.book.clone();
         match quest::write_book(data, &mut book, &self.saved, &self.facts) {
@@ -217,12 +278,11 @@ impl QuestUi {
                 self.book = book.clone();
                 self.saved = book;
                 self.error = None;
-                self.notice = Some(format!(
-                    "wrote {} quest(s) and {} text(s) into {} file(s); Load campaign again to see them in the other pages",
-                    report.quests,
-                    report.texts,
+                self.notice = Some(format!("wrote {} quest{} and {} text{} into {} file{}; Load campaign again to see them in the other pages",
+                    report.quests,  crate::ui::widgets::plural_suffix(report.quests),
+                    report.texts,  crate::ui::widgets::plural_suffix(report.texts),
                     report.files.len()
-                ));
+                ,  crate::ui::widgets::plural_suffix(report.files.len())));
             }
             Err(e) => self.error = Some(e),
         }
@@ -296,6 +356,95 @@ impl QuestUi {
                 self.book.link(before, next)?;
             }
             "write" => self.write(data),
+            // The scripted reach: the last objective's Reach place and range
+            // (`quests:reach=X,Y,RANGE`), what the form's x/y/within fields hold.
+            "reach" => {
+                let numbers: Vec<u32> = value
+                    .split(',')
+                    .map(|v| {
+                        v.trim()
+                            .parse::<u32>()
+                            .map_err(|_| format!("quests:reach needs X,Y,RANGE: '{value}'"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let [x, y, range] = numbers.as_slice() else {
+                    return Err(format!("quests:reach needs X,Y,RANGE: '{value}'"));
+                };
+                let [x, y, range] = [
+                    u16::try_from(*x).map_err(|_| "quests:reach: x is past the map")?,
+                    u16::try_from(*y).map_err(|_| "quests:reach: y is past the map")?,
+                    u16::try_from(*range).map_err(|_| "quests:reach: the reach is past 64")?,
+                ];
+                let selected = self.selected;
+                let Some(o) = selected
+                    .and_then(|id| self.book.quest_mut(id))
+                    .and_then(|q| q.objectives.last_mut())
+                else {
+                    return Err("quests:reach needs a selected quest with an objective".to_string());
+                };
+                match &mut o.goal {
+                    Goal::Reach {
+                        x: gx,
+                        y: gy,
+                        range: gr,
+                    } => {
+                        *gx = x;
+                        *gy = y;
+                        *gr = range;
+                    }
+                    _ => {
+                        return Err(
+                            "quests:reach needs the last objective to be a Reach".to_string()
+                        )
+                    }
+                }
+            }
+            // The save-as row's ask (`quests:marker=NAME`): the named place the shell writes
+            // with the project, as the button hands it over.
+            "marker" => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return Err("quests:marker needs a name".to_string());
+                }
+                let map_file = self
+                    .platform
+                    .and_then(|platform| data.platforms.get(&platform))
+                    .map(|row| row.file.clone())
+                    .unwrap_or_default();
+                if map_file.is_empty() {
+                    return Err("quests:marker: the map has no platform row".to_string());
+                }
+                let selected = self.selected;
+                let Some(goal) = selected
+                    .and_then(|id| self.book.quest(id))
+                    .and_then(|q| q.objectives.last())
+                    .map(|o| o.goal.clone())
+                else {
+                    return Err(
+                        "quests:marker needs a selected quest with an objective".to_string()
+                    );
+                };
+                let Goal::Reach { x, y, range } = goal else {
+                    return Err("quests:marker needs the last objective to be a Reach".to_string());
+                };
+                self.marker_add = Some((name.to_string(), map_file, (x, y), range));
+            }
+            // The marker combo's Remove (`quests:marker-remove=NAME`), as its click asks.
+            "marker-remove" => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return Err("quests:marker-remove needs a name".to_string());
+                }
+                let map_file = self
+                    .platform
+                    .and_then(|platform| data.platforms.get(&platform))
+                    .map(|row| row.file.clone())
+                    .unwrap_or_default();
+                if map_file.is_empty() {
+                    return Err("quests:marker-remove: the map has no platform row".to_string());
+                }
+                self.marker_remove = Some((name.to_string(), map_file));
+            }
             other => return Err(format!("no quests step '{other}'")),
         }
         Ok(())
@@ -327,17 +476,10 @@ fn search_pick<T: Clone>(
         .width(width)
         .height(320.0)
         .show_ui(ui, |ui| {
-            let field = ui.add(
-                egui::TextEdit::singleline(search)
-                    .hint_text("type to search")
-                    .desired_width(width),
-            );
-            field.request_focus();
-            let words: Vec<String> = search.split_whitespace().map(str::to_lowercase).collect();
+            crate::ui::widgets::search_field(ui, search, "Type to search").request_focus();
             let mut shown = 0;
             for (value, label) in options {
-                let hay = label.to_lowercase();
-                if !words.iter().all(|w| hay.contains(w)) {
+                if !crate::ui::widgets::search_matches(search, label) {
                     continue;
                 }
                 shown += 1;
@@ -399,6 +541,7 @@ pub fn quest_detail_pane(
     state: &mut QuestUi,
     data: &CampaignData,
     language: u8,
+    markers: &[crate::project::MapMarker],
 ) -> Option<QuestDetailAction> {
     if state.platform.is_none() {
         ui.label(
@@ -414,14 +557,8 @@ pub fn quest_detail_pane(
     ui.horizontal(|ui| {
         ui.selectable_value(&mut state.flow, false, "List");
         ui.selectable_value(&mut state.flow, true, "Flow");
-        ui.label(
-            egui::RichText::new("the one Save writes the book (Ctrl+S)")
-                .small()
-                .color(WARN),
-        )
-        .on_hover_text(
-            "Save writes the quests, their texts and the scripts that run them into the mod folder",
-        );
+        // No repeated save reminder here (EDAUD-37): the header's "waits for Save (Ctrl+S)"
+        // badge and the title bar's dot already say it; the hover keeps the explanation.
     });
     if let Some(error) = &state.error {
         ui.colored_label(ERROR, error);
@@ -442,7 +579,7 @@ pub fn quest_detail_pane(
     if state.flow {
         flow_view(ui, state, &findings);
     } else {
-        quest_form(ui, state, data, language, &findings);
+        quest_form(ui, state, data, language, &findings, markers);
     }
     None
 }
@@ -531,9 +668,6 @@ fn quest_list(
             state.new_quest(data, &format!("New quest {n}"), now);
         }
     });
-    if state.dirty() {
-        ui.colored_label(WARN, "changes are saved with the project");
-    }
     ui.separator();
     let mut clicked = None;
     let scroll_to = std::mem::take(&mut state.scroll_selected);
@@ -544,7 +678,16 @@ fn quest_list(
             if state.book.quests.is_empty() {
                 ui.label(egui::RichText::new("No quests on this map yet. Press New quest.").weak());
             }
-            for q in &state.book.quests {
+            // The rows beyond the cap wait for a narrower list (EDAUD-45): the drawn count
+            // says so instead of drawing them all.
+            const MAX_ROWS: usize = 800;
+            let (shown, hidden) = match state.book.quests.get(..MAX_ROWS) {
+                Some(shown) if state.book.quests.len() > MAX_ROWS => {
+                    (shown, state.book.quests.len() - MAX_ROWS)
+                }
+                _ => (&state.book.quests[..], 0usize),
+            };
+            for q in shown {
                 let errors = findings
                     .iter()
                     .filter(|f| f.quest == q.id && f.error)
@@ -558,12 +701,23 @@ fn quest_list(
                         &q.name
                     }
                 );
-                let mut sub = format!("{} objective(s)", q.objectives.len());
+                let mut sub = format!(
+                    "{} objective{}",
+                    q.objectives.len(),
+                    crate::ui::widgets::plural_suffix(q.objectives.len())
+                );
                 if errors > 0 {
-                    sub.push_str(&format!(", {errors} problem(s)"));
+                    sub.push_str(&format!(
+                        ", {errors} problem{}",
+                        crate::ui::widgets::plural_suffix(errors)
+                    ));
                 }
                 if !q.prerequisites.is_empty() {
-                    sub.push_str(&format!(", after {} quest(s)", q.prerequisites.len()));
+                    sub.push_str(&format!(
+                        ", after {} quest{}",
+                        q.prerequisites.len(),
+                        crate::ui::widgets::plural_suffix(q.prerequisites.len())
+                    ));
                 }
                 let row = ListRow {
                     icon: Some(Icon::Campaign),
@@ -580,6 +734,17 @@ fn quest_list(
                 if scroll_to && state.selected == Some(q.id) {
                     ui.scroll_to_cursor(Some(egui::Align::Center));
                 }
+            }
+            if hidden > 0 {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "… {} more quest{}: the map's book holds them all",
+                        hidden,
+                        crate::ui::widgets::plural_suffix(hidden)
+                    ))
+                    .weak()
+                    .small(),
+                );
             }
             if let Some(scripts) = scripts {
                 let game: Vec<u32> = scripts
@@ -665,6 +830,7 @@ fn quest_form(
     data: &CampaignData,
     language: u8,
     findings: &[Finding],
+    markers: &[crate::project::MapMarker],
 ) {
     let Some(id) = state.selected.filter(|id| state.book.quest(*id).is_some()) else {
         ui.label(egui::RichText::new("Pick a quest in the list, or press New quest.").weak());
@@ -775,7 +941,11 @@ fn quest_form(
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut q.name).desired_width(380.0));
+                let name = ui.add(widgets::line_edit(&mut q.name).desired_width(380.0));
+                if state.focus_name {
+                    name.request_focus();
+                    state.focus_name = false;
+                }
                 ui.end_row();
                 ui.label("Description");
                 ui.add(
@@ -854,66 +1024,145 @@ fn quest_form(
         }
         let mut swap: Option<(usize, usize)> = None;
         let mut drop: Option<usize> = None;
-        for (index, o) in q.objectives.iter_mut().enumerate() {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                // The step's text shares the row with the kind, the two order buttons and
-                // Remove; a fixed 260 pushed Remove past the centre panel's edge at 1280
-                // (quest_save's old-style capture, round 25). The row wraps as well, so every
-                // button stays reachable on a narrow pane.
-                let text_width = (ui.available_width() - 330.0).clamp(120.0, 260.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(format!("{}.", index + 1)).strong());
-                    let mut kind = o.goal.kind();
-                    egui::ComboBox::from_id_salt(("goal_kind", id, index))
-                        .selected_text(kind.label())
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for k in GoalKind::ALL {
-                                ui.selectable_value(&mut kind, k, k.label());
-                            }
-                        });
-                    if kind != o.goal.kind() {
-                        o.goal = kind.fresh();
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut o.text)
-                            .desired_width(text_width)
-                            .hint_text("the step's text in the quest book"),
+        // A drag from one card onto another reorders in one step (EDAUD-50); the Up/Down
+        // buttons stay for the keyboard.
+        let mut dragged_onto: Option<(usize, usize)> = None;
+        // A "Pick on map" a Reach objective asked for (EDAUD-23): the campaign view turns it
+        // into the one-click cell pick.
+        let mut pick_request: Option<(u32, usize)> = None;
+        // A "Save the place as a marker" a Reach objective asked for (EDAUD-49): the shell
+        // writes it into the project.
+        let mut marker_add: Option<(String, String, (u16, u16), u16)> = None;
+        // A marker combo's Remove (EDAUD-49 review): the shell drops the marker from the
+        // project.
+        let mut marker_remove: Option<(String, String)> = None;
+        // The last Remove button the cards drew, for the click step's probe.
+        let mut remove_at: Option<egui::Pos2> = None;
+        // The named places of the map the quest is on (EDAUD-49), with the map's file as the
+        // campaign's platform row names it: a picker fills the place, a save-as names a new one.
+        let map_file = state
+            .platform
+            .and_then(|platform| data.platforms.get(&platform))
+            .map(|row| row.file.clone())
+            .unwrap_or_default();
+        let markers: Vec<&crate::project::MapMarker> = markers
+            .iter()
+            .filter(|marker| marker.map == map_file)
+            .collect();
+        // One objective card, drawn the same whether the row is in the air or on the ground
+        // (the loop calls it once per row).
+        let marker_name_field = &mut state.marker_name;
+        let mut draw_card =
+            |ui: &mut egui::Ui, index: usize, o: &mut crate::campaign::quest::Objective| {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    // The step's text shares the row with the kind, the two order buttons and
+                    // Remove; a fixed 260 pushed Remove past the centre panel's edge at 1280
+                    // (quest_save's old-style capture, round 25). The row wraps as well, so every
+                    // button stays reachable on a narrow pane.
+                    let text_width = (ui.available_width() - 330.0).clamp(120.0, 260.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(format!("{}.", index + 1)).strong());
+                        let mut kind = o.goal.kind();
+                        egui::ComboBox::from_id_salt(("goal_kind", id, index))
+                            .selected_text(kind.label())
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for k in GoalKind::ALL {
+                                    ui.selectable_value(&mut kind, k, k.label());
+                                }
+                            });
+                        if kind != o.goal.kind() {
+                            o.goal = kind.fresh();
+                        }
+                        ui.add(
+                            widgets::line_edit(&mut o.text)
+                                .desired_width(text_width)
+                                .hint_text("the step's text in the quest book"),
+                        );
+                        if ui
+                            .add_enabled(index > 0, egui::Button::new("Up"))
+                            .on_hover_text("Earlier")
+                            .clicked()
+                        {
+                            swap = Some((index, index - 1));
+                        }
+                        if ui
+                            .add_enabled(index + 1 < count, egui::Button::new("Down"))
+                            .on_hover_text("Later")
+                            .clicked()
+                        {
+                            swap = Some((index, index + 1));
+                        }
+                        let remove = ui.button("Remove").on_hover_text("Remove the objective");
+                        // The first row's: a later row can sit below the form's scroll, where
+                        // the dock takes the press and a click step would hit nothing.
+                        if index == 0 {
+                            remove_at = Some(remove.rect.center());
+                        }
+                        if remove.clicked() {
+                            drop = Some(index);
+                        }
+                    });
+                    goal_fields(
+                        ui,
+                        (id, index),
+                        &mut o.goal,
+                        &mut search,
+                        &characters,
+                        &items,
+                        &places,
+                        &character_name,
+                        &item_name,
+                        &mut pick_request,
+                        &markers,
+                        &map_file,
+                        marker_name_field,
+                        &mut marker_add,
+                        &mut marker_remove,
                     );
-                    if ui
-                        .add_enabled(index > 0, egui::Button::new("Up"))
-                        .on_hover_text("Earlier")
-                        .clicked()
-                    {
-                        swap = Some((index, index - 1));
-                    }
-                    if ui
-                        .add_enabled(index + 1 < count, egui::Button::new("Down"))
-                        .on_hover_text("Later")
-                        .clicked()
-                    {
-                        swap = Some((index, index + 1));
-                    }
-                    if ui
-                        .button("Remove")
-                        .on_hover_text("Remove the objective")
-                        .clicked()
-                    {
-                        drop = Some(index);
-                    }
                 });
-                goal_fields(
-                    ui,
-                    (id, index),
-                    &mut o.goal,
-                    &mut search,
-                    &characters,
-                    &items,
-                    &places,
-                    &character_name,
-                    &item_name,
-                );
-            });
+            };
+        for (index, o) in q.objectives.iter_mut().enumerate() {
+            let row_id = egui::Id::unique("quest_objective").with(id).with(index);
+            // EDAUD-50's drag, with the row's widgets clickable (EDAUD-49 review): egui 0.37's
+            // hit-test gives the press to the topmost widget, and `dnd_drag_source` registers
+            // its drag hit over its contents — the row's own buttons, pickers and fields
+            // would never take a click. The drag hit is registered here, from the row's last
+            // rect, before the widgets: behind them. A press on the card's ground drags the
+            // row, a press on a widget clicks it.
+            let is_being_dragged = ui.ctx().is_being_dragged(row_id);
+            let row = if is_being_dragged {
+                // The row in the air: egui's own recipe — painted on a tooltip layer that
+                // follows the pointer, where its widgets take no presses.
+                let layer_id = egui::LayerId::new(egui::Order::Tooltip, row_id);
+                let built = ui.scope_builder(egui::UiBuilder::new().layer_id(layer_id), |ui| {
+                    draw_card(ui, index, o);
+                });
+                egui::DragAndDrop::set_payload(ui.ctx(), index);
+                if let Some(pointer_pos) = ui.ctx().pointer_interact_pos() {
+                    let delta = pointer_pos - built.response.rect.center();
+                    ui.ctx().transform_layer_shapes(
+                        layer_id,
+                        emath::TSTransform::from_translation(delta),
+                    );
+                }
+                built
+            } else {
+                if let Some(rect) = ui.ctx().read_response(row_id).map(|r| r.rect) {
+                    ui.interact(rect, row_id, egui::Sense::drag())
+                        .on_hover_cursor(egui::CursorIcon::Grab);
+                }
+                ui.scope(|ui| draw_card(ui, index, o))
+            };
+            if let Some(from) = row.response.dnd_release_payload::<usize>() {
+                if *from != index {
+                    dragged_onto = Some((*from, index));
+                }
+            }
+        }
+        state.objective_remove_at = remove_at;
+        if let Some((from, to)) = dragged_onto {
+            move_objective(&mut q.objectives, from, to);
         }
         if let Some((a, b)) = swap {
             q.objectives.swap(a, b);
@@ -924,6 +1173,15 @@ fn quest_form(
             if index < q.objectives.len() {
                 q.objectives.remove(index);
             }
+        }
+        if let Some(request) = pick_request.take() {
+            state.pick_request = Some(request);
+        }
+        if let Some(add) = marker_add.take() {
+            state.marker_add = Some(add);
+        }
+        if let Some(remove) = marker_remove.take() {
+            state.marker_remove = Some(remove);
         }
         ui.horizontal(|ui| {
             ui.label("Add objective:");
@@ -1004,6 +1262,16 @@ fn quest_form(
     }
 }
 
+/// A drag's reorder: the objective at `from` moves onto the dropped-on card's position `to`,
+/// the others keep their relative order (EDAUD-50).
+fn move_objective(objectives: &mut Vec<Objective>, from: usize, to: usize) {
+    if from >= objectives.len() || from == to {
+        return;
+    }
+    let objective = objectives.remove(from);
+    objectives.insert(to.min(objectives.len()), objective);
+}
+
 /// The fields of one goal.
 #[allow(clippy::too_many_arguments)]
 fn goal_fields(
@@ -1016,6 +1284,12 @@ fn goal_fields(
     places: &[((u16, u16), String)],
     character_name: &dyn Fn(u32) -> String,
     item_name: &dyn Fn(u16) -> String,
+    pick_request: &mut Option<(u32, usize)>,
+    markers: &[&crate::project::MapMarker],
+    map_file: &str,
+    marker_name: &mut String,
+    marker_add: &mut Option<(String, String, (u16, u16), u16)>,
+    marker_remove: &mut Option<(String, String)>,
 ) {
     ui.horizontal_wrapped(|ui| match goal {
         Goal::TalkTo { npc, line, answer } => {
@@ -1068,12 +1342,125 @@ fn goal_fields(
                 *x = px;
                 *y = py;
             }
+            // A named place of this map (EDAUD-49): choosing one fills the place and its
+            // reach, so the next map change does not make every Reach step stale by hand.
+            // The selection starts empty every frame and only a click this frame writes into
+            // the step (EDAUD-49 review): a step resting on a marker's cell keeps its own
+            // range, and two markers sharing a cell are told apart by their place in the
+            // list, not by their cell.
+            let on_marker = markers
+                .iter()
+                .position(|m| (m.cell.0, m.cell.1) == (*x, *y) && m.radius == *range)
+                .or_else(|| {
+                    markers
+                        .iter()
+                        .position(|m| (m.cell.0, m.cell.1) == (*x, *y))
+                });
+            let named = on_marker
+                .and_then(|i| markers.get(i))
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| "a named place".to_string());
+            let mut chosen: Option<usize> = None;
+            let mut removed: Option<usize> = None;
+            egui::ComboBox::from_id_salt(("marker", salt))
+                .selected_text(named)
+                .show_ui(ui, |ui| {
+                    for (i, m) in markers.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(
+                                    on_marker == Some(i),
+                                    format!("{} ({},{} +{})", m.name, m.cell.0, m.cell.1, m.radius),
+                                )
+                                .clicked()
+                            {
+                                chosen = Some(i);
+                            }
+                            if ui
+                                .small_button("Remove")
+                                .on_hover_text(format!(
+                                    "Remove the marker \"{}\" from the project",
+                                    m.name
+                                ))
+                                .clicked()
+                            {
+                                removed = Some(i);
+                            }
+                        });
+                    }
+                });
+            if let Some(i) = chosen {
+                if let Some(m) = markers.get(i) {
+                    *x = m.cell.0;
+                    *y = m.cell.1;
+                    *range = m.radius;
+                }
+            }
+            if let Some(i) = removed {
+                // The remove travels to the shell as the marker's name on its map (EDAUD-49
+                // review): the project holds it, not this step.
+                if let Some(m) = markers.get(i) {
+                    *marker_remove = Some((m.name.clone(), m.map.clone()));
+                }
+            }
+            // The place typed as a cell is exactly what a map click knows better (EDAUD-23):
+            // the Map tab takes one click and the cell lands here.
+            if ui
+                .button("Pick on map")
+                .on_hover_text("Shows the Map tab; the next click's cell becomes this step's place")
+                .clicked()
+            {
+                *pick_request = Some(salt);
+            }
             ui.label("x");
             ui.add(egui::DragValue::new(x).range(0..=1023));
             ui.label("y");
             ui.add(egui::DragValue::new(y).range(0..=1023));
             ui.label("within");
             ui.add(egui::DragValue::new(range).range(0..=64).suffix(" cells"));
+            // Name the place and keep it with the project (EDAUD-49): the shell adds it to
+            // the project's markers, the map draws it, and the picker above offers it. The
+            // save is refused while the quest's map has no platform row (EDAUD-49 review): a
+            // marker with an empty map file is one no map ever draws.
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(marker_name)
+                        .hint_text("name the place")
+                        .desired_width(140.0),
+                );
+                let response = if map_file.is_empty() {
+                    ui.add_enabled(false, egui::Button::new("Save the place as a marker"))
+                        .on_disabled_hover_text(
+                            "the quest's map has no platform row, so no map file names the \
+                         marker; save it from a quest on a named map",
+                        )
+                } else {
+                    ui.add_enabled(
+                        !marker_name.trim().is_empty(),
+                        egui::Button::new("Save the place as a marker"),
+                    )
+                    .on_disabled_hover_text("Type a name for the marker first")
+                };
+                if response
+                    .on_hover_text(format!(
+                        "Keeps ({x},{y}) within {range} cells of {} with the project",
+                        if map_file.is_empty() {
+                            "this map"
+                        } else {
+                            map_file
+                        }
+                    ))
+                    .clicked()
+                {
+                    *marker_add = Some((
+                        marker_name.trim().to_string(),
+                        map_file.to_string(),
+                        (*x, *y),
+                        *range,
+                    ));
+                    marker_name.clear();
+                }
+            });
         }
         Goal::Deliver {
             npc,
@@ -1109,13 +1496,13 @@ fn dialog_fields(ui: &mut egui::Ui, line: &mut String, answer: &mut String) {
     ui.end_row();
     ui.label("says");
     ui.add(
-        egui::TextEdit::singleline(line)
+        widgets::line_edit(line)
             .desired_width(280.0)
             .hint_text("the character's line"),
     );
     ui.label("player answers");
     ui.add(
-        egui::TextEdit::singleline(answer)
+        widgets::line_edit(answer)
             .desired_width(160.0)
             .hint_text("the answer that completes it"),
     );
@@ -1273,8 +1660,9 @@ pub fn show_progression(
                 .as_ref()
                 .is_none_or(|p| p.campaign != chain.campaign)
         {
-            chain.read_all(data);
-            state.progression = Some(Progression::build(data, chain));
+            // The chain's map parse runs off the UI thread (EDAUD-46): the request is taken
+            // once, and the progression is applied when the read has ended.
+            state.progression_request = true;
             state.link = None;
         }
         ui.label(egui::RichText::new(format!("Campaign folder {}", chain.campaign)).weak());
@@ -1541,11 +1929,6 @@ pub fn show_progression(
             None => "No gate stands near this portal: a portal keep gate is placed beside it. Move it in the Map tab so it closes the only way to the portal.".to_string(),
         };
         ui.label(egui::RichText::new(gate_note).small().weak());
-        ui.label(
-            egui::RichText::new("the lock is written with the project (Ctrl+S)")
-                .small()
-                .weak(),
-        );
     }
     if let Some(error) = &state.error {
         ui.colored_label(ERROR, error);
@@ -1578,6 +1961,40 @@ pub fn show_progression(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// A drag's reorder (EDAUD-50): the dragged objective lands on the dropped-on card's
+    /// position and the others keep their relative order; a drag onto itself and a stray
+    /// payload change nothing.
+    fn made(texts: &[&str]) -> Vec<Objective> {
+        texts
+            .iter()
+            .map(|text| Objective {
+                text: (*text).to_string(),
+                goal: GoalKind::ALL[0].fresh(),
+                text_id: 0,
+                line_id: 0,
+                answer_id: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_drag_moves_one_objective_and_keeps_the_rest_in_order() {
+        let names = |objectives: &[Objective]| -> Vec<String> {
+            objectives.iter().map(|o| o.text.clone()).collect()
+        };
+        let mut objectives = made(&["A", "B", "C"]);
+        move_objective(&mut objectives, 0, 2);
+        assert_eq!(names(&objectives), ["B", "C", "A"]);
+        let mut objectives = made(&["A", "B", "C"]);
+        move_objective(&mut objectives, 2, 0);
+        assert_eq!(names(&objectives), ["C", "A", "B"]);
+        let mut objectives = made(&["A", "B", "C"]);
+        move_objective(&mut objectives, 1, 1);
+        assert_eq!(names(&objectives), ["A", "B", "C"]);
+        move_objective(&mut objectives, 3, 0);
+        assert_eq!(names(&objectives), ["A", "B", "C"]);
+    }
 
     /// The campaign map flow's cards fit the centre column: each card is added as a wrapping
     /// layout item with its size known up front, so the row wraps before a card would cross the

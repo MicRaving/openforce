@@ -367,12 +367,21 @@ mod tests {
     #[test]
     fn a_damaged_package_does_not_open_as_a_mod() {
         let (root, _folder, packed) = both("damaged");
+        let archive = sf_pack::Archive::open(&packed).unwrap();
+        let last = archive.entries().last().unwrap();
+        let payload_end = (last.payload_offset + last.stored_size) as usize;
+        drop(archive);
         let bytes = std::fs::read(&packed).unwrap();
-        let cut = bytes
-            .get(..bytes.len().saturating_sub(9))
-            .unwrap_or_default();
+        // Cutting into the payloads is damage a mod must refuse. Cutting only the ZIP
+        // trailer after them is not (ASSETS-04-PACK-14): the entries are whole and the
+        // pack opens as an OFPACK with no ZIP side, as a pack written before the ZIP
+        // side existed always has.
+        let cut = bytes.get(..payload_end - 1).unwrap_or_default();
         std::fs::write(&packed, cut).unwrap();
         assert!(ModFiles::open(&packed).is_err());
+        let cut = bytes.get(..payload_end).unwrap_or_default();
+        std::fs::write(&packed, cut).unwrap();
+        assert!(ModFiles::open(&packed).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 }

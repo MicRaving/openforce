@@ -31,24 +31,24 @@ click hud Inventory
 wait 1s
 click charwin page questbook
 wait 1s
-click charwin quest 1
-wait 1s
-capture quest984_begun_row1
 click charwin quest 2
 wait 1s
-capture quest984_begun_row2
+capture quest984_begun_row1
 click charwin quest 3
+wait 1s
+capture quest984_begun_row2
+click charwin quest 4
 wait 1s
 capture quest984_begun_row3
 setup flag g_p207_Skerg_Hilf_Avatar on
 wait_until script.quest.984 == 4 within 60s
 wait 2s
-click charwin quest 1
-wait 1s
-capture quest984_solved_row1
 click charwin quest 2
 wait 1s
-capture quest984_solved_row2
+capture quest984_solved_row1
 click charwin quest 3
+wait 1s
+capture quest984_solved_row2
+click charwin quest 4
 wait 1s
 capture quest984_solved_row3

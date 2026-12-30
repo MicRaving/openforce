@@ -355,19 +355,24 @@ thread_local! {
     static STEP_WORLD: std::cell::Cell<*const World> = const { std::cell::Cell::new(std::ptr::null()) };
 }
 
-/// The RAII guard [`World::step`] and direct-emission callers set for their duration.
-pub struct StepGuard;
+/// The RAII guard [`World::step`] and direct-emission callers set for their duration. A nested
+/// guard (an SFSF job handler inside a step) restores the previous pointer on drop, so the
+/// outer guard's readers still see their world for the rest of the tick.
+pub struct StepGuard {
+    previous: *const World,
+}
 
 impl Drop for StepGuard {
     fn drop(&mut self) {
-        STEP_WORLD.with(|w| w.set(std::ptr::null()));
+        STEP_WORLD.with(|w| w.set(self.previous));
     }
 }
 
-/// Set the world the read families see; clear on drop. Only the sim's own thread does this.
+/// Set the world the read families see; restore the previous one on drop. Only the sim's own
+/// thread does this.
 pub fn set_step_world(world: &World) -> StepGuard {
-    STEP_WORLD.with(|w| w.set(world as *const World));
-    StepGuard
+    let previous = STEP_WORLD.with(|w| w.replace(world as *const World));
+    StepGuard { previous }
 }
 
 /// Run `f` with the world of the step in flight; `None` outside one (the read families error
@@ -1196,6 +1201,32 @@ mod tests {
             w.tick += 1;
             w.step_spells();
         }
+    }
+
+    /// Audit 2026-12-12 (P2): a nested guard (an SFSF job handler inside `World::step`'s guard)
+    /// must restore the outer step world on drop, not clear it - the rest of the tick's readers
+    /// (the event before-handlers among them) still run under the outer guard.
+    #[test]
+    fn a_nested_step_guard_restores_the_outer_world() {
+        let outer_world = world();
+        let inner_world = world();
+        let outer = set_step_world(&outer_world);
+        {
+            let _inner = set_step_world(&inner_world);
+            let seen_inner = with_current_world(|w| std::ptr::eq(w, &inner_world));
+            assert_eq!(seen_inner, Some(true), "the inner guard's world is current");
+        }
+        let seen_outer = with_current_world(|w| std::ptr::eq(w, &outer_world));
+        assert_eq!(
+            seen_outer,
+            Some(true),
+            "dropping the nested guard restores the outer step world"
+        );
+        drop(outer);
+        assert!(
+            with_current_world(|_| ()).is_none(),
+            "no world is current outside every guard"
+        );
     }
 
     /// Every one of the thirteen points builds its record, with the fields of `EVENTS-01` §1-3.

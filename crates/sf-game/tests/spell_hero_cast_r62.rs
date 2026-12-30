@@ -156,6 +156,12 @@ fn own_cast_in_a_fight(friends: usize) -> Option<Option<(u16, u64)>> {
     for s in others {
         world.figure_mut(s).unwrap().flags |= figure_flags::DEAD;
     }
+    // The hero first walks to its post: the soldiers belong beside it there. The battle check knows
+    // only the friends its last look perceived (0x007635D3), and the land between the monument
+    // and the post hides them.
+    for _ in 0..200 {
+        world.step(&mut GridPlanner);
+    }
     let centre = world.figure(hero).unwrap().cell;
     // The soldiers are the hero's own record as plain units (kind 11): same side, a warrior
     // kind, no spells.

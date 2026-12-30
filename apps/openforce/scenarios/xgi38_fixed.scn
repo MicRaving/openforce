@@ -36,7 +36,7 @@ setup building 3 224 278 complete for 1
 setup building 22 234 278 complete for 1
 setup building 2 224 298 complete for 1
 setup building 1 234 298 complete for 2
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 # The other races' buildings (their windows and coals, RENDER-01-R38-xgi38-5): elf foodstore (26)
 # and hunting lodge (31), dwarf smelter (52), orc blood shrine (72), dark-elf onyx shrine (99)
 # and black tower (102). The harness finds each a free site round the town (the log names it):

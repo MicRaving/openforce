@@ -251,6 +251,10 @@ pub struct ModManifest {
     /// `overlays`: folders of database overlays that load only while a bool option is on
     /// (`docs/MODS.md` 4a).
     pub overlays: Vec<ModOverlayBinding>,
+    /// Set by the legacy loader ([`crate::legacy`]) on a manifest it synthesised for a folder of
+    /// the original's layout: never written to a file, and always `false` for a manifest read
+    /// from one.
+    pub legacy: bool,
 }
 
 /// The most overlay bindings one manifest may list.
@@ -557,6 +561,7 @@ impl ModManifest {
                     return Err(format!("\"claims\" must be an object, got {other}"));
                 }
             },
+            legacy: false,
         })
     }
 }

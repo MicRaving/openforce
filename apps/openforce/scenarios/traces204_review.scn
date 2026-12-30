@@ -1,0 +1,125 @@
+# traces204_review: the ground traces to judge live (TRACES-01, ours), borderless at the monitor's
+# resolution, High light, real time. What to look at: do the prints sit under the feet, do they look
+# pressed in, is anything too strong or too large, does anything flicker on slopes, does it fade
+# softly. Every state is held 20 s or more.
+set covers render
+set windowmode borderless
+set map map/campaign/006_icegate_marsh.map
+set hour 10
+set lighting modern
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+traces on
+
+note state 1: snow, the hero and four soldiers walk, normal zoom
+setup hero_at 353 260
+setup spawn 783 354 261 1 4
+setup select_own
+pan_to cell 349 260
+wait 2s
+rclick cell 345 260
+wait 10s
+rclick cell 353 260
+wait 14s
+note state 2: snow, close up
+wheel 1
+wheel 1
+rclick cell 347 260
+wait 24s
+wheel -1
+wheel -1
+
+note state 2b: snow, a giant, a soldier and a goblin fall side by side; each pool begins when its body is down
+setup variety on
+pan_to cell 350 260
+setup spawn 129 346 258 0
+setup spawn 475 350 258 0
+setup spawn 261 353 258 0
+setup spawn 129 346 262 0
+setup spawn 475 350 262 0
+setup spawn 261 353 262 0
+wait 5s
+setup slay 129
+setup slay 475
+setup slay 261
+wait 30s
+setup variety off
+
+set map map map/campaign3/P209_Kathai.map
+wait_until map.stem == P209_Kathai within 400s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 400s
+wait_until cutscene == false within 400s
+wait 5s
+speed 1
+setup peace
+setup reveal all
+weather clear
+traces on
+
+note state 3: sand, close up; the first prints fade after 27 s and are gone after 45 s
+setup hero_at 119 444
+setup spawn 783 119 445 1 4
+setup select_own
+wheel 1
+wheel 1
+pan_to cell 115 444
+wait 2s
+rclick cell 112 444
+wait 24s
+rclick cell 119 444
+wait 24s
+wheel -1
+wheel -1
+
+set map map map/campaign/000_Greyfell.map
+wait_until map.stem == 000_Greyfell within 400s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 400s
+wait_until cutscene == false within 400s
+speed 1
+weather clear
+traces on
+
+note state 4: grass, a fight with blood and two fire spells
+setup hero_at 190 297
+setup spawn 783 184 293 1 5
+setup spawn 783 184 288 0 5
+pan_to cell 184 291
+wait 3s
+setup spell 6 nearest hostile
+wait 6s
+setup spell 1 nearest hostile
+wait 30s
+note state 5: the field afterwards, close up
+setup peace
+wheel 1
+wheel 1
+pan_to cell 184 291
+wait 24s
+wheel -1
+wheel -1
+note state 6: a burning forge falls and leaves its place black
+setup building 75 196 296 complete
+pan_to cell 196 296
+wait 4s
+setup building_damage 75 60
+wait 8s
+setup fell 75
+wait 28s
+note state 7: the same place at night
+hour 0
+wait 24s
+hour off

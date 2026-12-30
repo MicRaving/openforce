@@ -24,7 +24,8 @@ const LIST_CHUNK: u16 = 0x1B5A;
 /// The head word of the hero block (`+0x9F`, SAVE-01-17).
 const HEAD_OFFSET: usize = 0x9F;
 /// The database chunk of the rune board's pages: slot 0 is page `0x10` (one of [`PAGES`]), slots
-/// 1..=7 are the record kinds `0x11..=0x17` ([`crate::herosave::board_slot`]).
+/// 1..=7 are the pages `0x11..=0x17` ([`crate::herosave::BOARD_PAGES`]). A record's kind is its page
+/// (0x00648A40), so the kinds go in page order whatever slot holds them.
 const BOARD_CHUNK: u16 = 0x07E3;
 /// The worn items by character (slot 0 the avatar); record kind `2 + character` (0x00628A20
 /// hands kind - 2 to the equip check).
@@ -143,8 +144,10 @@ pub fn character_save(
     for t in PAGES.iter().filter(|t| t.page <= 0x10) {
         page(&mut records, t.page, t.chunk, t.slot)?;
     }
-    for slot in 1..=7u8 {
-        page(&mut records, 0x10 + slot, BOARD_CHUNK, u16::from(slot))?;
+    for kind in 0x11..=0x17u8 {
+        if let Some(slot) = crate::herosave::board_chunk_slot(kind) {
+            page(&mut records, kind, BOARD_CHUNK, slot)?;
+        }
     }
     for t in PAGES.iter().filter(|t| t.page > 0x10) {
         page(&mut records, t.page, t.chunk, t.slot)?;

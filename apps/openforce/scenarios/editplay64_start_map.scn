@@ -1,0 +1,51 @@
+# editplay64_start_map: `--start-map` (the editor's Play) starts the full game on a map, not
+# the developer's minimal `play --map` live view.
+#
+# `start_map` is the same start the command line's `--start-map` runs (`Shell::start_full_game`):
+# the loading screen, the world, the map's Lua scripts bound to the script API, the HUD and the
+# in-game menu. Eloni's opening scripts are the visible proof: on platform 2 they begin quest 26
+# and its subquest 448 (p2/n0.lua) as soon as the map runs. `play --map` attaches no script host
+# and builds no HUD at all (`apps/openforce/src/play.rs::run`), so none of this state can exist
+# there - its run on the same map prints only the map's placed figures.
+#
+# The last part is the game's own in-game menu: Escape over the running game opens it, Main Menu
+# confirms, and the shell is back at its main menu - the path the editor's Play now leaves the
+# player in.
+#
+# Run: cargo xtask slot -- cargo xtask scenarios --only editplay64_start_map --profile dev
+# Reference: golden/editplay64_start_map/ (PENDING until somebody looks at the captures).
+
+set covers campaign,ui
+set window 1280 720
+set start_map map/campaign/002_eloni.map
+set speed 8
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.stem == "002_eloni"
+wait_until map.platform == 2 within 60s
+expect hero.exists == true
+expect hero.dead == false
+
+# The map's startup script ran: Eloni's opening begins quest 26 and its subquest 448.
+wait_until script.quest.26 == 3 within 60s
+expect script.quest.448 == 3
+
+# The full game's HUD is up over the world (not the bare live view).
+wait_until cutscene == false within 300s
+wait 2s
+expect ui.hud_visible == true
+capture start_map_hud
+
+# Escape opens the in-game menu; Main Menu (button 3) with its confirmation returns to the
+# main menu, as it does for a campaign start.
+key escape
+wait 1s
+expect options.open == true
+capture start_map_ingame_menu
+click options menu 3
+wait 1s
+click options ok
+wait_until phase == MainMenu within 60s
+expect phase == MainMenu
+capture start_map_back_at_menu

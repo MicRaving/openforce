@@ -15,6 +15,8 @@
 
 #[path = "animation.rs"]
 mod animation;
+#[path = "birds_corpus.rs"]
+mod birds_corpus;
 #[path = "building_effects_corpus.rs"]
 mod building_effects_corpus;
 #[path = "building_ground.rs"]
@@ -27,6 +29,8 @@ mod building_ring_body;
 mod building_ring_centre;
 #[path = "building_warm.rs"]
 mod building_warm;
+#[path = "buildup_parts.rs"]
+mod buildup_parts;
 #[path = "camera_path.rs"]
 mod camera_path;
 #[path = "capture.rs"]
@@ -71,6 +75,8 @@ mod effects_coverage;
 mod effects_dump;
 #[path = "equipment_normals.rs"]
 mod equipment_normals;
+#[path = "figure_movies.rs"]
+mod figure_movies;
 #[path = "fogveil_water.rs"]
 mod fogveil_water;
 #[path = "fonts.rs"]
@@ -113,6 +119,8 @@ mod scene_effects;
 mod sea_body;
 #[path = "shadow_edge.rs"]
 mod shadow_edge;
+#[path = "shadow_steady.rs"]
+mod shadow_steady;
 #[path = "skinning.rs"]
 mod skinning;
 #[path = "spline_cadence.rs"]

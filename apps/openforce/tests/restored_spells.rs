@@ -215,7 +215,12 @@ fn learn(world: &mut World, db: &Database, scroll: u16, rune: u16, school: &[[u8
     world
         .memorise_spell(OWNER, 0, HERO, rune, Some(0), &rules)
         .unwrap_or_else(|e| panic!("rune {rune} with {school:?}: {e:?}"));
-    world.handlers.spells.spell_of_item(rune).unwrap()
+    let spell = world.handlers.spells.spell_of_item(rune).unwrap();
+    // Memorising starts the spell's recharge (SPELL-01-53): wait it out before any cast.
+    while world.own_recharge_left(HERO, spell) > 0 {
+        step(world);
+    }
+    spell
 }
 
 fn step(world: &mut World) {
@@ -288,7 +293,6 @@ const EVERYONE: &[u16] = &[BEAST, BEAST_TWO, HERO, FRIEND];
 const NOBODY: &[u16] = &[];
 const ENEMY: &[u16] = &[BEAST];
 const ALLY: &[u16] = &[FRIEND];
-const ALLIES: &[u16] = &[HERO, FRIEND];
 const OURS: &[u16] = &[HERO, FRIEND];
 const THEIRS: &[u16] = &[BEAST, BEAST_TWO];
 
@@ -302,11 +306,11 @@ fn effect_of(line: u16) -> Effect {
         38 => Stats(&[A::Agility], -1, BEAST, EVERYONE, NOBODY),
         40 => Stats(SIX, -1, BEAST, EVERYONE, NOBODY),
         48 => Stats(&[A::WalkSpeed], 1, FRIEND, ALLY, THEIRS),
-        49 => Stats(&[A::WalkSpeed], 1, FRIEND, ALLIES, THEIRS),
+        49 => Stats(&[A::WalkSpeed], 1, FRIEND, EVERYONE, NOBODY),
         50 => Stats(&[A::Agility], 1, FRIEND, ALLY, THEIRS),
-        51 => Stats(&[A::Agility], 1, FRIEND, ALLIES, THEIRS),
+        51 => Stats(&[A::Agility], 1, FRIEND, EVERYONE, NOBODY),
         52 => Stats(&[A::Strength], 1, FRIEND, ALLY, THEIRS),
-        53 => Stats(&[A::Strength], 1, FRIEND, ALLIES, THEIRS),
+        53 => Stats(&[A::Strength], 1, FRIEND, EVERYONE, NOBODY),
         54 => Stats(&[A::Armor], 1, FRIEND, ALLY, THEIRS),
         64 => Stats(&[A::Wisdom], 1, FRIEND, ALLY, THEIRS),
         65 => Stats(&[A::Wisdom], 1, FRIEND, ALLY, THEIRS),
@@ -416,10 +420,13 @@ fn run_line(d: &Data, line: u16, level: u8, scroll: u16, rune: u16, school: &[[u
                 casts += 1;
             }
             // Hate also cools by itself, so the measure is a second world run the same
-            // ticks with no cast.
+            // ticks with no cast. `w` has already stepped in learn() to wait out the
+            // memorising recharge (SPELL-01-53), so compare each world's elapsed ticks from
+            // its own start rather than subtracting the fresh world's tick from w's.
             let mut control = arena(&d.db, &d.jobs);
+            let control_start = control.tick;
             control.provoke(HERO, BEAST, 900);
-            while control.tick - start < w.tick - start {
+            while control.tick - control_start < w.tick - start {
                 step(&mut control);
             }
             assert!(

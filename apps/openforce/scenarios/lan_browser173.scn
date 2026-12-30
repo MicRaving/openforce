@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# lan_browser173 (lane hud173, UI-01-292): the LAN browser's grid with more games than it shows:
+# the six column heads, the order by name whatever the case, the picked row's blue ground, the red
+# and green Status mark, the lock, and the scroll bar with its arrows, thumb and the wheel.
+set covers ui
+set window 1280 720
+set mp_controls off
+set freegame_saves sources
+set scripts off
+set timeout 600s
+
+wait_until phase == MainMenu within 240s
+click button FreeGame
+wait_until phase == FreeGame within 90s
+wait 1s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Browse
+wait 2s
+# A search's answer that fits: no scroll bar.
+setup lan_games 6
+wait 1s
+expect mp.found == 6
+expect mp.names.0 == "brannigan 02"
+expect mp.names.1 == "Craig 04"
+expect mp.names.5 == "Sartarius 06"
+click button PickGame(2)
+wait 1s
+expect mp.picked == 2
+capture six_games
+# Another search, thirty games: the pick stays with darius 05, at its new place.
+setup lan_games 30
+wait 1s
+expect mp.found == 30
+expect mp.names.10 == "darius 05"
+expect mp.picked == 10
+expect mp.first == 0
+capture thirty_games
+move canvas 400 400
+wheel -1
+wait 1s
+expect mp.first == 3
+# The down arrow (canvas 928, 549, 32 x 27) steps one row.
+click canvas 944 562
+wait 1s
+expect mp.first == 4
+wheel -20
+wait 1s
+expect mp.first >= 13
+capture scrolled_to_the_end
+drag canvas 945 500 to canvas 945 240
+wait 1s
+expect mp.first == 0

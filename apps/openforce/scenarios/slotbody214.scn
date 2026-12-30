@@ -1,0 +1,171 @@
+# slotbody214 (lane strikes214; SLOT-BODY): a figure that takes over a freed figure slot must not
+# draw the last owner's body (nor a bind pose) between the slot's change and the renderer's scene
+# hand-over. Old owners stand at spot A (380, 240), vanish (script vanish, release delay 600
+# ticks), and other units spawn in the same freed slots (the lowest free slots are the old
+# ones). Captures 1, 2, 5 and 20 frames after the spawn: 1, 2 and 5 show empty ground at the new
+# cells (the slot draws nothing yet), 20 shows the new bodies posed, never the old bears/wolf and
+# never a bind pose.
+# Part 2 (SLOT-BODY outfit change): a figure of the SAME unit whose outfit changes (the hero
+# equipping armour or a weapon, then taking it off) keeps its OLD body drawn, posed and running
+# until the scene hand-over; the new body takes over at +20 frames. No empty frame, no bind pose,
+# no new skeleton on the old mesh. Spot B (212, 260) is open grass far from part 1; the hero runs
+# south (cell 212, 276) through four changes: chest plate 385 on (old robe shown for +1/+2/+5,
+# plate at +20), robe 578 back on (plate for +1/+2/+5, robe at +20), Fire Bow 3604 in the left
+# hand (no bow for +1/+2/+5, bow at +20), bow 0 off (bow for +1/+2/+5, dagger only at +20).
+# Every capture is followed by `print hero` (body_mesh, clip, drawn, hand, ranged) and
+# `print render.effects.bodies.names`: the hero's body is in the drawn bodies in all 16.
+set covers render
+set window 1280 720
+set speed 12
+set timeout 600s
+set wallclock off
+set scripts off
+set autostart on
+set hour 10
+
+wait 60s
+wait_until cutscene == false within 120s
+speed 1
+setup vip
+setup reveal all
+weather clear
+setup hero_at 380 234
+setup clear hero
+key space
+wait 1s
+
+view 532.0,59.09,330.5,532.0,55.09,336.0
+setup clear cell 380 240
+# Old owners: bears (344) and a wolf (349) in the lowest free slots.
+setup spawn 344 378 240 6 2
+setup spawn 349 381 240 5 1
+wait 20f
+capture slotbody_before
+# They vanish; their slots free 600 ticks later (the release delay).
+setup clear cell 380 240
+speed 12
+wait 62s
+speed 1
+wait 2f
+# New owners in the same freed slots: boars (348) and a goblin (259).
+setup spawn 348 378 240 5 2
+setup spawn 259 381 240 6 1
+capture slotbody_1f
+capture slotbody_2f
+wait 2f
+capture slotbody_5f
+wait 14f
+capture slotbody_20f
+wait 2s
+
+# ---- Part 2: outfit changes while walking (SLOT-BODY) ----
+view 296.8,27.90,358.5,296.8,23.90,364.0
+setup clear cell 212 260
+setup select_hero
+setup stop
+setup hero_at 212 260
+setup centre_camera
+wait 2f
+print hero
+
+# A: equip the chest plate (385) while running; the old robe must stay drawn until the hand-over.
+setup stop
+rclick cell 212 264
+wait_until hero.clip == Run within 5s
+wait 4f
+expect hero.clip == Run
+setup equip 2 385
+capture outfit_armour_on_1f
+print hero
+print render.effects.bodies.names
+capture outfit_armour_on_2f
+print hero
+print render.effects.bodies.names
+wait 2f
+capture outfit_armour_on_5f
+print hero
+print render.effects.bodies.names
+wait 14f
+capture outfit_armour_on_20f
+print hero
+print render.effects.bodies.names
+
+# B: take the plate off (robe 578 back on) while running.
+setup stop
+setup hero_at 212 260
+setup centre_camera
+wait 2f
+setup stop
+rclick cell 212 264
+wait_until hero.clip == Run within 5s
+wait 4f
+expect hero.clip == Run
+setup equip 2 578
+capture outfit_armour_off_1f
+print hero
+print render.effects.bodies.names
+capture outfit_armour_off_2f
+print hero
+print render.effects.bodies.names
+wait 2f
+capture outfit_armour_off_5f
+print hero
+print render.effects.bodies.names
+wait 14f
+capture outfit_armour_off_20f
+print hero
+print render.effects.bodies.names
+
+# C: equip the Fire Bow (3604) in the left hand while running.
+setup stop
+setup hero_at 212 260
+setup centre_camera
+wait 2f
+setup stop
+rclick cell 212 264
+wait_until hero.clip == Run within 5s
+wait 4f
+expect hero.clip == Run
+setup equip 3 3604
+capture outfit_bow_on_1f
+print hero
+print render.effects.bodies.names
+capture outfit_bow_on_2f
+print hero
+print render.effects.bodies.names
+wait 2f
+capture outfit_bow_on_5f
+print hero
+print render.effects.bodies.names
+wait 14f
+capture outfit_bow_on_20f
+print hero
+print render.effects.bodies.names
+
+# D: take the bow off (empty left hand) while running.
+setup stop
+setup hero_at 212 260
+setup centre_camera
+wait 2f
+setup stop
+rclick cell 212 264
+wait_until hero.clip == Run within 5s
+wait 4f
+expect hero.clip == Run
+setup equip 3 0
+capture outfit_bow_off_1f
+print hero
+print render.effects.bodies.names
+capture outfit_bow_off_2f
+print hero
+print render.effects.bodies.names
+wait 2f
+capture outfit_bow_off_5f
+print hero
+print render.effects.bodies.names
+wait 14f
+capture outfit_bow_off_20f
+print hero
+print render.effects.bodies.names
+wait 2s
+handover

@@ -1,0 +1,31 @@
+# ui_combined_1440: the combined UI mod at 2560x1440 (16:9, unit 2.0) - the anchored HUD
+# document keeps its element sizes and shows the same logical 1280x720 screen as 1080p, only
+# sharper. Hovers the day/night dial beside the clock (`ui_oth_clock_sunmoon`, the host-drawn
+# `dial` kind) and the Stop quick command, and reads their tooltips back.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_ui145
+set covers ui
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 2s
+expect tuning.mods.0 == "ui-combined"
+capture ui_combined_hud_1440
+# The dial (1960..2104 x 44..80 -> canvas 784..842 x 23..45): the time of day.
+move canvas 812 33
+wait 30f
+expect tip.body contains "time of day"
+capture ui_combined_dial_tip_1440
+# Stop, the last icon of the quick-command column (236..276 x 1360..1400 -> canvas 94..110 x
+# 725..747).
+move canvas 102 736
+wait 30f
+expect tip.title == "Stop (C)"
+click canvas 102 736
+wait 10f
+capture ui_combined_stop_1440

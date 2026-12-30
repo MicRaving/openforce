@@ -12,6 +12,8 @@
 # What to look for: the relief leaning WITH the face (its shadows deepen and its lit slope lifts,
 # not its outline), no dark band at the ground's strip seams, no shimmer while the camera moves,
 # and Off exactly the picture this build shipped (vis_ground_r48_review is the same two spots).
+# owner-review: the ground relief at Off/Low/Medium/High: leaning, seams, shimmer
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

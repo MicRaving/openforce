@@ -1,0 +1,104 @@
+# undead146_ai: the Undead AI profile in a free game against a Human player.
+#
+# Mod_Undead_AI is Coop_02_light with the first seat's marker label set to the Undead race's
+# name text (race 7) and the monument nearest that seat re-kinded to the Undead monument. The
+# first seat is the computer player on the resource-rich start near stone and wood; the human
+# takes the second seat. It loads the mod's ai/profiles.json entry for race 7 (defence choke,
+# margin +0.10, first raid -3000 ticks, home crew -1, build order
+# 101 222 220 223 217 226 227 229 221, weighted army 1..8) and plays Undead: it claims its
+# monument, builds its economy (13 buildings), trains a mixed army (the Medium seat's field of
+# Bone Thralls and Bone Archers) and launches attack waves. The human hero is kept out of the
+# fight (`setup peace` + `setup vip`) so the run measures the AI alone; `devmenu Fog` off lets
+# the captures show the AI's base and its marching wave.
+#
+# prepare cargo test -p editor --bin editor generate_undead_fixture -- --ignored
+# Run: cargo xtask scenarios --only undead146_ai --profile dev
+
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 3600
+set speed 12
+set mods target/undead146/mods_undead146
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+# Row 0 of the mod group is Mod_Undead_AI.
+click canvas 450 235
+wait 1s
+expect lobby.map == Mod_Undead_AI
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+# The human takes the second seat (Human start); the computer plays the first seat (Undead, the
+# resource-rich start near stone and wood).
+click canvas 600 195
+wait 1s
+expect lobby.open == Some(Startpoint)
+click canvas 600 252
+wait 1s
+expect lobby.human_seat == 1
+click canvas 850 195
+wait 1s
+expect lobby.open == Some(Seat(0))
+click canvas 850 223
+wait 1s
+expect lobby.slots.0 == Computer
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Mod_Undead_AI
+expect computer.0.owner == 2
+expect computer.0.race == 7
+expect computer.0.profile.automatic == false
+expect computer.0.profile.defence == choke
+expect computer.0.profile.attack_margin == 1.2
+expect computer.0.profile.first_raid_wait == 9000
+expect computer.0.profile.home_crew == 4
+wait 2s
+capture undead_ai_start
+
+# Keep the human hero out of fights. The developer menu's fog switch off reveals the whole map to
+# the player's seat so the capture camera can show the AI's base and marching wave; speed the game
+# up so several AI minutes run quickly.
+setup peace
+setup vip
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 1s
+speed 30
+wait_until computer.0.monuments >= 1 within 300s
+pan_to cell 146 385
+wait 2s
+capture undead_ai_claimed
+wait_until computer.0.buildings >= 8 within 1500s
+pan_to cell 146 385
+wait 2s
+capture undead_ai_built
+wait_until computer.0.soldiers >= 4 within 1200s
+wait_until computer.0.waves >= 1 within 1800s
+# The camera follows the marching wave (probe Target::Computer prefers the brain's wave figures).
+pan_to computer 0
+wait 1s
+print computer.0
+print rts.monument_list
+capture undead_ai_attack
+expect computer.0.buildings >= 8
+expect computer.0.unit_kinds >= 2
+expect computer.0.waves >= 1
+# And the base with the home crew and the buildings behind the wave.
+pan_to cell 146 385
+wait 1s
+print computer.0
+capture undead_ai_army

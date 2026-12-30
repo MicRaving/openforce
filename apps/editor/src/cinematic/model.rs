@@ -193,9 +193,10 @@ fn label_of(item: &ScriptItem, programs: &BTreeMap<String, Program>) -> (String,
                         format!("{:.1} s", program.duration())
                     } else {
                         format!(
-                            "{:.1} s, {} flight(s)",
+                            "{:.1} s, {} flight{}",
                             program.duration(),
-                            program.flights.len()
+                            program.flights.len(),
+                            crate::ui::widgets::plural_suffix(program.flights.len())
                         )
                     }
                 });

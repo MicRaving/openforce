@@ -36,6 +36,68 @@ impl GameUi {
         std::mem::take(&mut self.actions)
     }
 
+    /// The mod UI's scripted buttons clicked since the last call (their Lua handler names).
+    pub fn take_mod_ui(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.mod_ui_actions)
+    }
+
+    /// Whether the mod's document replaces the HUD's own picture.
+    pub fn mod_ui_replaces(&self) -> bool {
+        self.hud.mod_ui_replaces_hud()
+    }
+
+    /// The place of an element of the mod's HUD document in the last drawn frame.
+    pub fn mod_ui_place(&self, name: &str) -> Option<sf_render::hud::Rect> {
+        self.hud.mod_ui_place(name)
+    }
+
+    /// A press or release on a mod UI button (`sf_ui::mod_ui`): true when the button took it.
+    /// A scripted button's handler name is queued for [`Game::handle_ui_outputs`], which owns
+    /// the Lua host; a game command goes the HUD's usual way.
+    fn mod_ui_button(&mut self, pressed: bool, x: i32, y: i32) -> bool {
+        if pressed {
+            if self.hud.mod_ui_pointer_down(x, y) {
+                self.mod_ui_pressed = true;
+                return true;
+            }
+            return false;
+        }
+        if !std::mem::take(&mut self.mod_ui_pressed) {
+            return false;
+        }
+        match self.hud.mod_ui_pointer_up(x, y) {
+            Some(sf_ui::mod_ui::Action::Command(command)) => {
+                if let Some(action) = hud_action_of(command) {
+                    self.actions.push(action);
+                    self.play_sound(sf_sound::UiCue::Click);
+                }
+            }
+            Some(sf_ui::mod_ui::Action::Script(name)) => {
+                self.mod_ui_actions.push(name);
+                self.play_sound(sf_sound::UiCue::Click);
+            }
+            Some(sf_ui::mod_ui::Action::Ui(ui)) => {
+                // A group tab, Idle or Army: the HUD's own action (`UI-MOD-17`).
+                if let Some(action) = self.hud.mod_ui_hud_action(ui) {
+                    self.actions.push(action);
+                    self.play_sound(sf_sound::UiCue::Click);
+                }
+            }
+            Some(sf_ui::mod_ui::Action::None) | None => {
+                // A host-drawn element: a multi-selection cell (the portrait panel's own
+                // click), the command row's cells, the portrait, the minimap.
+                if let Some(i) = self.hud.mod_ui_multi_at(x, y) {
+                    self.portrait_clicks.push((i, false));
+                    self.play_sound(sf_sound::UiCue::Click);
+                } else if let Some(action) = self.hud.mod_ui_host_action(x, y) {
+                    self.actions.push(action);
+                    self.play_sound(sf_sound::UiCue::Click);
+                }
+            }
+        }
+        true
+    }
+
     /// The minimap cell under the pointer, when it is over the map (a right click there is a walk
     /// order, INPUT-01-18).
     pub fn minimap_cell_under_pointer(&self) -> Option<(u16, u16)> {
@@ -43,9 +105,9 @@ impl GameUi {
         self.hud.minimap_cell_at(x, y)
     }
 
-    /// Whether a menu or a running dialog has every click.
+    /// Whether a menu, a running dialog or the confirm box has every click.
     pub fn modal_open(&self) -> bool {
-        self.controller.is_open() || self.menu_open()
+        self.controller.is_open() || self.menu_open() || self.confirm.is_some()
     }
 
     /// Whether the pointer is over something the UI owns: a HUD control or panel, the minimap,
@@ -70,6 +132,7 @@ impl GameUi {
             || self.travel.contains(x, y)
             || self.build_menu_contains(x, y)
             || (self.loot_open() && CharWindow::loot_click(x, y, 0).is_some())
+            || self.info_at(x, y).is_some()
             || self.hud.blocks_pointer(x, y)
     }
 
@@ -129,6 +192,18 @@ impl GameUi {
         if self.menu_open() {
             return self.menu_button(pressed);
         }
+        // The confirm box is modal (0x009DE450): every click is its.
+        if self.confirm.is_some() {
+            let hit = self
+                .pointer
+                .and_then(|(x, y)| sf_ui::rtspanel::confirm_hit(x, y));
+            if let (true, Some(ok)) = (pressed, hit) {
+                self.rts_actions
+                    .push(sf_ui::rtspanel::RtsAction::Confirm(ok));
+                self.play_sound(sf_sound::UiCue::Click);
+            }
+            return true;
+        }
         // The command row's pressed face ends with the button (r65 hud: shown while held). The
         // press is part of the panel's key ([`ZoneKeys::press`], O5-43), so the release repaints
         // the panel's boxes, not the picture.
@@ -142,6 +217,11 @@ impl GameUi {
             }
             return false;
         };
+        // The info text's box takes its clicks; one that ends by itself goes (0x00939390).
+        if let Some(info) = self.info_at(x, y).filter(|_| pressed) {
+            self.info_closed |= info.closes;
+            return true;
+        }
         // The bind-point travel window sits over the HUD and takes its own clicks.
         if self.travel_button(pressed, x, y) {
             if !pressed {
@@ -225,7 +305,7 @@ impl GameUi {
             }
         }
         // The plan row's navigator (the building window's arrows, UI-01-127).
-        if !self.hud.dialog_mode() && !self.inventory_open {
+        if !self.hud.dialog_mode() && !self.inventory_open && !self.hud.mod_ui_replaces_hud() {
             if let Some(dir) = self.plan_pager_hit(x, y) {
                 if pressed && self.flip_plans(dir) {
                     self.play_sound(sf_sound::UiCue::Click);
@@ -234,7 +314,11 @@ impl GameUi {
             }
         }
         // The RTS commands sit on the command row while something RTS is selected (UI-01-45).
-        if !self.hud.dialog_mode() && !self.inventory_open && self.rts_view.takes(x, y) {
+        if !self.hud.dialog_mode()
+            && !self.inventory_open
+            && !self.hud.mod_ui_replaces_hud()
+            && self.rts_view.takes(x, y)
+        {
             if pressed {
                 self.rts_press = self.rts_view.hit(x, y);
                 if let Some(p) = self.rts_view.press_at(x, y) {
@@ -344,7 +428,13 @@ impl GameUi {
             // closes it, its toggles and the quest page act on the press.
             if pressed {
                 CHARWIN_PRESSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.play_sound(sf_sound::UiCue::Click);
+                // The arrows of the spell book and of the plans turn a page (0x009C97A0).
+                let turns = self.window.as_ref().is_some_and(|w| w.turns_page(x, y));
+                self.play_sound(if turns {
+                    sf_sound::UiCue::PagingSpellbook
+                } else {
+                    sf_sound::UiCue::Click
+                });
             }
             let mut close = false;
             let mut delete_quest = None;
@@ -404,10 +494,15 @@ impl GameUi {
             }
             return true;
         }
-        if self.portrait_button(pressed) {
+        // The original portrait button is not drawn under a replacing document.
+        if !self.hud.mod_ui_replaces_hud() && self.portrait_button(pressed) {
             if !pressed {
                 self.play_sound(sf_sound::UiCue::Click);
             }
+            return true;
+        }
+        // A mod UI button (`sf_ui::mod_ui`) is drawn over the HUD: it takes its clicks first.
+        if self.mod_ui_button(pressed, x, y) {
             return true;
         }
         if pressed {
@@ -435,4 +530,16 @@ impl GameUi {
             self.hud.blocks_pointer(x, y)
         }
     }
+}
+
+/// The HUD action a document's built-in command is, for a mod UI button.
+fn hud_action_of(command: sf_ui::mod_layout::Command) -> Option<HudAction> {
+    use sf_ui::mod_layout::Command;
+    Some(match command {
+        Command::Options => HudAction::Options,
+        Command::Monument => HudAction::Monument,
+        Command::Formation => HudAction::Formation,
+        Command::Inventory => HudAction::Inventory,
+        Command::Avatar => HudAction::Avatar,
+    })
 }

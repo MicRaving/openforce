@@ -12,8 +12,10 @@
 use crate::figure::{figure_flags, Cell, Figure};
 use crate::job::{job_flags, JobId, JobRecord};
 use crate::rts::catalog::{
-    SIEGE_CREATURES, SWARM_CREATURES, SWARM_LEVEL_FACTOR, TITAN_CREATURES, TITAN_LEVEL_FACTOR,
+    SIEGE_CREATURES, SUMMON_LEVEL_FACTOR, SWARM_CREATURES, TITAN_CREATURES,
+    UPGRADED_TITAN_LEVEL_FACTOR,
 };
+use crate::stats::AttributeId;
 
 /// The upgrade is finished (list flag 1; 0x006a4fe0 at the completion).
 pub const LEARNED: u8 = 1;
@@ -143,20 +145,68 @@ pub fn repair_cost(race: u8) -> &'static [(u8, u16)] {
     }
 }
 
-/// A summoned figure's attribute scale (0x006f6781 / 0x006f6dc9): the base is multiplied by
-/// `(level * factor + 5000) / 10000`, and a figure of level 31 or more adds `-60 + level * 2`
-/// (the swarm, 0x006f6781) or `-120 + level * 4` (a titan, 0x006f6dc9) to the scaled value.
-fn summon_scaled(base: u16, level: u8, factor: u16, titan: bool) -> u16 {
-    let mut v = i64::from(u32::from(base) * (u32::from(level) * u32::from(factor) + 5000) / 10000);
-    let level = u32::from(level);
-    if level >= 31 {
-        v += if titan {
-            -120 + i64::from(level * 4)
-        } else {
-            -60 + i64::from(level * 2)
-        };
+/// The blocks a summon's scale touches, all with their base value (0x006F6DC9, 0x006F6781,
+/// 0x006F7599). The four resistances and the three speeds keep the creature row's values.
+const SCALED: [AttributeId; 10] = [
+    AttributeId::Armor,
+    AttributeId::Life,
+    AttributeId::Mana,
+    AttributeId::Agility,
+    AttributeId::Charisma,
+    AttributeId::Dexterity,
+    AttributeId::Intelligence,
+    AttributeId::Stamina,
+    AttributeId::Strength,
+    AttributeId::Wisdom,
+];
+
+/// Whether the scale's extra term from level 31 on goes to this block: the seven attributes have
+/// it, armour, life and mana do not.
+fn takes_the_extra_term(id: AttributeId) -> bool {
+    !matches!(
+        id,
+        AttributeId::Armor | AttributeId::Life | AttributeId::Mana
+    )
+}
+
+/// One base of a summon (0x006F6DC9, 0x006F6781, 0x006F7599): times
+/// `(level * factor + 5000) / 10000`.
+fn summon_scaled(base: u16, level: u8, factor: u16) -> u32 {
+    u32::from(base) * (u32::from(level) * u32::from(factor) + 5000) / 10000
+}
+
+/// What the seven attributes gain on top from level 31 on: `4 * level - 120` for a titan, else
+/// `2 * level - 60`.
+fn summon_extra(level: u8, titan: bool) -> u32 {
+    let above = u32::from(level.saturating_sub(30));
+    match titan {
+        true => above * 4,
+        false => above * 2,
     }
-    v.clamp(0, i64::from(u16::MAX)) as u16
+}
+
+/// The level a swarm animal or a destructor keeps once its values are set: from 31 on 60 % of the
+/// player's figure's (0x006F6781, 0x006F7599); a titan's stays (0x006F6DC9).
+fn kept_level(level: u8, titan: bool) -> u8 {
+    if titan || level < 31 {
+        return level;
+    }
+    u8::try_from(u32::from(level) * 10 * 60 / 1000).unwrap_or(level)
+}
+
+/// Scale a figure that stands at the level it was summoned with. Life and mana were derived from
+/// the unscaled stamina and wisdom and are scaled like the rest; they are not derived again.
+fn scale_summon(figure: &mut Figure, factor: u16, titan: bool) {
+    let level = figure.level;
+    for id in SCALED {
+        let block = figure.stats.get_mut(id);
+        let mut value = summon_scaled(block.base, level, factor);
+        if takes_the_extra_term(id) {
+            value += summon_extra(level, titan);
+        }
+        block.base = u16::try_from(value).unwrap_or(u16::MAX);
+    }
+    figure.level = kept_level(level, titan);
 }
 
 impl crate::world::World {
@@ -301,6 +351,9 @@ impl crate::world::World {
 
     /// The upgrade countdown (0x006daef0's second map): every tick each running upgrade loses
     /// one tick; at none left it completes (0x006d8c50) and is removed from the building.
+    /// 0x006daef0 tests the stored count before subtracting it: a count below 2 completes, else
+    /// it is decremented. A count written as `T = ProductionTime * 10 / 1000` (0x006d6f50)
+    /// therefore finishes on the T-th pass, i.e. once this decrement reaches 0.
     pub(crate) fn upgrades_pass(&mut self) {
         for u in self.rts.upgrading.values_mut() {
             u.ticks = u.ticks.saturating_sub(1);
@@ -309,7 +362,7 @@ impl crate::world::World {
             .rts
             .upgrading
             .iter()
-            .filter(|(_, u)| u.ticks < 2)
+            .filter(|(_, u)| u.ticks == 0)
             .map(|(b, _)| *b)
             .collect();
         for building in done {
@@ -356,8 +409,14 @@ impl crate::world::World {
                 player,
                 self.faction_upgrade(race, race_titan_upgrade_of(engine_race)),
             );
-            let unit = self.faction_unit(race, if better { upgraded } else { base });
-            self.spawn_summon(player, race, unit, cell, TITAN_LEVEL_FACTOR);
+            // Only the stronger creature takes the larger factor (0x006F6DC9).
+            let (unit, factor) = if better {
+                (upgraded, UPGRADED_TITAN_LEVEL_FACTOR)
+            } else {
+                (base, SUMMON_LEVEL_FACTOR)
+            };
+            let unit = self.faction_unit(race, unit);
+            self.spawn_summon(player, race, unit, cell, factor);
         } else if is_titan_upgrade(engine) {
             // The advancement only stays bought while a titan of the race lives (0x00700ba6);
             // without one the titan itself is revoked (0x006a5080 with the race's titan id).
@@ -383,7 +442,7 @@ impl crate::world::World {
                     1
                 };
                 for _ in 0..count {
-                    self.spawn_summon(player, race, unit, cell, SWARM_LEVEL_FACTOR);
+                    self.spawn_summon(player, race, unit, cell, SUMMON_LEVEL_FACTOR);
                 }
             }
             // Both families are one-shot: the id comes off the list again (0x006daef0's
@@ -399,8 +458,9 @@ impl crate::world::World {
 
     /// The summoned figure of `unit` at the first free standing place around `cell`, owned by
     /// `player` (0x006f6781's spawn): rings 0..=20 in the building's sector, before a slot or unit
-    /// row is taken. The unit row's figure where chunk 2024 has one, else the creature's; the
-    /// attribute bases scaled by [`summon_scale`], then life and mana derived again.
+    /// row is taken. The unit row's figure where chunk 2024 has one, else the creature's, both at
+    /// the level of the player's figure ([`World::summon_level`]); then the unit's armour takes that
+    /// level's share, as the place step 0x00700C45 gives it, and [`scale_summon`] sets the values.
     fn spawn_summon(&mut self, player: u16, race: u8, unit: u16, cell: Cell, factor: u16) {
         // The building's own cell lies inside its footprint: a big headquarters' anchor may carry
         // no sector there, and the search would then only accept other sector-less cells. The
@@ -421,23 +481,28 @@ impl crate::world::World {
         let Some(slot) = self.free_slot() else {
             return;
         };
-        let (level, mut figure) = match self.units.as_ref() {
-            Some(units) => match units.build_figure(unit, cell, player, 0) {
-                Some(f) => (f.level, f),
-                None => (1, self.creature_fallback(unit, player, race, cell)),
-            },
-            None => (1, self.creature_fallback(unit, player, race, cell)),
-        };
+        let level = self
+            .summon_level(player)
+            .unwrap_or_else(|| self.creature_level(unit));
+        let mut figure = self
+            .units
+            .as_ref()
+            .and_then(|units| units.build_figure_at_level(unit, level, cell, player, 0))
+            .unwrap_or_else(|| self.creature_fallback(unit, level, player, race, cell));
         figure.unit_id = unit;
         figure.race = race;
         let titan = is_titan_family(self.engine_unit(unit));
-        for id in crate::stats::AttributeId::ALL {
-            let base = figure.stats.get(id).base;
-            figure.stats.get_mut(id).base = summon_scaled(base, level, factor, titan);
-        }
         if let Some(units) = &self.units {
-            units.derive_life_mana(&mut figure, false);
+            // `build_figure_at_level` already gave the row's armour the level's share with the
+            // creature row's race; set the base from the row it read, not a multiple of what
+            // the figure holds, so it cannot be scaled twice. The player's race counts through
+            // `engine_race`: a faction takes the share of the race it copies, and a creature
+            // fallback without a unit row (no row, `None`) keeps the value it has.
+            if let Some(base) = units.placed_armor_base(unit, level, self.engine_race(race)) {
+                figure.stats.armor.base = base;
+            }
         }
+        scale_summon(&mut figure, factor, titan);
         // The shared place step 0x00700C45 stamps the created figure's kind through 0x006B7110:
         // 11, or 17 for a merchant unit (RTS-01-108). `build_figure` already carries it
         // (FIG-STAT-T5); a creature fallback has no unit row and stands as an ordinary unit. The
@@ -458,17 +523,37 @@ impl crate::world::World {
         self.start_idle(slot);
     }
 
+    /// The level a player's upgrade summons are made at: that of the player's figure (0x006793D0
+    /// gives the slot, 0x006792B0 its level). The engine clears that slot when the avatar's death
+    /// job runs (0x006E8680) and has none for a player without an avatar. `None` then: what the
+    /// engine reads from its empty record 0 is not settled (RTS-01-37), so the caller keeps the
+    /// creature row's own level.
+    fn summon_level(&self, player: u16) -> Option<u8> {
+        self.avatar_of(player)
+            .and_then(|i| self.figure(i))
+            .filter(|f| !f.has_flag(figure_flags::DEAD))
+            .map(|f| f.level)
+    }
+
+    /// The level of `unit`'s creature row, at least 1.
+    fn creature_level(&self, unit: u16) -> u8 {
+        let of_unit = self.units.as_ref().and_then(|units| units.unit(unit));
+        let of_creature = || {
+            let catalog = self.rts.catalog.as_ref()?;
+            catalog.creatures.get(&unit).map(|(level, _)| *level)
+        };
+        of_unit
+            .map(|def| def.level)
+            .or_else(of_creature)
+            .unwrap_or(1)
+            .max(1)
+    }
+
     /// A figure from the creature row of `creo` when the unit table has none.
-    fn creature_fallback(&self, creo: u16, player: u16, race: u8, cell: Cell) -> Figure {
-        let (level, _) = self
-            .rts
-            .catalog
-            .as_ref()
-            .and_then(|c| c.creatures.get(&creo).copied())
-            .unwrap_or((1, race));
+    fn creature_fallback(&self, creo: u16, level: u8, player: u16, race: u8, cell: Cell) -> Figure {
         let mut f = Figure {
             race,
-            level: level.max(1),
+            level,
             owner: player,
             ..Figure::default()
         };
@@ -571,6 +656,41 @@ mod tests {
         for id in [0x418u16, 0x449, 0x44E, 0x8E8, 0x8EF] {
             assert!(!is_titan_family(id), "unit {id:04X} is no titan");
         }
+    }
+
+    /// RTS-01-37 (0x006F6DC9, 0x006F6781): integer division throughout, the extra term from level
+    /// 31 on for the seven attributes only, the level cut to 60 % for all but titans.
+    #[test]
+    fn a_summon_is_scaled_by_the_player_figures_level() {
+        assert_eq!(summon_scaled(250, 25, SUMMON_LEVEL_FACTOR), 228);
+        assert_eq!(summon_scaled(250, 25, UPGRADED_TITAN_LEVEL_FACTOR), 239);
+        assert_eq!(summon_scaled(250, 0, SUMMON_LEVEL_FACTOR), 125);
+        assert_eq!((summon_extra(30, true), summon_extra(31, true)), (0, 4));
+        assert_eq!((summon_extra(30, false), summon_extra(35, false)), (0, 10));
+        assert_eq!((kept_level(30, false), kept_level(31, false)), (30, 18));
+        assert_eq!((kept_level(50, false), kept_level(50, true)), (30, 50));
+    }
+
+    #[test]
+    fn resistances_and_speeds_keep_their_values() {
+        let mut f = Figure {
+            level: 40,
+            ..Figure::default()
+        };
+        for id in AttributeId::ALL {
+            f.stats.get_mut(id).base = 100;
+        }
+        scale_summon(&mut f, SUMMON_LEVEL_FACTOR, false);
+        // 100 * (40 * 166 + 5000) / 10000 = 116, and 20 more on the seven attributes.
+        for id in AttributeId::ALL {
+            let want = match id {
+                AttributeId::Armor | AttributeId::Life | AttributeId::Mana => 116,
+                _ if SCALED.contains(&id) => 136,
+                _ => 100,
+            };
+            assert_eq!(f.stats.get(id).base, want, "{id:?}");
+        }
+        assert_eq!(f.level, 24);
     }
 
     #[test]

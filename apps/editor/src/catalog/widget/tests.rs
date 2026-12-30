@@ -189,6 +189,7 @@ fn the_category_rows_group_the_flyout() {
             id: "role:worker".to_string(),
             group: "Role",
             label: "Worker".to_string(),
+            raw: None,
         }
     );
 }

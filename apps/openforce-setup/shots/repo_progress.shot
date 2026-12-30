@@ -1,0 +1,10 @@
+# The progress strip: waiting, downloading, prepared, with the bar at 40%.
+set window 1100 940
+set timeout 300s
+set:content=hide
+repo:refresh
+repo:wait:refresh
+wait:90
+repo:progress-demo
+wait:10
+capture:progress

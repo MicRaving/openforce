@@ -1947,6 +1947,12 @@ fn fold_answer(answer: &mut Answer, id: u8, value: Option<&Value>) {
 /// handler that spends it fails with an error like any other, and counts toward the switch-off.
 pub const HANDLER_STEP_BUDGET: u64 = 100_000;
 
+/// The instruction budget of one mod script file at load time (an event script, an add-on
+/// definition): generous, because a load may build tables and register handlers, but
+/// finite, so a mod cannot hang the boot. A shipped script never comes near it; a script
+/// that spends it fails under its own key like any other load error.
+pub const MOD_LOAD_STEP_BUDGET: u64 = 100_000_000;
+
 /// Call a handler under [`HANDLER_STEP_BUDGET`]; the budget is lifted again afterwards (the host
 /// sets no budget of its own).
 fn call_budgeted(st: &mut State, func: &Value, args: Vec<Value>) -> Result<Vec<Value>, LuaError> {

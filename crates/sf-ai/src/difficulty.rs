@@ -174,7 +174,7 @@ impl Difficulty {
     }
 }
 
-/// Which levels a screen offers for one computer seat (owner 2026-12-02, UI-01-R26-netui29): a
+/// Which levels a screen offers for one computer seat (owner 2026-12-02, UI-01-327): a
 /// level is offered when it plays differently from every lower offered one. If no two differ,
 /// only `built`, the level the player gets today, is offered.
 pub fn offered(params: &[Params; 4], built: Difficulty) -> [bool; 4] {

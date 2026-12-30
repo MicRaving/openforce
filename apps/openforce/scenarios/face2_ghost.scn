@@ -1,0 +1,61 @@
+# face2_ghost: Rohan's undead ghost head live in the game (FACE-02-72, lead's ruling 2026-12-27).
+# The ghost is figure_boss_rohan_undead_ghost, worn as the fake chest (item 7377) by unit 2680
+# (UniqueUndeadRohen 45, Units.xml). Its cut head is a twin of boss_rohan_undead; the host's face
+# material blends, so this proves the folded pocket and the blended ghost head in the real window:
+#   rest, jaw 0.51 (the widest the game opens), jaw 1.00 forced, closed eyes, and two spoken lines;
+#   borderless at the monitor's resolution, every state held 20 s.
+set covers render,ui
+set gamedata needed
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 2680 72 268 1
+wait 3s
+setup face_view unit 2680 0.9
+setup face_head unit 2680
+setup facial full
+wait_until settings_game.face.live.shown_count >= 1 within 30s
+
+wait 5s
+capture 01_ghost_rest
+wait 15s
+
+setup face_force jawOpen 0.51
+wait 5s
+capture 02_ghost_jaw051
+wait 15s
+
+setup face_force jawOpen 1
+wait 5s
+capture 03_ghost_jaw100
+wait 15s
+
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 5s
+capture 04_ghost_blink
+wait 15s
+
+setup face_force off
+setup face_say csa228rohen_007
+wait 3s
+capture 05_ghost_speaking_a
+wait 2s
+capture 05_ghost_speaking_b
+wait 9s
+setup face_say csa228rohen_004
+wait 4s
+capture 05_ghost_speaking_c
+wait 10s
+setup face_view off

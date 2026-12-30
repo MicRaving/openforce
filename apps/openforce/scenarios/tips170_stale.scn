@@ -1,0 +1,104 @@
+# tips170_stale (UNIMPLEMENTED ui-stalewindow, the hero-panel key variant): the hero panel opened
+# with its key, every panel key pressed over it, the panel left open over a quick save and a quick
+# load, the keys again. `hud_verify` compares each partial repaint of the HUD and its windows with
+# a fresh full one, so a stale box anywhere fails `hud.mismatches == 0`; the bag
+# reads the same after the load.
+set covers ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+set hud_verify on
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+expect hud.verify == true
+expect hud.mismatches == 0
+
+# The hero panel by its key, each page, and the keys that change what lies under or over it.
+key i
+wait 1s
+expect ui.inventory == true
+capture panel_open
+click charwin page charinfo
+wait 10f
+key f1
+wait 10f
+key tab
+wait 10f
+key f2
+wait 10f
+key m
+wait 10f
+key h
+wait 10f
+key c
+wait 10f
+key x
+wait 10f
+expect hud.mismatches == 0
+click charwin page plans
+wait 10f
+key p
+wait 10f
+key p
+wait 10f
+key i
+wait 10f
+expect ui.inventory == false
+expect hud.mismatches == 0
+capture panel_closed
+# Fast presses: open, close, open inside a few frames.
+repeat 5 key i
+wait 10f
+expect ui.inventory == true
+expect hud.mismatches == 0
+click charwin page equipment
+wait 1s
+keep bag ui.bag_count
+keep worn ui.inventory_worn
+capture before_save
+
+key f7
+wait 3s
+expect hud.mismatches == 0
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until phase == InGame within 600s
+wait 3s
+expect hud.mismatches == 0
+print ui.inventory
+expect ui.bag_count == %bag
+capture after_load
+# The keys over the new world: no box of the old panel stays.
+key i
+wait 1s
+expect hud.mismatches == 0
+expect ui.inventory == true
+expect ui.inventory_worn == %worn
+capture after_load_i
+key f1
+wait 10f
+key tab
+wait 10f
+key f2
+wait 10f
+key m
+wait 10f
+key i
+wait 1s
+expect hud.mismatches == 0
+capture after_load_i_again
+key i
+wait 1s
+key escape
+wait 10f
+expect hud.mismatches == 0
+capture after_load_escape
+expect errors.total == 0

@@ -110,17 +110,30 @@ pub fn write_sample_map(path: &Path) -> Result<(), String> {
 /// A generated map: `side` × `side` cells of the blank ground tile on a flat height field, the
 /// map settings, one start point in the middle and `units` unit records standing on that cell.
 ///
-/// `units` is clamped to 64; `side` to 8..=256. The bytes are a ChunkFile v3 container, as the
+/// `units` is clamped to 64; `side` to 8..=1024. The bytes are a ChunkFile v3 container, as the
 /// game and the editor read it.
 pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
-    let side = side.clamp(8, 256);
+    generated_map(side, SAMPLE_TILE, 0, 1, units)
+}
+
+/// A generated empty map: `side` × `side` cells of ground `tile` on a flat height field of
+/// `height`, the climate `climate` (a shipped weather type, `terrain::climate::TYPES`), the
+/// ground tables, one start point in the middle and no placed units. The New map dialog writes
+/// its file: the game and the editor load it like any map.
+pub fn empty_map(side: u16, tile: u8, height: u16, climate: u8) -> Vec<u8> {
+    // Tile 0 is the void: a map of it has no ground at all.
+    generated_map(side, tile.max(1), height, climate.min(7), 0)
+}
+
+fn generated_map(side: u16, tile: u8, height: u16, climate: u8, units: usize) -> Vec<u8> {
+    let side = side.clamp(8, 1024);
     let cells = usize::from(side) * usize::from(side);
     let mut chunks = Vec::new();
     // The tile layer: map size, its flags byte (0 in the test map), then one byte per cell.
     let mut tiles = Vec::with_capacity(cells + 3);
     tiles.extend_from_slice(&side.to_le_bytes());
     tiles.push(0);
-    tiles.extend(std::iter::repeat_n(SAMPLE_TILE, cells));
+    tiles.extend(std::iter::repeat_n(tile, cells));
     chunks.push(MapChunk {
         id: u32::from(sf_map::CHUNK_TILE_LAYER),
         slot: 0,
@@ -129,15 +142,20 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
         flags: 0,
         payload: tiles,
     });
-    // One height row per row of the map, all ground level.
+    // One height row per row of the map, all at `height`.
+    let height_bytes = height.to_le_bytes();
     for row in 0..side {
+        let mut payload = Vec::with_capacity(usize::from(side) * 2);
+        for _ in 0..side {
+            payload.extend_from_slice(&height_bytes);
+        }
         chunks.push(MapChunk {
             id: (u32::from(row) << 16) | u32::from(sf_map::CHUNK_SLOT),
             slot: row,
             base_id: sf_map::CHUNK_SLOT,
             version: 6,
             flags: 0,
-            payload: vec![0u8; usize::from(side) * 2],
+            payload,
         });
     }
     // The ground tile table (chunk 3): 255 entries of 14 bytes, each entry mapping its own tile
@@ -185,14 +203,15 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
         flags: 0,
         payload: (0u8..32).chain(120u8..=150).collect(),
     });
-    // The settings payload the shipped test map carries (four bytes).
+    // The settings payload the shipped test map carries (four bytes: format, weather type,
+    // time of day), with the climate the caller chose.
     chunks.push(MapChunk {
         id: u32::from(sf_map::CHUNK_SETTINGS),
         slot: 0,
         base_id: sf_map::CHUNK_SETTINGS,
         version: 3,
         flags: 0,
-        payload: vec![1, 1, 100, 0],
+        payload: vec![1, climate, 100, 0],
     });
     // A start point in the middle: `u32` count, then x, y and the name's text id (0: none).
     let centre = side / 2;
@@ -408,6 +427,36 @@ mod tests {
         // The map writes and re-reads unchanged (the document preserves every payload).
         let again = sf_map::MapDocument::parse(&bytes).expect("parse again");
         assert_eq!(again.chunks.len(), doc.chunks.len());
+    }
+
+    /// The New map dialog's writer: a chosen side, ground, flat height and climate read back
+    /// through the same document the editor loads.
+    #[test]
+    fn an_empty_map_reads_back_with_its_side_ground_height_and_climate() {
+        let bytes = empty_map(256, 12, 40, 3);
+        let doc = sf_map::MapDocument::parse(&bytes).expect("the empty map parses");
+        let view = doc.views.tile_layer.as_ref().expect("a tile layer");
+        assert_eq!(view.map_size, 256);
+        assert!(view.tiles.iter().all(|tile| *tile == 12));
+        let heights = doc.height_field().expect("a height field");
+        assert_eq!(heights.len(), 256 * 256);
+        assert!(heights.iter().all(|height| *height == 40));
+        assert_eq!(
+            doc.views
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.weather),
+            Some(3)
+        );
+        assert_eq!(doc.views.start_points.len(), 1);
+        assert!(doc.views.objects.is_empty(), "an empty map places nothing");
+        // Tile 0 is the void: the writer keeps a real ground.
+        let kept = sf_map::MapDocument::parse(&empty_map(32, 0, 0, 0)).expect("parses");
+        assert!(kept
+            .views
+            .tile_layer
+            .as_ref()
+            .is_some_and(|view| view.tiles.iter().all(|tile| *tile == 1)));
     }
 
     /// The sample map's unit is a row of the shipped unit table with a creature, so the game's

@@ -6,6 +6,8 @@
 #     strikes from there (before it walked beside the target).
 #  3. The injured attack walk: a unit's life drops below 26 % mid-walk; the walk continues at the
 #     Retreat clip without the sim cell or the drawn point jumping (FIG-JOB-T8, r47).
+# owner-review: auto-attack, the spear's strike distance, the injured limp without a jump
+# no check: the header gives no number for strike distance or limp that a probe could be held to.
 set covers sim,ui
 set windowmode borderless
 set autostart on

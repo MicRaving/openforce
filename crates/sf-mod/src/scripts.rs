@@ -40,6 +40,9 @@ use std::collections::{BTreeMap, HashSet};
 pub const LUA_DUMP_SIGNATURE: [u8; 5] = [0x1b, 0x4c, 0x75, 0x61, 0x40];
 /// The largest script this loader will read (the shipped mod hook is 1.8 MB of escaped bytes).
 pub const MAX_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
+/// The instruction budget of one mod script file (a tool run has no handler budget; the
+/// value matches sf-scriptapi's `events::MOD_LOAD_STEP_BUDGET`).
+pub const MOD_LOAD_STEP_BUDGET: u64 = 100_000_000;
 /// The default base script key: the engine's console-user-init entry.
 pub const DEFAULT_BASE_SCRIPT: &str = "script/conuserinit.lua";
 /// The virtual prefix scripts live under.
@@ -231,11 +234,15 @@ pub fn run_scripts(
         }
         let before = global_names(state);
         let chunk_name = format!("file `{key}'");
+        // Mod code is not trusted to return: a finite, generous budget per file (the tool
+        // has no handler budget of its own).
+        state.set_step_budget(Some(MOD_LOAD_STEP_BUDGET));
         let outcome = if compiled {
             sf_lua::run_bytecode(state, &chunk_name, &bytes).map(|_| ())
         } else {
             sf_lua::run(state, &chunk_name, &bytes).map(|_| ())
         };
+        state.set_step_budget(None);
         let after = global_names(state);
         let mut new_globals: Vec<String> = after.difference(&before).cloned().collect();
         new_globals.sort();

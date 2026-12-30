@@ -8,11 +8,11 @@
 //!
 //! - **Candidates** are the enemies in the figure's own hate table that are alive, attackable,
 //!   hostile by the faction matrix (GameData chunk 2023, through the race's faction in chunk 2022)
-//!   or by owner, within 35 cells, and have hate above zero; for the player's ordinary units also
-//!   the hostiles the figure sees within its vision range (the area scan, 0x0075E491).
-//! - **The pick** is the candidate with the lowest cost per point of rank (raw cost for a
-//!   candidate without a rank), cost `(out-of-reach + 1) * (distance / 5 + 1)` and rank
-//!   `hate + aggro / 10`. The blow's reach is the melee weapon block's own band ([`blow_reach`]).
+//!   or by owner, within 35 cells, and have hate above zero; for a player's ordinary unit with none
+//!   of these, the hostiles it sees within its vision range.
+//! - **The pick** is the cheapest action of all, weapons and spells in one comparison with the
+//!   score's random factor (`battle_score.rs`, AI-01-17). The blow's reach is the melee weapon
+//!   block's own band ([`blow_reach`]).
 //! - **The start** is job 40 when the pick is within weapon reach; otherwise a monster hunts it
 //!   (job 39) and a player's figure stays where it is (it never chases on its own).
 //! - **The cycle end** of job 40 re-picks (FIG-JOB-56): a target back inside the blow's band is
@@ -21,15 +21,15 @@
 //!   stand-down run. A chase that cannot walk any further ends the job and the figure idles; the
 //!   next check picks afresh.
 //!
-//! Left out, and named in the spec: the random factor on the score, the delay before a monster
-//! reacts and the area scan between two NPC figures.
+//! Left out, and named in the spec: the delay before a monster reacts.
 
 use std::collections::BTreeMap;
 
 use sf_data::Database;
 
-use crate::combat::aggro_of;
+use crate::battle_score::{Action, BattleList, Best};
 use crate::figure::{figure_flags, Cell, Figure};
+use crate::figure_index::CandidateSource;
 use crate::handlers::{begin_pre_cast, distance_squared, MELEE_ACTION};
 use crate::job::{job_flags, JobId};
 use crate::path::heuristic;
@@ -133,9 +133,6 @@ impl World {
     }
 }
 
-/// The highest unit class byte (`Units.Type`) that may call a group off (0x006FEB2B refuses 0x1F
-/// and above; the common soldier carries 100 and the archers 40, FORMATION-01-04).
-const UNIT_CLASS_GIVE_UP_MAX: u8 = 0x1E;
 use crate::spells::in_cast_range;
 use crate::world::enter_job_flags;
 use crate::world::World;
@@ -147,7 +144,7 @@ use crate::world::World;
 /// The stand-down's walk-home ring bound is a per-figure draw of 0..=15 rings
 /// (0x006CF130(0, 0xF) inside 0x006F471A); the traced wolves found their cell well inside it.
 /// Target flag: cannot be attacked (bit 17 of the figure flags).
-const NOT_TARGETABLE: u32 = crate::figure::figure_flags::TOWER;
+pub(crate) const NOT_TARGETABLE: u32 = crate::figure::figure_flags::TOWER;
 
 /// What the battle check needs to know about a race (GameData chunk 2022).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -281,12 +278,21 @@ impl BattleRules {
         f.race
     }
 
-    /// Whether `a` regards `b` as an enemy (0x006DA2C0): two player-owned figures of different
-    /// owners are (every owner is its own clan here), otherwise the faction matrix decides, each
-    /// figure read by its relation race ([`BattleRules::relation_race`]; `master_race` looks a
-    /// master's race up, `World::master_race`).
-    pub fn hostile(&self, a: &Figure, b: &Figure, master_race: impl Fn(u16) -> Option<u8>) -> bool {
-        if a.owner != 0 && b.owner != 0 && a.owner != b.owner {
+    /// Whether `a` regards `b` as an enemy (`0x006FE7B9`): two player-owned figures whose
+    /// players' clan bytes (`0x00678D30`) differ are enemies; otherwise - equal clan bytes, or
+    /// either owner 0 - the faction matrix decides, each figure read by its relation race
+    /// ([`BattleRules::relation_race`]; `master_race` looks a master's race up,
+    /// `World::master_race`; `clan_of` reads a player's clan byte, `World::clan_of`). The owner
+    /// numbers are not compared: same-clan figures of a hostile race pair (a Human and a Dark
+    /// Elf on one team) fall to the relation and are enemies.
+    pub fn hostile(
+        &self,
+        a: &Figure,
+        b: &Figure,
+        master_race: impl Fn(u16) -> Option<u8>,
+        clan_of: impl Fn(u16) -> u8,
+    ) -> bool {
+        if a.owner != 0 && b.owner != 0 && clan_of(a.owner) != clan_of(b.owner) {
             return true;
         }
         self.relation(
@@ -305,11 +311,6 @@ impl BattleRules {
         u8::try_from(blended).unwrap_or(u8::MAX)
     }
 }
-
-/// The weight of a melee blow's score and of a shot's (0x0075C5C1: the melee arm multiplies by 10,
-/// the ranged arm shifts by 3).
-const MELEE_SCORE: u64 = 10;
-const RANGED_SCORE: u64 = 8;
 
 /// Which of its attack actions a figure fights with (COMBAT-01-10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -454,7 +455,7 @@ impl World {
     pub fn standing_of(&self, player: u16, f: &Figure) -> Standing {
         // The clan byte's rule (0x006FE7B9's shape, MP-02-02): two owners are hostile only
         // when their clan bytes differ; a team-mate falls to the race relation.
-        if f.owner != 0 && f.owner != player && self.clan_of(f.owner) != self.clan_of(player) {
+        if f.owner != 0 && self.clan_of(f.owner) != self.clan_of(player) {
             return Standing::Hostile;
         }
         let Some(rules) = &self.battle else {
@@ -475,7 +476,7 @@ impl World {
     pub fn standing_of_building(&self, player: u16, owner: u16, race: u8) -> Standing {
         // The clan byte's rule (0x006DA2C0, MP-02-02): different clans are hostile, a
         // team-mate's building falls to the race relation.
-        if owner != 0 && owner != player && self.clan_of(owner) != self.clan_of(player) {
+        if owner != 0 && self.clan_of(owner) != self.clan_of(player) {
             return Standing::Hostile;
         }
         let Some(rules) = &self.battle else {
@@ -491,23 +492,33 @@ impl World {
     /// Whether `building` belongs to the player that owns figure `index` (both owners set and
     /// equal). Such a building is never attacked, whatever the figure's race: no battle pick, no
     /// order and no blow (r68 tower-r68, the owner's rule). The engine's figure-building test
-    /// 0x006DA2C0 calls two owners hostile only when their player records' clan bytes (+0x14E)
+    /// 0x006DA2C0 calls two sides hostile only when their player records' clan bytes (+0x14E)
     /// differ, and otherwise falls through to the race relation of the figure (its master's while
     /// a master is set and FOLLOW clear) against the building's race (0x006C6820). A charmed
     /// figure or a summon has its master's race there and stays friendly, but a monster of a
     /// hostile race owned by the player with no master (a dev-menu or script spawn) would pass
     /// that test and raze its own player's buildings. Ours closes that: a deviation, recorded in
-    /// `docs/PARITY.md` "Own buildings". Each player is its own clan here (no teams are
-    /// modelled), so "the same clan" is "the same owner".
+    /// `docs/PARITY.md` "Own buildings". The same-owner half only: a team-mate's building is
+    /// judged by the engine's 0x006DA2C0 rule ([`World::building_sides`]: the clan byte, then
+    /// the race relation), so an allied player of a hostile race is no protected side.
     pub fn own_building(&self, index: u16, building: u16) -> bool {
         let Some(owner) = self.figure(index).map(|f| f.owner).filter(|&o| o != 0) else {
             return false;
         };
-        self.rts.records.get(&building).is_some_and(|r| {
-            // The engine's test (0x006DA2C0): the same owner, or a team-mate's (the clan
-            // bytes equal, MP-02-02) - such a building is never razed.
-            r.owner == owner || (r.owner != 0 && self.clan_of(r.owner) == self.clan_of(owner))
-        })
+        self.rts
+            .records
+            .get(&building)
+            .is_some_and(|r| r.owner == owner)
+    }
+
+    /// Whether the attack validator's kind-2 arm (0x006F85B2 through `0x006DA2C0`) calls
+    /// `building` hostile to figure `index`: the engine's clan-then-relation test
+    /// ([`World::building_sides`]), with the r68 own-owner rule kept ([`World::own_building`]).
+    pub(crate) fn building_attack_hostile(&self, index: u16, building: u16) -> bool {
+        !self.own_building(index, building)
+            && self
+                .building_sides(index, building)
+                .is_some_and(|(_, hostile)| hostile)
     }
 
     /// Whether another live figure of a player hostile to `player` by clan stands
@@ -552,30 +563,14 @@ impl World {
     }
 
     /// The enemy `index` would pick right now, without starting anything.
-    ///
-    /// Candidates are (a) every hostile, attackable figure the checker can see within its vision
-    /// range (the area scan, 0x0075E491), (b) the live, hostile, attackable entries of the hate
-    /// table within the candidate radius that carry hate, and (c) hostile figures within blow
-    /// reach that are hunting or hitting this figure and are engaged with it (their aggro for it
-    /// is above 10,000).
     pub fn battle_pick(&self, index: u16) -> Option<u16> {
         self.battle_pick_action(index).map(|(target, _)| target)
     }
 
-    /// The pick together with the action it is made with: for every candidate each of the
-    /// figure's attack actions is scored, the melee blow `(gap + 1) * (dist / 5 + 1) * 10` and, for
-    /// a figure with a ranged weapon, the shot against its own reach with the factor 8
-    /// (0x0075C5C1: the ranged arm shifts the score by 3, the melee arm multiplies it by 10), the
-    /// lower score is the action and the first action wins a tie (COMBAT-01-10). The blow's reach
-    /// is the melee weapon block's own band (`blow_reach`), not a constant.
-    ///
-    /// The three candidate sources are FIG-JOB-T3's: the area scan (0x0075E491: every hostile
-    /// figure within the checker's vision, engine distance), the own hate table (0x0075E982) and
-    /// the enemies a friend holds engaged (0x0075B7CE, rune heroes). The area scan is what lets a
-    /// figure that merely sees an enemy start at its full vision instead of only after a hit; it
-    /// carries no rank word, so it is compared by raw cost (FIG-JOB-T3's "cost per point of rank
-    /// when both carry one"). The scan does not run between two owner-0 figures (T-001 shows no
-    /// monster attacking another on sight).
+    /// The enemy and the weapon action `index` would fight it with (0x0075C5C1's weapon slots,
+    /// COMBAT-01-10, AI-01-17): the check's own comparison ([`World::battle_compare`]) asked
+    /// without the spells and without the jitter, so that a question does not move the world's
+    /// stream. The check itself draws ([`World::battle_choose`]).
     pub fn battle_pick_action(&self, index: u16) -> Option<(u16, AttackKind)> {
         self.battle_pick_action_except(index, None)
     }
@@ -586,331 +581,65 @@ impl World {
         index: u16,
         except: Option<u16>,
     ) -> Option<(u16, AttackKind)> {
-        self.battle_candidates(index, except).0
+        self.battle.as_ref()?;
+        let figures = crate::figure_index::take_for(self);
+        let source = CandidateSource::Indexed(&figures);
+        self.weapon_pick(index, except, &source).0
+    }
+
+    /// The jitterless weapon pick and the list it was made from, off `source`.
+    fn weapon_pick(
+        &self,
+        index: u16,
+        except: Option<u16>,
+        source: &CandidateSource<'_>,
+    ) -> (Option<(u16, AttackKind)>, BattleList) {
+        let list = self.battle_list(index, except, source);
+        let best = self.battle_compare(index, &list, true, &[], source, &mut |_| 0);
+        let pick = match best.choice() {
+            Some(Action::Weapon(target, kind)) => Some((target, kind)),
+            _ => None,
+        };
+        (pick, list)
     }
 
     /// The ids the battle check's candidate list holds for `index` - the engine's per-figure
     /// enemy vector at `+0xACD0` (AI-01-41, written each check; the spell filter's `enemy()` test
     /// reads its length, `0x007616AE` at `+0x1FA0`). One entry per figure.
     pub(crate) fn battle_enemy_list(&self, index: u16) -> Vec<u16> {
-        let mut may_hunt = false;
-        let mut ids = Vec::new();
-        self.battle_scan(index, None, &mut may_hunt, &mut ids);
-        ids
+        if self.battle.is_none() {
+            return Vec::new();
+        }
+        let figures = crate::figure_index::take_for(self);
+        self.battle_list(index, None, &CandidateSource::Indexed(&figures))
+            .known
     }
 
-    /// The battle check's pick with the decision's "may hunt" word (`+0x129D8`): set when any
-    /// candidate taken from a hate table or from a friend carries hate (0x0075E982, 0x0075B7CE),
-    /// whichever candidate wins the pick.
-    fn battle_candidates(
-        &self,
-        index: u16,
-        except: Option<u16>,
-    ) -> (Option<(u16, AttackKind)>, bool) {
-        let mut may_hunt = false;
-        let mut ids = Vec::new();
-        let pick = self.battle_scan(index, except, &mut may_hunt, &mut ids);
-        (pick, may_hunt)
-    }
-
-    fn battle_scan(
-        &self,
-        index: u16,
-        except: Option<u16>,
-        may_hunt: &mut bool,
-        ids: &mut Vec<u16>,
-    ) -> Option<(u16, AttackKind)> {
-        self.battle.as_ref()?;
-        let me = self.figure(index)?;
-        // A figure running amok takes anyone for an enemy (0x00762EE8, line 0x4F).
-        let amok = self.runs_amok(index);
-        // The decision's candidate gate (0x0075C5C1 -> 0x006FED30): a figure with the
-        // untargetable bit 0x20000 - a tower's shooter (`0x006D8DE0`/`0x006D9290`) - is no
-        // candidate, whichever arm collected it. The engine's `target == me` arm lets the checker
-        // itself through, and no arm collects the checker. This is the decision's test, not the
-        // own table's: `0x0075E982` collects the entry (COMBAT-01-40 row 22), and the scoring loop
-        // of `0x0075C5C1` then drops the candidate.
-        let targetable = |t: &Figure| t.flags & NOT_TARGETABLE == 0;
-        let usable = |t: &Figure| {
-            !t.is_free()
-                && !t.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
-                && targetable(t)
-                // A VIP (`SetNoFightFlagTrue`, 0x10000000) is left alone, as the sight pass
-                // leaves it (SCRIPT-01-T4; draft for this pick).
-                && !t.has_flag(figure_flags::VIP)
-                && (amok || self.enemies(me, t))
-        };
-        // The own-table arm's entry test (0x0075E982, COMBAT-01-40 row 22): valid (the id
-        // resolves), alive and unreserved (0x005BE4D0), not VIP, and no spell line 0x56/0x5D
-        // (the `hidden_from_enemies` test below). It has **no hostility test**: an entry naming
-        // a friend is a candidate, which is what keeps a scripted `AttackTarget` on a friend
-        // going after its order is spent (SCRIPT-02-37). The sight scan and the in-blow-reach
-        // arm keep `usable`, and with it the hostility test.
-        let table_usable = |t: &Figure| {
-            !t.is_free()
-                && !t.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
-                && !t.has_flag(figure_flags::VIP)
-                && targetable(t)
-        };
-        let (blow_min, blow_max) = blow_reach(me);
-        let reach = self.ranged_reach(me);
-        // The engine's stickiness (0x0075E982): the current job target's rank word is **doubled**,
-        // so a fighting figure keeps the enemy it is on when another is as cheap (FIG-JOB-T3, the
-        // score's rank compare). Without it a figure in a camp of guards lands one blow on each and
-        // none falls - every guard within four cells scores the same, so the tie-break picks the
-        // nearest and the wounded one regenerates back (WALK-GREYFELL).
-        let current =
-            (me.job.target.kind == 1 && me.job.target.index != 0).then_some(me.job.target.index);
-        // The candidate's score: `(gap + 1) * (dist / 5 + 1) * weight`, the shot scored against
-        // its own band and the blow against the melee block's (0x0075C5C1).
-        let score = |d2: u32, dist: u32| -> (u64, AttackKind) {
-            let near = u64::from(dist / 5 + 1);
-            let melee = u64::from(out_of_reach(d2, blow_min, blow_max) + 1) * near * MELEE_SCORE;
-            match reach {
-                Some((min, max)) => {
-                    let shot = u64::from(out_of_reach(d2, min, max) + 1) * near * RANGED_SCORE;
-                    if shot < melee {
-                        (shot, AttackKind::Ranged)
-                    } else {
-                        (melee, AttackKind::Melee)
-                    }
-                }
-                None => (melee, AttackKind::Melee),
-            }
-        };
-        // cost, rank, squared distance, figure, action. The engine compares cost per point of
-        // rank when both candidates carry a rank, raw cost otherwise (0x0075C5C1). The squared
-        // distance and figure id break a tie, so the walk order is the id order and a replay is
-        // deterministic.
-        let mut best: Option<(u64, u64, u32, u16, AttackKind)> = None;
-        let mut consider = |key: (u64, u64, u32, u16, AttackKind)| {
-            let (cost, rank, d2, figure, kind) = key;
-            // The engine's per-figure list is one entry per figure (AI-01-41): the arms can name
-            // the same enemy twice (area scan and own table), the list holds it once.
-            if !ids.contains(&figure) {
-                ids.push(figure);
-            }
-            let better = match best {
-                None => true,
-                Some(b) => {
-                    if rank != 0 && b.1 != 0 {
-                        // cost / rank < b.0 / b.1, without a division.
-                        cost * b.1 < b.0 * rank
-                            || (cost * b.1 == b.0 * rank && (d2, figure) < (b.2, b.3))
-                    } else {
-                        (cost, d2, figure) < (b.0, b.2, b.3)
-                    }
-                }
-            };
-            if better {
-                best = Some((cost, rank, d2, figure, kind));
-            }
-        };
-        // The rules the search reads (round 47: `combat.*` keys, the world's `Rules`).
-        let rules = self.rules;
-        let rank_of = |figure: u16, rank: u64| {
-            if Some(figure) == current && rank != 0 {
-                rank.saturating_mul(2)
-            } else {
-                rank
-            }
-        };
-        // The table counts only while the figure is AGGROED (0x00762EE8 -> 0x0075E982).
-        let aggroed = me.has_flag(figure_flags::AGGROED);
-        // A defensive follower (H11, ours) counts only the enemies engaged with it, so it does
-        // not use the area scan either.
-        let defensive = me.master != 0 && me.role == crate::stance::FollowerRole::Defensive;
-        // The area scan (0x0075E491): every hostile figure within the checker's vision. A
-        // figure already in the hate table keeps its rank word (the list is one entry per
-        // figure), so an enemy hit before is still weighted by its hate.
-        //
-        // T-001 pins the two exceptions: a monster starts only from the aggression range the
-        // sight pass writes (its hate table), and the avatar starts only against an enemy that is
-        // engaged with it (the "hunting me" arm below); the trace has no start of either from the
-        // scan. The scan therefore serves the player's ordinary units and heroes, which
-        // otherwise stand beside a visible enemy until it hits them (owner finding 11-06).
-        let vis = self
-            .battle
-            .as_ref()
-            .map_or(0, |r| u32::from(r.vis_range(me.race, self.daylight())));
-        // The avatar starts no fight on sight (T-001: the engine's scan serves the player's
-        // ordinary units and heroes). Both marks hold: the creation kind (round 64 makes
-        // `build_avatar` write it, FIG-STAT-T5) and the shape (`experience::is_avatar`, the mark
-        // that kept the hero out of the scan while its kind was still 0).
-        let scans = vis > 0
-            && !defensive
-            && me.owner != 0
-            && me.job.task != crate::figure::KIND_AVATAR
-            && !crate::experience::is_avatar(me);
-        // The friendly half of the building scan (0x0075E491 at 0x0075E5A2): a damaged building of
-        // the checker's own side names the hostile figure in job 40 that stands on one of its
-        // entries - the attacker - and the engine adds it to `Enemies` beside raising the
-        // `+0x129E4` word (see [`World::building_defenders`]). It is collected with the figure scan,
-        // so the T-001-pinned exceptions (a monster starts only from its aggression range, the
-        // avatar only against an enemy engaged with it) keep it out of their lists too.
-        let defenders = if scans {
-            self.building_defenders(index)
+    /// The battle check's choice for `index` (0x0075F14C and 0x0075C5C1): the candidate list and the
+    /// best of all its actions against it, weapons and spells in one comparison, each scored
+    /// candidate drawing its `rand(5)` from the world's stream.
+    fn battle_choose(&mut self, index: u16) -> (Best, BattleList) {
+        if self.battle.is_none() {
+            return (Best::default(), BattleList::default());
+        }
+        let spells = self.ai_spell_slots(index);
+        let mut rng = self.rng;
+        let figures = crate::figure_index::take_for(self);
+        let source = CandidateSource::Indexed(&figures);
+        let list = self.battle_list(index, None, &source);
+        // The avatar's and a rune hero's own casting is ours (0x0075ADD5 refuses both) and belongs
+        // to a fight: with no enemy about they keep their mana (docs/PARITY.md "Auto-attack").
+        let ours = self.figure(index).is_some_and(|f| {
+            f.job.task == crate::figure::KIND_AVATAR || f.job.task == crate::heroes::KIND_HERO
+        });
+        let spells: &[u16] = if ours && list.enemies.is_empty() {
+            &[]
         } else {
-            Vec::new()
+            &spells
         };
-        if scans {
-            for (other, t) in self.figures() {
-                if other == index
-                    || Some(other) == except
-                    || !usable(t)
-                    || heuristic(me.cell, t.cell) > vis
-                    || self.hidden_from_enemies(other)
-                {
-                    continue;
-                }
-                let d2 = distance_squared(me.cell, t.cell);
-                let (cost, kind) = score(d2, heuristic(me.cell, t.cell));
-                let rank = me
-                    .hate
-                    .iter()
-                    .find(|e| e.figure == other && e.hate != 0)
-                    .map_or(0, |e| u64::from(e.hate) + u64::from(e.aggro / 10));
-                consider((cost.max(1), rank_of(other, rank), d2, other, kind));
-            }
-            // The building scan's crew figures (0x0075E5A2): the attacker of a damaged building of
-            // the checker's side is a candidate wherever the entry claim puts it. No rank: the
-            // engine's add gives the entry no hate word (the `+0x129E4` word is the walk's grant).
-            for other in defenders {
-                if other == index || Some(other) == except {
-                    continue;
-                }
-                let Some(t) = self.figure(other) else {
-                    continue;
-                };
-                if !usable(t) {
-                    continue;
-                }
-                let d2 = distance_squared(me.cell, t.cell);
-                let (cost, kind) = score(d2, heuristic(me.cell, t.cell));
-                consider((cost.max(1), 0, d2, other, kind));
-            }
-        }
-        // Both hate arms measure their 35 cells from the checker's **cell**: 0x0075E982 (own table)
-        // and 0x0075B7CE (a friend's enemy) pass `+0x129D2/+0x129D4` to `0x0075B500(..., 0, 0x23)`,
-        // and those words are the figure's cell - the setup `0x00762EE8` fills them from
-        // `0x00679B50`/`0x00679BB0` (record +0/+2), never from the base point (COMBAT-01-40,
-        // correcting COMBAT-01-32 rounds 3/4). The base point is the 40-cell leash's alone.
-        let radius = rules.candidate_radius * rules.candidate_radius + 1;
-        // A pet with a master reads the master's ten hate slots in place of its own (0x0075E982:
-        // `+0x12A0C` figure kind 12, `+0x12A10` the master; the pet's own AGGROED still gates
-        // the table). A player's pet gets that flag from the sight pass when it sees an enemy
-        // (0x007635D3), so it takes up its master's fights on its own (simfix21).
-        let table = (me.job.task == crate::figure::KIND_PET && me.master != 0)
-            .then(|| self.figure(me.master))
-            .flatten()
-            .map_or(&me.hate, |m| &m.hate);
-        for entry in table.iter().filter(|e| {
-            aggroed
-                && e.figure != 0
-                && e.hate != 0
-                && (!defensive || e.aggro >= rules.engaged_aggro)
-        }) {
-            if entry.figure == index || Some(entry.figure) == except {
-                continue;
-            }
-            // Invisible and feigning figures are passed over (0x0075E982: lines 0x56, 0x5D).
-            // The entry needs no hostility test: only the own-table predicate above.
-            let Some(t) = self
-                .figure(entry.figure)
-                .filter(|t| table_usable(t) && !self.hidden_from_enemies(entry.figure))
-            else {
-                continue;
-            };
-            let d2 = distance_squared(me.cell, t.cell);
-            // The 35 cells are counted from the checker's cell (0x0075E982 -> 0x0075B500 with
-            // `+0x129D2/+0x129D4`, the cell; the base point is only the leash's, COMBAT-01-40).
-            if d2 > radius {
-                continue;
-            }
-            let (cost, kind) = score(d2, heuristic(me.cell, t.cell));
-            let rank = u64::from(entry.hate) + u64::from(entry.aggro / 10);
-            *may_hunt = true;
-            consider((
-                cost.max(1),
-                rank_of(entry.figure, rank),
-                d2,
-                entry.figure,
-                kind,
-            ));
-        }
-        // A warrior (figure kind 9..=12, 0x005C1510, and not a tower, the `bWarrior` gate at
-        // `+0x3F40`) helps its friends: the enemies a friend within its vision holds engaged
-        // (aggro above 9999, 0x0075B7CE; HERO-01-06) are candidates too, **within 35 cells of
-        // the checker's own cell** - 0x0075B7CE tests every adopted enemy with
-        // `0x0075B500(+0x129D2/+0x129D4, enemy, 0, 0x23)`, the cell (not the base point), and
-        // there is **no** friend's-reach filter in it: the friend's hate entry is adopted wherever
-        // the friend is (COMBAT-01-32, corrected by COMBAT-01-40).
-        // The weight is the friend's own (`hate + aggro / 10`) times the checker's
-        // `AggressionAdaptation` in percent - the engine adds the friend's enemy to the
-        // checker's `Enemies` list with `entry.aggro += AggressionAdaptation * (friend's
-        // weight) / 100` (0x0075B7CE, its entry write), so a race with a low adaptation joins its
-        // friends' fights weakly. The aggro gate is the engine's hard `> 9999`, not the
-        // configurable `combat.engaged_aggro` (RACE-01-12).
-        if (9..=12).contains(&me.job.task) && (me.flags & NOT_TARGETABLE) == 0 && !defensive {
-            let adaptation = u64::from(self.battle.as_ref().map_or(0, |r| {
-                r.race(me.race).unwrap_or_default().aggression_adaptation
-            }));
-            for (friend, fr) in self.figures() {
-                if friend == index
-                    || fr.is_free()
-                    || fr.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
-                    || self.enemies(me, fr)
-                    || heuristic(me.cell, fr.cell) > vis
-                {
-                    continue;
-                }
-                for e in fr.hate.iter().filter(|e| {
-                    e.figure != 0 && e.figure != index && Some(e.figure) != except && e.aggro > 9999
-                }) {
-                    let Some(t) = self.figure(e.figure).filter(|t| usable(t)) else {
-                        continue;
-                    };
-                    if distance_squared(me.cell, t.cell) > radius {
-                        continue;
-                    }
-                    let d2 = distance_squared(me.cell, t.cell);
-                    let (cost, kind) = score(d2, heuristic(me.cell, t.cell));
-                    let friend_weight = u64::from(e.hate) + u64::from(e.aggro / 10);
-                    *may_hunt |= e.hate != 0;
-                    let rank = adaptation * friend_weight / 100;
-                    consider((cost.max(1), rank_of(e.figure, rank), d2, e.figure, kind));
-                }
-            }
-        }
-        for (other, t) in self.figures() {
-            if other == index
-                || Some(other) == except
-                || !usable(t)
-                || !in_blow_reach(me, distance_squared(me.cell, t.cell))
-            {
-                continue;
-            }
-            let hunting_me = matches!(t.job.id, JobId::HUNT_TARGET | JobId::HIT_TARGET)
-                && t.job.target.kind == 1
-                && t.job.target.index == index;
-            if hunting_me && aggro_of(t, index) > rules.engaged_aggro {
-                // An enemy that hunts the checker and stands in its blow's reach is engaged at once
-                // while the figure is **not already fighting someone** (ours, M-A L1). Once a
-                // target is held, the ordinary score decides: a cost of 0 here made any adjacent
-                // third party win over the enemy the figure is on, which the engine's cost-per-rank
-                // compare never does (0x0075C5C1).
-                if current.is_none() {
-                    consider((
-                        0,
-                        0,
-                        distance_squared(me.cell, t.cell),
-                        other,
-                        AttackKind::Melee,
-                    ));
-                }
-            }
-        }
-        best.map(|(_, _, _, figure, kind)| (figure, kind))
+        let best = self.battle_compare(index, &list, true, spells, &source, &mut |n| rng.draw(n));
+        self.rng = rng;
+        (best, list)
     }
 
     /// The entry cells of building `id` (the record's 7-byte vector at `+0x1D`): a saved record's
@@ -1123,13 +852,21 @@ impl World {
     /// matrix). A friendly one goes to the `FriendBuilding` list (`+0x1FA4`). The "current action is
     /// a blow" gate is the figure's melee-capable action.
     pub fn battle_pick_building(&self, index: u16) -> Option<u16> {
+        self.building_choice(index, false).map(|(id, _)| id)
+    }
+
+    /// [`World::battle_pick_building`]'s pick with its cost on the check's scale. `defences_only`
+    /// is the building pass's own gate (0x0075C5C1): a check whose pick holds the stone record its
+    /// own scan kept (kind 3), or a scout (AI bit 0x40), takes nothing but the defence kinds of
+    /// 0x006C71B0 (RTS-01-118). The store is cleared at the start of every check (0x007631C9).
+    fn building_choice(&self, index: u16, defences_only: bool) -> Option<(u16, u64)> {
         self.battle.as_ref()?;
         let me = self.figure(index)?;
         let own = me.owner;
         if me.hold
             || crate::experience::is_avatar(me)
             || self.runs_amok(index)
-            || crate::rts::is_civilian(me.job.task)
+            || crate::rts::engine_is_civilian(me.job.task)
             || me.job.action_type == crate::figure::RANGED_ACTION
         {
             return None;
@@ -1147,7 +884,6 @@ impl World {
             return None;
         }
         let (blow_min, blow_max) = blow_reach(me);
-        let checker_race = self.relation_race_of(me);
         let mut best: Option<(u64, u32, u16)> = None;
         for (&id, r) in &self.rts.records {
             // A fallen building (life 0, in its sink window) is no target: its owner word stays in
@@ -1156,19 +892,21 @@ impl World {
             if r.health == 0 {
                 continue;
             }
+            let defence = crate::ai::attack_target::is_defence(r.kind);
+            if defences_only && !defence {
+                continue;
+            }
             // A player's own building is never a target, whatever the checker's race (the
             // owner's rule, PARITY "Own buildings"; see [`World::own_building`]).
             if own != 0 && r.owner == own {
                 continue;
             }
-            // The area scan's hostile test (0x006DA2C0): two non-zero, differing owners are
+            // The area scan's hostile test (0x006DA2C0): two non-zero, differing clan bytes are
             // hostile, else the relation from the checker's race to the building's relation race.
-            let hostile = (me.owner != 0 && r.owner != 0 && r.owner != me.owner)
-                || self
-                    .battle
-                    .as_ref()
-                    .is_some_and(|rules| rules.relation(checker_race, r.race) < 0);
-            if !hostile {
+            if !self
+                .building_sides(index, id)
+                .is_some_and(|(_, hostile)| hostile)
+            {
                 continue;
             }
             let dist = heuristic(me.cell, r.cell);
@@ -1183,26 +921,27 @@ impl World {
                 continue;
             }
             let d2 = distance_squared(me.cell, r.cell);
-            let weight: u64 = if crate::ai::attack_target::is_defence(r.kind) {
-                10
-            } else {
-                100
-            };
+            let weight: u64 = if defence { 10 } else { 100 };
+            // The pass starts from the check's own 10 and doubles it for a building that is not
+            // the current target.
+            let base: u64 = if fighting_it { 10 } else { 20 };
             let cost = u64::from(out_of_reach(d2, blow_min, blow_max) + 1)
                 * u64::from(dist / 5 + 1)
-                * weight;
+                * weight
+                * base;
             let key = (cost, d2, id);
             if best.is_none_or(|b| key < b) {
                 best = Some(key);
             }
         }
-        best.map(|(_, _, id)| id)
+        best.map(|(cost, _, id)| (id, cost))
     }
 
     /// The held monument or bindstone the battle check's stone scan keeps (0x0075EDA1, RTS-01-66,
     /// RTS-01-118). The scan walks every special of the map and keeps the ones that are held (owner
-    /// non-zero, 0x00755060), still have power (0x00755180), are hostile to the checker (0x0069B5E0:
-    /// another side, else a negative race relation) and stand inside its vision (squared distance
+    /// non-zero, 0x00755060), still have power (0x00755180), are hostile to the checker (0x0069B5E0
+    /// kind-3: the owner's clans differ, else the checker's relation race against race 0 is
+    /// negative, [`World::monument_hostile`]) and stand inside its vision (squared distance
     /// within `vis^2 + 1`, 0x0075B500).
     ///
     /// **One cost accumulator runs over the whole walk**: it starts at 1 and is never reloaded. Per
@@ -1210,92 +949,121 @@ impl World {
     /// (AI +0x3F48/+0x3F49); `*= 1 + gap`, the out-of-reach measure of the fixed 1..1 band
     /// (0x0075B500 through 0x007644D0); then, for a stone that is not the current target, the
     /// nearest-free-slot search 0x006BBF70 and `<<= 1` again when 0x006FED60 accepts its answer
-    /// (both cell words non-zero). A search that finds no slot sets the cost to -1
-    /// (0xFFFFFFFF): the store writes that stone's record with -1 whatever the best holds, so a
-    /// stone the figure could not stand beside still wins the pick. Because the accumulator
-    /// carries, the **first kept stone of the walk is the cheapest one in almost every view**, and
-    /// an unreachable stone's -1 makes the next stone multiply a wrapped value, so the order of
-    /// the specials matters whenever two are seen at once.
+    /// (both cell words non-zero). A search that finds no slot sets the cost to 0 and the store
+    /// writes -1 (0xFFFFFFFF): the store writes that stone's record with -1 whatever the best
+    /// holds, so a stone the figure could not stand beside still overwrites the pick. Because the
+    /// accumulator carries, an unreachable stone's -1 makes the next stone multiply a wrapped
+    /// value, so the stored cost depends on the order of the specials whenever two are seen at
+    /// once.
     ///
     /// The gates are the scan's own (RTS-01-118): the checker holds a blow in its action slots
     /// ([`Figure::has_blow_action`], 0x00679E30 per slot - whatever its job is doing), it is not the avatar (+0x3F2C, task 0xA), not a hero (+0x3F30,
-    /// `bHero`, kind 9), no civilian (0x00679CC0) and not amok (AI byte 0x80). The formation
-    /// exclusion sits one level up (the battle hook skips a formation figure, FIG-JOB-T3), and
-    /// `hold` is ours (PARITY "Hold position"). **No race `Flags` bit is asked** (the building pass
-    /// asks bit 5): a goblin camper that stands beside the stone attacks it.
+    /// `bHero`, kind 9), no civilian (0x00679CC0) and not amok (AI byte 0x80). **No formation
+    /// gate is here**: the formation exclusion is the battle hook's (a member off its slot skips
+    /// the hook, FIG-JOB-T3), so a formation member whose formation has arrived (or an Attack
+    /// wave member on its slot) reaches this scan and can pick a held stone. `hold` is ours
+    /// (PARITY "Hold position"). **No race `Flags` bit is asked** (the building pass asks bit 5):
+    /// a goblin camper that stands beside the stone attacks it.
     ///
     /// The caller runs this only when the check found **no enemy candidate** (AI +0x1FA0 == 0,
-    /// RTS-01-118): a stone and a figure fight never compete in one check. The engine's store at
-    /// +0x12A00..08 persists per figure and is copied over every later melee check; ours applies
-    /// the pick it just made (docs/PARITY.md, "The stone pick is not carried between checks").
+    /// RTS-01-118): a stone and a figure fight never compete in one check. The engine keeps the
+    /// store (+0x12A00..08) in the one AI object every figure's check shares, and the check's
+    /// reset (0x007631C9) clears the **whole record** first: its call
+    /// `0x0075E390(this + 0x12A00, 0, 0, (0, 0))` (instructions 0x0076333C..0x0076334F) writes
+    /// type 0 at +0x12A00, id 0 at +0x12A01 and the cell (0, 0) at +0x12A03 (the decompiler
+    /// dropped the `this` of that call), then zeroes the cost +0x12A08. So +0x12A01 is 0 at the
+    /// start of every figure's check: no stone seen earlier, by this or another figure, carries
+    /// over. Within one check a stone the scan kept closes the building pass to the defence
+    /// kinds of 0x006C71B0 ([`World::building_choice`]); a cheaper tower replaces the stone, and
+    /// a scout (AI bit 0x40) takes only defences.
+    ///
+    /// The scan's comparison is against `0xFFFFFFFF` that is initialised once and **never
+    /// updated** (the disassembled 0x0075EDA1 has only its initialisation and its compare): every
+    /// stone with a stored cost below -1 overwrites the store, and a failing standing-place test
+    /// overwrites it with -1. So the **last kept stone of the walk** is kept, not the cheapest;
+    /// the accumulator still carries over the walk, which decides the stored cost (and the
+    /// diagnostic flag), and a stone that failed its standing place leaves -1 for the next stone's
+    /// multiplication.
     pub fn battle_pick_monument(&self, index: u16) -> Option<u16> {
-        self.battle.as_ref()?;
-        let me = self.figure(index)?;
-        if me.hold
-            || me.formation != 0
-            || crate::experience::is_avatar(me)
-            || me.job.task == crate::figure::KIND_HERO
-            || crate::rts::is_civilian(me.job.task)
-            || self.runs_amok(index)
-            || !me.has_blow_action()
-        {
+        self.stone_choice(index).map(|(id, _)| id)
+    }
+
+    /// Whether the check scans the stones for `index` at all (the gates of 0x0075C5C1's block at
+    /// the end of a melee slot, less the empty enemy list the caller tests).
+    fn scans_stones(&self, index: u16) -> bool {
+        self.battle.is_some()
+            && self.figure(index).is_some_and(|me| {
+                !(me.hold
+                    || crate::experience::is_avatar(me)
+                    || me.job.task == crate::figure::KIND_HERO
+                    || crate::rts::engine_is_civilian(me.job.task)
+                    || self.runs_amok(index)
+                    || !me.has_blow_action())
+            })
+    }
+
+    /// [`World::battle_pick_monument`]'s stone with its stored cost; `u32::MAX` is a stone without a
+    /// standing place.
+    fn stone_choice(&self, index: u16) -> Option<(u16, u32)> {
+        if !self.scans_stones(index) {
             return None;
         }
+        let me = self.figure(index)?;
+        let me_cell = me.cell;
+        let (target_kind, target_index) = (me.job.target.kind, me.job.target.index);
         let race = self.relation_race_of(me);
         let vis = u32::from(
             self.battle
                 .as_ref()
                 .map_or(0, |r| r.vis_range(race, self.daylight())),
         );
-        if vis == 0 {
-            return None;
-        }
-        // The store: the cost the last write left in it (a -1 for a stone without a standing
-        // place) and the stone; `best` is the running cheapest *reachable* cost, which a -1 does
-        // not lower.
+        // The store: the scan's `best` starts at -1 and is never lowered (see the doc above), so
+        // every kept stone below -1 overwrites the pick; a standing-place failure writes too.
         let mut cost: u32 = 1;
-        let mut best: Option<u32> = None;
-        let mut store: Option<(u32, u16)> = None;
-        for (&id, m) in &self.rts.monuments {
-            if m.owner == 0 || m.owner == me.owner || m.power == 0 {
+        let mut store: Option<(u16, u32)> = None;
+        for (&id, m) in self.rts.monuments.iter().filter(|_| vis > 0) {
+            if m.power == 0 {
                 continue;
             }
-            let hostile = (me.owner != 0 && m.owner != me.owner)
-                || self
-                    .battle
-                    .as_ref()
-                    .is_some_and(|rules| rules.relation(race, self.race_of_kind(m.kind)) < 0);
-            if !hostile {
+            // The kind-3 arm of 0x0069B5E0, shared with the attack validator and the quick bar:
+            // an ownerless stone is no target, another clan's is hostile whatever its race, and
+            // the same clan falls to the checker's relation race against race 0.
+            if !self.monument_hostile(me, m) {
                 continue;
             }
-            let d2 = distance_squared(me.cell, m.cell);
+            let d2 = distance_squared(me_cell, m.cell);
             if d2 > vis * vis + 1 {
                 continue;
             }
-            let already = me.job.target.kind == 3 && me.job.target.index == id;
+            let already = target_kind == 3 && target_index == id;
             // The first doubling is skipped for the stone the checker is on; the multiply is
             // always taken.
             if !already {
                 cost = cost.wrapping_shl(1);
             }
             cost = cost.wrapping_mul(out_of_reach(d2, 1, 1).wrapping_add(1));
+            let mut failed = false;
             if !already {
                 // 0x006BBF70's nearest free slot, accepted by 0x006FED60 only when both cell words
-                // are non-zero; a stone with none costs -1.
+                // are non-zero; a failure sets the accumulator to 0, stored as -1.
                 if self.monument_free_slot(index, id).is_some() {
                     cost = cost.wrapping_shl(1);
                 } else {
-                    cost = u32::MAX;
+                    cost = 0;
+                    failed = true;
                 }
             }
-            if cost == u32::MAX {
-                store = Some((cost, id));
-            } else if best.is_none_or(|b| cost < b) {
-                best = Some(cost);
-                store = Some((cost, id));
+            // A cost of 0 reads as -1, from the failed test or from a product that wrapped.
+            if cost == 0 {
+                cost = u32::MAX;
+            }
+            // `cost < best` with best still -1: every cost except the wrapped -1 writes; the -1
+            // arm writes only when the standing-place test failed (0x0075EDA1's `local_30`).
+            if failed || cost != u32::MAX {
+                store = Some((id, cost));
             }
         }
-        store.map(|(_, id)| id)
+        store
     }
 
     /// The nearest slot cell of `object` that no figure holds, in the checker's own walk sector
@@ -1315,8 +1083,9 @@ impl World {
     /// The friendly half of the area scan (0x0075E491 at 0x0075E5A2): the figures the checker
     /// perceives attacking a **damaged building of its own side**. For every building record in
     /// its vision (`0x00718CA0` over the grid, radius `+0x3F16`) that is valid (`0x00679C60`,
-    /// life > 0), **friendly** (`0x006DA420`: the same owner, else a positive relation from the
-    /// checker's race to the building's) and **damaged** - the record's life word differs from its
+    /// life > 0), **friendly** (`0x006DA420`: two set owners of different player clan bytes are
+    /// never friendly, else a positive relation from the checker's race to the building's) and
+    /// **damaged** - the record's life word differs from its
     /// current maximum (`0x006C7500`: `+0x11` against `+0x13`) - the building's 7-byte entry list
     /// (`0x006C6490` count, `0x006C6460` entry) holds the figures in its entries; each one that is
     /// a valid figure (`0x005BE4D0`) in **job 40** (`0x00679290`, the attack job) and hostile to
@@ -1340,7 +1109,6 @@ impl World {
         if vis == 0 {
             return found;
         }
-        let race = self.relation_race_of(me);
         for (&id, r) in &self.rts.records {
             if r.health == 0 || r.health >= r.life_current_max {
                 continue;
@@ -1348,9 +1116,11 @@ impl World {
             if heuristic(me.cell, r.cell) > vis {
                 continue;
             }
-            let friendly =
-                (me.owner != 0 && r.owner == me.owner) || rules.relation(race, r.race) > 0;
-            if !friendly {
+            // The friendly test (0x006DA420), shared with the siege aura's kind-1 arm.
+            if !self
+                .building_sides(index, id)
+                .is_some_and(|(friendly, _)| friendly)
+            {
                 continue;
             }
             for e in self.building_entry_cells(id).unwrap_or_default() {
@@ -1370,6 +1140,48 @@ impl World {
             }
         }
         found
+    }
+
+    /// The engine's two figure-to-building side tests as one answer, `(friendly, hostile)`
+    /// (`0x006DA420` / `0x006DA2C0`; `None` when the figure or the building is gone). Both share
+    /// the mirror gate: two set owners whose player clan bytes (`+0x14E`) differ are hostile and
+    /// never friendly; otherwise the sign of the relation from the checker's relation race to
+    /// the building's race decides (0 is neutral, neither). The owner words are never compared
+    /// for equality - a building of the checker's own owner whose race ranks hostile is not
+    /// friendly, and another owner's building on the same clan byte is friendly when its race
+    /// ranks friendly (RACE-01, read again 2026-12-18). Used by the area scan's friendly half
+    /// ([`World::building_defenders`]), the siege aura's kind 1 / 2 arms (SPELL-01-33), the
+    /// battle check's building pick, the attack validator and the quick bar's object relation.
+    pub fn building_sides(&self, index: u16, building: u16) -> Option<(bool, bool)> {
+        let me = self.figure(index)?;
+        let rec = self.rts.records.get(&building)?;
+        if me.owner != 0 && rec.owner != 0 && self.clan_of(me.owner) != self.clan_of(rec.owner) {
+            return Some((false, true));
+        }
+        let race = self.relation_race_of(me);
+        let relation = self
+            .battle
+            .as_ref()
+            .map_or(0, |rules| rules.relation(race, rec.race));
+        Some((relation > 0, relation < 0))
+    }
+
+    /// The hostility test of a special object (`0x0069B5E0`'s kind-3 arm, the target-record test
+    /// shared by the stone scan, the attack validator and the quick bar): an ownerless stone
+    /// (`monument.owner == 0`, no slot owner) is no hostile target; when the figure's owner and
+    /// the stone's owner are set and their clans (`0x00678D30`) differ it is hostile; otherwise
+    /// the relation from the figure's relation race (`0x0069B230`) to race 0 decides, below 0
+    /// hostile. The stone's own race is not read.
+    pub fn monument_hostile(&self, figure: &Figure, monument: &crate::rts::Monument) -> bool {
+        if monument.owner == 0 {
+            return false;
+        }
+        if figure.owner != 0 && self.clan_of(monument.owner) != self.clan_of(figure.owner) {
+            return true;
+        }
+        self.battle
+            .as_ref()
+            .is_some_and(|rules| rules.relation(self.relation_race_of(figure), 0) < 0)
     }
 
     /// The decision's may-move word (0x0075BB20) for `index`, with the pick's may-hunt word
@@ -1396,7 +1208,7 @@ impl World {
 
     /// Job 40's cycle end with the target outside the blow's band (FIG-JOB-56): the check that
     /// runs just before it decides, so this is the battle check's own score
-    /// ([`World::battle_candidates`], the current target's rank doubled by 0x0075E982) followed by
+    /// ([`World::battle_choose`], the current target's rank doubled by 0x0075E982) followed by
     /// the decision (0x0075BB20):
     ///
     /// - a winner inside the action's band is blown at once (0x006F4475) - the enemy the figure is
@@ -1411,6 +1223,13 @@ impl World {
     /// A sold stone is never picked here: the stone scan's gate is an **empty** enemy list
     /// (RTS-01-118), and the check just found one.
     pub(crate) fn repick_at_cycle_end(&mut self, index: u16) -> BattleOutcome {
+        let (best, list) = self.battle_choose(index);
+        self.take_up(index, best, list.may_hunt)
+    }
+
+    /// Act on the check's choice for a figure that is already in a fight ([`World::
+    /// repick_at_cycle_end`]).
+    fn take_up(&mut self, index: u16, best: Best, may_hunt: bool) -> BattleOutcome {
         let Some(f) = self.figure(index) else {
             return BattleOutcome::None;
         };
@@ -1420,23 +1239,26 @@ impl World {
         }
         let current =
             (f.job.target.kind == 1 && f.job.target.index != 0).then_some(f.job.target.index);
-        let (pick, may_hunt) = self.battle_candidates(index, None);
-        let Some((target, kind)) = pick else {
-            self.stand_down(index);
-            return BattleOutcome::StandDown;
+        let (target, kind) = match best.choice() {
+            Some(Action::Weapon(target, kind)) => (target, kind),
+            Some(Action::Cast(cast)) => {
+                return if self.order_ai_cast(index, cast) {
+                    BattleOutcome::Cast(cast.target)
+                } else {
+                    BattleOutcome::None
+                };
+            }
+            None => {
+                self.stand_down(index);
+                return BattleOutcome::StandDown;
+            }
         };
         let (Some(me), Some(t)) = (self.figure(index), self.figure(target)) else {
             return BattleOutcome::None;
         };
         let cell = t.cell;
-        let d2 = distance_squared(me.cell, cell);
         let base = me.cell;
-        let in_reach = match kind {
-            AttackKind::Melee => in_blow_reach(me, d2),
-            AttackKind::Ranged => self
-                .ranged_reach(me)
-                .is_some_and(|(min, max)| !self.out_of_ranged_reach(me.cell, cell, min, max)),
-        };
+        let in_reach = self.pick_in_reach(index, target, kind);
         if in_reach {
             match kind {
                 AttackKind::Melee => self.begin_auto_attack(index, target),
@@ -1493,7 +1315,11 @@ impl World {
         };
         // A member of a formation that is still walking does not fight, unless the group is
         // attacking (activity 3; 0x0075AECF).
-        if f.formation != 0 && f.activity != 3 && !self.formation_arrived(f.formation) {
+        if f.formation != 0
+            && f.activity != 3
+            && !self.formation_arrived(f.formation)
+            && !self.formation_may_fight(f.formation, f.job.id)
+        {
             return BattleOutcome::None;
         }
         if self.battle.is_none()
@@ -1517,6 +1343,21 @@ impl World {
     /// stale (a cast the AI started, an order the target outlived): drop it and check
     /// automatically, so the figure re-engages.
     fn manual_check(&mut self, index: u16) -> BattleOutcome {
+        // An ordered building or stone (target kinds 2 and 3) is the remembered target as well: the
+        // check takes no candidate and draws nothing, and the walk or the blow at it goes on
+        // (0x0075AECF's manual word -> 0x0075BB20 with the target type of the order; T-001's
+        // ordered building blow keeps the bit, 40 with 0xA4).
+        if self.figure(index).is_some_and(|f| {
+            matches!(f.job.target.kind, 2 | 3)
+                && matches!(
+                    f.job.id,
+                    JobId::WALK_TO_ATTACK_BUILDING
+                        | JobId::WALK_TO_ATTACK_MONUMENT
+                        | JobId::HIT_TARGET
+                )
+        }) {
+            return BattleOutcome::None;
+        }
         let order = self.figure(index).and_then(|f| f.manual);
         let Some(m) = order else {
             if let Some(f) = self.figure_mut(index) {
@@ -1543,6 +1384,21 @@ impl World {
         }
         // The ordered attack: the action is chosen again by the distance, as the order chose it
         // (0x006E2A50). `engage_manual` reads the target off the job record.
+        //
+        // A blow already under way against this target is left to its own cycle when the target
+        // is still in the blow's reach: calling `engage_manual` there sets job 40 again with
+        // REDO, and the handler then runs twice in the turn (once for the ordered job and once
+        // for the redo), which resets a dual wielder's action and hand flag every tick
+        // (FIG-JOB-T4 rule 2). Only the running in-reach blow is left alone: a target out of
+        // reach takes the original's chase start from this check (0x0075A930 mode 1), and the
+        // original still re-checks a chaser (job 39 has CHECK_BATTLE; the aim job 71 does not,
+        // so its ticks do not call 0x0075AECF at all).
+        let fighting_ordered = self.figure(index).is_some_and(|f| {
+            f.job.id == JobId::HIT_TARGET
+                && f.job.target.kind == 1
+                && f.job.target.index == m.target
+                && in_blow_reach(f, distance_squared(f.cell, target.cell))
+        });
         let cell = target.cell;
         if let Some(f) = self.figure_mut(index) {
             f.job.target = crate::job::JobTarget {
@@ -1552,7 +1408,18 @@ impl World {
                 y: cell.y,
             };
         }
+        if fighting_ordered {
+            return BattleOutcome::Continue(m.target);
+        }
         self.engage_manual(index);
+        // A new blow runs its handler in this pass, once: no redo round may follow (the auto path
+        // clears the same flag after its start; the original job starter sets SKIP_ONCE). A chase
+        // keeps its starter's redo so its first step is taken in this pass as before.
+        if let Some(f) = self.figure_mut(index) {
+            if f.job.id == JobId::HIT_TARGET {
+                f.flags &= !figure_flags::REDO;
+            }
+        }
         match self.figure(index).map(|f| f.job.id) {
             Some(AIM) | Some(JobId::HIT_TARGET) | Some(JobId::HUNT_TARGET) => {
                 BattleOutcome::Continue(m.target)
@@ -1649,22 +1516,16 @@ impl World {
             return BattleOutcome::None;
         };
         if is_fighting(f.job.id) {
-            // The decision's own gate for the give-up below: the chosen action is a weapon action.
-            let weapon_job = matches!(f.job.id, JobId::HIT_TARGET | JobId::HIT_TARGET_RANGE2);
-            // The decision asks first whether to fall back (0x0075BB20 -> 0x00762726).
-            if !hold && self.battle_pick(index).is_some() && self.retreat_check(index) {
+            // The check scores afresh at every blow's end and every step of a chase (jobs 39 and 40
+            // carry CHECK_BATTLE), then the decision asks whether to fall back (0x0075BB20 ->
+            // 0x00762726).
+            let (best, list) = self.battle_choose(index);
+            if !hold && best.choice().is_some() && self.retreat_check(index) {
                 return BattleOutcome::Retreat;
-            }
-            // The small-group give-up when outnumbered (0x007642D2): a clanless figure's loose
-            // group that has lost more life than it has left calls the fight off, a running blow
-            // with it.
-            if weapon_job && self.group_give_up(index) {
-                return BattleOutcome::StandDown;
             }
             let Some(f) = self.figure(index) else {
                 return BattleOutcome::None;
             };
-            // A fighter with spells may cast at the enemy it hits (the battle AI's spells).
             let hitting = f.job.id == JobId::HIT_TARGET && f.job.target.kind == 1;
             let enemy = f.job.target.index;
             let hunting = f.job.id == JobId::HUNT_TARGET && f.job.target.kind == 1;
@@ -1678,8 +1539,32 @@ impl World {
             };
             let shot = self.ranged_reach(f);
             let leash_max = self.action_max(f, hunting_kind);
-            if hitting && self.ai_cast(index, enemy) {
-                return BattleOutcome::Cast(enemy);
+            if hitting || hunting {
+                match best.choice() {
+                    // A spell was the cheaper action.
+                    Some(Action::Cast(cast))
+                        if self.may_cast_there(index, &cast, list.may_hunt)
+                            && self.order_ai_cast(index, cast) =>
+                    {
+                        return BattleOutcome::Cast(cast.target);
+                    }
+                    // Another enemy is the cheaper one, or the one it hits left the blow's band
+                    // (job 40 has no handler of its own to follow it with, FIG-JOB-56).
+                    Some(Action::Weapon(target, kind)) => {
+                        let reached = self.pick_in_reach(index, target, kind);
+                        let turns = target != enemy || (hitting && !reached);
+                        // Hold position never moves, and the avatar only where its setting chases.
+                        let follows = !hold
+                            && (self
+                                .figure(index)
+                                .is_some_and(|f| f.job.task != crate::figure::KIND_AVATAR)
+                                || self.setting_chase(index, target));
+                        if turns && (reached || follows) {
+                            return self.take_up(index, best, list.may_hunt);
+                        }
+                    }
+                    _ => {}
+                }
             }
             // A hunter still checks its leash at every step (0x0075BB20), whatever its owner: an
             // owned chase ends at the same 40 cells as a monster's (COMBAT-01-40 item 5).
@@ -1714,16 +1599,34 @@ impl World {
         {
             return BattleOutcome::None;
         }
-        // The stone scan is tried only after the figure pick found nothing (RTS-01-118).
-        let (pick, may_hunt) = self.battle_candidates(index, None);
-        let Some((target, kind)) = pick else {
+        let (best, list) = self.battle_choose(index);
+        let may_hunt = list.may_hunt;
+        let Some(action) = best.choice() else {
             // No enemy candidate at all: the stone scan runs here and only here (RTS-01-118: the
             // engine's gate is an empty `Enemies.iLength`, so a held stone and a figure fight never
             // compete in one check). The scan's own gate list is in
             // [`World::battle_pick_monument`]. A stand-ground figure (mode 0) skips it: attacking
             // the stone walks the figure to it (ours, PARITY "Auto-attack").
-            if !stand_ground {
-                if let Some(object) = self.battle_pick_monument(index) {
+            let mut defences_only = self
+                .figure(index)
+                .is_some_and(|f| f.ai_flags & crate::ai::ai_flags::SCOUT != 0);
+            if !stand_ground && list.enemies.is_empty() && self.scans_stones(index) {
+                let stone = self.stone_choice(index);
+                // A stone the scan kept in THIS check closes the building pass below to the
+                // defence kinds of 0x006C71B0. Nothing carries over to the next check: the
+                // reset 0x007631C9 clears the store's type, id and cell (0x0075E390 with
+                // this+0x12A00 at instructions 0x0076333C..0x0076334F), so +0x12A01 is 0 at
+                // the start of every figure's check (RTS-01-118).
+                defences_only |= stone.is_some();
+                // A tower or wall that costs less than the stone replaces it.
+                let stone = stone.filter(|&(_, cost)| {
+                    self.building_choice(index, true)
+                        .is_none_or(|(_, building)| building >= u64::from(cost))
+                });
+                if let Some((object, _)) = stone {
+                    if self.walks_to_attack(index, JobId::WALK_TO_ATTACK_MONUMENT, object) {
+                        return BattleOutcome::None;
+                    }
                     if self.order_attack_monument_auto(index, object) {
                         if let Some(f) = self.figure_mut(index) {
                             f.flags |= figure_flags::GOT_AGGRO;
@@ -1739,8 +1642,11 @@ impl World {
             // the `EnemyBuilding` pass). Job 141 walks to it and blows it (COMBAT-01-14). A
             // stand-ground figure (mode 0) never walks at one.
             if !stand_ground {
-                if let Some(building) = self.battle_pick_building(index) {
-                    if self.order_attack_building(index, building) {
+                if let Some((building, _)) = self.building_choice(index, defences_only) {
+                    if self.walks_to_attack(index, JobId::WALK_TO_ATTACK_BUILDING, building) {
+                        return BattleOutcome::None;
+                    }
+                    if self.order_attack_building_auto(index, building) {
                         // The entry claim (0x006DEA40) is made by the order itself.
                         if let Some(f) = self.figure_mut(index) {
                             f.flags |= figure_flags::GOT_AGGRO;
@@ -1750,6 +1656,16 @@ impl World {
                         return BattleOutcome::AttackBuilding(building);
                     }
                 }
+            }
+            // Enemies there are, but walled in: the group's targets are given up and the figure
+            // stays where it is, ready (0x0075AECF: `+0x3F44` set, not the avatar -> 0x007642D2).
+            if best.no_way
+                && self.figure(index).is_some_and(|f| {
+                    f.has_flag(figure_flags::GOT_AGGRO) && f.job.task != crate::figure::KIND_AVATAR
+                })
+            {
+                self.give_up_targets(index);
+                return BattleOutcome::None;
             }
             // Nothing to fight: the stand-down (0x0075AECF's last branch -> 0x007607A7; the walk
             // home is FIG-JOB-T5's). It runs for every figure that fought, an owned one too -
@@ -1814,28 +1730,31 @@ impl World {
         if !hold && self.retreat_check(index) {
             return BattleOutcome::Retreat;
         }
-        // The small-group give-up when outnumbered (0x007642D2): the chosen action here is a
-        // weapon action ([`AttackKind`] has only the blow and the shot), which is the decision's
-        // own gate.
-        if self.group_give_up(index) {
-            return BattleOutcome::StandDown;
-        }
+        // A spell was the cheapest action: cast it, walking into its range only where the figure may
+        // move; what cannot be cast after all leaves the check without an action.
+        let (target, kind) = match action {
+            Action::Weapon(target, kind) => (target, kind),
+            Action::Cast(cast) => {
+                if self.may_cast_there(index, &cast, may_hunt) {
+                    if self.order_ai_cast(index, cast) {
+                        return BattleOutcome::Cast(cast.target);
+                    }
+                } else if !hold {
+                    self.stand_down(index);
+                    return BattleOutcome::StandDown;
+                }
+                return BattleOutcome::None;
+            }
+        };
+        // The engine's out-of-reach arm has one more test here, the group give-up (0x007642D2): the
+        // friends' summed **maximum** life below 55 % of what they have lost (0x0075E3D8). The loss
+        // is that same maximum less the life left, so the test never holds and no pack ever gives
+        // up for its wounds; nothing is built for it (AI-01-30).
         let (Some(me), Some(t)) = (self.figure(index), self.figure(target)) else {
             return BattleOutcome::None;
         };
         let (mine, theirs) = (me.cell, t.cell);
-        if self.ai_cast(index, target) {
-            return BattleOutcome::Cast(target);
-        }
-        let Some(me) = self.figure(index) else {
-            return BattleOutcome::None;
-        };
-        let in_reach = match kind {
-            AttackKind::Melee => in_blow_reach(me, distance_squared(mine, theirs)),
-            AttackKind::Ranged => self
-                .ranged_reach(me)
-                .is_some_and(|(min, max)| !self.out_of_ranged_reach(mine, theirs, min, max)),
-        };
+        let in_reach = self.pick_in_reach(index, target, kind);
         // The may-move word of the decision's out-of-reach arm (0x0075BB20; COMBAT-01-40 item 1):
         // it is per figure, not per kind - [`World::may_move`]. The patrol job flag 0x100 is not
         // modelled (our patrol is a stance route, row 5); `+0x4EFC` (`bNoAggroAttack`) only
@@ -1943,6 +1862,57 @@ impl World {
         outcome
     }
 
+    /// Whether the figure is already on its way to blow the building or stone `target`. Such a walk
+    /// is checked at every step; giving it the same start again would hold it on its cell (the
+    /// engine's start takes the walk's step in the same pass, 0x006F4916; ours in the next).
+    fn walks_to_attack(&self, index: u16, job: JobId, target: u16) -> bool {
+        self.figure(index)
+            .is_some_and(|f| f.job.id == job && f.job.target.index == target)
+    }
+
+    /// Whether `target` stands inside the band of the weapon action `kind` (0x0075B550).
+    fn pick_in_reach(&self, index: u16, target: u16, kind: AttackKind) -> bool {
+        let (Some(me), Some(t)) = (self.figure(index), self.figure(target)) else {
+            return false;
+        };
+        match kind {
+            AttackKind::Melee => in_blow_reach(me, distance_squared(me.cell, t.cell)),
+            AttackKind::Ranged => self
+                .ranged_reach(me)
+                .is_some_and(|(min, max)| !self.out_of_ranged_reach(me.cell, t.cell, min, max)),
+        }
+    }
+
+    /// Whether the check may cast `cast`: its aim is inside the spell's range, or the figure may
+    /// walk there - the same may-move word and the same leash as for a weapon (0x0075BB20), with the
+    /// avatar's setting and the aggressive follower (ours) let through as they are there.
+    fn may_cast_there(&self, index: u16, cast: &crate::spells::ai::AiCast, may_hunt: bool) -> bool {
+        let (Some(me), Some(row)) = (self.figure(index), self.handlers.spells.row(cast.spell))
+        else {
+            return false;
+        };
+        if cast.target == index && cast.at.is_none() {
+            return true;
+        }
+        let Some(aim) = cast.at.or_else(|| self.figure(cast.target).map(|t| t.cell)) else {
+            return false;
+        };
+        if out_of_reach(
+            distance_squared(me.cell, aim),
+            u32::from(row.min_range),
+            u32::from(row.max_range),
+        ) == 0
+        {
+            return true;
+        }
+        let aggressive = me.master != 0 && me.role == crate::stance::FollowerRole::Aggressive;
+        !me.hold
+            && (aggressive
+                || self.setting_chase(index, cast.target)
+                || (self.may_move(index, may_hunt)
+                    && self.within_leash(index, aim, u32::from(row.max_range))))
+    }
+
     /// The chosen action's maximum reach, the engine's `+0x3EFE` (COMBAT-01-40 item 4): the 40-cell
     /// leash of `0x0075BB20` counts `dist + max - 1`, and a blow's own test takes the distance
     /// alone (`d < 40`, 0x00679E30 for the action types 10000 and 0x2711), so a blow passes 1.
@@ -1953,75 +1923,10 @@ impl World {
         }
     }
 
-    /// The small-group give-up when outnumbered (0x007642D2, called by the decision 0x0075BB20
-    /// when the chosen action is a weapon action, type 10000 or 10001). The conditions, all read:
-    ///
-    /// - the figure has **no clan** (the decision tests the entity's clan word at +0x1C, stored at
-    ///   +0x3F34 by the per-figure setup; an owned figure carries its player's clan whatever its
-    ///   record byte holds, so only an unowned figure with a zero byte qualifies);
-    /// - the chosen action is a **weapon action** (the caller's gate);
-    /// - the checker is **not in a formation** (`+0x1FA0 == 0`, `Figure::formation`);
-    /// - the **friends within its sight** (the area scan's friend list, +0x5C) have less life left
-    ///   than they have lost, scaled: `current < missing * 0x37 / 100` (0x37 = 55, so the summed
-    ///   life is below 55/155 - about 35.5 % - of its maximum).
-    ///
-    /// The give-up (0x007642D2) then zeroes the action-target byte (+420, runtime +0x1A6) of the
-    /// checker and of every live friend in its list: the group calls its fight off. Ours
-    /// ([`World::call_off`]): the byte is cleared ([`Figure::target_byte`]), the checker and every
-    /// friend that is fighting stand down (our model of the cleared action target), a friend that
-    /// is not fighting only forgets its aggro. The unit-row gate (`0x006FEB2B` ->
-    /// `0x006799A0` figure to unit id, `0x0066EA50` unit id to the row's class byte, `Units.Type`)
-    /// refuses a class above 0x1E ([`UNIT_CLASS_GIVE_UP_MAX`]): the common soldier (100) and the
-    /// archer (40) never give up, only small classes do.
-    ///
-    /// This is the **decision's** gate only. The give-up's body is called from three places
-    /// (AI-01-30): the decision's two weapon arms, the battle check's no-valid-action arm
-    /// (0x0075AECF, not for the avatar) and the VIP-target refusal (0x0075A930, not for a manual
-    /// order). The engine runs no clan, class or life test at the last two; ours keeps the
-    /// clanless subject there too (see [`World::call_off`]).
-    ///
-    /// Returns whether the group gave up.
-    fn group_give_up(&mut self, index: u16) -> bool {
-        let Some(me) = self.figure(index) else {
-            return false;
-        };
-        // The entity clan word must be 0 (+0x3F34): an unowned figure with no clan byte. An owned
-        // figure always carries its player's clan (SetClan 0x006CCB20, `ai::clan_byte`), whatever
-        // its record byte holds, so no player's unit ever takes this path.
-        if crate::ai::clan_byte(me) != 0 || me.formation != 0 {
-            return false;
-        }
-        // The unit-row gate (0x006FEB2B, the tolua `IsMelee` helper): the checker's unit row
-        // class byte (`Units.Type`) must be at most 0x1E. A figure with no unit row reads 0.
-        if self.unit_class(index) > UNIT_CLASS_GIVE_UP_MAX {
-            return false;
-        }
-        let friends = self.friends_in_sight(index);
-        if friends.is_empty() {
-            return false;
-        }
-        let mut current = 0u64;
-        let mut missing = 0u64;
-        for &(other, _) in &friends {
-            if let Some(f) = self.figure(other) {
-                let life = u64::try_from(f.stats.life.current().max(0)).unwrap_or(0);
-                current += life;
-                missing += u64::from(f.stats.life.max()).saturating_sub(life);
-            }
-        }
-        // 0x37 = 55: current < missing * 55 / 100, without a division.
-        if current * 100 >= missing * 55 {
-            return false;
-        }
-        self.call_off(index);
-        true
-    }
-
     /// The battle AI's live friends of `index` (the area scan's friend list, +0x5C / +0xFFC): every
     /// live, friendly figure within the checker's sight that is not hidden from enemies, as its
-    /// slot and whether it is in a fight job. The give-up reads this list (its life sums and its
-    /// target clears) and so does [`World::call_off`]'s target clear (AI-01-20, AI-01-30).
-    fn friends_in_sight(&self, index: u16) -> Vec<(u16, bool)> {
+    /// slot. The give-up's target clear reads this list ([`World::give_up_targets`], AI-01-30).
+    fn friends_in_sight(&self, index: u16) -> Vec<u16> {
         let Some(me) = self.figure(index) else {
             return Vec::new();
         };
@@ -2042,50 +1947,22 @@ impl World {
                     && !self.hidden_from_enemies(*other)
                     && self.friends(me, f)
             })
-            .map(|(other, f)| (other, is_fighting(f.job.id)))
+            .map(|(other, _)| other)
             .collect()
     }
 
-    /// The give-up's body (0x007642D2) at the call sites that are not the decision: its writes are
+    /// The give-up's body (0x007642D2) at its two call sites that can be reached, the check without
+    /// a valid action (0x0075AECF) and the VIP refusal (0x0075A930): its writes are
     /// the action-target byte of the checker and of every live friend in its sight (0x006B68B0,
     /// record +0x1A6, [`World::clear_action_target`]) and GOT_AGGRO on the checker (0x00700590).
     /// No rule reads the byte (AI-01-30), and the call site's own outcome decides the checker, so
-    /// clearing the bytes is all the body contributes in our model. Event 0x8C is not modelled.
-    /// The engine runs no clan, class or life test here (AI-01-30's three call sites).
+    /// clearing the bytes is all the body contributes in our model. Its last call (0x006F48F0) is
+    /// a job change with job 0x8C (AI-01-30). The engine runs no clan, class or life test here.
     pub(crate) fn give_up_targets(&mut self, index: u16) {
         self.clear_action_target(index);
-        for (other, _) in self.friends_in_sight(index) {
+        for other in self.friends_in_sight(index) {
             self.clear_action_target(other);
         }
-    }
-
-    /// The give-up's body (0x007642D2) under the **decision's** gate, with the observed effects
-    /// of a cleared action target: the checker and every fighting friend in its sight stand down
-    /// (our model of the dropped fight), every friend's byte at record +0x1A6 goes to 0, and a
-    /// calm friend only forgets its aggro. This proxy is the decision's alone; the body's other
-    /// two call sites use [`World::give_up_targets`], which clears no fight (a failed check must
-    /// not walk a whole pack home: round-23 fix019, the goblin retreat tests).
-    ///
-    /// Returns whether the figure was one of the give-up's subject (a clanless figure).
-    pub(crate) fn call_off(&mut self, index: u16) -> bool {
-        let Some(me) = self.figure(index) else {
-            return false;
-        };
-        if crate::ai::clan_byte(me) != 0 {
-            return false;
-        }
-        let friends = self.friends_in_sight(index);
-        self.clear_action_target(index);
-        self.stand_down(index);
-        for (other, fighting) in friends {
-            self.clear_action_target(other);
-            if fighting {
-                self.stand_down(other);
-            } else if let Some(f) = self.figure_mut(other) {
-                f.flags &= !(figure_flags::GOT_AGGRO | figure_flags::RETREATING);
-            }
-        }
-        true
     }
 
     /// Zero a figure's action-target byte (record +0x1A6, writer 0x006B68B0): what the clan alarm
@@ -2263,8 +2140,11 @@ mod tests {
     use super::*;
     use crate::combat::record_attack;
     use crate::figure::HateEntry;
+    use crate::handlers::{GameEvent, ResistContext, RollSource, SwingContext, SwingRoll};
     use crate::job::JobTable;
     use crate::map::MapGrid;
+    use crate::rng::GameRng;
+    use crate::world::GridPlanner;
 
     const PLAYER: u8 = 1;
     const BEAST: u8 = 2;
@@ -2304,26 +2184,27 @@ mod tests {
         pet.master = 5;
         let wild = figure(0, BEAST, 14, 10);
         let lookup = |m: u16| (m == 5).then_some(PLAYER);
+        let clans = |o: u16| u8::try_from(o).unwrap_or(u8::MAX);
         assert!(
-            !rules.hostile(&pet, &caster, lookup),
+            !rules.hostile(&pet, &caster, lookup, clans),
             "the pet spares its caster"
         );
         assert!(
-            !rules.hostile(&caster, &pet, lookup),
+            !rules.hostile(&caster, &pet, lookup, clans),
             "the caster spares its pet"
         );
         assert!(
-            rules.hostile(&pet, &wild, lookup),
+            rules.hostile(&pet, &wild, lookup, clans),
             "the pet's enemy is the caster's"
         );
         // A master that is gone leaves the pet its own race.
         assert!(
-            !rules.hostile(&pet, &wild, |_| None),
+            !rules.hostile(&pet, &wild, |_| None, clans),
             "beast and beast are friends"
         );
         pet.flags |= figure_flags::FOLLOW;
         assert!(
-            rules.hostile(&pet, &caster, lookup),
+            rules.hostile(&pet, &caster, lookup, clans),
             "a follower (FOLLOW set) keeps its own race"
         );
     }
@@ -2436,7 +2317,13 @@ mod tests {
                     engage(&mut me, 9, 5);
                 }
                 w.insert(9, me);
-                let mut beast = figure(0, BEAST, 13, 22);
+                // ai225: beside the walker's first cell. A hostile behind the walker that has to
+                // chase a moving target walks its stored plan to the end first (0x00722180,
+                // T-001: a figure in reach with a stored plan steps on) and a diagonal step is
+                // slower than the target's straight one, so the old spot (13,22) never brought
+                // it to a goal cell at its handler tick; the rule this test protects - the
+                // walker does not fight - is unchanged.
+                let mut beast = figure(0, BEAST, 11, 21);
                 beast.job.task = crate::figure::KIND_UNIT;
                 engage(&mut beast, 5, 9);
                 w.insert(5, beast);
@@ -2624,6 +2511,9 @@ mod tests {
         unit.countdown = 1;
         w.insert(9, unit);
         w.insert(5, figure(0, BEAST, 22, 20));
+        // The last look stored the enemy (0x007635D3; figure 9's turn).
+        w.tick = 9;
+        w.sight_pass();
         w.tick = 50;
         w.step_figure(9, &mut crate::world::GridPlanner);
         let f = w.figure(9).unwrap();
@@ -2648,6 +2538,9 @@ mod tests {
         unit.job.task = crate::figure::KIND_UNIT;
         w.insert(9, unit);
         w.insert(5, figure(0, BEAST, 21, 20));
+        // The last look stored the enemy beside it (0x007635D3).
+        w.tick = 9;
+        w.sight_pass();
         assert_eq!(w.battle_check(9), BattleOutcome::Attack(5));
         // The avatar is left as T-001 measured it: no start on sight.
         let mut hero = figure(1, PLAYER, 20, 20);
@@ -2679,6 +2572,9 @@ mod tests {
         };
         for mode in [2u8, 1, 0] {
             w.insert(9, fresh_hero());
+            // The last look stored the visible enemy (0x007635D3).
+            w.tick = 9;
+            w.sight_pass();
             w.set_auto_attack(1, mode);
             assert_eq!(
                 w.battle_check(9),
@@ -2759,14 +2655,23 @@ mod tests {
         }
     }
 
-    /// The small-group give-up when outnumbered (0x007642D2, the decision 0x0075BB20): a
-    /// **clanless** figure whose friends within its sight have lost more life than they have left
-    /// calls the group off. A clan figure, a healthy group and a formation member do not.
+    /// AI-01-30: a hurt clanless pack fights on. The engine's give-up asks for the friends' summed
+    /// **maximum** life below 55 % of the life they have lost (0x0075BB20, the sums 0x0075E3D8),
+    /// which no group can meet. In reach the checker blows, in a running fight it stays, out of
+    /// reach it hunts, however little its friends have left.
+    ///
+    /// Retired openly: `a_clanless_group_that_is_outnumbered_gives_up` and
+    /// `the_give_up_is_closed_to_a_unit_class_above_thirty`. Both pinned a reading that took the
+    /// field at `+0x129E8` for the friends' **current** life; its writer adds 0x006B2970, the
+    /// maximum. The rule they protected does not exist in the original.
     #[test]
-    fn a_clanless_group_that_is_outnumbered_gives_up() {
-        // A pack of clanless beasts (owner 0, record clan 0, race 2 - friendly to each other).
-        let pack = |owner: u16, hurt: bool, clan: u8, formation: u16| {
-            let mut me = figure(owner, BEAST, 20, 20);
+    fn a_hurt_clanless_pack_fights_on() {
+        // Clanless beasts (owner 0, record clan 0, race 2 - friendly to each other), the two
+        // friends with 1 life of 100.
+        let pack = |enemy_x: u16, fighting: bool| {
+            let mut w = world();
+            let mut me = figure(0, BEAST, 20, 20);
+            me.job.task = crate::figure::KIND_UNIT;
             me.melee = crate::figure::Weapon {
                 min_damage: 5,
                 max_damage: 9,
@@ -2775,60 +2680,48 @@ mod tests {
                 speed: 100,
                 ..Default::default()
             };
-            me.clan = clan;
-            me.formation = formation;
             me.flags |= figure_flags::AGGROED;
             me.hate[0] = HateEntry {
                 figure: 5,
                 aggro: 12_000,
                 hate: 100,
             };
-            let mut w = world();
+            if fighting {
+                me.flags |= figure_flags::GOT_AGGRO;
+                me.job.id = JobId::HIT_TARGET;
+                me.job.target.kind = 1;
+                me.job.target.index = 5;
+            }
             w.insert(9, me);
-            w.insert(5, figure(0, PLAYER, 21, 20));
+            w.insert(5, figure(0, PLAYER, enemy_x, 20));
             for (slot, x) in [(7u16, 22u16), (8, 24)] {
-                let mut friend = figure(owner, BEAST, x, 20);
-                if hurt {
-                    friend.stats.life.set_used(99);
-                }
+                let mut friend = figure(0, BEAST, x, 21);
+                friend.stats.life.set_used(99);
                 friend.flags |= figure_flags::GOT_AGGRO;
                 w.insert(slot, friend);
             }
             w
         };
-        // Two friends with 1 life of 100: current 2, missing 198, and 2 < 198 * 55 / 100, so the
-        // group gives up and both friends forget their fight.
-        let mut w = pack(0, true, 0, 0);
-        assert_eq!(w.battle_check(9), BattleOutcome::StandDown);
-        assert!(!w
-            .figure(9)
-            .map(|f| f.has_flag(figure_flags::GOT_AGGRO))
-            .unwrap_or(true));
-        assert!(!w
-            .figure(7)
-            .map(|f| f.has_flag(figure_flags::GOT_AGGRO))
-            .unwrap_or(true));
-        // A healthy pack fights on.
-        let mut w = pack(0, false, 0, 0);
-        assert_eq!(w.battle_check(9), BattleOutcome::Attack(5));
-        // A zero record byte on a figure that has an owner is not clan 0: an owned figure carries
-        // its player's clan (SetClan 0x006CCB20), so a produced unit never gives up this way.
-        let mut w = pack(2, true, 0, 0);
+        let friends_fight = |w: &World| {
+            [7u16, 8].iter().all(|&i| {
+                w.figure(i)
+                    .is_some_and(|f| f.has_flag(figure_flags::GOT_AGGRO))
+            })
+        };
+        let mut w = pack(21, false);
+        assert_eq!(w.battle_check(9), BattleOutcome::Attack(5), "in reach");
+        assert!(friends_fight(&w));
+        let mut w = pack(21, true);
+        w.battle_check(9);
         assert_eq!(
-            w.battle_check(9),
-            BattleOutcome::Attack(5),
-            "an owned figure"
+            w.figure(9).map(|f| f.job.id),
+            Some(JobId::HIT_TARGET),
+            "a running fight goes on"
         );
-        // A figure with a clan (+0x3F34 != 0) does not give up, and neither does a formation
-        // member.
-        for (clan, formation) in [(3u8, 0u16), (0, 2)] {
-            let mut w = pack(0, true, clan, formation);
-            assert_eq!(
-                w.battle_check(9),
-                BattleOutcome::Attack(5),
-                "{clan}/{formation}"
-            );
-        }
+        assert!(friends_fight(&w));
+        let mut w = pack(26, false);
+        assert_eq!(w.battle_check(9), BattleOutcome::Hunt(5), "out of reach");
+        assert!(friends_fight(&w));
     }
 
     /// The VIP refusal's give-up (0x0075A930 -> 0x007642D2): a figure whose fight's target became
@@ -2959,50 +2852,6 @@ mod tests {
             w.figure(7).unwrap().has_flag(figure_flags::GOT_AGGRO),
             "the avatar's check does not call its group off"
         );
-    }
-
-    /// The unit-row gate (0x006FEB2B): a clanless pack whose checker's unit class byte is above
-    /// 0x1E (the common soldier 100, the archer 40) fights on; a small class gives up.
-    #[test]
-    fn the_give_up_is_closed_to_a_unit_class_above_thirty() {
-        let build = |class: u8| {
-            let mut w = world();
-            let mut me = figure(0, BEAST, 20, 20);
-            me.unit_id = 77;
-            me.melee = crate::figure::Weapon {
-                min_damage: 5,
-                max_damage: 9,
-                min_range: 1,
-                max_range: 1,
-                speed: 100,
-                ..Default::default()
-            };
-            me.flags |= figure_flags::AGGROED;
-            me.hate[0] = HateEntry {
-                figure: 5,
-                aggro: 12_000,
-                hate: 100,
-            };
-            w.insert(9, me);
-            w.insert(5, figure(0, PLAYER, 21, 20));
-            for (slot, x) in [(7u16, 22u16), (8, 24)] {
-                let mut friend = figure(0, BEAST, x, 20);
-                friend.stats.life.set_used(99);
-                friend.flags |= figure_flags::GOT_AGGRO;
-                w.insert(slot, friend);
-            }
-            let mut cat = crate::units::UnitCatalog::default();
-            cat.insert_unit_for_test(crate::units::UnitDef {
-                unit_id: 77,
-                unit_type: class,
-                ..Default::default()
-            });
-            w.units = Some(std::sync::Arc::new(cat));
-            w
-        };
-        assert_eq!(build(30).battle_check(9), BattleOutcome::StandDown);
-        assert_eq!(build(31).battle_check(9), BattleOutcome::Attack(5));
-        assert_eq!(build(100).battle_check(9), BattleOutcome::Attack(5));
     }
 
     /// The blow's reach is the melee weapon block's band (0x006B3050/0x0075E0D4), not a constant:
@@ -3436,6 +3285,9 @@ mod tests {
             }
             w.insert(9, f);
             w.insert(5, figure(0, BEAST, 28, 20));
+            // The last look stored the enemy it sees (0x007635D3; figure 9's turn).
+            w.tick = 9;
+            w.sight_pass();
             (w.battle_check(9), w)
         };
         for kind in [crate::heroes::KIND_HERO, 11, 12] {
@@ -3489,6 +3341,12 @@ mod tests {
             w.insert(3, master);
             w.insert(9, pet);
             w.insert(5, figure(0, BEAST, 28, 20));
+            // A pet that saw the enemy had it stored by the last look (0x007635D3); one that
+            // saw nothing has an empty list and stays calm, which leaves it alone.
+            if seen {
+                w.tick = 9;
+                w.sight_pass();
+            }
             w.battle_check(9)
         };
         let pet = crate::figure::KIND_PET;
@@ -3497,8 +3355,8 @@ mod tests {
         assert_eq!(run(pet, 0, true, false), BattleOutcome::StandDown);
         assert_eq!(
             run(pet, 1, false, false),
-            BattleOutcome::StandDown,
-            "not angry"
+            BattleOutcome::None,
+            "not angry, and the last look saw nothing to list"
         );
         assert_eq!(run(pet, 1, true, true), BattleOutcome::None, "hold");
         // An ordinary unit reads no master's table: no `Hunt`, only the stand-down.
@@ -3828,6 +3686,10 @@ mod tests {
             w.insert(2, friend);
             w.insert(40, figure(0, BEAST, 45, 20)); // only the hero holds this one
             w.insert(41, figure(0, BEAST, 46, 20)); // only the friend holds this one
+                                                    // The sight pass fills the friend list the battle check walks (0x0075E6C3):
+                                                    // figure 1's turn (1 % 16 == 1).
+            w.tick = 1;
+            w.sight_pass();
             w
         };
         // Adaptation 100: the adopted weight (4000) outweighs the hero's own (1300).
@@ -3873,6 +3735,9 @@ mod tests {
             crate::combat::set_aggro(&mut friend, 2, 41, 12000, &crate::rules::Rules::default());
             w.insert(2, friend);
             w.insert(41, figure(0, BEAST, enemy_x, 20));
+            // The friend list the check walks comes from the sight pass (0x0075E6C3).
+            w.tick = 1;
+            w.sight_pass();
             w
         };
         // 35 cells from the hero's cell (it has no destination): adopted.
@@ -4050,6 +3915,296 @@ mod tests {
             w.figure(9).unwrap().job.flags & job_flags::MANUAL_HIT_TARGET != 0,
             "the order stays in force while the chain runs"
         );
+    }
+
+    #[test]
+    fn an_order_in_force_does_not_restart_the_swing_it_is_fighting() {
+        // The manual hit target mode continues the ordered blow (COMBAT-01-14): while job 40 is
+        // already running at the ordered target the check must not call `engage_manual` again.
+        // Re-entering job 40 sets REDO and the handler runs twice in the turn, which clears a dual
+        // wielder's left-next flag and locks every blow to the left hand (FIG-JOB-T4 rule 2).
+        let mut w = world();
+        let mut hero = figure(1, PLAYER, 20, 20);
+        hero.manual = Some(crate::figure::ManualOrder {
+            target: 5,
+            action: MELEE_ACTION,
+            sub: 1,
+        });
+        hero.job.id = JobId::HIT_TARGET;
+        hero.job.flags |= job_flags::MANUAL_HIT_TARGET;
+        hero.job.target = crate::job::JobTarget {
+            kind: 1,
+            index: 5,
+            x: 21,
+            y: 20,
+        };
+        hero.job.action_type = crate::figure::DUAL_WIELD_ACTION;
+        hero.flags &= !figure_flags::HIT_LEFT_HAND_NEXT;
+        hero.countdown = 7;
+        hero.anim_length = 13;
+        w.insert(9, hero);
+        w.insert(5, figure(0, BEAST, 21, 20));
+
+        assert_eq!(w.battle_check(9), BattleOutcome::Continue(5));
+        let f = w.figure(9).unwrap();
+        assert_eq!(f.job.id, JobId::HIT_TARGET);
+        assert_eq!(f.job.target.index, 5);
+        assert_eq!(
+            f.job.action_type,
+            crate::figure::DUAL_WIELD_ACTION,
+            "the left-hand action of the running blow is kept"
+        );
+        assert_eq!(
+            f.flags & figure_flags::HIT_LEFT_HAND_NEXT,
+            0,
+            "the hand flag of the running blow is kept"
+        );
+        assert_eq!(f.countdown, 7, "the cycle countdown is not reloaded");
+        assert_eq!(f.anim_length, 13, "the cycle length is not reloaded");
+        assert!(!f.has_flag(figure_flags::REDO), "the handler runs once");
+    }
+
+    /// Every blow and shot hits for top damage and the resistance test fails.
+    struct HardHit;
+    impl RollSource for HardHit {
+        fn swing(&mut self, _: &mut GameRng, ctx: &SwingContext) -> SwingRoll {
+            SwingRoll {
+                raw: ctx.max_damage,
+                hit: true,
+            }
+        }
+        fn resisted(&mut self, _: &mut GameRng, _: &ResistContext) -> bool {
+            false
+        }
+    }
+
+    /// A stepped battle world with the combat job dwells and a deterministic blow.
+    fn battle_world() -> World {
+        let jobs = JobTable::from_millis(&[
+            (JobId::WARRIOR_NOTHING, 500),
+            (JobId::HIT_TARGET, 1300),
+            (AIM, 700),
+            (crate::ranged::RECOVER, 700),
+            (JobId::MANUAL_WALK_TO_TARGET, 790),
+            (JobId::HUNT_TARGET, 790),
+        ]);
+        let mut w = World::new(MapGrid::flat(64), jobs);
+        w.set_battle_rules(rules());
+        w.handlers.rolls = Box::new(HardHit);
+        w
+    }
+
+    fn melee_fighter(owner: u16, race: u8, x: u16, y: u16) -> Figure {
+        let mut f = figure(owner, race, x, y);
+        f.melee = crate::figure::Weapon {
+            min_damage: 10,
+            max_damage: 10,
+            min_range: 1,
+            max_range: 1,
+            speed: 100,
+            kind: 4,
+            material: 1,
+        };
+        f.stats.strength.base = 50;
+        f.stats.life.base = 2_000;
+        f.stats.life.used = 0;
+        f
+    }
+
+    fn passive_target(x: u16, y: u16) -> Figure {
+        let mut f = melee_fighter(0, BEAST, x, y);
+        f.job.flags = 0;
+        f
+    }
+
+    fn step_swings(w: &mut World, planner: &mut GridPlanner) -> Vec<u64> {
+        w.step(planner);
+        w.take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                GameEvent::Swing {
+                    attacker: 9,
+                    target: 5,
+                    ..
+                } => Some(w.tick),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_manual_blow_follows_a_target_that_walks_away() {
+        // Before 5527d994e the first blow was at tick 8 and the follow-up strike at tick 75.
+        let mut w = battle_world();
+        w.insert(9, melee_fighter(1, PLAYER, 20, 20));
+        w.insert(5, passive_target(21, 20));
+        w.order_attack(9, 5);
+        let mut planner = GridPlanner;
+        let mut first = None;
+        for _ in 0..80 {
+            let ticks = step_swings(&mut w, &mut planner);
+            if let Some(&tick) = ticks.first() {
+                first = Some((tick, w.figure(9).unwrap().cell));
+                break;
+            }
+        }
+        let (first_tick, first_cell) = first.expect("the first blow lands");
+        assert!(first_tick <= 8, "no later first blow: {first_tick}");
+        assert_eq!(first_cell, Cell::new(20, 20));
+        // The target walks three cells away during the next cycle.
+        w.figure_mut(5).unwrap().cell = Cell::new(24, 20);
+        let mut followed = false;
+        let mut second = None;
+        let mut idle_while_alive = false;
+        for _ in 0..400 {
+            let ticks = step_swings(&mut w, &mut planner);
+            let f = w.figure(9).unwrap().clone();
+            if f.job.id == JobId::HUNT_TARGET {
+                followed = true;
+            }
+            if f.job.id == JobId::WARRIOR_NOTHING
+                && !w.figure(5).unwrap().has_flag(figure_flags::DEAD)
+            {
+                idle_while_alive = true;
+            }
+            if let Some(&tick) = ticks.first() {
+                second = Some((tick, f.job.id, f.cell));
+                break;
+            }
+        }
+        assert!(followed, "the blow turns into a chase");
+        let (second_tick, _, at) = second.expect("a second blow lands");
+        assert!(
+            second_tick <= 75,
+            "no later follow-up strike than the tick 75 before the fix: {second_tick}"
+        );
+        assert!(second_tick > first_tick);
+        assert!(
+            distance_squared(at, Cell::new(24, 20)) <= 2,
+            "it followed the target and struck from beside it; at {at:?}"
+        );
+        assert!(
+            !idle_while_alive,
+            "it never stands idle while the target lives"
+        );
+    }
+
+    #[test]
+    fn a_manual_chase_strikes_when_the_target_comes_into_reach() {
+        // Before 5527d994e the first blow was at tick 8 and the strike at the new adjacent cell
+        // came at tick 75.
+        let mut w = battle_world();
+        w.insert(9, melee_fighter(1, PLAYER, 20, 20));
+        w.insert(5, passive_target(21, 20));
+        w.order_attack(9, 5);
+        let mut planner = GridPlanner;
+        let mut first = None;
+        for _ in 0..80 {
+            let ticks = step_swings(&mut w, &mut planner);
+            if let Some(&tick) = ticks.first() {
+                first = Some(tick);
+                break;
+            }
+        }
+        let first_tick = first.expect("the first blow lands");
+        assert!(first_tick <= 8, "no later first blow: {first_tick}");
+        // The target leaves the blow's reach; the blow becomes a chase.
+        w.figure_mut(5).unwrap().cell = Cell::new(27, 20);
+        let mut chasing_cell = None;
+        for _ in 0..80 {
+            step_swings(&mut w, &mut planner);
+            let f = w.figure(9).unwrap().clone();
+            if f.job.id == JobId::HUNT_TARGET {
+                chasing_cell = Some(f.cell);
+                break;
+            }
+        }
+        let at = chasing_cell.expect("the figure chases after its target");
+        // The target steps beside the chaser, not back to the cell the chase was walking to.
+        let beside = if at.y > 0 {
+            Cell::new(at.x, at.y - 1)
+        } else {
+            Cell::new(at.x, at.y + 1)
+        };
+        w.figure_mut(5).unwrap().cell = beside;
+        let mut struck = None;
+        let mut idle_while_alive = false;
+        for _ in 0..80 {
+            let ticks = step_swings(&mut w, &mut planner);
+            let f = w.figure(9).unwrap().clone();
+            if f.job.id == JobId::WARRIOR_NOTHING {
+                idle_while_alive = true;
+            }
+            if let Some(&tick) = ticks.first() {
+                struck = Some((tick, f.job.id, f.cell));
+                break;
+            }
+        }
+        let (struck_tick, job, cell) = struck.expect("the chaser strikes the target in reach");
+        assert!(
+            struck_tick <= 75,
+            "no later strike than the tick 75 before the fix: {struck_tick}"
+        );
+        assert!(struck_tick > first_tick);
+        assert_eq!(job, JobId::HIT_TARGET);
+        assert!(
+            distance_squared(cell, beside) <= 2,
+            "it struck from beside the target's new cell, not after walking to the old one: {cell:?}"
+        );
+        assert_ne!(cell, Cell::new(27, 20), "it did not walk to the old cell");
+        assert!(!idle_while_alive);
+    }
+
+    #[test]
+    fn a_manual_chase_drops_a_target_that_dies() {
+        // Before 5527d994e the first blow was at tick 8; the chase then ended in job 42 with the
+        // manual order cleared.
+        let mut w = battle_world();
+        w.insert(9, melee_fighter(1, PLAYER, 20, 20));
+        w.insert(5, passive_target(21, 20));
+        w.order_attack(9, 5);
+        let mut planner = GridPlanner;
+        let mut first = None;
+        for _ in 0..80 {
+            if let Some(&tick) = step_swings(&mut w, &mut planner).first() {
+                first = Some(tick);
+                break;
+            }
+        }
+        assert!(
+            first.is_some_and(|tick| tick <= 8),
+            "no later first blow: {first:?}"
+        );
+        w.figure_mut(5).unwrap().cell = Cell::new(27, 20);
+        let mut chasing = false;
+        for _ in 0..80 {
+            step_swings(&mut w, &mut planner);
+            if w.figure(9).unwrap().job.id == JobId::HUNT_TARGET {
+                chasing = true;
+                break;
+            }
+            assert_ne!(
+                w.figure(9).unwrap().job.id,
+                JobId::WARRIOR_NOTHING,
+                "no standing idle during the chase"
+            );
+        }
+        assert!(chasing, "it is chasing before the target dies");
+        w.deal_damage(0, 5, 20_000);
+        assert!(w.figure(5).unwrap().has_flag(figure_flags::DEAD));
+        let mut released = false;
+        for _ in 0..40 {
+            step_swings(&mut w, &mut planner);
+            let f = w.figure(9).unwrap();
+            if f.job.id != JobId::HUNT_TARGET && f.job.id != JobId::HIT_TARGET {
+                released = true;
+                break;
+            }
+        }
+        let f = w.figure(9).unwrap();
+        assert!(released, "the chase ends when its target dies");
+        assert!(f.manual.is_none(), "the order is dropped with the target");
+        assert_eq!(f.job.id, JobId::WARRIOR_NOTHING, "the chaser stands down");
     }
 
     #[test]
@@ -4424,6 +4579,95 @@ mod tests {
         assert_eq!(w.battle_pick_building(9), None);
     }
 
+    /// COMBAT-01-14: an ordered building attack keeps its target whoever hits the figure - the check
+    /// in its manual mode takes no candidate and draws nothing (0x0075AECF) - while one the figure
+    /// started itself turns to the enemy beside it.
+    #[test]
+    fn an_ordered_building_attack_outlasts_an_attacker_and_an_own_one_does_not() {
+        use crate::rts::construction::BuildingRecord;
+        let build = |ordered: bool| {
+            let mut w = world();
+            w.insert(9, figure(1, PLAYER, 20, 20));
+            w.insert(5, figure(2, PLAYER, 21, 20));
+            w.rts.records.insert(
+                7,
+                BuildingRecord {
+                    cell: Cell::new(26, 20),
+                    owner: 2,
+                    kind: 1,
+                    health: 500,
+                    ..BuildingRecord::default()
+                },
+            );
+            if let Some(f) = w.figure_mut(9) {
+                crate::combat::add_hate(f, 5, 5_000);
+                f.flags |= figure_flags::AGGROED;
+            }
+            assert!(if ordered {
+                w.order_attack_building(9, 7)
+            } else {
+                w.order_attack_building_auto(9, 7)
+            });
+            let _ = w.switch_pending(9);
+            assert_eq!(
+                w.figure(9).unwrap().job.id,
+                JobId::WALK_TO_ATTACK_BUILDING,
+                "the walk began"
+            );
+            w
+        };
+        let mut w = build(true);
+        let rng = w.rng;
+        for job in [JobId::WALK_TO_ATTACK_BUILDING, JobId::HIT_TARGET] {
+            w.figure_mut(9).unwrap().job.id = job;
+            for _ in 0..3 {
+                assert_eq!(w.battle_check(9), BattleOutcome::None);
+            }
+            let f = w.figure(9).unwrap();
+            assert_eq!(
+                (f.job.id, f.job.target.kind, f.job.target.index),
+                (job, 2, 7)
+            );
+            assert_ne!(f.job.flags & job_flags::MANUAL_HIT_TARGET, 0);
+        }
+        assert_eq!(w.rng, rng, "the manual mode draws nothing");
+
+        let mut own = build(false);
+        assert_eq!(
+            own.figure(9).unwrap().job.flags & job_flags::MANUAL_HIT_TARGET,
+            0
+        );
+        assert_eq!(own.battle_check(9), BattleOutcome::Attack(5));
+    }
+
+    /// A figure on its way to the building it picked itself is checked at every step and keeps
+    /// walking: the same pick is no new start.
+    #[test]
+    fn a_picked_building_is_not_started_again_at_every_step() {
+        use crate::rts::construction::BuildingRecord;
+        let mut w = world();
+        w.handlers
+            .spells
+            .set_race_flags(PLAYER, crate::race::flags::ATTACKS_BUILDINGS);
+        w.insert(9, figure(1, PLAYER, 20, 20));
+        w.rts.records.insert(
+            7,
+            BuildingRecord {
+                cell: Cell::new(26, 20),
+                owner: 2,
+                kind: 1,
+                health: 5,
+                ..BuildingRecord::default()
+            },
+        );
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackBuilding(7));
+        let _ = w.switch_pending(9);
+        assert_eq!(w.battle_check(9), BattleOutcome::None);
+        let f = w.figure(9).unwrap();
+        assert_eq!(f.job.id, JobId::WALK_TO_ATTACK_BUILDING);
+        assert_eq!(f.next_job.flags & job_flags::MANUAL_JOB_CHANGE, 0);
+    }
+
     /// A building ordered down by its own player keeps its owner word through the sink window
     /// (RTS-01-105: the engine's fall never writes it), but its own soldiers never turn on it: a
     /// fallen building (life 0) is no target for the scan, whoever held it.
@@ -4557,6 +4801,10 @@ mod tests {
         };
         w.insert(7, attacker);
         assert!(w.building_defenders(9).is_empty(), "a whole building");
+        // The last look stored the visible beast (0x007635D3), so a candidate exists and the
+        // warrior stands down instead of walking at it.
+        w.tick = 9;
+        w.sight_pass();
         assert_eq!(w.battle_check(9), BattleOutcome::StandDown);
         // A crew figure that is not in job 40 is no attacker.
         let mut w = world();
@@ -4586,6 +4834,179 @@ mod tests {
         );
         w.insert(7, figure(2, BEAST, 23, 20));
         assert!(w.building_defenders(9).is_empty(), "not in job 40");
+    }
+
+    /// The friendly test (0x006DA420) behind `building_defenders`: two set owners of
+    /// different player clan bytes (+0x14E) are never friendly, whatever the race relation;
+    /// a same-owner building of a hostile race is not friendly either, because the owner word
+    /// is not itself the test - the relation must still rank above 0. A team-mate's building
+    /// (another owner, the same clan byte) of a friendly race is friendly.
+    #[test]
+    fn the_friendly_test_gates_on_the_clan_byte_then_the_relation() {
+        use crate::rts::construction::BuildingRecord;
+        let defenders = |owner: u16, race: u8, team: Option<u8>| -> Vec<u16> {
+            let mut w = world();
+            if let Some(byte) = team {
+                w.set_clan(owner, byte);
+            }
+            let mut warrior = figure(1, PLAYER, 20, 20);
+            warrior.job.task = crate::figure::KIND_UNIT;
+            w.insert(9, warrior);
+            let mut carried = vec![0u8; 4];
+            carried.extend_from_slice(&1u16.to_le_bytes());
+            carried.extend_from_slice(&[23, 0, 20, 0, 0, 7, 0]);
+            carried.extend_from_slice(&[0u8; 8]);
+            carried.extend_from_slice(&[0u8; 4]);
+            w.rts.records.insert(
+                5,
+                BuildingRecord {
+                    cell: Cell::new(22, 20),
+                    owner,
+                    race,
+                    kind: 1,
+                    health: 3,
+                    life_current_max: 10,
+                    life_max: 10,
+                    carried,
+                    ..BuildingRecord::default()
+                },
+            );
+            let mut attacker = figure(0, BEAST, 23, 20);
+            attacker.job.id = JobId::HIT_TARGET;
+            attacker.job.target = crate::job::JobTarget {
+                kind: 2,
+                index: 5,
+                x: 22,
+                y: 20,
+            };
+            w.insert(7, attacker);
+            w.building_defenders(9)
+        };
+        // Same owner, hostile race: no defenders (before, the owner word alone passed).
+        assert!(
+            defenders(1, BEAST, None).is_empty(),
+            "its own owner's building of a hostile race is no friend"
+        );
+        // Another owner, its own clan byte, friendly race: the clan gate refuses it (before,
+        // the relation alone passed).
+        assert!(
+            defenders(2, PLAYER, None).is_empty(),
+            "another clan's building is no friend"
+        );
+        // Another owner on the same team byte, friendly race: a friend.
+        assert_eq!(
+            defenders(2, PLAYER, Some(1)),
+            vec![7],
+            "a team-mate's building is a friend"
+        );
+        // Another owner on the same team byte, hostile race: the relation refuses it.
+        assert!(
+            defenders(2, BEAST, Some(1)).is_empty(),
+            "a team-mate's building of a hostile race is no friend"
+        );
+    }
+
+    /// The siege aura's kind arms read the same pair of tests (SPELL-01-33, `building_sides`):
+    /// kind 1 takes only a **friendly** building - a neutral relation is neither friendly nor
+    /// hostile, and the old `!hostile` took it - and kind 2 only a hostile one.
+    #[test]
+    fn the_siege_auras_sides_are_the_mirror_gate_and_the_relation() {
+        use crate::rts::construction::BuildingRecord;
+        let sides = |owner: u16, race: u8, team: Option<u8>| -> Option<(bool, bool)> {
+            let mut w = world();
+            if let Some(byte) = team {
+                w.set_clan(owner, byte);
+            }
+            w.insert(9, figure(1, PLAYER, 20, 20));
+            w.rts.records.insert(
+                5,
+                BuildingRecord {
+                    cell: Cell::new(22, 20),
+                    owner,
+                    race,
+                    kind: 1,
+                    health: 3,
+                    life_current_max: 10,
+                    life_max: 10,
+                    ..BuildingRecord::default()
+                },
+            );
+            w.building_sides(9, 5)
+        };
+        assert_eq!(sides(1, PLAYER, None), Some((true, false)), "own race");
+        assert_eq!(
+            sides(1, BEAST, None),
+            Some((false, true)),
+            "its own owner's building of a hostile race is no friend"
+        );
+        assert_eq!(
+            sides(2, PLAYER, None),
+            Some((false, true)),
+            "another clan's building is hostile whatever its race"
+        );
+        assert_eq!(
+            sides(2, PLAYER, Some(1)),
+            Some((true, false)),
+            "a team-mate's building of a friendly race is a friend"
+        );
+        assert_eq!(
+            sides(2, BEAST, Some(1)),
+            Some((false, true)),
+            "a team-mate's building of a hostile race is hostile"
+        );
+        // A race the relation table does not name is neutral: neither arm takes it (kind 1 used
+        // to, because it only asked "not hostile").
+        assert_eq!(sides(0, 200, None), Some((false, false)), "neutral");
+    }
+
+    /// The battle check's civilian gate is the engine's `IsCivilian` (0x00679CC0): kind 2
+    /// only. A gathering worker (kind 3) passes the enemy-building and monument picks as the
+    /// engine's does; a plain worker (kind 2) does not.
+    #[test]
+    fn only_a_plain_worker_is_no_candidate_for_a_building_or_a_stone() {
+        use crate::rts::construction::BuildingRecord;
+        let mut w = world();
+        w.handlers
+            .spells
+            .set_race_flags(PLAYER, crate::race::flags::ATTACKS_BUILDINGS);
+        let mut checker = swordsman();
+        checker.job.task = crate::rts::task::WOODCUTTER;
+        w.insert(9, checker);
+        w.rts.records.insert(
+            8,
+            BuildingRecord {
+                cell: Cell::new(26, 21),
+                owner: 2,
+                kind: 1,
+                health: 5,
+                ..BuildingRecord::default()
+            },
+        );
+        w.rts.monuments.insert(7, held_stone(7, Cell::new(26, 20)));
+        assert_eq!(
+            w.battle_pick_building(9),
+            Some(8),
+            "a woodcutter passes the building gate"
+        );
+        assert_eq!(
+            w.battle_pick_monument(9),
+            Some(7),
+            "a woodcutter passes the stone gate"
+        );
+        w.figure_mut(9).unwrap().job.task = crate::rts::task::WORKER;
+        assert_eq!(
+            w.battle_pick_building(9),
+            None,
+            "a plain worker is a civilian"
+        );
+        assert_eq!(
+            w.battle_pick_monument(9),
+            None,
+            "a plain worker is a civilian"
+        );
+        assert!(crate::rts::engine_is_civilian(2));
+        assert!(!crate::rts::engine_is_civilian(3));
+        assert!(!crate::rts::engine_is_civilian(0));
     }
 
     /// RTS-01-66: with no figure and no building to fight, an ordinary melee figure of a
@@ -4627,13 +5048,14 @@ mod tests {
         assert_eq!(w.battle_pick_monument(9), None);
         w.rts.monuments.get_mut(&7).unwrap().owner = 0;
         assert_eq!(w.battle_pick_monument(9), None);
-        // No race bit is asked (the building pass's bit 5 is not the stone's), but a figure in a
-        // formation does not scan.
+        // No race bit is asked (the building pass's bit 5 is not the stone's). The scan asks no
+        // formation state either (RTS-01-118: the exclusion is the battle hook's, FIG-JOB-T3), so
+        // an Attack wave member on its formation slot can pick the stone and job 8 follows.
         w.rts.monuments.get_mut(&7).unwrap().owner = 2;
         w.handlers.spells.set_race_flags(PLAYER, 0);
         assert_eq!(w.battle_pick_monument(9), Some(7));
         w.figure_mut(9).unwrap().formation = 3;
-        assert_eq!(w.battle_pick_monument(9), None);
+        assert_eq!(w.battle_pick_monument(9), Some(7));
     }
 
     /// The stone scan's checker: a figure with a blade, so one of its action slots is a blow.
@@ -4709,6 +5131,9 @@ mod tests {
         w.insert(9, figure(1, PLAYER, 20, 20));
         w.insert(5, figure(0, BEAST, 21, 20));
         w.rts.monuments.insert(7, held_stone(7, Cell::new(26, 20)));
+        // The last look stored the enemy in front (0x007635D3).
+        w.tick = 9;
+        w.sight_pass();
         assert_eq!(w.battle_check(9), BattleOutcome::Attack(5));
         let f = w.figure(9).unwrap();
         assert_eq!(f.job.id, JobId::HIT_TARGET);
@@ -4733,6 +5158,7 @@ mod tests {
         for d in 0..8u8 {
             let slot = at.step(crate::direction::Direction::new(d)).unwrap();
             let mut holder = figure(0, BEAST, 40, 40 + u16::from(d));
+            holder.job.id = JobId::WALK_TO_ATTACK_MONUMENT;
             holder.job.target = crate::job::JobTarget {
                 kind: 3,
                 index: 7,
@@ -4754,10 +5180,11 @@ mod tests {
         assert_ne!(f.next_job.id, JobId::WALK_TO_ATTACK_MONUMENT);
     }
 
-    /// RTS-01-118: the cost is **one accumulator over the whole walk**, never reloaded. The first
-    /// kept stone of the walk therefore wins against a nearer second one: stone 5 costs
-    /// `(1 << 1) * (gap + 1) << 1` and stone 7 starts from that value, so the order of the
-    /// specials decides when two are seen at once.
+    /// RTS-01-118: the cost is **one accumulator over the whole walk**, never reloaded. The
+    /// engine's "best" is initialised to -1 once and never lowered (the disassembly has only its
+    /// initialisation and its compare), so every kept stone's record overwrites the store and the
+    /// **last kept stone** wins; the accumulator still decides the cost stored (stone 5 starts
+    /// the walk, stone 7 multiplies on top of its value).
     #[test]
     fn the_stone_cost_carries_across_the_walk() {
         let mut w = world();
@@ -4767,10 +5194,139 @@ mod tests {
         w.rts.monuments.insert(7, held_stone(7, Cell::new(22, 20)));
         assert_eq!(
             w.battle_pick_monument(9),
-            Some(5),
-            "the first kept stone carries the accumulator"
+            Some(7),
+            "the last kept stone is stored"
         );
     }
+
+    /// RTS-01-118: the shared store's id is cleared at the start of **every** figure's check
+    /// (0x007631C9's call `0x0075E390(this + 0x12A00, 0, 0, (0, 0))`, instructions
+    /// 0x0076333C..0x0076334F writes type 0, id 0 and the zero cell), so a stone another figure
+    /// saw in its own check closes nothing here: the swordsman with no stone in view still
+    /// attacks the ordinary building. **Retired half:** the old test expected the stone's id to
+    /// stay in the store for the session and keep every later melee figure off ordinary
+    /// buildings; that rested on the decompiler dropping the `this` of the reset's call. What
+    /// stays is the effect within ONE check: a stone this check's scan kept closes the building
+    /// pass to the defence kinds of 0x006C71B0 (a cheaper tower replaces the stone), and a scout
+    /// (AI bit 0x40) takes only defences from the start.
+    #[test]
+    fn a_seen_stone_leaves_only_towers_to_the_building_pass() {
+        use crate::rts::construction::BuildingRecord;
+        let mut w = world();
+        w.handlers
+            .spells
+            .set_race_flags(PLAYER, crate::race::flags::ATTACKS_BUILDINGS);
+        let building = |x: u16, kind: u8| BuildingRecord {
+            cell: Cell::new(x, 20),
+            owner: 2,
+            kind,
+            health: 5,
+            ..BuildingRecord::default()
+        };
+        w.insert(9, swordsman());
+        w.rts.records.insert(1, building(26, 1));
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackBuilding(1));
+        // Another figure, far from here, sees a hostile stone in its own check.
+        let mut other = swordsman();
+        other.cell = Cell::new(60, 60);
+        w.insert(10, other);
+        w.rts.monuments.insert(7, held_stone(7, Cell::new(63, 60)));
+        assert_eq!(w.battle_check(10), BattleOutcome::AttackMonument(7));
+        // The swordsman's next check starts from a cleared store: no stone in its view, the
+        // ordinary building is attacked as before (the retired half expected the opposite).
+        w.insert(9, swordsman());
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackBuilding(1));
+        // Within ONE check the stone the scan kept does close ordinary buildings: a hostile stone
+        // here that cannot be stood beside (all eight slots taken) leaves cost -1, and the tower
+        // (0x0D, a defence kind of 0x006C71B0) farther off replaces it, while building 1 stays
+        // out of the pass.
+        let at = Cell::new(24, 20);
+        w.rts.monuments.insert(8, held_stone(8, at));
+        for d in 0..8u8 {
+            let slot = at.step(crate::direction::Direction::new(d)).unwrap();
+            let mut holder = figure(0, BEAST, 40, 40 + u16::from(d));
+            holder.job.id = JobId::WALK_TO_ATTACK_MONUMENT;
+            holder.job.target = crate::job::JobTarget {
+                kind: 3,
+                index: 8,
+                x: 0,
+                y: 0,
+            };
+            holder.job.walk_to = (slot.x, slot.y);
+            w.insert(20 + u16::from(d), holder);
+        }
+        w.rts.records.insert(2, building(30, 0x0D));
+        w.insert(9, swordsman());
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackBuilding(2));
+        // The scout takes only defences from the start.
+        w.rts.monuments.remove(&8);
+        w.rts.records.remove(&2);
+        let mut scout = swordsman();
+        scout.ai_flags = crate::ai::ai_flags::SCOUT;
+        w.insert(9, scout);
+        assert!(!matches!(
+            w.battle_check(9),
+            BattleOutcome::AttackBuilding(_)
+        ));
+    }
+
+    /// RTS-01-118: a stone in view is cheaper than a tower beside the figure (at most 80 against at
+    /// least 200), but one without a standing place costs -1 and the tower replaces it.
+    #[test]
+    fn a_tower_replaces_a_stone_that_cannot_be_reached() {
+        use crate::rts::construction::BuildingRecord;
+        let mut w = world();
+        w.handlers
+            .spells
+            .set_race_flags(PLAYER, crate::race::flags::ATTACKS_BUILDINGS);
+        w.insert(9, swordsman());
+        w.rts.records.insert(
+            2,
+            BuildingRecord {
+                cell: Cell::new(21, 20),
+                owner: 2,
+                kind: 0x0D,
+                health: 5,
+                ..BuildingRecord::default()
+            },
+        );
+        let at = Cell::new(26, 20);
+        w.rts.monuments.insert(7, held_stone(7, at));
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackMonument(7));
+        for d in 0..8u8 {
+            let slot = at.step(crate::direction::Direction::new(d)).unwrap();
+            let mut holder = figure(0, BEAST, 40, 40 + u16::from(d));
+            holder.job.id = JobId::WALK_TO_ATTACK_MONUMENT;
+            holder.job.target = crate::job::JobTarget {
+                kind: 3,
+                index: 7,
+                x: 0,
+                y: 0,
+            };
+            holder.job.walk_to = (slot.x, slot.y);
+            w.insert(20 + u16::from(d), holder);
+        }
+        w.insert(9, swordsman());
+        assert_eq!(w.battle_check(9), BattleOutcome::AttackBuilding(2));
+    }
+
+    /// RTS-01-118: a stone picked in one check is not attacked by a later one once the scan no
+    /// longer keeps it - the check's reset (0x007631C9) zeroes the stored cost, which 0x0075AECF
+    /// then reads as "no action".
+    #[test]
+    fn a_stone_picked_before_is_left_once_it_is_ours_or_out_of_sight() {
+        let mut w = world();
+        w.insert(9, swordsman());
+        w.rts.monuments.insert(7, held_stone(7, Cell::new(26, 20)));
+        assert_eq!(w.battle_pick_monument(9), Some(7));
+        w.rts.monuments.get_mut(&7).unwrap().owner = 1;
+        assert_eq!(w.battle_pick_monument(9), None, "the player's own stone");
+        assert_ne!(w.battle_check(9), BattleOutcome::AttackMonument(7));
+        w.rts.monuments.get_mut(&7).unwrap().owner = 2;
+        w.rts.monuments.get_mut(&7).unwrap().cell = Cell::new(60, 20);
+        assert_eq!(w.battle_pick_monument(9), None, "out of sight");
+    }
+
     /// RACE-01-10's melee arm (0x75DA9B, 0x006D9EC0): a building whose entry cells are all taken
     /// by other figures is not attacked; the area-spell arm (`allow_occupied`) still finds the
     /// nearest cell.
@@ -4927,5 +5483,229 @@ mod tests {
             w.rts.entry_claims.get(&(7, entry.cell.x, entry.cell.y)),
             Some(&10)
         );
+    }
+
+    // ---- audit P1 differential: the indexed battle scan against the whole-table
+    // reference (`CandidateSource::Linear`, the scan as it was before the figure index).
+
+    /// A tiny seeded LCG (the test's own, so the worlds are the same everywhere).
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as u32
+        }
+
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+
+        fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+            &xs[self.below(xs.len() as u32) as usize]
+        }
+    }
+
+    /// A seeded world of `n` figures on a 96-wide grid: mixed parties and kinds, edge and
+    /// off-grid cells, dead/reserved/VIP/tower marks, hate tables, hunt/hit jobs aimed at
+    /// random figures, pets with masters and defensive followers - the shapes the three
+    /// candidate arms read.
+    fn random_battle_world(seed: u64, n: u16) -> World {
+        let jobs = JobTable::from_millis(&[
+            (JobId::WARRIOR_NOTHING, 500),
+            (JobId::HIT_TARGET, 1300),
+            (JobId::HUNT_TARGET, 500),
+        ]);
+        let mut w = World::new(MapGrid::flat(96), jobs);
+        w.set_battle_rules(rules());
+        let mut rng = Lcg(seed);
+        for id in 1..=n {
+            let (x, y) = match rng.below(20) {
+                0 => (0, rng.below(96) as u16),
+                1 => (95, rng.below(96) as u16),
+                2 => (rng.below(96) as u16, 0),
+                3 => (rng.below(96) as u16, 95),
+                4 => ((90 + rng.below(25)) as u16, rng.below(96) as u16),
+                _ => (rng.below(96) as u16, rng.below(96) as u16),
+            };
+            let owner = *rng.pick(&[0u16, 1, 2, 1, 2]);
+            let race = *rng.pick(&[PLAYER, BEAST]);
+            let mut f = figure(owner, race, x, y);
+            f.job.task = *rng.pick(&[0u8, 9, 10, 11, 12, 17]);
+            match rng.below(24) {
+                0 => f.flags |= figure_flags::DEAD,
+                1 => f.flags |= figure_flags::RESERVED_ONLY,
+                2 => f.flags |= figure_flags::VIP,
+                3 => f.flags |= figure_flags::TOWER,
+                4 => f.flags |= figure_flags::AGGROED,
+                5 => f.flags |= figure_flags::AGGROED | figure_flags::FOLLOW,
+                _ => {}
+            }
+            if rng.below(3) == 0 {
+                f.flags |= figure_flags::AGGROED;
+            }
+            f.melee.max_range = 1 + rng.below(3) as u16;
+            if rng.below(4) == 0 {
+                f.shoots = true;
+                f.ranged.min_range = 1 + rng.below(3) as u16;
+                f.ranged.max_range = f.ranged.min_range + rng.below(6) as u16;
+            }
+            if rng.below(6) == 0 && id > 1 {
+                f.master = 1 + rng.below(u32::from(id - 1)) as u16;
+            }
+            if rng.below(8) == 0 {
+                f.role = crate::stance::FollowerRole::Defensive;
+            }
+            match rng.below(6) {
+                0 => {
+                    f.job.id = JobId::HUNT_TARGET;
+                    f.job.target.kind = 1;
+                    f.job.target.index = rng.below(u32::from(n) + 2) as u16;
+                }
+                1 => {
+                    f.job.id = JobId::HIT_TARGET;
+                    f.job.target.kind = 1;
+                    f.job.target.index = rng.below(u32::from(n) + 2) as u16;
+                }
+                2 => {
+                    f.job.target.kind = 1;
+                    f.job.target.index = rng.below(u32::from(n) + 2) as u16;
+                }
+                _ => {}
+            }
+            for slot in 0..3 {
+                if rng.below(2) == 0 {
+                    continue;
+                }
+                f.hate[slot] = HateEntry {
+                    figure: rng.below(u32::from(n) + 3) as u16,
+                    aggro: *rng.pick(&[0u16, 500, 9999, 10001, 12000]),
+                    hate: *rng.pick(&[0u16, 1, 40, 100]),
+                };
+            }
+            if rng.below(29) == 0 {
+                f.owner = 0xFFFF;
+            }
+            w.insert(id, f);
+        }
+        w
+    }
+
+    /// One checker through both scans: pick, may-hunt word and candidate list (in order)
+    /// must be identical.
+    fn assert_scan_matches(w: &World, checker: u16, except: Option<u16>, ctx: &str) {
+        let figures = crate::figure_index::take_for(w);
+        assert_eq!(
+            w.weapon_pick(checker, except, &CandidateSource::Indexed(&figures)),
+            w.weapon_pick(checker, except, &CandidateSource::Linear),
+            "{ctx}: checker {checker}, except {except:?}"
+        );
+    }
+
+    #[test]
+    fn the_indexed_battle_scan_matches_the_linear_scan_on_random_worlds() {
+        for seed in [1u64, 7, 42, 1234, 98765] {
+            let mut w = random_battle_world(seed, 220);
+            let ids: Vec<u16> = w.figures().map(|(i, _)| i).collect();
+            for &checker in &ids {
+                assert_scan_matches(&w, checker, None, "fresh");
+                if checker % 37 == 0 {
+                    assert_scan_matches(&w, checker, Some(ids[0]), "fresh-except");
+                }
+            }
+            // Mutations between scans (a move, a death, an insert, a removal): the
+            // cached index must notice instead of answering from stale buckets.
+            for &id in ids.iter().step_by(11) {
+                if let Some(f) = w.figure_mut(id) {
+                    f.cell = Cell::new((id * 7) % 96, (id * 13) % 96);
+                }
+            }
+            for &id in ids.iter().step_by(23) {
+                if let Some(f) = w.figure_mut(id) {
+                    f.flags |= figure_flags::DEAD;
+                }
+            }
+            let mut extra = figure(1, PLAYER, 48, 48);
+            extra.flags |= figure_flags::AGGROED;
+            w.insert(900, extra);
+            w.take_figure(ids[5]);
+            for &checker in &ids {
+                assert_scan_matches(&w, checker, None, "mutated");
+            }
+            assert_scan_matches(&w, 900, None, "mutated-inserted");
+        }
+        // One larger world, every checker.
+        let w = random_battle_world(777, 600);
+        for (checker, _) in w.figures() {
+            assert_scan_matches(&w, checker, None, "large");
+        }
+    }
+
+    /// A dense stationary battle for the timed comparison: `n` fighting figures scattered
+    /// over a 256-wide map, half of each party, warriors with hate tables.
+    fn bench_world(n: u16) -> World {
+        let jobs = JobTable::from_millis(&[(JobId::WARRIOR_NOTHING, 500)]);
+        let mut w = World::new(MapGrid::flat(256), jobs);
+        w.set_battle_rules(rules());
+        let mut rng = Lcg(4242);
+        for i in 1..=n {
+            let x = ((u32::from(i) * 37 + rng.below(11)) % 256) as u16;
+            let y = ((u32::from(i) * 91 + rng.below(11)) % 256) as u16;
+            let (owner, race) = if i % 2 == 0 { (1, PLAYER) } else { (2, BEAST) };
+            let mut f = figure(owner, race, x, y);
+            f.job.task = crate::figure::KIND_UNIT;
+            f.flags |= figure_flags::AGGROED;
+            for slot in 0..3 {
+                f.hate[slot] = HateEntry {
+                    figure: 1 + rng.below(u32::from(n)) as u16,
+                    aggro: 12000,
+                    hate: 50,
+                };
+            }
+            w.insert(i, f);
+        }
+        w
+    }
+
+    /// Old vs new per pass (one battle scan per figure) at 400 and 1,000 figures. Timed,
+    /// not asserted on a number: the assertion is only indexed < linear.
+    #[test]
+    #[ignore = "heavy: timed old-vs-new comparison; run with --ignored --nocapture"]
+    fn battle_index_bench_prints_old_vs_new_per_pass() {
+        use std::time::Instant;
+        for n in [400u16, 1000] {
+            let w = bench_world(n);
+            let ids: Vec<u16> = w.figures().map(|(i, _)| i).collect();
+            // Warm the cache, then time whole passes.
+            let mut sink: Vec<(u16, AttackKind)> = Vec::new();
+            let _ = w.battle_pick_action(ids[0]);
+            let reps = 20u32;
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                for &id in &ids {
+                    sink.extend(w.weapon_pick(id, None, &CandidateSource::Linear).0);
+                }
+            }
+            let old = t0.elapsed();
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                for &id in &ids {
+                    sink.extend(w.battle_pick_action(id));
+                }
+            }
+            let new = t0.elapsed();
+            println!(
+                "battle scan n={n}: linear {:.2} ms/pass, indexed {:.2} ms/pass ({reps} passes timed)",
+                old.as_secs_f64() * 1e3 / f64::from(reps),
+                new.as_secs_f64() * 1e3 / f64::from(reps),
+            );
+            assert!(
+                new < old,
+                "indexed {new:?} not faster than linear {old:?} at n={n}"
+            );
+        }
     }
 }

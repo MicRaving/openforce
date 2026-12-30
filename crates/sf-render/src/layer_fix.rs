@@ -40,16 +40,25 @@ pub struct PairStat {
 /// How near (metres, bind pose) a vertex must lie to the other layer to count as nested in it.
 const NEST_DISTANCE: f32 = 0.06;
 
-/// The models this correction applies to: `(mesh stem, submesh, [(inner layer, outer layer)])`,
-/// the layers numbered as [`layers_of`] returns them. Measured with the `layer_probe` example
-/// over the talk clip: in Rohen's arm submesh the forearm shells 2 and 3 (the undersleeve) pass
-/// 17 mm and 12 mm out through shells 7 and 6 (the mail); every other nested pair stays under
-/// 3 mm.
+/// A surface, named by the uv of a corner the file has in it: every refinement of the mesh keeps
+/// that corner and its uv, while the order of the layers and their triangle counts change with it.
+/// Both arms use one piece of the texture, so the name means one surface on each side of the body.
+type Name = [f32; 2];
+/// Rohen's arms: the sleeve over the upper arm, the forearm's shell under it (the undersleeve),
+/// the band round the upper arm, and the mail over the forearm.
+const SLEEVE: Name = [0.37527, 0.67532];
+const FOREARM: Name = [0.13846, 0.36552];
+const BAND: Name = [0.66351, 0.60138];
+const MAIL: Name = [0.67624, 0.30147];
+
+/// The models this correction applies to. Measured with the `layer_probe` example over the talk
+/// clip: in Rohen's arm submesh the forearm shells (the undersleeve) pass 17 mm and 12 mm out
+/// through the mail; every other nested pair stays under 3 mm.
 const FIXES: &[Fix] = &[Fix {
     stem: "figure_boss_rohen",
     submesh: 1,
-    skin_from: &[(2, 7), (3, 6)],
-    sink: &[(0, 4), (1, 5), (3, 0), (3, 4), (2, 1), (2, 5)],
+    skin_from: &[(FOREARM, MAIL)],
+    sink: &[(SLEEVE, BAND), (FOREARM, SLEEVE), (FOREARM, BAND)],
 }];
 
 /// One model's correction.
@@ -57,10 +66,10 @@ struct Fix {
     stem: &'static str,
     submesh: usize,
     /// `(taker, giver)`: the taker layer's vertices near the giver take the giver's skin.
-    skin_from: &'static [(usize, usize)],
+    skin_from: &'static [(Name, Name)],
     /// `(inner, outer)`: the inner layer's vertices that lie inside the outer one move inward
     /// by [`SINK_DEPTH`] (less near a seam), so a posed arm does not push them through.
-    sink: &'static [(usize, usize)],
+    sink: &'static [(Name, Name)],
 }
 
 /// How far (metres) an inner layer's free vertices sink inward in the bind pose.
@@ -87,21 +96,67 @@ pub fn apply_to_part(stem: &str, mesh: &mut Mesh, skin: &mut [SkinVertex]) -> us
         .map_or(SINK_DEPTH, |mm| mm / 1000.0);
     let mut changed = 0;
     for fix in FIXES.iter().filter(|f| f.stem == stem) {
-        changed += apply(mesh, skin, fix.submesh, fix.skin_from);
-        changed += sink(mesh, fix.submesh, fix.sink, depth);
+        let layers = layers_of(mesh, fix.submesh);
+        let numbers = |pairs| pairs_of(mesh, &layers, pairs);
+        let (skin_from, sinks) = (numbers(fix.skin_from), numbers(fix.sink));
+        changed += apply(mesh, skin, fix.submesh, &skin_from);
+        changed += sink(mesh, fix.submesh, &sinks, depth);
     }
     changed
+}
+
+/// How far a corner's uv may be off its [`Name`].
+const NAME_REACH: f32 = 1e-3;
+
+/// The layers `pairs` names, as numbers of [`layers_of`]: each pair on both sides of the body.
+fn pairs_of(mesh: &Mesh, layers: &[Layer], pairs: &[(Name, Name)]) -> Vec<(usize, usize)> {
+    let find = |name: Name, left: bool| {
+        let off = |v: &u32| {
+            let v = mesh.vertices.get(*v as usize)?;
+            let far = (v.uv[0] - name[0]).hypot(v.uv[1] - name[1]);
+            ((v.position[0] < 0.0) == left && far < NAME_REACH).then_some(far)
+        };
+        let near = layers.iter().enumerate().filter_map(|(i, layer)| {
+            let far = layer.vertices.iter().filter_map(off).min_by(f32::total_cmp);
+            Some((far?, i))
+        });
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, i)| i)
+    };
+    [true, false]
+        .iter()
+        .flat_map(|&left| pairs.iter().map(move |&(a, b)| (a, b, left)))
+        .filter_map(|(a, b, left)| Some((find(a, left)?, find(b, left)?)))
+        .collect()
+}
+
+/// The place of a vertex in tenths of a millimetre: copies of one point share it.
+fn place_of(mesh: &Mesh, v: u32) -> Option<[i64; 3]> {
+    let p = mesh.vertices.get(v as usize)?.position;
+    Some(p.map(|c| (f64::from(c) * 1e4).round() as i64))
 }
 
 /// Move the vertices of the inner layers that lie inside their outer layer inward along their
 /// normals by `depth` (fading to nothing at a seam). Returns how many moved.
 fn sink(mesh: &mut Mesh, sub: usize, pairs: &[(usize, usize)], depth: f32) -> usize {
     let layers = layers_of(mesh, sub);
-    let mut moves: BTreeMap<u32, f32> = BTreeMap::new();
+    // Per vertex its share of the depth and the way it goes.
+    let mut moves: BTreeMap<u32, (f32, [f32; 3])> = BTreeMap::new();
     for &(inner, outer) in pairs {
         let (Some(a), Some(b)) = (layers.get(inner), layers.get(outer)) else {
             continue;
         };
+        // Copies of a point (a fold gives them normals of their own) go one way, or the surface
+        // would open between them.
+        let mut ways: BTreeMap<[i64; 3], [f32; 3]> = BTreeMap::new();
+        for &v in &a.vertices {
+            if let (Some(place), Some(vertex)) = (place_of(mesh, v), mesh.vertices.get(v as usize))
+            {
+                let way = ways.entry(place).or_default();
+                for (way, n) in way.iter_mut().zip(vertex.normal) {
+                    *way += n;
+                }
+            }
+        }
         for (v, q, dist) in nearest(mesh, a, b) {
             if dist > NEST_DISTANCE {
                 continue;
@@ -123,14 +178,18 @@ fn sink(mesh: &mut Mesh, sub: usize, pairs: &[(usize, usize)], depth: f32) -> us
                     }
                 }
             }
-            moves.insert(v, (free / SEAM_FADE).clamp(0.0, 1.0));
+            let way = place_of(mesh, v).and_then(|place| ways.get(&place));
+            let way = way.copied().unwrap_or(p0.normal);
+            let long = dot3(way, way).sqrt().max(1e-6);
+            let share = (free / SEAM_FADE).clamp(0.0, 1.0);
+            moves.insert(v, (share, way.map(|c| c / long)));
         }
     }
     let mut moved = 0;
-    for (v, w) in moves {
+    for (v, (w, way)) in moves {
         if let Some(vertex) = mesh.vertices.get_mut(v as usize) {
-            for k in 0..3 {
-                vertex.position[k] -= vertex.normal[k] * depth * w;
+            for (at, way) in vertex.position.iter_mut().zip(way) {
+                *at -= way * depth * w;
             }
             moved += 1;
         }
@@ -163,8 +222,10 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// The surfaces of submesh `sub`: its triangles joined by positions (a UV seam splits a vertex
-/// but not the surface).
+/// The surfaces of submesh `sub`: its triangles joined where they share a place **and** its uv.
+/// The texture's islands are the layers: the mail and the undersleeve share places at the seams but
+/// not uvs there. Vertex numbers will not do: a mesh may store a point twice for its normals alone
+/// (a fold), and the refined meshes do so in other places than the file.
 pub fn layers_of(mesh: &Mesh, sub: usize) -> Vec<Layer> {
     let Some(range) = mesh.submeshes.get(sub) else {
         return Vec::new();
@@ -173,15 +234,20 @@ pub fn layers_of(mesh: &Mesh, sub: usize) -> Vec<Layer> {
         .indices
         .get(range.first_index..range.first_index + range.index_count)
         .unwrap_or(&[]);
-    // A vertex is its own weld point: the texture's islands are the layers (the mail and the
-    // undersleeve share positions at the seams but not vertices).
-    let quant = |v: u32| [i64::from(v), 0, 0];
+    let quant = |v: u32| {
+        let uv = mesh.vertices.get(v as usize)?.uv;
+        Some((
+            place_of(mesh, v)?,
+            uv.map(|c| (f64::from(c) * 1e4).round() as i64),
+        ))
+    };
     // Weld id of every vertex the submesh uses.
-    let mut weld: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+    let mut weld: BTreeMap<([i64; 3], [i64; 2]), usize> = BTreeMap::new();
     let mut weld_of: BTreeMap<u32, usize> = BTreeMap::new();
     for &i in indices {
+        let Some(key) = quant(i) else { continue };
         let n = weld.len();
-        let id = *weld.entry(quant(i)).or_insert(n);
+        let id = *weld.entry(key).or_insert(n);
         weld_of.insert(i, id);
     }
     let mut parent: Vec<usize> = (0..weld.len()).collect();
@@ -453,6 +519,63 @@ mod tests {
         assert_eq!(moved, 4);
         assert!((mesh.vertices[0].position[2] + 0.015).abs() < 1e-6);
         assert!((mesh.vertices[4].position[2] - 0.02).abs() < 1e-6);
+    }
+
+    /// Two arms with one texture: the names find both, however the mesh is stored. The left arm's
+    /// inner surface is split by a fold here and has the most triangles or not; it stays one layer,
+    /// and its copies sink together.
+    #[test]
+    fn a_layer_is_named_by_its_uv_whatever_its_number() {
+        let sheet = |x: f32, z: f32, uv: f32, split: bool, mesh: &mut Mesh| {
+            let base = mesh.vertices.len() as u32;
+            let at = |i: usize, j: usize, n: [f32; 3]| Vertex {
+                position: [x + i as f32, j as f32, z],
+                normal: n,
+                uv: [uv + 0.1 * i as f32, 0.1 * j as f32],
+            };
+            let up = [0.0, 0.0, 1.0];
+            let lean = [0.6, 0.0, 0.8];
+            // Two quads side by side over three columns; the middle one twice when `split`.
+            mesh.vertices
+                .extend([at(0, 0, up), at(1, 0, up), at(1, 1, up), at(0, 1, up)]);
+            mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + base));
+            let (b, c) = if split { (6, 7) } else { (1, 2) };
+            mesh.vertices.extend([at(2, 0, up), at(2, 1, up)]);
+            if split {
+                mesh.vertices.extend([at(1, 0, lean), at(1, 1, lean)]);
+            }
+            mesh.indices.extend([b, 4, 5, b, 5, c].map(|i| i + base));
+        };
+        let (inner, outer) = ([0.2, 0.0], [0.7, 0.0]);
+        for split in [false, true] {
+            let mut mesh = Mesh {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+                ..two_quads()
+            };
+            for x in [-5.0, 5.0] {
+                sheet(x, 0.02, 0.7, false, &mut mesh);
+                sheet(x, 0.0, 0.2, split && x < 0.0, &mut mesh);
+            }
+            mesh.submeshes[0].index_count = mesh.indices.len();
+            let layers = layers_of(&mesh, 0);
+            assert_eq!(layers.len(), 4);
+            let pairs = pairs_of(&mesh, &layers, &[(inner, outer)]);
+            assert_eq!(pairs.len(), 2);
+            for (pair, left) in pairs.iter().zip([true, false]) {
+                for (layer, z) in [(pair.0, 0.0), (pair.1, 0.02)] {
+                    for &v in &layers[layer].vertices {
+                        let p = mesh.vertices[v as usize].position;
+                        assert_eq!((p[0] < 0.0, p[2]), (left, z));
+                    }
+                }
+            }
+            sink(&mut mesh, 0, &pairs, 0.015);
+            let mut middle: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
+            middle.retain(|p| (p[0] + 4.0).abs() < 0.1 && p[1] == 0.0 && p[2] < 0.01);
+            assert_eq!(middle.len(), if split { 2 } else { 1 });
+            assert!(middle[0][2] < -0.01 && middle.iter().all(|p| *p == middle[0]));
+        }
     }
 
     #[test]

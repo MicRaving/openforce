@@ -31,6 +31,7 @@ use crate::modinfo::{self, FileConflict, Info, Stale};
 use crate::mods::{self, Library, ModRow};
 use crate::platform::{self, PickKind};
 use crate::queue::{ItemState, Queue};
+use crate::repo::{self, Repo};
 use crate::sources::{self, Asset};
 use crate::update::{self, Check, Release, UreqHttp};
 use crate::workshop::{self, Item, ItemKind, Scan};
@@ -245,6 +246,11 @@ pub struct Extras {
     workshop_loaded_for: String,
     workshop_line: String,
     scan_rx: Option<Receiver<Scan>>,
+    /// A row waits for Steam: its items are looked at again every few seconds.
+    steam_wait: bool,
+    steam_looked: Option<Instant>,
+    steam_rx: Option<Receiver<SteamItems>>,
+    steam_watch: crate::steampacks::Watch,
     /// The install's Steam app id (the Workshop folder is named after it).
     app_id: u32,
     /// What the page knows about each mod, by id (read on a worker).
@@ -267,9 +273,62 @@ pub struct Extras {
     scroll_to: Option<Page>,
     /// A capture run asked to run the queue as soon as the page is up.
     script_run: bool,
+    /// The mod browser's repository pages (MODREPO L4): the Mods section's tabs.
+    pub repo: Repo,
 }
 
+/// The OpenForce packs' Workshop items by row.
+type SteamItems = BTreeMap<Asset, Vec<crate::steampacks::Item>>;
+
+/// How often a waiting row looks at Steam's record.
+const STEAM_LOOK: Duration = Duration::from_secs(3);
+
 impl Extras {
+    /// A row waits for Steam to load its items (or none does any more).
+    pub fn wait_for_steam(&mut self, wait: bool) {
+        self.steam_wait = wait;
+    }
+
+    /// What was read of Steam's items may not hold any more (a pack from them was not placed): the
+    /// rows wait again until the next look, which is due at once.
+    pub fn steam_again(&mut self) {
+        use crate::steampacks::State;
+        let shown = self.found_override.steam.values_mut();
+        for item in self.found.steam.values_mut().chain(shown).flatten() {
+            if matches!(item.state, State::Ready { .. }) {
+                item.state = State::Loading { seen: 0 };
+            }
+        }
+        self.steam_looked = None;
+    }
+
+    /// Look at Steam's record again while a row waits. Only the packs' own items are read, on a
+    /// worker: the whole Workshop is the reload button's.
+    fn poll_steam(&mut self) {
+        if let Some(rx) = &self.steam_rx {
+            match rx.try_recv() {
+                Ok(mut items) => {
+                    self.steam_rx = None;
+                    self.steam_watch.mark(&mut items, Instant::now());
+                    self.found.steam = items;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.steam_rx = None,
+            }
+        }
+        let due = self.steam_looked.is_none_or(|t| t.elapsed() >= STEAM_LOOK);
+        if !self.steam_wait || !due || self.scan_rx.is_some() {
+            return;
+        }
+        self.steam_looked = Some(Instant::now());
+        let app = self.app_id.max(1);
+        let (tx, rx) = channel();
+        self.steam_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::steampacks::read_machine(app));
+        });
+    }
+
     /// The pages' state, the window opening at `page`. `check_update`: ask the release feed once
     /// (not in a capture or a test run). `feed`: the release feed (`--feed`, else the
     /// environment, else the GitHub latest release). `updates`: the folder the marker waits in
@@ -279,12 +338,16 @@ impl Extras {
         check_update: bool,
         feed: Option<String>,
         updates: Option<PathBuf>,
+        repo_options: repo::OpenOptions,
     ) -> Extras {
+        let mut repo = Repo::new();
+        repo.open(&repo_options);
         Extras {
             scroll_to: (page != Page::Install).then_some(page),
             update_checked: !check_update,
             feed: feed.unwrap_or_else(|| update::feed(None)),
             updates,
+            repo,
             ..Extras::default()
         }
     }
@@ -306,6 +369,15 @@ impl Extras {
         found.models = found.models.or_else(|| over.models.clone());
         found.soundtrack = found.soundtrack.or_else(|| over.soundtrack.clone());
         found
+            .steam
+            .extend(over.steam.iter().map(|(a, i)| (*a, i.clone())));
+        found
+    }
+
+    /// A test's Workshop items for a row.
+    #[cfg(test)]
+    pub fn pretend_steam(&mut self, asset: Asset, items: Vec<crate::steampacks::Item>) {
+        self.found_override.steam.insert(asset, items);
     }
 
     /// The import queue runs, or a mod is converting.
@@ -344,9 +416,11 @@ impl Extras {
             || self.import_pick.is_some()
             || self.watch_since.is_some()
             || self.scan_rx.is_some()
+            || self.steam_wait
             || self.info_rx.is_some()
             || self.conv.is_some()
             || self.queue.running()
+            || self.repo.busy()
             || !self.update_checked
     }
 
@@ -501,6 +575,7 @@ impl Extras {
                 self.workshop_scanned(&root, scan);
             }
         }
+        self.poll_steam();
         if let Some(rx) = &self.info_rx {
             if let Ok(infos) = rx.try_recv() {
                 self.info_rx = None;
@@ -858,6 +933,7 @@ impl Extras {
                 format!("{} subscribed item(s)", scan.items.len())
             };
         }
+        self.steam_watch.mark(&mut scan.packs, Instant::now());
         self.scan = scan;
         self.found = self.found_from_scan();
         // The reload button asks Steam for every title again; otherwise a title the cache does
@@ -894,6 +970,7 @@ impl Extras {
                 .map(|i| i.dir.clone()),
             soundtrack: by_id(hdassets::WORKSHOP_ITEM)
                 .or_else(|| hdassets::find_soundtrack(Some(self.app_id))),
+            steam: self.scan.packs.clone(),
             ..sources::Found::default()
         }
     }
@@ -1038,6 +1115,13 @@ impl Extras {
             self.reload_library(location);
         }
         let root = PathBuf::from(location.trim());
+        // The repository pages' tab row (MODREPO L4): Installed is today's list below.
+        self.repo.ensure_loaded(location);
+        self.repo.tabs_ui(ui);
+        let _ = self.repo.body_ui(ui, location);
+        if self.repo.tab != repo::Tab::Installed {
+            return;
+        }
         let busy = self.queue.running();
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -1346,6 +1430,13 @@ impl Extras {
                         format!("{title} {}", row.version)
                     };
                     ui.label(egui::RichText::new(label).strong());
+                    if row.legacy {
+                        ui.label(
+                            egui::RichText::new("not converted")
+                                .small()
+                                .color(egui::Color32::from_rgb(214, 160, 60)),
+                        );
+                    }
                     if let Some(info) = &info {
                         ui.label(egui::RichText::new(info.kind.label()).weak());
                         badge(ui, info);
@@ -1381,6 +1472,17 @@ impl Extras {
                 .clicked()
                 {
                     *action = Some((i, RowAction::Remove));
+                }
+                if row.legacy
+                    && ui
+                        .button("Convert")
+                        .on_hover_text(
+                            "Import this folder into a package (HD textures, faster loading); \
+                             the folder itself is left as it is",
+                        )
+                        .clicked()
+                {
+                    *action = Some((i, RowAction::Convert));
                 }
                 if ui
                     .add_enabled(i + 1 < count, egui::Button::new("v"))
@@ -1505,6 +1607,31 @@ impl Extras {
     }
 
     fn apply_row_action(&mut self, root: &Path, location: &str, index: usize, action: RowAction) {
+        // Convert is the existing import of that folder: the queue converts it into a package of
+        // the same id (MOD-02-51), which then beats the legacy folder. Handled before the
+        // library borrow, because queueing touches the browser too.
+        if let RowAction::Convert = action {
+            if let Some(row) = self
+                .library
+                .as_ref()
+                .and_then(|l| l.rows.get(index))
+                .cloned()
+            {
+                let path = if Path::new(&row.path).is_absolute() {
+                    PathBuf::from(&row.path)
+                } else {
+                    root.join(&row.path)
+                };
+                // The folder's own name is the hint: it carries the version, so the package
+                // gets the same id and version as the legacy folder (MOD-02-51).
+                let hint = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| row.id.clone());
+                self.queue_add(path, hint.clone(), hint);
+            }
+            return;
+        }
         let Some(lib) = &mut self.library else {
             return;
         };
@@ -1561,6 +1688,7 @@ impl Extras {
                 self.confirm_remove = Some(row.id.clone());
             }
             RowAction::KeepIt => self.confirm_remove = None,
+            RowAction::Convert => {}
         }
         if save {
             self.mods_line = match lib.save() {
@@ -1722,6 +1850,8 @@ enum RowAction {
     OpenFolder,
     Remove,
     KeepIt,
+    /// Convert a legacy folder into a package (the existing import).
+    Convert,
 }
 
 fn verdict_color(verdict: Verdict) -> egui::Color32 {

@@ -780,6 +780,530 @@ pub fn cmd_pack_patch(_ctx: &Context, params: &Value) -> R<Value> {
     }))
 }
 
+/// The archive a pack command works on, or why the call named none.
+fn pack_file(params: &Value, cmd: &str) -> R<PathBuf> {
+    let pack = params
+        .get("pack")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| schema(format!("{cmd}: name the archive with \"pack\"")))?;
+    if !pack.is_file() {
+        return Err(schema(format!("{cmd}: {} is not a file", pack.display())));
+    }
+    Ok(pack)
+}
+
+fn open_pack(pack: &Path, cmd: &str) -> R<sf_pack::Archive> {
+    sf_pack::Archive::open(pack).map_err(|e| {
+        Error::new(ErrorKind::Io)
+            .context(format!("{cmd}: {}", pack.display()))
+            .context(e.to_string())
+    })
+}
+
+fn compression_word(compression: sf_pack::Compression) -> &'static str {
+    match compression {
+        sf_pack::Compression::Stored => "stored",
+        sf_pack::Compression::Zstd => "zstd",
+    }
+}
+
+fn patch_outcome(
+    pack: &Path,
+    target: &Path,
+    report: &sf_pack::PatchReport,
+    started: Instant,
+) -> Value {
+    let mib = |b: u64| (b as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+    json!({
+        "pack": pack.display().to_string(),
+        "out": target.display().to_string(),
+        "entries": report.entries,
+        "removed": report.removed,
+        "replaced": report.replaced,
+        "added": report.added,
+        "missing": report.missing,
+        "archive_mib": mib(report.archive_bytes),
+        "copied_mib": mib(report.copied_bytes),
+        "written_mib": mib(report.written_bytes),
+        "verified_entries": report.verified_entries,
+        "verified_mib": mib(report.verified_bytes),
+        "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+    })
+}
+
+/// `pack.list`: every entry of an archive — name, compression, sizes and the crc32 a read is
+/// checked against — newest layout first in the report, `zip_readable` saying whether a ZIP
+/// reader finds a central directory at the file's end (`docs/FORMATS.md` §7A). `prefix` keeps
+/// only the entries under it.
+pub fn cmd_pack_list(_ctx: &Context, params: &Value) -> R<Value> {
+    let pack = pack_file(params, "pack.list")?;
+    let prefix = params
+        .get("prefix")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let archive = open_pack(&pack, "pack.list")?;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut original = 0u64;
+    let mut stored = 0u64;
+    for entry in archive.entries() {
+        if !prefix.is_empty() && !entry.name.starts_with(&prefix) {
+            continue;
+        }
+        original = original.saturating_add(entry.original_size);
+        stored = stored.saturating_add(entry.stored_size);
+        rows.push(json!({
+            "name": entry.name,
+            "compression": compression_word(entry.compression),
+            "original_bytes": entry.original_size,
+            "stored_bytes": entry.stored_size,
+            "crc32": format!("{:08x}", entry.crc32),
+        }));
+    }
+    Ok(json!({
+        "pack": pack.display().to_string(),
+        "entries": rows,
+        "count": rows.len(),
+        "archive_entries": archive.entries().len(),
+        "original_bytes": original,
+        "stored_bytes": stored,
+        "file_bytes": archive.file_len(),
+        "zip_readable": sf_pack::file_has_zip_directory(&pack),
+    }))
+}
+
+/// `pack.verify`: open the pack and read every entry back through its crc32 (the check the
+/// game itself makes per read), then — with `require_zip` — require the ZIP side a ZIP reader
+/// finds to list the same entries at the same sizes. A legacy pack with no ZIP directory
+/// verifies as an OFPACK and reports `zip_readable: false`.
+pub fn cmd_pack_verify(_ctx: &Context, params: &Value) -> R<Value> {
+    let pack = pack_file(params, "pack.verify")?;
+    let archive = open_pack(&pack, "pack.verify")?;
+    let require_zip = params.get("require_zip").and_then(Value::as_bool) == Some(true);
+    let mut verified: u64 = 0;
+    {
+        let mut reader = archive.open_reader().map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.verify: {}", pack.display()))
+                .context(e.to_string())
+        })?;
+        for entry in archive.entries() {
+            let bytes = reader.read(&entry.name).map_err(|e| {
+                Error::new(ErrorKind::Io)
+                    .context(format!("pack.verify: {}: {}", pack.display(), entry.name))
+                    .context(e.to_string())
+            })?;
+            verified = verified.saturating_add(bytes.len() as u64);
+        }
+    }
+    let zip_readable = sf_pack::file_has_zip_directory(&pack);
+    let mut zip_entries = 0usize;
+    if zip_readable {
+        let mut zip = sf_pack::zip::Zip::open(&pack).map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.verify: ZIP directory of {}", pack.display()))
+                .context(e.to_string())
+        })?;
+        zip_entries = zip.members.len();
+        let agree = zip.members.len() == archive.entries().len()
+            && zip
+                .members
+                .iter()
+                .zip(archive.entries())
+                .all(|(member, entry)| {
+                    member.name == entry.name && member.size == entry.original_size
+                });
+        if !agree {
+            return Err(Error::new(ErrorKind::Parse).context(format!(
+                "pack.verify: {}: the ZIP directory does not list the entries the OFPACK index does",
+                pack.display()
+            )));
+        }
+        // One zstd member through the ZIP reader, as a ZIP reader would read it.
+        if let Some(member) = zip.members.iter().find(|m| m.method == 93).cloned() {
+            let bytes = zip.read(&member).map_err(|e| {
+                Error::new(ErrorKind::Io)
+                    .context(format!("pack.verify: ZIP read of {}", member.name))
+                    .context(e.to_string())
+            })?;
+            if bytes.len() as u64 != member.size {
+                return Err(Error::new(ErrorKind::Parse).context(format!(
+                    "pack.verify: ZIP read of {} disagrees with its recorded size",
+                    member.name
+                )));
+            }
+        }
+    } else if require_zip {
+        return Err(schema(format!(
+            "pack.verify: {} has no ZIP directory (a pack written before the ZIP side, or a truncated trailer); repack or patch it to gain one",
+            pack.display()
+        )));
+    }
+    Ok(json!({
+        "pack": pack.display().to_string(),
+        "entries": archive.entries().len(),
+        "original_bytes": archive.original_bytes(),
+        "stored_bytes": archive.stored_bytes(),
+        "file_bytes": archive.file_len(),
+        "verified_bytes": verified,
+        "zip_readable": zip_readable,
+        "zip_entries": zip_entries,
+    }))
+}
+
+/// `pack.extract`: write entries of a pack (all of them, or the `entries` named) under `out`,
+/// keeping their archive names as paths. Every destination is checked before the first file is
+/// written, and an existing file is refused unless `overwrite` is true.
+pub fn cmd_pack_extract(_ctx: &Context, params: &Value) -> R<Value> {
+    let pack = pack_file(params, "pack.extract")?;
+    let out = params
+        .get("out")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| schema("pack.extract: name the folder to extract into with \"out\""))?;
+    let overwrite = params.get("overwrite").and_then(Value::as_bool) == Some(true);
+    let archive = open_pack(&pack, "pack.extract")?;
+    let wanted: Option<Vec<String>> = match params.get("entries") {
+        Some(list) => {
+            let list = list
+                .as_array()
+                .ok_or_else(|| schema("pack.extract: \"entries\" is a list of entry names"))?;
+            let mut names: Vec<String> = Vec::with_capacity(list.len());
+            for item in list {
+                names.push(
+                    item.as_str()
+                        .ok_or_else(|| schema("pack.extract: every entry is a name"))?
+                        .to_string(),
+                );
+            }
+            Some(names)
+        }
+        None => None,
+    };
+    let chosen: Vec<sf_pack::ArchiveEntry> = match &wanted {
+        Some(names) => {
+            let mut picked = Vec::with_capacity(names.len());
+            for name in names {
+                match archive.entry(name) {
+                    Some(entry) => picked.push(entry.clone()),
+                    None => {
+                        return Err(Error::new(ErrorKind::Io).context(format!(
+                            "pack.extract: {} holds no entry '{name}'",
+                            pack.display()
+                        )));
+                    }
+                }
+            }
+            picked
+        }
+        None => archive.entries().to_vec(),
+    };
+    // Every destination first: inside `out`, and not already there (unless overwrite).
+    let mut jobs: Vec<(sf_pack::ArchiveEntry, PathBuf)> = Vec::with_capacity(chosen.len());
+    for entry in &chosen {
+        let mut dest = out.clone();
+        for part in entry.name.split('/') {
+            if part.is_empty() || part == "." || part == ".." {
+                return Err(schema(format!(
+                    "pack.extract: entry '{}' is not a safe path",
+                    entry.name
+                )));
+            }
+            dest.push(part);
+        }
+        if dest.exists() && !overwrite {
+            return Err(schema(format!(
+                "pack.extract: {} already exists (set \"overwrite\": true to replace it)",
+                dest.display()
+            )));
+        }
+        jobs.push((entry.clone(), dest));
+    }
+    let mut extracted: Vec<String> = Vec::with_capacity(jobs.len());
+    let mut bytes = 0u64;
+    let mut reader = archive.open_reader().map_err(|e| {
+        Error::new(ErrorKind::Io)
+            .context(format!("pack.extract: {}", pack.display()))
+            .context(e.to_string())
+    })?;
+    for (entry, dest) in &jobs {
+        let data = reader.read(&entry.name).map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.extract: {}: {}", pack.display(), entry.name))
+                .context(e.to_string())
+        })?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(io("pack.extract: create the folder"))?;
+        }
+        std::fs::write(dest, &data).map_err(io("pack.extract: write the entry"))?;
+        bytes = bytes.saturating_add(data.len() as u64);
+        extracted.push(entry.name.clone());
+    }
+    Ok(json!({
+        "pack": pack.display().to_string(),
+        "out": out.display().to_string(),
+        "extracted": extracted,
+        "count": jobs.len(),
+        "bytes": bytes,
+    }))
+}
+
+/// `pack.add`: write entries into a pack from files (`files`: {\"name\",\"file\"} objects), the
+/// add-or-replace half of `pack.patch` on its own. The result is verified entry by entry and a
+/// temporary beside the target is renamed over it only then; `out` writes a patched copy.
+pub fn cmd_pack_add(_ctx: &Context, params: &Value) -> R<Value> {
+    let pack = pack_file(params, "pack.add")?;
+    let files = params
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            schema("pack.add: \"files\" is a list of {\"name\": ..., \"file\": ...} objects")
+        })?;
+    if files.is_empty() {
+        return Err(schema(
+            "pack.add: name at least one file to add with \"files\"",
+        ));
+    }
+    let mut plan = sf_pack::PatchPlan::new();
+    for item in files {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| schema("pack.add: every file needs \"name\", the entry it writes"))?;
+        let file = item
+            .get("file")
+            .and_then(Value::as_str)
+            .ok_or_else(|| schema("pack.add: every file needs \"file\", the bytes it writes"))?;
+        plan.replace(name, file);
+    }
+    let out = params.get("out").and_then(Value::as_str).map(PathBuf::from);
+    let started = Instant::now();
+    let report =
+        sf_pack::patch_archive(&pack, &plan, out.as_deref(), &mut |_| true).map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.add: {}", pack.display()))
+                .context(e.to_string())
+        })?;
+    Ok(patch_outcome(
+        &pack,
+        out.as_ref().unwrap_or(&pack),
+        &report,
+        started,
+    ))
+}
+
+/// `pack.remove`: drop entries from a pack (the remove half of `pack.patch` on its own). The
+/// result is verified entry by entry and a temporary beside the target is renamed over it only
+/// then; `out` writes a patched copy, `allow_missing` reports an absent name instead of
+/// refusing it.
+pub fn cmd_pack_remove(_ctx: &Context, params: &Value) -> R<Value> {
+    let pack = pack_file(params, "pack.remove")?;
+    let remove = params
+        .get("remove")
+        .and_then(Value::as_array)
+        .ok_or_else(|| schema("pack.remove: \"remove\" is a list of archive entry names"))?;
+    if remove.is_empty() {
+        return Err(schema("pack.remove: name at least one entry to remove"));
+    }
+    let mut plan = sf_pack::PatchPlan::new();
+    for item in remove {
+        let name = item.as_str().ok_or_else(|| {
+            schema("pack.remove: every \"remove\" entry is an archive entry name")
+        })?;
+        plan.remove(name);
+    }
+    plan.allow_missing = params.get("allow_missing").and_then(Value::as_bool) == Some(true);
+    let out = params.get("out").and_then(Value::as_str).map(PathBuf::from);
+    let started = Instant::now();
+    let report =
+        sf_pack::patch_archive(&pack, &plan, out.as_deref(), &mut |_| true).map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.remove: {}", pack.display()))
+                .context(e.to_string())
+        })?;
+    Ok(patch_outcome(
+        &pack,
+        out.as_ref().unwrap_or(&pack),
+        &report,
+        started,
+    ))
+}
+
+/// `pack.export-zip`: a plain ZIP of a pack's entries for readers that know neither OFPACK nor
+/// zstd-in-ZIP — stored entries as stored, zstd entries inflated and deflated. Written to a
+/// temporary beside `out` and renamed over it. For a pack the current writers wrote this is a
+/// conversion of convenience (the pack itself already opens in 7-Zip); for a legacy pack it is
+/// the way in.
+pub fn cmd_pack_export_zip(_ctx: &Context, params: &Value) -> R<Value> {
+    use std::io::Write as _;
+    let pack = pack_file(params, "pack.export-zip")?;
+    let out = params
+        .get("out")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| schema("pack.export-zip: name the ZIP to write with \"out\""))?;
+    let archive = open_pack(&pack, "pack.export-zip")?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(io("pack.export-zip: create the folder"))?;
+    }
+    let temp = out.with_extension("zip.tmp");
+    let _ = std::fs::remove_file(&temp);
+    let result = (|| -> R<u64> {
+        let file = std::fs::File::create(&temp).map_err(io("pack.export-zip: create the ZIP"))?;
+        let mut writer = sf_pack::ZipWriter::new(std::io::BufWriter::new(file));
+        let mut reader = archive.open_reader().map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.export-zip: {}", pack.display()))
+                .context(e.to_string())
+        })?;
+        for entry in archive.entries() {
+            let original = reader.read(&entry.name).map_err(|e| {
+                Error::new(ErrorKind::Io)
+                    .context(format!(
+                        "pack.export-zip: {}: {}",
+                        pack.display(),
+                        entry.name
+                    ))
+                    .context(e.to_string())
+            })?;
+            let (method, payload): (u16, Vec<u8>) = match entry.compression {
+                sf_pack::Compression::Stored => (sf_pack::polyglot::METHOD_STORED, original),
+                sf_pack::Compression::Zstd => {
+                    let mut enc = flate2::write::DeflateEncoder::new(
+                        Vec::new(),
+                        flate2::Compression::default(),
+                    );
+                    enc.write_all(&original)
+                        .map_err(io("pack.export-zip: deflate"))?;
+                    let deflated = enc.finish().map_err(io("pack.export-zip: deflate"))?;
+                    (sf_pack::polyglot::METHOD_DEFLATE, deflated)
+                }
+            };
+            writer
+                .entry(
+                    &entry.name,
+                    method,
+                    entry.crc32,
+                    entry.original_size,
+                    &payload,
+                )
+                .map_err(|e| {
+                    Error::new(ErrorKind::Io)
+                        .context(format!("pack.export-zip: {}", out.display()))
+                        .context(e.to_string())
+                })?;
+        }
+        writer.finish().map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("pack.export-zip: {}", out.display()))
+                .context(e.to_string())
+        })?;
+        std::fs::metadata(&temp)
+            .map(|m| m.len())
+            .map_err(io("pack.export-zip: stat the ZIP"))
+    })();
+    let zip_bytes = match result {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+    };
+    std::fs::rename(&temp, &out).map_err(io("pack.export-zip: replace the ZIP"))?;
+    Ok(json!({
+        "pack": pack.display().to_string(),
+        "out": out.display().to_string(),
+        "entries": archive.entries().len(),
+        "original_bytes": archive.original_bytes(),
+        "zip_bytes": zip_bytes,
+    }))
+}
+
+/// `pack.from-zip`: an ordinary ZIP (stored, deflate or zstd members) packed as an `.ofpak`,
+/// optionally under a `prefix` (`textures_hd/`). The in-memory packer's form: a mod-sized
+/// archive, written to a temporary beside `out` and renamed over it.
+pub fn cmd_pack_from_zip(_ctx: &Context, params: &Value) -> R<Value> {
+    let zip_path = params
+        .get("zip")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| schema("pack.from-zip: name the ZIP to pack with \"zip\""))?;
+    if !zip_path.is_file() {
+        return Err(schema(format!(
+            "pack.from-zip: {} is not a file",
+            zip_path.display()
+        )));
+    }
+    let out = params
+        .get("out")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| schema("pack.from-zip: name the .ofpak to write with \"out\""))?;
+    let prefix = params
+        .get("prefix")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim_end_matches(['/', '\\'])
+        .to_ascii_lowercase();
+    let mut zip = sf_pack::zip::Zip::open(&zip_path).map_err(|e| {
+        Error::new(ErrorKind::Io)
+            .context(format!("pack.from-zip: {}", zip_path.display()))
+            .context(e.to_string())
+    })?;
+    let members = zip.members.clone();
+    let mut writer = PackWriter::new();
+    let mut original: u64 = 0;
+    for member in &members {
+        if member.is_dir() {
+            continue;
+        }
+        let Some(name) = sf_pack::format::normalise_name(&member.name) else {
+            return Err(schema(format!(
+                "pack.from-zip: '{}' names no entry",
+                member.name
+            )));
+        };
+        let full = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let bytes = zip.read(member).map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!(
+                    "pack.from-zip: {}: {}",
+                    zip_path.display(),
+                    member.name
+                ))
+                .context(e.to_string())
+        })?;
+        original = original.saturating_add(bytes.len() as u64);
+        writer.add(EntryInput::new(full, bytes));
+    }
+    let entries = writer.len();
+    let archive = writer.finish().map_err(|e| {
+        Error::new(ErrorKind::Io)
+            .context("pack.from-zip: the archive could not be built")
+            .context(e.to_string())
+    })?;
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).map_err(io("pack.from-zip: create the folder"))?;
+    }
+    let temp = out.with_extension("ofpak.tmp");
+    std::fs::write(&temp, &archive).map_err(io("pack.from-zip: write the archive"))?;
+    std::fs::rename(&temp, &out).map_err(io("pack.from-zip: replace the archive"))?;
+    Ok(json!({
+        "zip": zip_path.display().to_string(),
+        "out": out.display().to_string(),
+        "prefix": prefix,
+        "entries": entries,
+        "original_bytes": original,
+        "archive_bytes": archive.len(),
+        "zip_readable": true,
+    }))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -841,6 +1365,7 @@ mod tests {
                 indices: (1..n - 1).flat_map(|i| [0, i, i + 1]).collect(),
                 texture: None,
                 skin: None,
+                file: None,
             }],
             bones: Vec::new(),
             bounds: ([0.0; 3], [n as f32 - 1.0, 1.0, 0.0]),
@@ -1116,6 +1641,197 @@ mod tests {
         let twin = read_ofm(&pack.read("models_hd/house.ofm").unwrap()).unwrap();
         assert_eq!(twin.submeshes[0].vertices.len(), 9);
         assert!(pack.entry("models_hd/barn.ofm").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn sample_pack(root: &Path, name: &str) -> PathBuf {
+        let mut writer = sf_pack::PackWriter::new();
+        writer.add(sf_pack::EntryInput::new(
+            "textures_hd/a.ktx2",
+            vec![1u8; 2048],
+        ));
+        writer.add(sf_pack::EntryInput::new(
+            "script/notes.lua",
+            b"local answer = 42\n".repeat(64),
+        ));
+        let pack = root.join(name);
+        std::fs::write(&pack, writer.finish().unwrap()).unwrap();
+        pack
+    }
+
+    #[test]
+    fn pack_list_verify_extract_add_remove_and_zip_conversion() {
+        let root = std::env::temp_dir().join(format!("of-pack-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pack = sample_pack(&root, "tools.ofpak");
+        let ctx = Context::new_cli(&root);
+
+        let listed = cmd_pack_list(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "prefix": "script/"}),
+        )
+        .unwrap();
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["entries"][0]["name"], "script/notes.lua");
+        assert_eq!(listed["entries"][0]["compression"], "zstd");
+        assert_eq!(listed["zip_readable"], true);
+
+        let verified = cmd_pack_verify(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "require_zip": true}),
+        )
+        .unwrap();
+        assert_eq!(verified["entries"], 2);
+        assert_eq!(verified["zip_entries"], 2);
+
+        let out = root.join("extracted");
+        let extracted = cmd_pack_extract(
+            &ctx,
+            &json!({
+                "pack": pack.to_string_lossy(),
+                "out": out.to_string_lossy(),
+                "entries": ["script/notes.lua"],
+            }),
+        )
+        .unwrap();
+        assert_eq!(extracted["count"], 1);
+        assert_eq!(
+            std::fs::read(out.join("script/notes.lua")).unwrap(),
+            b"local answer = 42\n".repeat(64)
+        );
+        // A second extract over the same file refuses; with overwrite it writes.
+        assert!(cmd_pack_extract(
+            &ctx,
+            &json!({
+                "pack": pack.to_string_lossy(),
+                "out": out.to_string_lossy(),
+                "entries": ["script/notes.lua"],
+            })
+        )
+        .is_err());
+        assert!(cmd_pack_extract(
+            &ctx,
+            &json!({
+                "pack": pack.to_string_lossy(),
+                "out": out.to_string_lossy(),
+                "entries": ["script/notes.lua"],
+                "overwrite": true,
+            })
+        )
+        .is_ok());
+
+        // Add a new entry and remove the texture: two commands, one verified pack each time.
+        std::fs::write(root.join("extra.txt"), b"an added entry ".repeat(10)).unwrap();
+        let added = cmd_pack_add(
+            &ctx,
+            &json!({
+                "pack": pack.to_string_lossy(),
+                "files": [{"name": "data/extra.txt", "file": root.join("extra.txt").to_string_lossy()}],
+            }),
+        )
+        .unwrap();
+        assert_eq!(added["added"], 1);
+        let removed = cmd_pack_remove(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "remove": ["textures_hd/a.ktx2"]}),
+        )
+        .unwrap();
+        assert_eq!(removed["removed"], 1);
+        assert_eq!(removed["entries"], 2);
+
+        // Export to a plain ZIP: the deflated Lua reads back, and packing that ZIP again
+        // gives the same entries in an OFPACK.
+        let zip_out = root.join("tools.zip");
+        let exported = cmd_pack_export_zip(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "out": zip_out.to_string_lossy()}),
+        )
+        .unwrap();
+        assert_eq!(exported["entries"], 2);
+        let mut plain = sf_pack::zip::Zip::open(&zip_out).unwrap();
+        let members = plain.members.clone();
+        assert_eq!(members.len(), 2);
+        assert!(
+            members.iter().all(|m| m.method == 8),
+            "exported entries are deflated"
+        );
+        let notes = members
+            .iter()
+            .find(|m| m.name == "script/notes.lua")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            plain.read(&notes).unwrap(),
+            b"local answer = 42\n".repeat(64)
+        );
+
+        let repacked = root.join("repacked.ofpak");
+        let imported = cmd_pack_from_zip(
+            &ctx,
+            &json!({"zip": zip_out.to_string_lossy(), "out": repacked.to_string_lossy()}),
+        )
+        .unwrap();
+        assert_eq!(imported["entries"], 2);
+        let archive = sf_pack::Archive::open(&repacked).unwrap();
+        assert_eq!(
+            archive.read("script/notes.lua").unwrap(),
+            b"local answer = 42\n".repeat(64)
+        );
+        assert_eq!(
+            archive.read("data/extra.txt").unwrap(),
+            b"an added entry ".repeat(10)
+        );
+        assert!(sf_pack::file_has_zip_directory(&repacked));
+
+        // A damaged payload fails the verify, naming the entry.
+        let damaged = root.join("damaged.ofpak");
+        let mut bytes = std::fs::read(&pack).unwrap();
+        let entry = sf_pack::Archive::open(&pack)
+            .unwrap()
+            .entry("script/notes.lua")
+            .unwrap()
+            .clone();
+        let at = entry.payload_offset as usize;
+        bytes[at] ^= 0xFF;
+        std::fs::write(&damaged, &bytes).unwrap();
+        assert!(cmd_pack_verify(&ctx, &json!({"pack": damaged.to_string_lossy()})).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_legacy_pack_without_a_zip_side_verifies_and_exports() {
+        let root = std::env::temp_dir().join(format!("of-pack-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let pack = sample_pack(&root, "legacy.ofpak");
+        // Cut the ZIP trailer: the pack a writer from before the ZIP side produced.
+        let archive = sf_pack::Archive::open(&pack).unwrap();
+        let last = archive.entries().last().unwrap();
+        let payload_end = (last.payload_offset + last.stored_size) as usize;
+        drop(archive);
+        let bytes = std::fs::read(&pack).unwrap();
+        std::fs::write(&pack, &bytes[..payload_end]).unwrap();
+        assert!(!sf_pack::file_has_zip_directory(&pack));
+        let ctx = Context::new_cli(&root);
+        let verified = cmd_pack_verify(&ctx, &json!({"pack": pack.to_string_lossy()})).unwrap();
+        assert_eq!(verified["zip_readable"], false);
+        assert_eq!(verified["entries"], 2);
+        assert!(cmd_pack_verify(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "require_zip": true})
+        )
+        .is_err());
+        let zip_out = root.join("legacy.zip");
+        cmd_pack_export_zip(
+            &ctx,
+            &json!({"pack": pack.to_string_lossy(), "out": zip_out.to_string_lossy()}),
+        )
+        .unwrap();
+        let mut plain = sf_pack::zip::Zip::open(&zip_out).unwrap();
+        assert_eq!(plain.members.len(), 2);
+        let members = plain.members.clone();
+        assert_eq!(plain.read(&members[0]).unwrap().len(), 1152);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

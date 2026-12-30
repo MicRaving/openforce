@@ -8,7 +8,8 @@
 # left click centres the camera on it, a press on one place released over another moves the plan,
 # the pointer over a place rings its ghost or site on the map, the race button counts the queued
 # plans and the waiting plans are the player's own marks on the minimap. The queue is kept in a
-# save (the application's record, version 2) and per map across a portal.
+# save (the application's record, version 2); leaving a map drops it with the map's base
+# (CAMPAIGN-01-24), so a revisit starts empty.
 #
 # Route: the owner's own Eloni save (Mike~002_eloni), the same fixture buildq20_queue_plans uses.
 # A machine without the owner's save skips the run (SKIP, not FAIL).
@@ -21,7 +22,9 @@ set save_fixture target/fix20-save/owner_eloni
 wait_until phase == MainMenu within 120s
 load Mike~002_eloni
 wait_until phase == InGame within 600s
-wait 3s
+# Almost still from the load: the front plan starts as soon as a worker is free (UI-01-184), and
+# the queue row, its drag and its save are exercised while the fixture's workers are still busy.
+speed 0.1
 setup peace
 expect map.stem == 002_eloni
 
@@ -31,8 +34,6 @@ wait 10f
 click buildmenu 13
 wait 10f
 pan_to monument
-wait 1s
-speed 0.1
 keydown shift
 click site 13
 wait 10f
@@ -95,10 +96,7 @@ capture 04b_monument_selected_menu_kept
 
 # A left click centres the camera on the plan's ghost.
 view off
-pan_to hero
-wait 1s
 click buildqueue 0
-wait 1s
 capture 05_centred_on_ghost
 
 # The queue is kept in a save: quicksave, load, same plans in the same order.
@@ -107,7 +105,6 @@ quicksave
 wait 2s
 load quick
 wait_until phase == InGame within 600s
-wait 3s
 setup peace
 expect rts.build_queue == %Q
 expect rts.plan_ghosts == 2
@@ -143,14 +140,14 @@ expect rts.build_menu.queue != %BEFORE
 expect rts.build_menu.queue_len == 1
 capture 09_site_cancelled
 
-# The queue per map across a portal (Eloni -> Liannon -> Eloni, the owner's route, log 174055): a
-# plan queued on Eloni waits there while the player is on Liannon (where the queue is empty and
-# the minimap has no plan mark) and is back, with its ghost, when the player returns. The
-# hero's walk to the portal is ordered first: with plans waiting a right click in the world takes
-# a plan back (RTS-01-104), so the order goes before the plan. The hero stands 30 cells off, on a
-# cell of the portal's walk sector (20): (335,48) has no sector, and a walk needs the target in
-# the walker's sector (PATH-01-12, 0x00722180), so the order ended in "no way". A nearer cell
-# lets the hero arrive while the view is still on its way to the monument to queue the plans.
+# A map change (Eloni -> Liannon -> Eloni, the owner's route, log 174055): leaving Eloni drops
+# its build queue with the base (CAMPAIGN-01-24), so the queue is empty on Liannon and stays
+# empty on the revisit; no plan mark is left on the minimap. The hero's walk to the portal is
+# ordered first: with plans waiting a right click in the world takes a plan back (RTS-01-104),
+# so the order goes before the plan. The hero stands 30 cells off, on a cell of the portal's
+# walk sector (20): (335,48) has no sector, and a walk needs the target in the walker's sector
+# (PATH-01-12, 0x00722180), so the order ended in "no way". A nearer cell lets the hero arrive
+# while the view is still on its way to the monument to queue the plans.
 setup hero_at 338 62
 wait 1s
 setup select_hero
@@ -172,10 +169,9 @@ keyup shift
 print rts.build_queue
 print rts.build_menu.queue
 expect rts.build_queue.len >= 1
-# The front place is the started site: its progress as the hero leaves is what the return must keep.
+# The front place is the started site; the queue is in place before the player leaves the map.
 expect rts.build_menu.queue.0.state == building
 expect rts.build_menu.queue.0.progress >= 1
-keep SITE rts.build_menu.queue.0.progress
 speed 6
 wait_until phase == Loading within 600s
 wait_until phase == InGame within 600s
@@ -197,19 +193,10 @@ wait_until phase == Loading within 600s
 wait_until phase == InGame within 600s
 wait 3s
 expect map.stem == 002_eloni
-# The queue went on after the return (free workers start the front plans), nothing was lost: all
-# four places are there, the old site first with its progress, the last plan still waiting. The
-# site's progress is builder-ticks (construction.rs: one `build_up` per 7.6-tick stroke per
-# builder), so no fixed number holds 3 s after the load (20 once, 13 in the 0.2.0 run): the site
-# is compared with what it had when the hero left (a reset site would read near 0), and then
-# the old threshold is waited for, which proves the work goes on.
-expect rts.build_menu.queue_len == 4
-expect rts.build_menu.queue.0.progress >= %SITE
-expect rts.build_menu.queue.3.state == waiting
-expect rts.build_queue.len >= 1
-expect minimap.plan_marks >= 1
-wait_until rts.build_menu.queue.0.progress >= 20 within 120s
-click hud BuildMenu
-wait 10f
-print rts.build_menu.queue
-capture 11_eloni_plan_kept
+# Leaving the map took the queue and the base with it (CAMPAIGN-01-24): the revisit starts
+# empty and the minimap keeps no plan mark.
+expect rts.build_menu.queue_len == 0
+expect rts.build_queue == []
+expect rts.plan_ghosts == 0
+expect minimap.plan_marks == 0
+capture 11_eloni_return_empty

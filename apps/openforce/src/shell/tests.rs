@@ -48,12 +48,14 @@ pub(crate) fn created_hero(
 /// save folder) to answer.
 pub(crate) fn bare_shell(save_dir: Option<PathBuf>) -> Shell {
     Shell::new(ShellOptions {
+        start_map: None,
         install: PathBuf::from("nowhere"),
         campaign_dir: None,
         corpus: None,
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -230,12 +232,14 @@ fn a_text_language_change_restarts_the_screen_warmer() {
         return;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -386,6 +390,79 @@ fn the_slot_picks_the_start_map() {
     }
 }
 
+/// The game kind a map file starts as, from its folder: a free-game map is the free game, the
+/// addon campaign folders their slots, anything else (the base campaign, a project's map) the
+/// first campaign. `--start-map` takes it so a skirmish map starts as the free game does.
+#[test]
+fn the_map_folder_names_the_game_kind() {
+    let kinds = [
+        ("map/campaign/000_Greyfell.map", GameType::OrderOfDawn),
+        (
+            "map/campaign2/P101_Mirraw_Thur.map",
+            GameType::BreathOfWinter,
+        ),
+        (
+            "map/campaign3/P201_Blackwater_Coast.map",
+            GameType::ShadowOfThePhoenix,
+        ),
+        ("map/lanfreegame/Coop_08_light.map", GameType::FreeGame),
+        (
+            "D:\\inst\\MAP\\LanFreeGame\\Coop_08_light.MAP",
+            GameType::FreeGame,
+        ),
+        ("D:\\project\\maps\\my_map.map", GameType::OrderOfDawn),
+    ];
+    for (path, expected) in kinds {
+        assert_eq!(
+            GameType::from_map_path(std::path::Path::new(path)),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// `--start-map` starts the full game's load on the map at once (`Shell::start_full_game`): the
+/// phase is Loading with that map, the game kind from its folder, and the default avatar for a
+/// campaign map - a free-game map takes the free game's ready-made hero instead. A missing map
+/// is refused before anything starts.
+#[test]
+fn start_map_starts_the_full_games_load() {
+    let base = std::env::temp_dir().join(format!("openforce-startmap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("map/campaign2")).unwrap();
+    std::fs::create_dir_all(base.join("map/lanfreegame")).unwrap();
+    let campaign = base.join("map/campaign2/P101_Mirraw_Thur.map");
+    std::fs::write(&campaign, b"map").unwrap();
+    let free = base.join("map/lanfreegame/Coop_08_light.map");
+    std::fs::write(&free, b"map").unwrap();
+
+    let mut shell = bare_shell(None);
+    shell.start_full_game(&campaign).unwrap();
+    assert_eq!(shell.phase(), Phase::Loading);
+    assert_eq!(shell.game_type, GameType::BreathOfWinter);
+    assert!(
+        shell.avatar.is_some(),
+        "a campaign map takes the default avatar"
+    );
+    assert_eq!(shell.options.map.as_deref(), Some(campaign.as_path()));
+
+    let mut shell = bare_shell(None);
+    shell.start_full_game(&free).unwrap();
+    assert_eq!(shell.game_type, GameType::FreeGame);
+    assert!(
+        shell.avatar.is_none(),
+        "a free-game map takes the free game's ready-made hero"
+    );
+
+    let mut shell = bare_shell(None);
+    let e = shell
+        .start_full_game(&base.join("no_such.map"))
+        .expect_err("a missing map is refused");
+    assert!(e.contains("no such map"), "{e}");
+    assert_ne!(shell.phase(), Phase::Loading);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The save folder per game type (PLAY-01-11): `save\` for slot 0 and free game,
 /// `save\campaign2\` and `save\campaign3\` for the addons, under the chosen root.
 #[test]
@@ -447,12 +524,14 @@ fn the_creation_screen_is_captured_with_its_hero_preview() {
     };
     std::fs::create_dir_all(&out).unwrap();
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -530,12 +609,14 @@ fn skip_prologue_chooses_the_start() {
     };
     for skip in [false, true] {
         let mut shell = Shell::new(ShellOptions {
+            start_map: None,
             install: install.clone(),
             campaign_dir: None,
             corpus: Some(corpus.clone()),
             map: None,
             audio: AudioMode::Off,
             mp: Default::default(),
+            join_lan: None,
             border_scroll: false,
             config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
             tuning: TuningSource::None,
@@ -608,12 +689,14 @@ fn the_free_game_screen_starts_a_map_with_a_true_ai_player() {
         return;
     };
     let mut shell = Shell::new(ShellOptions {
+        start_map: None,
         install,
         campaign_dir: None,
         corpus: Some(corpus),
         map: None,
         audio: AudioMode::Off,
         mp: Default::default(),
+        join_lan: None,
         border_scroll: false,
         config: Some(PathBuf::from("no-such-openforce-settings.cfg")),
         tuning: TuningSource::None,
@@ -651,14 +734,17 @@ fn the_free_game_screen_starts_a_map_with_a_true_ai_player() {
     shell.options.save_sources = Some(Vec::new());
     shell.menu_action(MenuAction::FreeGame);
     // The hero comes first (UI-01-66): without a character save the creation screen opens,
-    // no character load screen between (UI-01-R26-netui29), then the free-game screen.
+    // no character load screen between (UI-01-327), then the free-game screen.
     assert_eq!(shell.phase(), Phase::CharCreate);
     shell.creation_outcome(Some(
         sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
     ));
     assert_eq!(shell.phase(), Phase::FreeGame);
     let panel = &mut shell.free_ui.as_mut().unwrap().panel;
-    assert_eq!(panel.map_count(), 85);
+    // The install has 85 maps, but MAP-01-15's list filter (0x0099D3E0) hides a map without a
+    // start point (`test.map` has no chunk 0x35), as `sf-ui`'s panel test pins: 84 are listed.
+    assert_eq!(panel.map_count(), 84);
+    assert!(panel.maps().iter().all(|m| m.stem != "test"));
     assert!(panel.select_stem("Coop_17_light"));
     assert_eq!(panel.act(sf_ui::FreeGameAction::Accept), None);
     // Seat 0 is the human, seat 1 and 2 start closed: a coop map's computer seats are CLOSED by
@@ -895,6 +981,13 @@ fn the_free_game_screen_starts_a_map_with_a_true_ai_player() {
     );
     let mut planner = sf_game::GridPlanner;
     for _ in 0..4 {
+        world.step(&mut planner);
+    }
+    // A bindstone on the start holds the avatar first (CAMPAIGN-01-16c), 1200 ticks at most.
+    for _ in 0..1_200 {
+        if world.avatar_waits_in(play::HERO_OWNER).is_none() {
+            break;
+        }
         world.step(&mut planner);
     }
     let cell = world.figure(avatar).expect("the avatar").cell;
@@ -2526,7 +2619,7 @@ fn an_imported_hero_wears_every_item_its_char_save_names() {
         );
         return;
     };
-    let Some((body_slot, body_item)) = carry.worn.iter().find(|(s, _)| *s == 2).copied() else {
+    let Some((body_slot, body_item)) = carry.worn().into_iter().find(|(s, _)| *s == 2) else {
         println!("skip: the character save wears no body item");
         return;
     };
@@ -2559,10 +2652,10 @@ fn an_imported_hero_wears_every_item_its_char_save_names() {
     println!(
         "imported {}: level {level}, {} worn records, paperdoll {worn:?}",
         carry.choice.name,
-        carry.worn.len()
+        carry.worn().len()
     );
     // Every worn record of the char save is on the paperdoll, at its slot.
-    for (slot, item) in &carry.worn {
+    for (slot, item) in &carry.worn() {
         assert_eq!(
             worn.get(usize::from(*slot)),
             Some(item),
@@ -2876,6 +2969,25 @@ fn a_death_returns_the_hero_to_the_bindstone_on_the_other_map() {
         .begin_travel_to(point.platform, point.cell(), "bind point".to_string())
         .expect("Mirraw Thur is restored");
     load_through_worker(&mut shell);
+    // The arrival puts the fallen avatar into the stone (CAMPAIGN-01-16c), 1200 ticks at most.
+    {
+        let world = shell
+            .game
+            .as_deref_mut()
+            .expect("a game")
+            .world_for_script();
+        assert!(world.avatar_waits_in(player).is_some(), "it waits inside");
+        for _ in 0..1_201 {
+            if world.avatar_waits_in(player).is_none() {
+                break;
+            }
+            world.step(&mut sf_game::GridPlanner);
+        }
+        assert!(
+            world.avatar_waits_in(player).is_none(),
+            "the stone let it out"
+        );
+    }
     let world = shell.game.as_ref().expect("a game").world_ref();
     assert_eq!(world.platform, 101, "the game is back on the stone's map");
     let hero = world.avatar().expect("the avatar");
@@ -4409,6 +4521,7 @@ fn the_install_shows_lost_state_on_the_hud() {
             look: shell.hero_look,
             scene,
             lost_state: vec!["the explored map of 000_Greyfell did not read".to_string()],
+            mods_hash: String::new(),
         }
     };
     shell.install_built(built, None);
@@ -4489,6 +4602,24 @@ fn the_files_graphics_rows_reach_the_renderer() {
     sf_render::set_anisotropy(0);
     sf_render::quality::set_modern_point_lights(true);
     sf_render::quality::set_light_override(None);
+}
+
+/// lakewave168: a mixer's start leaves the picture alone. An audible scripted run lost its `set
+/// lighting extreme` to the settings file's Lighting level when the sound system started (the
+/// lake waves were missing in the owner's run and present in every `--no-audio` one).
+#[test]
+fn a_sound_start_keeps_the_scenarios_lighting() {
+    let _settings = crate::test_locks::render_settings();
+    let mut shell = bare_shell(None);
+    // The switch is process-wide and a sibling test that accepts settings writes it too: set,
+    // apply and read until a pass without a write in between is seen.
+    let kept = (0..100).any(|_| {
+        sf_render::quality::set_extreme_lights(true);
+        shell.apply_sound_settings();
+        sf_render::quality::extreme_lights()
+    });
+    sf_render::quality::set_extreme_lights(false);
+    assert!(kept, "the sound rows switch Lighting Extreme off");
 }
 
 /// SAV-03 / SAVE-01-19: the session end writes the autosave. The engine requests it with flag 8
@@ -4600,7 +4731,7 @@ fn an_avatar_set_up_on_a_rune_stone_stands_beside_it_and_walks_away() {
     let world = shell.game.as_deref_mut().unwrap().world_for_script();
     assert_eq!(
         world.bind_points_of(2),
-        vec![sf_game::BindPoint::at(world.platform, seat)],
+        vec![sf_game::BindPoint::at(world.map_number(), seat)],
         "a scenario's computer seat is bound to its start point, as the free game's is"
     );
     for (owner, wanted) in [(1u16, (268, 230)), (2, (276, 232))] {
@@ -4639,7 +4770,7 @@ fn an_avatar_set_up_on_a_rune_stone_stands_beside_it_and_walks_away() {
     let world = shell.game.as_deref_mut().unwrap().world_for_script();
     for stone in stones {
         let slot = world.avatar_of(1).unwrap();
-        world.add_bind_point_for(1, sf_game::BindPoint::at(world.platform, stone));
+        world.activate_bind_point_for(1, sf_game::BindPoint::at(world.map_number(), stone));
         world.deal_damage(0, slot, 0x7FFF);
         let from = world.respawn_player(1).expect("a free place by the stone");
         assert!(sf_game::buildings::engine_distance(from, stone) <= 10);
@@ -4757,7 +4888,8 @@ fn an_enabled_mod_with_every_option_off_is_no_difference_to_a_save() {
 /// Owner 2026-12-03: the setup installs the mod as `<install>/mods/restored-content.ofpak`, and
 /// the settings' Mods tab listed nothing because the shell read `<directory>/sfmod.json`, which a
 /// package does not have. With the manifest read through `ModFiles`, the packaged mod offers its
-/// ten options, and one switched on makes it count (MOD-OPT-01).
+/// options, and one switched on makes it count (MOD-OPT-01). (The list grew by
+/// `lost-rewards`, RESTORE-02-37: the same manifest, one more off-by-default option.)
 #[test]
 fn a_packaged_mod_offers_its_options_to_the_settings_page() {
     let root = root_with_included_mod("packopts", true);
@@ -4786,8 +4918,10 @@ fn a_packaged_mod_offers_its_options_to_the_settings_page() {
             "restored-content.skerg-path",
             "restored-content.versus-solo",
             "restored-content.restored-wares",
+            "restored-content.lost-rewards",
+            "restored-content.quest-book",
         ],
-        "all ten options of the packaged mod are read"
+        "all twelve options of the packaged mod are read"
     );
     // Every switch off: the packaged mod does not count.
     assert!(!shell
@@ -4801,4 +4935,27 @@ fn a_packaged_mod_offers_its_options_to_the_settings_page() {
         .mods_counted_ids()
         .contains(&"restored-content".to_string()));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// PLAY-01-12: a save that fails at the end of a session is posted, not only logged. The
+/// original raises its "Save failed..." error dialog with an OK button (`0x00599DB0` ->
+/// `0x005839B0`); ours leaves the message over the menu, where the next click dismisses it.
+#[test]
+fn a_failed_end_of_session_save_posts_its_message_on_the_menu() {
+    let Some(install) = install() else {
+        return;
+    };
+    let mut shell = running_shell(&install, Some(scratch_dir("end-save-failed")));
+    // A save folder OpenForce must not write into makes the save fail (SAVE-01-D1).
+    shell.options.save_dir = Some(install.clone());
+    shell.end_session();
+    assert_eq!(shell.phase(), Phase::MainMenu, "the session still ends");
+    assert_eq!(
+        shell.menu_notice_text(),
+        Some(super::flow::SAVE_FAILED_NOTICE),
+        "the player reads why the autosave is missing"
+    );
+    // The first press is the message's: it clears it and reaches no menu button.
+    shell.menu_pointer((1280, 720), Some(true));
+    assert_eq!(shell.menu_notice_text(), None);
 }

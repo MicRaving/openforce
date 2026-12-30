@@ -3,6 +3,7 @@
 # RPG look keeps the approved mirror, tilting toward top-down fades it out across
 # 25..45 degrees so no pop and no double picture reads. Five pitches over the largest
 # lake, then five over the open sea, 22 s per state, a capture at each.
+# owner-review: the water mirror fades out smoothly between 25 and 45 degrees pitch, no pop or double image
 set covers render
 set windowmode borderless
 set daylight on
@@ -26,6 +27,8 @@ wait 1s
 view 460.6,31.9,352.4,461,27,306
 wait 22s
 capture reflect_lake_p06
+# expect: no lake is drawn in the lake sweep; source: header (lake sweep), RENDER-01-33
+expect render.water.first >= 1
 view 460.6,43.9,352.4,461,27,306
 wait 22s
 capture reflect_lake_p20
@@ -44,6 +47,8 @@ capture reflect_lake_p65
 view 700,15,608,780,3,690
 wait 22s
 capture reflect_sea_p06
+# expect: no sea is drawn in the sea sweep; source: header (sea sweep), RENDER-01-33
+expect render.water.sea >= 1
 view 700,44.6,608,780,3,690
 wait 22s
 capture reflect_sea_p20

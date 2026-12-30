@@ -4,8 +4,8 @@
 #
 # The throwaway hero "Zork" is made through the real creation screen, saved with F7 into this run's own
 # save folder (target/scenario-runs/menus3_r41/save), and left through the in-game menu (Main Menu
-# button, then its OK). The save lists also read the original's saves under Documents\SpellForce when
-# the machine has them, so the other heroes there (Fritz, ...) are shown too; Zork is the only hero
+# button, then its OK). The save list holds the install's shipped saves (the default hero MicRaving)
+# and this run's own root; no folder of the machine is read (WP-11), and Zork is the only hero
 # Delete Character can remove (it never touches the install's or the original's folders).
 set covers ui,campaign
 set window 1280 720

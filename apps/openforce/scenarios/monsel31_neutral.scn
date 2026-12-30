@@ -95,7 +95,7 @@ expect rts.hover_rings.len == 1
 expect rts.hover_rings.0 == "Object"
 capture monument_claimed_hover
 
-# (c) An unclaimed bindstone: its own model fills the detail view, and after the claim too.
+# (c) An unclaimed bindstone: its own model fills the detail view, and after the bind too.
 setup bindpoint 150 270
 wait 1s
 setup hero_at 152 272
@@ -111,7 +111,7 @@ capture bindstone_unclaimed
 key space
 wait 1s
 rclick lastbindstone
-wait_until rts.claimed >= 2 within 240s
+wait_until bind.last == @bindstone.last within 240s
 click lastbindstone
 wait 10f
 expect rts.monument != null

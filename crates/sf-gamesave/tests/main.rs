@@ -51,6 +51,8 @@ mod retail_dumps_o54;
 mod retail_fog_t40;
 #[path = "retail_fog_t52.rs"]
 mod retail_fog_t52;
+#[path = "retail_t60.rs"]
+mod retail_t60;
 #[path = "retail_units_o24.rs"]
 mod retail_units_o24;
 #[path = "rts_roundtrip.rs"]

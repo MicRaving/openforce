@@ -6,6 +6,7 @@
 # command 0xFCA (0x0069FE00 -> 0x00756530 -> 0x006BB190 -> 0x006BB6E0): the monument is unowned.
 # On 5f20b403 the click only sounded: no confirm (`click rts Confirm(OK)` hits nothing) and
 # rts.claimed stays 1.
+# ui218: Escape and Cancel take the question down and the monument stays claimed (UI-01-370).
 set covers rts,ui
 set window 1280 720
 set autostart on
@@ -38,8 +39,23 @@ click rts ReleaseMonument
 wait 10f
 expect rts.claimed == 1
 capture abandon_confirm
+key escape
+wait 10f
+expect ui.confirm == null
+expect rts.claimed == 1
+click rts ReleaseMonument
+wait 10f
+expect ui.confirm != null
+click rts Confirm(Cancel)
+wait 10f
+expect ui.confirm == null
+expect rts.claimed == 1
+click rts ReleaseMonument
+wait 10f
 click rts Confirm(OK)
 wait 1s
 expect rts.claimed == 0
-expect rts.commands.0.action == "Claim"
+# The freed hero monument shows its five rune places; the empty first place opens the rune
+# board (0x00A4FBB0, UI-01-113/-370).
+expect rts.commands.0.action == "OpenRuneboard"
 capture abandon_released

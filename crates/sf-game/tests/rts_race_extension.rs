@@ -23,8 +23,8 @@ use common::install_root;
 use sf_data::Database;
 use sf_game::heroes::{rune_race_of, HeroCatalog, RuneBoard, HERO_SLOTS};
 use sf_game::rts::catalog::{
-    RaceDef, RtsCatalog, BUILDING_EXTENSION, DEFAULT_RACE_DEFS, RACE_EXTENSION, UNIT_EXTENSION,
-    UPGRADE_EXTENSION,
+    RaceDef, RtsCatalog, BUILDING_EXTENSION, DEFAULT_RACE_DEFS, RACE_BODY_EXTENSION,
+    RACE_EXTENSION, UNIT_EXTENSION, UPGRADE_EXTENSION,
 };
 use sf_game::rts::monument::{Monument, ProductionItem, HEADQUARTERS};
 use sf_game::rts::objects::{monument_race, SpecialObject};
@@ -493,5 +493,50 @@ fn a_copied_factions_monument_makes_the_workers_of_its_boards_rune() {
         world.figure(from_board).map(|f| (f.race, f.level)),
         Some((9, 3)),
         "the board's rune creature, not the fallback"
+    );
+}
+
+/// A race's own chunk-2038 worker body pair overrides the engine race's hard-coded one; a race
+/// without a row (and every shipped race) keeps the engine pair byte for byte.
+#[test]
+fn a_race_body_row_overrides_the_engine_worker_body() {
+    let mut copy = race_row(7, 200, 201, 202, 0x1000, 7);
+    copy[7] = 6;
+    let mut body = vec![0u8; 5];
+    body[0] = 7;
+    body[1..3].copy_from_slice(&453u16.to_le_bytes());
+    body[3..5].copy_from_slice(&499u16.to_le_bytes());
+    let catalog = catalog_of(&[(RACE_EXTENSION, 1, copy), (RACE_BODY_EXTENSION, 1, body)]);
+    assert_eq!(catalog.worker_body(7), Some((453, 499)));
+    assert_eq!(
+        catalog.worker_body(6),
+        Some((476, 477)),
+        "the shipped dark elf keeps its engine bodies"
+    );
+}
+
+/// An orphan shipped board item for building 105 (`ui_oth_dummy`, race 1) must not claim the
+/// board slot of the mod's own building 105 (race 7): the later real row wins, so the copied
+/// faction's build button draws its own picture instead of the red-cross dummy.
+#[test]
+fn a_mods_board_item_wins_over_an_orphan_shipped_row() {
+    let mut orphan = vec![0u8; 22];
+    orphan[0..2].copy_from_slice(&2321u16.to_le_bytes());
+    orphan[2] = 9; // BUILDING_BOARD
+    orphan[3] = 1; // item race 1
+    orphan[10..12].copy_from_slice(&105u16.to_le_bytes());
+    let mut real = vec![0u8; 22];
+    real[0..2].copy_from_slice(&20u16.to_le_bytes());
+    real[2] = 9;
+    real[3] = 7; // the mod race's rune race
+    real[10..12].copy_from_slice(&105u16.to_le_bytes());
+    let mut building = vec![0u8; 23];
+    building[0..2].copy_from_slice(&105u16.to_le_bytes());
+    building[2] = 7; // RaceID
+    let catalog = catalog_of(&[(2003, 2, [orphan, real].concat()), (2029, 0, building)]);
+    assert_eq!(
+        catalog.plans.building_board(105),
+        Some(20),
+        "the mod's real board item, not the orphan 2321"
     );
 }

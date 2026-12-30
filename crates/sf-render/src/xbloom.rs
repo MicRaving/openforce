@@ -54,7 +54,13 @@ fn luma(c: vec3<f32>) -> f32 {
 }
 
 fn tap(uv: vec2<f32>) -> vec3<f32> {
-    return max(textureSampleLevel(t_src, s_lin, uv, 0.0).rgb, vec3<f32>(0.0));
+    let c = textureSampleLevel(t_src, s_lin, uv, 0.0).rgb;
+    // A NaN or Inf texel (a zero-length normal in the lit pass, a zero divisor) would spread
+    // through every weight of the filter below and blacken its whole footprint: it is dropped,
+    // and the rest clamped, before any arithmetic (MOD-02-56). WGSL has no `isNan`: a NaN is
+    // the only value not equal to itself, and an Inf exceeds every HDR range.
+    let ok = all(c == c) && all(abs(c) < vec3<f32>(3.0e38));
+    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(1e30)), ok);
 }
 
 // The 13-tap filter: five overlapping 2 x 2 boxes (centre 0.5, corners 0.125 each).

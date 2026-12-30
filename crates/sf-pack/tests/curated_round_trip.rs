@@ -104,11 +104,15 @@ fn an_archive_of_the_folder_is_the_size_of_its_entries() {
     let archive_bytes = writer.finish().unwrap();
     let archive = Archive::open_bytes(archive_bytes.clone()).unwrap();
     assert_eq!(archive.original_bytes(), loose);
-    // The header, the index and the names are the archive's only overhead.
+    // The header, the index, the names and the ZIP side (a local header and a central
+    // record per entry, each carrying the name once) are the archive's only overhead.
+    let names: u64 = archive.entries().iter().map(|e| e.name.len() as u64).sum();
+    let entries = archive.entries().len() as u64;
+    let expected = 80 + 56 * entries + names + (30 + 46) * entries + 2 * names + 22;
     let overhead = archive_bytes.len() as u64 - loose;
     assert!(
-        overhead < 1024 + 64 * 128,
-        "overhead {overhead} bytes for {} entries",
-        files.len()
+        overhead <= expected + 1024,
+        "overhead {overhead} bytes for {entries} entries, the ZIP-side layout expects {expected}"
     );
+    assert!(sf_pack::has_zip_directory(&archive_bytes));
 }

@@ -1,0 +1,11 @@
+# One mod's details panel.
+set window 1100 940
+set timeout 300s
+set:content=hide
+repo:refresh
+repo:wait:refresh
+wait:90
+repo:tab:browse
+repo:open:greyfell_extended
+wait:10
+capture:details

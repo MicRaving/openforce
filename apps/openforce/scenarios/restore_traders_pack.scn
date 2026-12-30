@@ -14,14 +14,39 @@ set timeout 900
 
 wait_until phase == InGame within 300s
 expect map.platform == 6
+# Peace before the long cutscene wait. `set map` places the level-1 avatar at the map's
+# campaign start place (148,322), beside the player's start monument (149,323), where
+# unowned clan-0 bandits (units 852/831, race 150) join an AI clan and attack the stone.
+# That place is not a journey arrival: the real arrival is The Shiel portal 1129 -> (34,193),
+# where the opening cutscene (P6 n1984_CutsceneRohen.lua, RohenAngriff) Gotoes the avatar to
+# (40,195) and it ends alive (life 25, no damage); the return arrival is Icegate portal
+# 1190 -> (389,341).
+# The opening cutscene does not protect the avatar: it never calls SetNoFightFlagTrue{NpcId=0}
+# (P6 only does so in n3609_CutsceneFinalBattle.lua) or SetFreezeFlag; GdsCameraHelper adds
+# only Stop{Avatar} and ends with SetNoFightFlagFalse{NpcId=0}. Without peace the avatar
+# (slot 185, level 1, life 25) dies at tick 119 during the cutscene (cutscene == true at
+# tick 120): the killing hit is 2 Melee damage from slot 158 (unit 831, level 2) at (147,321),
+# life 2 -> 0; its flags are 0x04001004, VIP 0x10000000 clear. In the original, VIP 0x10000000
+# (`CGdsFigureSetVIP` 0x006FCF14 -> `0x006FAC2D` forgets hate) only filters automatic fight
+# selection (sight 0x0075E491 and picks 0x0075E982/0x0075B7CE skip VIP; `0x0075A930` refuses
+# a non-manual start); it does not stop the damage path 0x006F4A57, a spell cast (the
+# valid-target test 0x006FE704 has no VIP check) or an area/shot already on its way (a shot
+# carries its damage in the effect at release, 0x006E0B00, COMBAT-01-03); only UNKILLABLE
+# 0x01000000 restores life. The pre-gate pass on 2026-12-13 was accidental: the bandits had
+# no AI clan; commit c4cbd44c1 (aisides116, merged by d96f90798) added the original auto-clan
+# race arm (0x006CD2B0), so they join a clan and attack the monument. No game error; the
+# fixture keeps this peace. After death parity212's bindstone wait (CAMPAIGN-01-16c) holds
+# the avatar and a dead avatar sees no merchant under the fog (FOG-01-AVATAR), hence the
+# stop after hero_at.
+setup peace
 wait 2s
 wait 5s
 speed 12
 wait_until cutscene == false within 300s
 speed 4
-setup peace
 setup reveal all
 setup hero_at 101 303
+setup stop
 setup copper 2000000
 wait 3s
 pan_to hero

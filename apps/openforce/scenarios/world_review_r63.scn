@@ -4,6 +4,8 @@
 #   2. the fall's smoke (item 3): the CollapseDust bursts emitted over the fall window - 25 s.
 # The summoning burst's live state is world_summon_review_r63 (Liannon; a scenario cannot
 # switch maps mid-run).
+# owner-review: night lantern pools without flooding, the CollapseDust bursts over the fall
+# no check: pool brightness is pixels, and the dust burst is too brief to pin to a step.
 set covers render
 set windowmode borderless
 set autostart on

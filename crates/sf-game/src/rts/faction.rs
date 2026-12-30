@@ -191,6 +191,16 @@ impl World {
             .map_or(race, |c| c.engine_race(race))
     }
 
+    /// The worker body items (plain, employed) of a race: chunk 2038's row when it has one, else
+    /// the engine race's hard-coded pair.
+    pub fn worker_body(&self, race: u8) -> Option<(u16, u16)> {
+        self.rts
+            .catalog
+            .as_ref()
+            .and_then(|c| c.worker_body(race))
+            .or_else(|| crate::rts::workers::worker_body(race))
+    }
+
     /// [`RtsCatalog::engine_building`]; the kind itself without the tables.
     pub fn engine_building(&self, kind: u8) -> u8 {
         self.rts

@@ -12,7 +12,7 @@
 //! Output) and one status line. The old tabs run unchanged inside the frame. Every panel is
 //! created here; the editors inside are free functions over their own state (`crate::ui`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::catalog::{CatalogState, Kind};
 use crate::dbedit::DataState;
@@ -35,6 +35,14 @@ use crate::ui::shortcuts::{self, Bindings, Chord, Overlay};
 use crate::ui::start::{self, NewProjectState, Template};
 use crate::ui::{data_tab, style};
 
+/// The faction command a hold waits to run (`run_pending_faction`): the database's document
+/// arrives between frames, and the command runs then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingFaction {
+    Duplicate,
+    Validate,
+}
+
 /// The live Problems feeds' memory between frames: never a finding, only "is this row set stale".
 #[derive(Default)]
 struct ProblemFeed {
@@ -45,6 +53,8 @@ struct ProblemFeed {
     /// The table document's revision the faction rows were made from, and when to re-evaluate.
     faction_rev: Option<(u64, u64)>,
     faction_due: Option<std::time::Instant>,
+    /// The scan serial the mod scripts' background scan was last started at (EDAUD-32).
+    script_scan_serial: u64,
 }
 
 /// How long a live feed waits after a change before it checks again, in milliseconds. A brush
@@ -84,20 +94,33 @@ pub enum Action {
     OpenMap,
     /// A `.map` chosen in the map dialog.
     OpenMapPath(PathBuf),
+    /// The New map dialog's Create: write this map and open it.
+    CreateMap(Box<crate::terrain::new_map::NewMapRequest>),
     /// The title bar's Play: save the map and launch the game on it.
     Play,
     /// The faction editor's "Try on a skirmish map": write the free-game copy and (when asked)
     /// start the game on it (the shell owns the file write and the process, EDT-04).
     TryFaction(crate::faction::try_map::TryRequest),
+    /// "Open the Undead example" (the start page and the Factions page, GAMEDATA-UNDEAD item 3):
+    /// ask for the empty folder to build the example into.
+    UndeadExample,
+    /// The folder the Undead-example dialog chose: build the example there (on a job, EDAUD-46)
+    /// and open the project it writes.
+    UndeadExampleFolder(PathBuf),
     /// The title bar's Check mod: check the saved project and fill the Problems dock.
     CheckMod,
     /// Carry out a Problems row's Fix (the shell owns every file write).
     ApplyFix(crate::ui::problems::Fix),
+    /// The monument repair's confirmation answered (FACTION-01-6): the maps, the mod's
+    /// `sql_object.lua` and the data are written together, as one operation.
+    MonumentRepairConfirm {
+        race: u8,
+    },
     /// The import panel is open (the shell may pre-point it at the project folder).
     ImportOpened,
     /// Close the open project and show the start page (refused while it has unsaved edits).
     CloseProject,
-    /// The game folder the Settings window chose.
+    /// The game folder the Settings tab chose.
     SetGameFolder(PathBuf),
     /// Write an autosave snapshot now (the timer or the Settings button).
     Autosave,
@@ -120,6 +143,10 @@ pub enum Guarded {
     CloseProject,
     /// Close the editor.
     Quit,
+    /// Open this script in the Scripts editor, after the guard's answer (EDAUD-05).
+    OpenScript(PathBuf),
+    /// Open this effect in the Effects editor, after the guard's answer (EDAUD-05).
+    OpenEffect(String),
 }
 
 impl Guarded {
@@ -130,6 +157,8 @@ impl Guarded {
             Guarded::OpenProject | Guarded::OpenPath(_) => "opening another project",
             Guarded::CloseProject => "closing this project",
             Guarded::Quit => "closing the editor",
+            Guarded::OpenScript(_) => "opening another script",
+            Guarded::OpenEffect(_) => "opening another effect",
         }
     }
 }
@@ -149,6 +178,14 @@ pub enum GuardAnswer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Guard {
     pub then: Guarded,
+}
+
+/// The monument repair's confirmation while it is up (FACTION-01-6): the race that asked, and
+/// the plan it would carry out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonumentRepairAsk {
+    pub race: u8,
+    pub plan: crate::faction::repair::RepairPlan,
 }
 
 /// A message line in the status bar (an error, or a confirmation).
@@ -252,10 +289,16 @@ pub struct Editor {
     play_anchor: Option<egui::Rect>,
     /// The save-first question while it is up (UX-07): what the user was doing when it appeared.
     pub guard: Option<Guard>,
+    /// The monument repair's confirmation while it is up (FACTION-01-6): the plan it would
+    /// carry out — the maps, the mod's `sql_object.lua` and the data move together.
+    repair_ask: Option<MonumentRepairAsk>,
     /// Whether the two bars are open.
     pub bars: Bars,
     /// The bottom dock's tab (Problems, History, Output).
     pub dock: DockState,
+    /// The Problems dock's Fix button, its centre in window points the last frame a row drew it
+    /// (the `probe problems.fix` of a click step): a press there must reach the button.
+    pub problems_fix_at: Option<egui::Pos2>,
     /// The project-wide History (UX-06): named steps from the editors that keep a hook, and the
     /// cursor naming which of them are applied.
     pub history: History,
@@ -264,6 +307,8 @@ pub struct Editor {
     /// The selected item a project's saved session asked for, applied once the tab's data is
     /// loaded (`crate::hub::Editor::apply_pending_selection`).
     pub(crate) pending_selection: Option<String>,
+    /// The read [`Self::pending_selection`] waits for was started (its tab is entered once).
+    pub(crate) selection_read: bool,
     /// Whether the session in the project file is behind the tab/selection on screen (UX-22).
     pub(crate) project_session_dirty: bool,
     /// The table document's number the history's data steps belong to: a reloaded document
@@ -280,9 +325,52 @@ pub struct Editor {
     /// The spell document's number the history's Spells steps belong to (UX-16): a reloaded
     /// document has none of its old steps either.
     spells_serial: Option<u64>,
+    /// The saved-game book's open number: a different save has none of the earlier steps'
+    /// book (EDAUD-02).
+    savequest_serial: u64,
+    /// Where the picked map cell goes (EDAUD-23): set when the campaign asked for the pick,
+    /// taken when the click delivered its cell.
+    pending_cell_target: Option<crate::campaign::PickTarget>,
+    /// The project's state before the typed session that is open now (EDAUD-06): its step is
+    /// recorded when the field is left, not per keystroke.
+    project_editing: Option<crate::project::Project>,
+    /// The project states before each committed edit, as the fields that edit changed (EDAUD-06):
+    /// the undo restores only those, so changes that are no History step (a favourite, a
+    /// content file an import added) survive it.
+    project_undo: Vec<ProjectDelta>,
+    /// The edits an undo took back, as their changed fields (EDAUD-06).
+    project_redo: Vec<ProjectDelta>,
+    /// The Assets hub's mod-folder serial: when it moves, a real folder change dropped the
+    /// licence stacks, and the History's Assets steps go with them (EDAUD-06).
+    assets_folder_serial: u64,
+    /// The running Check mod (EDAUD-46): the project's validation reads the mod's files on its
+    /// own thread; the original check chains after it when the settings ask for one.
+    check_job: Option<crate::background::Job<crate::package::steps::CheckReport>>,
+    /// The original check chained after a check (EDAUD-46): the database read and the rules run
+    /// on their thread too.
+    original_job: Option<crate::background::Job<Vec<crate::ui::problems::Problem>>>,
+    /// The object library the Map tab draws its objects from (FACTION-01-6): the install's
+    /// scripts with the project mod's own `sql_object.lua` rows over them
+    /// (`place::scene::map_library`). Read again — off the UI thread, a job like the check's —
+    /// when the repair wrote the mod's `sql_object.lua`, so the open map draws the repaired
+    /// rows without the project being reopened.
+    pub map_library: Option<std::sync::Arc<sf_render::objects::ObjectLibrary>>,
+    /// That library's running re-read (`start_map_library_reload`).
+    map_library_job:
+        Option<crate::background::Job<Result<sf_render::objects::ObjectLibrary, String>>>,
+    /// The Undead example's build (GAMEDATA-UNDEAD item 3): the example is written from the
+    /// recipe and the install on its own thread (EDAUD-46's pattern); `follow_undead_example`
+    /// opens the project it wrote. The shell's tests put an ended job in the slot.
+    pub(crate) undead_job: Option<crate::background::Job<Result<std::path::PathBuf, String>>>,
+    /// The start page's "Open the Undead example" button's centre, the last frame drew it (the
+    /// `probe start.undead-button` a scripted click at the button takes its position from).
+    pub start_undead_button: Option<egui::Pos2>,
     /// The effect a spell cue's **Show in Effects** asked for: the shell copies it into the
     /// Effects editor when that tab is entered (UX-16).
     pending_effect: Option<String>,
+    /// The cutscene a palette Go to asked for while the scripts still read: the shell opens it
+    /// when the read lands (apply_pending_cutscene, EDLOAD-CUT).
+    pending_cutscene: Option<(u32, String)>,
     /// The Problems service: one list every check feeds (UX-04).
     pub problems: Problems,
     /// What the live feeds remember between frames.
@@ -300,6 +388,9 @@ pub struct Editor {
     /// A database row an asset's "where is this used" named, waiting for the Data tab's
     /// document (the jump cannot open a row before the table is read).
     pending_data_row: Option<(u16, i64)>,
+    /// A faction command (Duplicate, Validate) whose database was still loading: it runs
+    /// when the document is there (`run_pending_faction`).
+    pending_faction: Option<PendingFaction>,
     /// The Map tab's own state: the tile watch and the scene's lifetime.
     pub map_tab: MapTab,
     /// The map the tab was set up for (`source` and side): a different one resets the watch.
@@ -344,11 +435,16 @@ pub struct Editor {
     pub start_open: bool,
     /// The New-project dialog, while it is up.
     pub new_project: Option<NewProjectState>,
+    /// The New map dialog, while it is up (EDAUD-47).
+    pub new_map: Option<crate::terrain::new_map::NewMapState>,
+    /// The install's art, loaded once for the New map dialog when no map is open: it names the
+    /// grounds and draws their swatches (EDNAV-1). `false` until the first open tried it.
+    new_map_art: Option<std::rc::Rc<sf_render::Art>>,
+    new_map_art_tried: bool,
     /// The dialog's state while its project is being written (so a failed write can reopen it).
     pending_project: Option<NewProjectState>,
-    /// The Settings window's open flag, its expanded state and the snapshots it lists.
-    pub settings_open: bool,
-    pub settings_state: settings::WindowState,
+    /// The Settings tab's own state (page, search, expanded lists) and the snapshots it lists.
+    pub settings_state: settings::TabState,
     pub snapshots: Vec<Snapshot>,
     pub snapshot_note: Option<String>,
     /// When the autosave timer last ran.
@@ -377,13 +473,106 @@ impl FileDialog {
             return None;
         }
         let mut path = PathBuf::from(typed);
-        if path.extension().is_none() {
-            path.set_extension(match self.mode {
-                Dialog::OpenMap => "map",
-                Dialog::Open | Dialog::Save | Dialog::Load => crate::project::EXTENSION,
-            });
+        match self.mode {
+            // A folder ask takes what was typed, never an extension.
+            Dialog::UndeadFolder => {}
+            Dialog::OpenMap => {
+                if path.extension().is_none() {
+                    path.set_extension("map");
+                }
+            }
+            Dialog::Open | Dialog::Save | Dialog::Load => {
+                if path.extension().is_none() {
+                    path.set_extension(crate::project::EXTENSION);
+                }
+            }
         }
         Some(path)
+    }
+}
+
+/// The fields one committed project edit changed, each with its value before and after the edit
+/// (EDAUD-06): the undo writes the before value only, so changes that are no History step (a
+/// favourite, an import's content file) survive it, and the redo writes the after value.
+#[derive(Clone, Debug)]
+struct ProjectDelta {
+    mod_id: Option<(String, String)>,
+    display_name: Option<(String, String)>,
+    version: Option<(String, String)>,
+    dependencies: Option<(Vec<String>, Vec<String>)>,
+    content: Option<(
+        Vec<crate::project::ContentFile>,
+        Vec<crate::project::ContentFile>,
+    )>,
+    play: Option<(crate::project::PlaySettings, crate::project::PlaySettings)>,
+    session: Option<(
+        crate::project::ProjectSession,
+        crate::project::ProjectSession,
+    )>,
+    favourites: Option<(Vec<String>, Vec<String>)>,
+    markers: Option<(
+        Vec<crate::project::MapMarker>,
+        Vec<crate::project::MapMarker>,
+    )>,
+}
+
+/// The side of a changed field the direction names (`redo` writes the after value, undo the
+/// before one).
+fn side<T: Clone>(pair: &Option<(T, T)>, redo: bool) -> Option<T> {
+    pair.as_ref()
+        .map(|(before, after)| if redo { after } else { before })
+        .cloned()
+}
+
+impl ProjectDelta {
+    /// What the step from `before` to `after` changed.
+    fn between(before: &Project, after: &Project) -> ProjectDelta {
+        fn pair<T: Clone + PartialEq>(old: &T, new: &T) -> Option<(T, T)> {
+            (old != new).then(|| (old.clone(), new.clone()))
+        }
+        ProjectDelta {
+            mod_id: pair(&before.mod_id, &after.mod_id),
+            display_name: pair(&before.display_name, &after.display_name),
+            version: pair(&before.version, &after.version),
+            dependencies: pair(&before.dependencies, &after.dependencies),
+            content: pair(&before.content, &after.content),
+            play: pair(&before.play, &after.play),
+            session: pair(&before.session, &after.session),
+            favourites: pair(&before.favourites, &after.favourites),
+            markers: pair(&before.markers, &after.markers),
+        }
+    }
+
+    /// Write the direction's side of every changed field into the project (`redo` writes the
+    /// after value, undo the before one).
+    fn apply(&self, project: &mut Project, redo: bool) {
+        if let Some(value) = side(&self.mod_id, redo) {
+            project.mod_id = value;
+        }
+        if let Some(value) = side(&self.display_name, redo) {
+            project.display_name = value;
+        }
+        if let Some(value) = side(&self.version, redo) {
+            project.version = value;
+        }
+        if let Some(value) = side(&self.dependencies, redo) {
+            project.dependencies = value;
+        }
+        if let Some(value) = side(&self.content, redo) {
+            project.content = value;
+        }
+        if let Some(value) = side(&self.play, redo) {
+            project.play = value;
+        }
+        if let Some(value) = side(&self.session, redo) {
+            project.session = value;
+        }
+        if let Some(value) = side(&self.favourites, redo) {
+            project.favourites = value;
+        }
+        if let Some(value) = side(&self.markers, redo) {
+            project.markers = value;
+        }
     }
 }
 
@@ -396,6 +585,9 @@ pub enum Dialog {
     OpenMap,
     /// The project chip's Load: a project (`.sfedit`) or a map (`.map`), whichever was typed.
     Load,
+    /// The Undead example's folder ask (GAMEDATA-UNDEAD item 3): a folder to build the example
+    /// into, no file extension ever added.
+    UndeadFolder,
 }
 
 /// The window title: the project, an unsaved marker, the app name. With no project open the app
@@ -545,6 +737,12 @@ fn middle_elided(text: &str, keep: usize) -> String {
     out
 }
 
+/// Whether a typed field's edit is complete: the field lost the keyboard, or Enter ended it
+/// while it held it. One session, one undo step (EDAUD-06).
+fn field_committed(field: &egui::Response, ui: &egui::Ui) -> bool {
+    field.lost_focus() || (field.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
 impl Editor {
     /// A new, empty project on the Map tab, over the settings this machine remembers.
     pub fn new() -> Self {
@@ -568,6 +766,8 @@ impl Editor {
     /// run passes its own file (`--settings`); a test passes a value.
     pub fn with_settings(settings: EditorSettings, settings_file: Option<PathBuf>) -> Self {
         let settings = settings.sanitised();
+        let settings_page =
+            settings::SettingsPage::from_id(&settings.settings_page).unwrap_or_default();
         // The settings file's remembered folder, then the game's own install search. A test must
         // not depend on the machine's settings file, so it reads only the environment override.
         let game_folder = settings
@@ -617,18 +817,34 @@ impl Editor {
             play_menu: false,
             play_anchor: None,
             guard: None,
+            repair_ask: None,
             bars: Bars::default(),
             dock: DockState::default(),
+            problems_fix_at: None,
             history: History::new(),
             hub: crate::hub::HubState::default(),
             pending_selection: None,
+            selection_read: false,
             project_session_dirty: false,
             doc_serial: None,
             cinematic_serial: 0,
             campaign_serial: 0,
             script_serial: 0,
             spells_serial: None,
+            savequest_serial: 0,
+            pending_cell_target: None,
+            project_editing: None,
+            project_undo: Vec::new(),
+            project_redo: Vec::new(),
+            assets_folder_serial: 0,
+            check_job: None,
+            original_job: None,
+            map_library: None,
+            map_library_job: None,
+            undead_job: None,
+            start_undead_button: None,
             pending_effect: None,
+            pending_cutscene: None,
             problems: Problems::new(),
             problems_feed: ProblemFeed::default(),
             log: Vec::new(),
@@ -637,6 +853,7 @@ impl Editor {
             section: Some(Section::Maps),
             pending_focus: None,
             pending_data_row: None,
+            pending_faction: None,
             map_tab: MapTab::new(),
             map_seen: None,
             entered: None,
@@ -656,9 +873,14 @@ impl Editor {
             base_zoom: 1.0,
             start_open: false,
             new_project: None,
+            new_map: None,
+            new_map_art: None,
+            new_map_art_tried: false,
             pending_project: None,
-            settings_open: false,
-            settings_state: settings::WindowState::default(),
+            settings_state: settings::TabState {
+                page: settings_page,
+                ..settings::TabState::default()
+            },
             snapshots: Vec::new(),
             snapshot_note: None,
             autosave_at: std::time::Instant::now(),
@@ -673,19 +895,35 @@ impl Editor {
         self.entered = None;
         self.journal.forget();
         self.history.forget();
+        // The typed sessions' steps named the old project (EDAUD-06).
+        self.project_undo.clear();
+        self.project_redo.clear();
+        self.project_editing = None;
         self.faction.ai = crate::faction::ai::AiDoc::default();
         self.play_target = None;
         self.pending_effect = None;
+        self.pending_cutscene = None;
+        self.pending_faction = None;
         self.pending_selection = None;
+        self.selection_read = false;
         self.project_session_dirty = false;
+        // The Map tab's object library was read with the previous project's mod rows over it:
+        // the next scene build reads it with this project's (FACTION-01-6).
+        self.map_library = None;
+        self.map_library_job = None;
         self.hub.invalidate();
+        // Another project is not the one the pick was asked on (EDAUD-23).
+        self.disarm_cell_pick();
+        // A heavy load read for the old project: its result must not land in this one
+        // (EDAUD-46 review).
+        self.abandon_heavy_loads();
         // The shortlist is the project's (EDITOR-ASSETS-8): a new project starts with none.
         self.assets.set_favourites(&[]);
         crate::staged::set_root(None);
         self.notice = Some(Notice::Info("New project".to_string()));
     }
 
-    /// Show the start page (the chip menu, the Settings window, a scripted `start`).
+    /// Show the start page (the chip menu, a scripted `start`).
     pub fn show_start_page(&mut self) {
         self.start_open = true;
         self.new_project = None;
@@ -783,62 +1021,141 @@ impl Editor {
         };
         let dirty = self.dirty_items();
         let mut answer = None;
-        egui::Window::new("Save your work first?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "The editor has unsaved work before {}:",
-                    guard.then.words()
-                ));
-                ui.label(
-                    egui::RichText::new(dirty.join(", "))
-                        .strong()
-                        .color(style::EMBER_FORGE.warn),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Save writes it all into the project's folder. Discard throws it away: \
-                         the staged files and the edits in memory.",
-                    )
-                    .small()
-                    .weak(),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Save and continue")
-                        .on_hover_text("Write everything, then go on (Ctrl+S)")
-                        .clicked()
-                    {
-                        answer = Some(GuardAnswer::Save);
-                    }
-                    if ui
-                        .button("Discard the changes")
-                        .on_hover_text("Throw the edits away and go on")
-                        .clicked()
-                    {
-                        answer = Some(GuardAnswer::Discard);
-                    }
-                    if ui
-                        .button("Cancel")
-                        .on_hover_text("Do nothing: stay where you are (Esc)")
-                        .clicked()
-                    {
-                        answer = Some(GuardAnswer::Cancel);
-                    }
-                });
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // A modal, not a plain window (EDAUD-51): its backdrop eats the clicks and the edits on
+        // the rail and in the editors behind it, so the answer cannot be about an older state.
+        let modal = egui::Modal::new(egui::Id::unique("save-first-question")).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.label(format!(
+                "The editor has unsaved work before {}:",
+                guard.then.words()
+            ));
+            ui.label(
+                egui::RichText::new(dirty.join(", "))
+                    .strong()
+                    .color(style::EMBER_FORGE.warn),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Save writes it all into the project's folder. Discard throws it away: \
+                     the staged files and the edits in memory.",
+                )
+                .small()
+                .weak(),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Save and continue")
+                    .on_hover_text("Write everything, then go on (Ctrl+S)")
+                    .clicked()
+                {
+                    answer = Some(GuardAnswer::Save);
+                }
+                if ui
+                    .button("Discard the changes")
+                    .on_hover_text("Throw the edits away and go on")
+                    .clicked()
+                {
+                    answer = Some(GuardAnswer::Discard);
+                }
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Do nothing: stay where you are (Esc)")
+                    .clicked()
+                {
                     answer = Some(GuardAnswer::Cancel);
                 }
             });
+        });
+        // Esc (and a click on the backdrop) is Cancel.
+        if answer.is_none() && modal.should_close() {
+            answer = Some(GuardAnswer::Cancel);
+        }
         if let Some(answer) = answer {
             if std::env::var_os("OPENFORCE_EDITOR_LOG").is_some() {
                 eprintln!("editor: save-first answer: {answer:?}");
             }
             self.act(Action::Guard(answer));
+        }
+    }
+
+    /// The monument repair's confirmation (FACTION-01-6): the move and the maps it writes, and
+    /// the sentence that maps and data are written together — Undo does not cover it. A modal,
+    /// like the save-first question (EDAUD-51), so the answer cannot be about an older state.
+    fn repair_window(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.repair_ask.clone() else {
+            return;
+        };
+        let mut confirmed = false;
+        let modal = egui::Modal::new(egui::Id::unique("monument-repair")).show(ctx, |ui| {
+            ui.set_width(470.0);
+            ui.label(format!(
+                "Move {} from the shipped object row 0x{from:03X} to the free mod kind \
+                 0x{to:03X}?",
+                ask.plan.monuments_sentence(),
+                from = ask.plan.from,
+                to = ask.plan.to,
+            ));
+            ui.add_space(4.0);
+            if ask.plan.maps.is_empty() {
+                ui.label("None of the mod's maps places the old kind.");
+            } else {
+                ui.label(format!(
+                    "{} map{} of the mod place{} the old kind:",
+                    ask.plan.maps.len(),
+                    crate::ui::widgets::plural_suffix(ask.plan.maps.len()),
+                    if ask.plan.maps.len() == 1 { "s" } else { "" },
+                ));
+                for map in &ask.plan.maps {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "  {} ({} monument{} placed)",
+                            map.relative,
+                            map.count,
+                            crate::ui::widgets::plural_suffix(map.count),
+                        ))
+                        .weak(),
+                    );
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "The maps, the mod's sql_object.lua and the data are written together, \
+                     now — this is not an edit that waits for Save, and Undo does not cover it.",
+                )
+                .small()
+                .weak(),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if ask.plan.moves.len() == 1 {
+                        "Move the monument"
+                    } else {
+                        "Move the monuments"
+                    })
+                    .on_hover_text("Write the maps, the Lua row and the data together")
+                    .clicked()
+                {
+                    confirmed = true;
+                }
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Do nothing: stay where you are (Esc)")
+                    .clicked()
+                {
+                    self.repair_ask = None;
+                }
+            });
+        });
+        // Esc (and a click on the backdrop) is Cancel.
+        if modal.should_close() {
+            self.repair_ask = None;
+        }
+        if confirmed {
+            self.act(Action::MonumentRepairConfirm { race: ask.race });
         }
     }
 
@@ -948,6 +1265,112 @@ impl Editor {
         }
     }
 
+    /// Open the New map dialog (the `map.new` command): the project's `maps/` folder is proposed
+    /// and the game's own size, ground, height and climate choices are offered (EDAUD-47).
+    pub fn open_new_map(&mut self) {
+        let folder = self.project_dir();
+        self.new_map = Some(crate::terrain::new_map::NewMapState::new(folder.as_deref()));
+    }
+
+    /// The New map dialog's window: Create asks the shell to write and open the map, Cancel drops
+    /// it.
+    fn new_map_window(&mut self, ctx: &egui::Context) {
+        use crate::terrain::new_map::NewMapAction;
+        let Some(state) = self.new_map.as_mut() else {
+            return;
+        };
+        // The grounds are named from the open map's art; with no map open, the install's own
+        // art names them (EDNAV-1) — loaded once, the first time the dialog is up without one.
+        if self.terrain.art.is_none() && !self.new_map_art_tried {
+            self.new_map_art_tried = true;
+            self.new_map_art = crate::install::install_art();
+        }
+        let art = self
+            .terrain
+            .art
+            .clone()
+            .or_else(|| self.new_map_art.clone());
+        match state.window(ctx, art.as_deref()) {
+            Some(NewMapAction::Create(request)) => {
+                self.new_map = None;
+                self.act(Action::CreateMap(Box::new(request)));
+            }
+            Some(NewMapAction::Close) => self.new_map = None,
+            None => {}
+        }
+    }
+
+    /// Press the New map dialog's Create from code (a scripted run): the same check the button
+    /// runs, with the same red line when it fails.
+    pub fn new_map_create(&mut self) -> Result<(), String> {
+        let Some(state) = self.new_map.as_ref() else {
+            return Err("the New map dialog is not open".to_string());
+        };
+        match state.check() {
+            Ok(request) => {
+                self.new_map = None;
+                self.act(Action::CreateMap(Box::new(request)));
+                Ok(())
+            }
+            Err(problem) => {
+                if let Some(state) = self.new_map.as_mut() {
+                    state.problem = Some(problem.clone());
+                }
+                Err(problem)
+            }
+        }
+    }
+
+    /// One scripted `newmap:` step: `open`, `create`, or `KEY=VALUE` fields (side, tile, height,
+    /// climate, path). The dialog's own check decides; nothing is written here.
+    pub fn new_map_step(&mut self, spec: &str) -> Result<(), String> {
+        for part in spec
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            if part.eq_ignore_ascii_case("open") {
+                self.open_new_map();
+                continue;
+            }
+            if part.eq_ignore_ascii_case("create") {
+                return self.new_map_create();
+            }
+            if part.eq_ignore_ascii_case("cancel") {
+                self.new_map = None;
+                continue;
+            }
+            let Some((key, value)) = part.split_once('=') else {
+                return Err(format!(
+                    "newmap takes open, create, cancel or KEY=VALUE: '{part}'"
+                ));
+            };
+            if self.new_map.is_none() {
+                self.open_new_map();
+            }
+            let state = self
+                .new_map
+                .as_mut()
+                .ok_or_else(|| "the New map dialog did not open".to_string())?;
+            let (key, value) = (key.trim(), value.trim());
+            let number = |what: &str| -> Result<u64, String> {
+                value
+                    .parse::<u64>()
+                    .map_err(|_| format!("newmap: {what} needs a number, not '{value}'"))
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "side" => state.side = u16::try_from(number("side")?).unwrap_or(u16::MAX),
+                "tile" | "ground" => state.tile = u8::try_from(number("tile")?).unwrap_or(u8::MAX),
+                "height" => state.height = u16::try_from(number("height")?).unwrap_or(u16::MAX),
+                "climate" => state.climate = u8::try_from(number("climate")?).unwrap_or(u8::MAX),
+                "path" | "file" => state.path = value.to_string(),
+                other => return Err(format!("newmap: no field '{other}'")),
+            }
+            state.problem = None;
+        }
+        Ok(())
+    }
+
     /// A project read from `path`.
     pub fn opened(&mut self, project: Project, path: PathBuf) {
         let name = project.display_name.clone();
@@ -961,12 +1384,23 @@ impl Editor {
         self.entered = None;
         self.journal.forget();
         self.history.forget();
+        // The typed sessions' steps named the old project (EDAUD-06).
+        self.project_undo.clear();
+        self.project_redo.clear();
+        self.project_editing = None;
         // The open project's AI section is read from its own folder (EDITOR-FACTION-14).
         self.faction.ai = crate::faction::ai::AiDoc::default();
         self.play_target = None;
         self.pending_effect = None;
+        self.pending_cutscene = None;
+        self.pending_faction = None;
         self.pending_selection = None;
+        self.selection_read = false;
         self.project_session_dirty = false;
+        // The Map tab's object library was read with the previous project's mod rows over it:
+        // the next scene build reads it with this project's (FACTION-01-6).
+        self.map_library = None;
+        self.map_library_job = None;
         self.hub.invalidate();
         // A project may name the folder it is played and read with (UX-22).
         self.adopt_project_install();
@@ -983,6 +1417,11 @@ impl Editor {
         self.settings.add_recent(&path, &name, settings::now_secs());
         self.settings_dirty = true;
         self.record_session();
+        // Another project is not the one the pick was asked on (EDAUD-23).
+        self.disarm_cell_pick();
+        // A heavy load read for the old project: its result must not land in this one
+        // (EDAUD-46 review).
+        self.abandon_heavy_loads();
         // The tab and the item the project was left on (UX-22).
         self.apply_project_session();
         self.notice = Some(Notice::Info("Project opened".to_string()));
@@ -1130,6 +1569,8 @@ impl Editor {
         self.faction.ai = crate::faction::ai::AiDoc::default();
         self.spells_serial = None;
         self.pending_effect = None;
+        self.pending_cutscene = None;
+        self.repair_ask = None;
     }
 
     /// The autosave snapshots of the project's folder, newest first.
@@ -1241,6 +1682,7 @@ impl Editor {
                 }
                 _ => Action::OpenPath(path),
             },
+            Dialog::UndeadFolder => Action::UndeadExampleFolder(path),
         })
     }
 
@@ -1253,6 +1695,29 @@ impl Editor {
         });
     }
 
+    /// The Undead example's folder ask (the start page's and the Factions page's "Open the
+    /// Undead example"): the editor's own modal, so a scripted run can answer it like a
+    /// person's click. The field starts at a folder beside the editor's working directory.
+    pub fn ask_undead_example(&mut self) {
+        let start = std::env::current_dir()
+            .unwrap_or_default()
+            .join("undead-example");
+        self.dialog = Some(FileDialog {
+            mode: Dialog::UndeadFolder,
+            path: start.display().to_string(),
+            title: "Open the Undead example",
+        });
+    }
+
+    /// Pre-fill the Undead example's folder ask (a scripted run names the folder).
+    pub fn ask_undead_example_at(&mut self, dir: impl Into<String>) {
+        self.dialog = Some(FileDialog {
+            mode: Dialog::UndeadFolder,
+            path: dir.into(),
+            title: "Open the Undead example",
+        });
+    }
+
     /// Pre-fill the map dialog (a scripted run opens a named map).
     pub fn ask_open_map_at(&mut self, path: impl Into<String>) {
         self.dialog = Some(FileDialog {
@@ -1260,6 +1725,18 @@ impl Editor {
             path: path.into(),
             title: "Open map",
         });
+    }
+
+    /// Whether the Undead example's folder ask is up (the probe that proves a click on the
+    /// start page's "Open the Undead example" opened it, GAMEDATA-UNDEAD item 4's acceptance).
+    pub fn undead_dialog(&self) -> bool {
+        matches!(
+            self.dialog,
+            Some(FileDialog {
+                mode: Dialog::UndeadFolder,
+                ..
+            })
+        )
     }
 
     /// Where the load/map dialog starts: the install's own `map/campaign` when the editor knows
@@ -1281,7 +1758,6 @@ impl Editor {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
-        let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
         // A map pick lists the mod's maps first (its own and the ones it overrides): the project's
@@ -1294,91 +1770,99 @@ impl Editor {
             Vec::new()
         };
         let mut picked_map: Option<PathBuf> = None;
-        egui::Window::new(dialog.title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
-                if !mod_maps.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("Your mod's maps ({})", mod_maps.len()))
-                            .strong(),
-                    );
-                    ui.label(
-                        egui::RichText::new(
-                            "The maps this mod ships or overrides. A click puts one in the field.",
-                        )
-                        .small()
-                        .weak(),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("file-dialog-mod-maps")
-                        .max_height(140.0)
-                        .show(ui, |ui| {
-                            for map in &mod_maps {
-                                let label = if map.overrides {
-                                    format!("{}  (overrides the game's)", map.relative)
-                                } else {
-                                    format!("{}  (the mod's)", map.relative)
-                                };
-                                if ui.selectable_label(false, label).clicked() {
-                                    picked_map = Some(map.path.clone());
-                                }
-                            }
-                        });
-                    ui.separator();
-                }
-                ui.label(match dialog.mode {
-                    Dialog::OpenMap => "Map file (.map)",
-                    Dialog::Open | Dialog::Save => "Project file (.sfedit)",
-                    Dialog::Load => "A project (.sfedit) or a map (.map)",
-                });
-                let path = self.dialog.as_mut().map(|d| &mut d.path);
-                let response = match path {
-                    Some(path) => ui.add(
-                        crate::ui::widgets::line_edit(path)
-                            .desired_width(460.0)
-                            .hint_text("path/to/project.sfedit"),
-                    ),
-                    None => return,
-                };
-                let entered =
-                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    if crate::ui::widgets::browse_button(
-                        ui,
-                        "Browse...",
-                        "Open the system's file dialog",
+        // A modal, not a plain window (EDAUD-51): the backdrop eats the rail's and the editors'
+        // clicks while a file is being chosen.
+        let modal = egui::Modal::new(egui::Id::unique("file-dialog")).show(ctx, |ui| {
+            ui.set_width(500.0);
+            ui.strong(dialog.title);
+            ui.add_space(4.0);
+            if !mod_maps.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("Your mod's maps ({})", mod_maps.len())).strong(),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "The maps this mod ships or overrides. A click puts one in the field.",
                     )
-                    .clicked()
-                    {
-                        use crate::ui::dialog::{browse, Pick, MAPS, PROJECTS};
-                        let pick = match dialog.mode {
-                            Dialog::OpenMap => Pick::File(MAPS),
-                            Dialog::Save => Pick::Save(PROJECTS),
-                            Dialog::Open | Dialog::Load => Pick::File(PROJECTS),
-                        };
-                        if let Some(entry) = self.dialog.as_mut() {
-                            if let Some(chosen) = browse(pick, &entry.path) {
-                                entry.path = chosen;
+                    .small()
+                    .weak(),
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("file-dialog-mod-maps")
+                    .max_height(140.0)
+                    .show(ui, |ui| {
+                        for map in &mod_maps {
+                            let label = if map.overrides {
+                                format!("{}  (overrides the game's)", map.relative)
+                            } else {
+                                format!("{}  (the mod's)", map.relative)
+                            };
+                            if ui.selectable_label(false, label).clicked() {
+                                picked_map = Some(map.path.clone());
                             }
                         }
-                    }
-                    if ui.button("OK").clicked() || entered {
-                        confirm = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
+                    });
+                ui.separator();
+            }
+            ui.label(match dialog.mode {
+                Dialog::OpenMap => "Map file (.map)",
+                Dialog::Open | Dialog::Save => "Project file (.sfedit)",
+                Dialog::Load => "A project (.sfedit) or a map (.map)",
+                Dialog::UndeadFolder => "The empty folder to build the example into",
             });
+            let path = self.dialog.as_mut().map(|d| &mut d.path);
+            let response = match path {
+                Some(path) => ui.add(
+                    crate::ui::widgets::line_edit(path)
+                        .desired_width(460.0)
+                        .hint_text(match dialog.mode {
+                            Dialog::UndeadFolder => "path/to/mod-folder",
+                            _ => "path/to/project.sfedit",
+                        }),
+                ),
+                None => return,
+            };
+            let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                if crate::ui::widgets::browse_button(
+                    ui,
+                    "Browse...",
+                    "Open the system's file dialog",
+                )
+                .clicked()
+                {
+                    use crate::ui::dialog::{browse, Pick, MAPS, PROJECTS};
+                    let pick = match dialog.mode {
+                        Dialog::OpenMap => Pick::File(MAPS),
+                        Dialog::Save => Pick::Save(PROJECTS),
+                        Dialog::Open | Dialog::Load => Pick::File(PROJECTS),
+                        // A folder ask opens the system's folder dialog (GAMEDATA-UNDEAD item 3).
+                        Dialog::UndeadFolder => Pick::Folder,
+                    };
+                    if let Some(entry) = self.dialog.as_mut() {
+                        if let Some(chosen) = browse(pick, &entry.path) {
+                            entry.path = chosen;
+                        }
+                    }
+                }
+                if ui.button("OK").clicked() || entered {
+                    confirm = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
         if let Some(path) = picked_map {
             if let Some(entry) = self.dialog.as_mut() {
                 entry.path = path.display().to_string();
             }
         }
-        if !open || cancel {
+        // Esc (and a click on the backdrop) is Cancel.
+        if modal.should_close() {
+            cancel = true;
+        }
+        if cancel {
             self.dialog = None;
             return;
         }
@@ -1400,7 +1884,7 @@ impl Editor {
             .unwrap_or_else(|| "(no file yet)".to_string());
         let dirty = self.dirty_items();
         format!(
-            "{}  ·  mod {} v{}  ·  {}  ·  {} content file(s)",
+            "{}  ·  mod {} v{}  ·  {}  ·  {} content file{}",
             name,
             self.project.mod_id,
             self.project.version,
@@ -1411,7 +1895,8 @@ impl Editor {
             } else {
                 "saved".to_string()
             },
-            self.project.content.len()
+            self.project.content.len(),
+            crate::ui::widgets::plural_suffix(self.project.content.len())
         )
     }
 
@@ -1420,6 +1905,10 @@ impl Editor {
         style::apply(ctx);
         self.apply_ui_scale(ctx);
         self.prepare_tab();
+        if !self.job_lines().is_empty() {
+            // The window sleeps without input; a load's end must show by itself.
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         self.follow_terrain_notice();
         self.watch_map();
         self.follow_notice();
@@ -1431,6 +1920,16 @@ impl Editor {
         self.autosave_tick();
         self.refresh_problems(std::time::Instant::now());
         self.follow_check_notice();
+        // A running Check mod's result is applied when its thread has ended (EDAUD-46).
+        let original_check = self.settings.original_check;
+        self.follow_check(original_check);
+        self.follow_original_check();
+        // The Map tab's object library re-read (the monument repair wrote the mod's
+        // sql_object.lua) applies when its thread has ended (FACTION-01-6).
+        self.follow_map_library();
+        // The Undead example's build opens the project it wrote when its thread has ended
+        // (GAMEDATA-UNDEAD item 3).
+        self.follow_undead_example();
         ctx.root_ui(|root| {
             self.title_bar(root);
             self.status_bar(root);
@@ -1453,14 +1952,16 @@ impl Editor {
         self.original_window(ctx);
         self.file_dialog(ctx);
         self.new_project_dialog(ctx);
-        self.settings_window(ctx);
+        self.new_map_window(ctx);
         self.palette_window(ctx);
         self.overlay_window(ctx);
         self.guard_window(ctx);
+        self.repair_window(ctx);
         // The registry's keys go last: an editor's own handler (the script editor's Ctrl+S, the
         // map's Escape, a text field's undo) has already consumed what it owns, so a bound chord
         // only runs where nothing closer wanted it — and a rebound key still reaches its command.
         self.keyboard(ctx);
+        shortcuts::record_focus(ctx);
     }
 
     /// The keyboard: the registry's chords (UX-05). The palette owns the keys while it is up, and
@@ -1469,9 +1970,24 @@ impl Editor {
         if self.palette.open || self.overlay.listening.is_some() {
             return;
         }
-        if let Some(command) = self.shortcuts.take_command(ctx) {
+        let found = self
+            .shortcuts
+            .take_command_if(ctx, |command| self.keyboard_accepts(command));
+        if let Some(command) = found {
             self.run_command(command);
         }
+    }
+
+    /// Whether a bound command may run from the keyboard on the tab on show (EDAUD-29): a
+    /// section-scoped command answers only where the section has the action and not while its
+    /// handler already owns the key.
+    fn keyboard_accepts(&self, command: &'static Command) -> bool {
+        if self.command_why(command).is_some() {
+            return false;
+        }
+        // The Map tab's placement handler owns Del and Ctrl+D (with the same text-field rule),
+        // so the registry must not act a second time on the same press.
+        !(self.tab == Tab::Map && matches!(command.run, Do::Delete | Do::Duplicate))
     }
 
     /// Draw the command palette / Go to anything, and carry out what it asks.
@@ -1580,6 +2096,26 @@ impl Editor {
         for step in self.particles.take_steps() {
             self.history.record(step.owner(), step.name());
         }
+        // The saved-game quest book's applied edits (EDAUD-02); a re-opened save resets its
+        // book, so its earlier steps would route into a save that is gone.
+        let savequest_open = self.savequest.save_serial();
+        if savequest_open != self.savequest_serial {
+            self.history.forget_where(|owner| owner == Owner::SaveGame);
+            self.savequest_serial = savequest_open;
+        }
+        for step in self.savequest.take_steps() {
+            self.history.record(step.owner(), step.name());
+        }
+        // The Assets hub's licence writes (EDAUD-06): a re-read of the same mod folder keeps
+        // their stacks, and a real folder change drops both the stacks and these steps with it.
+        let folder = self.assets.folder_serial();
+        if folder != self.assets_folder_serial {
+            self.history.forget_where(|owner| owner == Owner::Assets);
+            self.assets_folder_serial = folder;
+        }
+        for step in self.assets.take_steps() {
+            self.history.record(step.owner(), step.name());
+        }
     }
 
     /// A spell cue's **Show in Effects**: copy the effect into the Effects editor and show it
@@ -1589,6 +2125,7 @@ impl Editor {
         let Some(name) = self.data.spells_mut().take_effect_request() else {
             return;
         };
+        self.particles.forget_lost_read();
         self.pending_effect = Some(name.clone());
         self.select_tab(Tab::Particles);
         self.notice = Some(Notice::Info(format!(
@@ -1609,6 +2146,36 @@ impl Editor {
         self.refresh_script_problems();
         self.refresh_quest_problems();
         self.refresh_faction_problems(now);
+        self.refresh_effect_problems();
+        self.refresh_asset_problems();
+    }
+
+    /// The Effects check (EDAUD-33): the mod's effect scripts and the open effect's save
+    /// validation; the adapter is [`crate::particles::ParticlesState::problems`].
+    fn refresh_effect_problems(&mut self) {
+        self.particles.refresh_mod();
+        if self.particles.is_loaded() || self.particles.has_document() {
+            let rows = self.particles.problems();
+            self.problems.set(Source::Effect, rows);
+        } else {
+            self.problems.clear(Source::Effect);
+        }
+    }
+
+    /// The Assets hub and Import check (EDAUD-33): mod files without a recorded licence, the
+    /// queue's missing licences and the last imports' refusals and warnings.
+    fn refresh_asset_problems(&mut self) {
+        if self.project_dir().is_none() {
+            self.problems.clear(Source::Asset);
+            return;
+        }
+        let mut rows = crate::assets::problems(&self.assets);
+        rows.extend(self.import.problems());
+        if self.assets.has_catalogue() || !rows.is_empty() {
+            self.problems.set(Source::Asset, rows);
+        } else {
+            self.problems.clear(Source::Asset);
+        }
     }
 
     /// The open map's lint, live: a changed map is linted again once [`LIVE_DELAY_MS`] has passed
@@ -1707,16 +2274,9 @@ impl Editor {
         }
     }
 
-    /// The Settings window: the game and mod folder, interface scale, language, autosave and its
-    /// snapshots, startup and the recent list.
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.settings_open {
-            // The rail marks Settings only while its window is up; the tab's own item comes back.
-            if self.section == Some(Section::Settings) {
-                self.section = Section::of_tab(self.tab);
-            }
-            return;
-        }
+    /// The Settings tab: the game and mod folder, interface scale, language, keyboard shortcuts,
+    /// autosave and its snapshots, startup and the recent list, drawn in the main area.
+    fn draw_settings_tab(&mut self, ui: &mut egui::Ui) {
         let install = self.install_dir();
         let install_reads = install
             .as_deref()
@@ -1725,7 +2285,7 @@ impl Editor {
         let project_file = self.path.clone();
         let snapshots = std::mem::take(&mut self.snapshots);
         let note = self.snapshot_note.clone();
-        let view = settings::WindowView {
+        let view = settings::TabView {
             install: install.as_deref(),
             project_dir: project_dir.as_deref(),
             project_file: project_file.as_deref(),
@@ -1734,82 +2294,119 @@ impl Editor {
             install_reads,
             bindings: &self.shortcuts,
         };
-        let mut open = self.settings_open;
         let mut state = std::mem::take(&mut self.settings_state);
-        let response = settings::window(
-            ctx,
-            &mut open,
+        let response = settings::panel(
+            ui,
             &mut self.settings,
             self.settings_file.as_deref(),
             &mut state,
             &view,
         );
         self.snapshots = snapshots;
+        if state.page.id() != self.settings.settings_page {
+            self.settings.settings_page = state.page.id().to_string();
+            self.settings_dirty = true;
+        }
         self.settings_state = state;
-        self.settings_open = open;
         if response.changed {
             self.settings_dirty = true;
             self.apply_language();
         }
         if let Some(action) = response.action {
-            match action {
-                settings::Action::ChooseGameFolder => {
-                    let current = install
-                        .as_deref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default();
-                    if let Some(chosen) =
-                        crate::ui::dialog::browse(crate::ui::dialog::Pick::Folder, &current)
-                    {
-                        self.act(Action::SetGameFolder(PathBuf::from(chosen)));
-                    }
-                }
-                settings::Action::NewProject => self.open_new_project(Template::Blank),
-                settings::Action::OpenProject => self.act(Action::OpenProject),
-                settings::Action::SaveAs => self.act(Action::SaveProjectAs),
-                settings::Action::ShowStartPage => self.show_start_page(),
-                settings::Action::AutosaveNow => self.act(Action::Autosave),
-                settings::Action::RestoreSnapshot(dir) => self.act(Action::RestoreSnapshot(dir)),
-                settings::Action::ClearRecent => {
-                    self.settings.recent.clear();
-                    self.settings_dirty = true;
-                    self.snapshot_note = Some("The recent list was cleared.".to_string());
-                }
-                settings::Action::Rebind(id) => {
-                    self.overlay.listening = Some(id);
-                    self.overlay.open = true;
-                    self.overlay.message = None;
-                }
-                settings::Action::ResetKey(id) => {
-                    self.shortcuts.reset(id);
-                    self.save_keys();
-                }
-                settings::Action::ResetKeys => {
-                    self.shortcuts.reset_all();
-                    self.save_keys();
+            self.settings_action(action, install.as_deref());
+        }
+    }
+
+    /// Carry out the one action the Settings tab asked for this frame.
+    fn settings_action(&mut self, action: settings::Action, install: Option<&Path>) {
+        match action {
+            settings::Action::ChooseGameFolder => {
+                let current = install
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                if let Some(chosen) =
+                    crate::ui::dialog::browse(crate::ui::dialog::Pick::Folder, &current)
+                {
+                    self.act(Action::SetGameFolder(PathBuf::from(chosen)));
                 }
             }
-        }
-        if !self.settings_open {
-            // The rail marks Settings only while its window is up; the tab's own item comes back.
-            if self.section == Some(Section::Settings) {
-                self.section = Section::of_tab(self.tab);
+            settings::Action::NewProject => self.open_new_project(Template::Blank),
+            settings::Action::OpenProject => self.act(Action::OpenProject),
+            settings::Action::SaveAs => self.act(Action::SaveProjectAs),
+            settings::Action::ShowStartPage => self.show_start_page(),
+            settings::Action::AutosaveNow => self.act(Action::Autosave),
+            settings::Action::RestoreSnapshot(dir) => self.act(Action::RestoreSnapshot(dir)),
+            settings::Action::ClearRecent => {
+                self.settings.recent.clear();
+                self.settings_dirty = true;
+                self.snapshot_note = Some("The recent list was cleared.".to_string());
+            }
+            settings::Action::Rebind(id) => {
+                self.overlay.listening = Some(id);
+                self.overlay.open = true;
+                self.overlay.message = None;
+            }
+            settings::Action::ResetKey(id) => {
+                self.shortcuts.reset(id);
+                self.save_keys();
+            }
+            settings::Action::ResetKeys => {
+                self.shortcuts.reset_all();
+                self.save_keys();
             }
         }
     }
 
     /// The open script's syntax rows: the Scripts tab's own idle check is the feeder. An untitled,
-    /// empty buffer is not a script yet, so it reports nothing (and counts as unchecked).
+    /// empty buffer is not a script yet, so it reports nothing (and counts as unchecked). A game
+    /// script is read-only, so its syntax errors are notes, not errors: they are not the mod's
+    /// and cannot be fixed here (EDAUD-31).
     fn refresh_script_problems(&mut self) {
+        // The mod's other scripts, checked in the background (EDAUD-32): a rescan or a save
+        // bumps the serial, and a new scan runs on the worker thread. The results replace the
+        // whole scanned set, so a file that no longer has the problem loses its row.
+        if self.script.scan_serial() != self.problems_feed.script_scan_serial
+            && !self.script.files.is_empty()
+            && self.project_dir().is_some()
+        {
+            self.problems_feed.script_scan_serial = self.script.scan_serial();
+            self.script.start_scan();
+        }
+        self.script.poll_scan();
+        let open_path = self.script.buffer.path().map(std::path::Path::to_path_buf);
+        let mut rows = Vec::new();
+        for file in self.script.scan_rows() {
+            if open_path.as_deref() == Some(file.path.as_path()) {
+                continue;
+            }
+            rows.extend(crate::script::check::problems(
+                &file.label,
+                Some(&file.path),
+                &file.problems,
+            ));
+        }
         if self.script.buffer.path().is_none() && self.script.buffer.text().is_empty() {
-            self.problems.clear(Source::Script);
+            if rows.is_empty() {
+                self.problems.clear(Source::Script);
+            } else {
+                self.problems.set(Source::Script, rows);
+            }
             return;
         }
-        let rows = crate::script::check::problems(
+        // The open buffer's own rows stay live (its idle check); a game script's rows are
+        // notes, since the modder cannot fix the game's file (EDAUD-31).
+        let mut own = crate::script::check::problems(
             &self.script.buffer.file_name(),
             self.script.buffer.path(),
             &self.script.problems,
         );
+        if self.script.readonly {
+            for row in &mut own {
+                row.severity = crate::ui::problems::Severity::Info;
+                row.message = format!("game script (read-only): {}", row.message);
+            }
+        }
+        rows.extend(own);
         self.problems.set(Source::Script, rows);
     }
 
@@ -1949,6 +2546,35 @@ impl Editor {
             Jump::MapFile(path) => {
                 self.act(Action::OpenMapPath(path.clone()));
             }
+            Jump::Effect { name } => {
+                self.select_tab(Tab::Particles);
+                self.prepare_tab();
+                if let Some(name) = name {
+                    let current = self
+                        .particles
+                        .document()
+                        .is_some_and(|doc| doc.name == *name);
+                    if !current && !self.particles.has_unsaved() {
+                        // The copy waits for the library's read (apply_pending_effect); the
+                        // read is started by the tab's own load when the frame draws it.
+                        self.particles.forget_lost_read();
+                        self.pending_effect = Some(name.clone());
+                    }
+                }
+                self.notice = Some(Notice::Info("Showing the Effects editor".to_string()));
+            }
+            Jump::Asset { name, import } => {
+                if *import {
+                    self.open_assets_page(crate::assets::Page::Import);
+                    self.notice = Some(Notice::Info("Showing the Import page".to_string()));
+                } else {
+                    self.open_assets_page(crate::assets::Page::Browse);
+                    if let Some(name) = name {
+                        self.assets.jump_to_asset(name);
+                    }
+                    self.notice = Some(Notice::Info("Showing the Assets hub".to_string()));
+                }
+            }
         }
     }
 
@@ -1956,6 +2582,75 @@ impl Editor {
     /// writes and re-runs the check afterwards).
     pub fn apply_fix(&mut self, fix: crate::ui::problems::Fix) {
         self.act(Action::ApplyFix(fix));
+    }
+
+    /// The FACTION-01-6 repair's plan, before anything is touched: the move (every race of the
+    /// mod whose monument stands on the legacy kind) and the mod's maps that place it. The plan
+    /// reads every map, so a map that cannot be read or written refuses here, before anything
+    /// is staged.
+    pub fn plan_monument_repair(
+        &self,
+        race: u8,
+    ) -> Result<crate::faction::repair::RepairPlan, String> {
+        let Some(dir) = self.project_dir() else {
+            return Err(
+                "Save the project first: the repair writes the mod's maps, its sql_object.lua \
+                 and its data together"
+                    .to_string(),
+            );
+        };
+        let Some(doc) = self.data.dbedit.doc.as_ref() else {
+            return Err("no database is loaded".to_string());
+        };
+        crate::faction::repair::plan(doc, &dir, race)
+    }
+
+    /// Ask for the repair's confirmation (FACTION-01-6): the modal names the move and the maps
+    /// and says that maps and data are written together — Undo does not cover it.
+    pub fn ask_monument_repair(&mut self, race: u8) {
+        match self.plan_monument_repair(race) {
+            Ok(plan) => {
+                self.repair_ask = Some(MonumentRepairAsk { race, plan });
+            }
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// The confirmation's action, when the question is up.
+    pub fn confirm_monument_repair(&mut self) -> Option<Action> {
+        self.repair_ask
+            .take()
+            .map(|ask| Action::MonumentRepairConfirm { race: ask.race })
+    }
+
+    /// Carry the repair out (the confirmation's answer): one operation — the maps, the mod's
+    /// `sql_object.lua` and the data are staged and swapped in together, so a failure leaves
+    /// every file byte-identical, and nothing waits for Save afterwards. The plan is taken
+    /// again (nothing can have changed it under the modal), so a stale confirmation still
+    /// refuses on the files' own state.
+    pub fn run_monument_repair(&mut self, race: u8) -> Result<Vec<String>, String> {
+        let plan = self.plan_monument_repair(race)?;
+        let Some(dir) = self.project_dir() else {
+            return Err(
+                "Save the project first: the repair writes the mod's maps, its sql_object.lua \
+                 and its data together"
+                    .to_string(),
+            );
+        };
+        let Some(mut doc) = self.data.dbedit.take_doc() else {
+            return Err("no database is loaded".to_string());
+        };
+        let result = crate::faction::repair::run(&mut doc, &dir, &plan);
+        self.data.dbedit.put_doc(doc);
+        let lines = result?;
+        self.data.dbedit.bump();
+        Ok(lines)
+    }
+
+    /// The path of the map the Map tab holds open, when one is: the repair never writes a map
+    /// file under an open copy of it.
+    pub fn open_map_path(&self) -> Option<std::path::PathBuf> {
+        self.terrain.map.as_ref().map(|map| map.source.clone())
     }
 
     /// The sound and video window (the project chip's Sound and video entry).
@@ -2016,6 +2711,7 @@ impl Editor {
     /// import manager at the project, the script editor at the project's script folders. Done
     /// once per entry, so a choice the user makes inside the tab is kept.
     pub(crate) fn prepare_tab(&mut self) {
+        self.follow_loads();
         if self.start_open {
             // The start page stands in for the workspace: no tab's data is entered behind it.
             return;
@@ -2041,6 +2737,26 @@ impl Editor {
         // A project's saved selection waits for the same load (UX-22).
         self.apply_pending_selection();
         self.apply_pending_data_row();
+        // A spell cue's Show in Effects waits for the library's read the same way.
+        self.apply_pending_effect();
+        // A palette Go to cutscene waits for the scripts' read the same way (EDLOAD-CUT).
+        self.apply_pending_cutscene();
+        // A faction command held for the database's document runs when it is there.
+        self.run_pending_faction();
+        // The document the entry's load delivers applies the one language (B8): a document
+        // that lands after the entry keeps the setting the editor holds.
+        self.apply_language();
+    }
+
+    /// Apply every heavy load whose thread has ended, whichever tab is on show (EDAUD-46). The
+    /// Factions, Spells and Map tabs read the database too, and only the Game data panel polls it.
+    fn follow_loads(&mut self) {
+        self.data.follow_load();
+        self.data.dbedit.follow_load();
+        self.campaign.follow_load();
+        self.campaign.follow_progression();
+        self.cinematic.follow_load();
+        self.particles.follow_load();
     }
 
     /// The work entering a tab does once: the install's database, the mod folder, the sources.
@@ -2094,23 +2810,6 @@ impl Editor {
                 if let Some(install) = &install {
                     self.particles.set_install(install);
                 }
-                // A spell cue's Show in Effects waited for the library to load: copy it in now.
-                if let Some(name) = self.pending_effect.take() {
-                    if self.particles.has_unsaved() {
-                        // The copy replaces the document; an unsaved effect would be lost.
-                        self.notice = Some(Notice::Error(
-                            "Save the effect in the Effects editor before showing another one"
-                                .to_string(),
-                        ));
-                    } else {
-                        if let Some(install) = &install {
-                            // The copy needs the shipped library; entering the tab does not load
-                            // it, the editor's first draw would.
-                            self.particles.load(install);
-                        }
-                        self.particles.copy_effect(&name);
-                    }
-                }
             }
             Tab::Campaign => {
                 self.campaign.set_mod_dir(dir.as_deref());
@@ -2148,6 +2847,7 @@ impl Editor {
                 self.package.set_mods_root(root);
             }
             Tab::ModSettings => {}
+            Tab::Settings => self.refresh_snapshots(),
         }
     }
 
@@ -2177,14 +2877,13 @@ impl Editor {
                 }
             }
             Route::ImportWindow => self.open_import(),
-            Route::SettingsWindow => self.open_settings(),
             Route::Play => self.act(Action::Play),
         }
     }
 
-    /// Open the Settings window (the rail's last item, the start page's Change).
+    /// Open the Settings tab (Ctrl+,, the rail's last item, the start page's Change).
     pub fn open_settings(&mut self) {
-        self.settings_open = true;
+        self.select_tab(Tab::Settings);
         self.refresh_snapshots();
     }
 
@@ -2261,6 +2960,112 @@ impl Editor {
                 )));
             }
             Err(why) => self.notice = Some(Notice::Error(why)),
+        }
+    }
+
+    /// A spell cue's Show in Effects: copy the named effect into the Effects editor once its
+    /// library is there (`apply_pending_data_row`'s pattern). The read runs off the UI thread
+    /// (EDAUD-46), so the copy waits for it; a read that failed or was abandoned clears the
+    /// request with a message instead of leaving it waiting for ever.
+    fn apply_pending_effect(&mut self) {
+        let Some(name) = self.pending_effect.clone() else {
+            return;
+        };
+        if self.particles.library_ready() {
+            if self.particles.has_unsaved() {
+                // The copy replaces the document; an unsaved effect would be lost.
+                self.notice = Some(Notice::Error(
+                    "Save the effect in the Effects editor before showing another one".to_string(),
+                ));
+            } else {
+                self.particles.copy_effect(&name);
+            }
+            self.pending_effect = None;
+            return;
+        }
+        if self.particles.is_reading() {
+            // The read's result applies the copy when it lands.
+            return;
+        }
+        let Some(install) = self.install_dir() else {
+            self.pending_effect = None;
+            self.notice = Some(Notice::Error(
+                "no game folder is open: the effect cannot be shown".to_string(),
+            ));
+            return;
+        };
+        if self.particles.read_lost() {
+            // The last read ended without a library; the request waits for nothing.
+            self.pending_effect = None;
+            self.notice = Some(Notice::Error(
+                "the effect library did not load, so the effect cannot be shown".to_string(),
+            ));
+            return;
+        }
+        self.particles.load(&install);
+    }
+
+    /// A palette Go to cutscene opens once the scripts' read has landed
+    /// (`apply_pending_effect`'s pattern, EDLOAD-CUT). A read that ended without scripts
+    /// answers once instead of waiting for ever.
+    fn apply_pending_cutscene(&mut self) {
+        let Some((platform, name)) = self.pending_cutscene.clone() else {
+            return;
+        };
+        if self.tab != Tab::Cinematics {
+            // The user went elsewhere while the scripts read: the open must not follow them.
+            self.pending_cutscene = None;
+            return;
+        }
+        if !self.cinematic.cutscene_files().is_empty() {
+            self.pending_cutscene = None;
+            if let Err(e) = self.cinematic.open_script(platform, &name) {
+                self.failed(format!("go to: {e}"));
+            }
+            return;
+        }
+        if self.cinematic.load_job().is_none() {
+            // The read ended without scripts: the request waits for nothing.
+            self.pending_cutscene = None;
+            self.off("the cutscene scripts did not load, so the cutscene cannot be shown");
+        }
+    }
+
+    /// A held faction command (Duplicate, Validate) runs when the database's document is
+    /// there (`run_command` holds it while the read runs, EDAUD-46 review).
+    fn run_pending_faction(&mut self) {
+        let Some(what) = self.pending_faction else {
+            return;
+        };
+        if self.tab != Tab::Factions {
+            // The user went elsewhere while the tables were read: a dialog must not follow them.
+            self.pending_faction = None;
+            return;
+        }
+        if self.data.dbedit.doc.is_none() {
+            if self.data.load_job().is_none() {
+                // The read failed or was cancelled: the command waits for nothing.
+                self.pending_faction = None;
+                self.notice = Some(Notice::Error(
+                    "Factions: the game data did not load, so the command did not run".to_string(),
+                ));
+            }
+            return;
+        }
+        self.pending_faction = None;
+        match what {
+            PendingFaction::Duplicate => self.duplicate_faction_dialog(),
+            PendingFaction::Validate => self.validate_faction(),
+        }
+    }
+
+    /// The Validate command's check over the database's document (the palette's command and
+    /// the header button share it).
+    fn validate_faction(&mut self) {
+        let revision = self.data.dbedit.revision();
+        if let Some(doc) = self.data.dbedit.doc.as_ref() {
+            self.faction.ensure_selection(doc, revision);
+            self.faction.validate(doc, revision);
         }
     }
 
@@ -2343,6 +3148,10 @@ impl Editor {
         crate::install::point_at_gamedata(Some(&folder));
         self.install = Some(folder.clone());
         self.game_folder = Some(folder);
+        // A heavy load read the old install's files: its result must not be applied into the
+        // folder that replaced it (EDAUD-46 review). The autoload starts a fresh read for the
+        // new folder, because each loader's `tried` marker still names the old one.
+        self.abandon_heavy_loads();
         // Every tab reads the install again when it is next entered.
         self.entered = None;
         self.persist_settings();
@@ -2356,8 +3165,12 @@ impl Editor {
             return;
         }
         if let Some(install) = self.install_dir() {
-            self.data.load(&install);
-            self.apply_language();
+            // A load for this install already ran (or is reading on its thread): the autoload
+            // does not restart it every frame (EDAUD-46).
+            if self.data.load_tried() != Some(install.as_path()) {
+                self.data.load(&install);
+                self.apply_language();
+            }
         }
     }
 
@@ -2430,6 +3243,11 @@ impl Editor {
     /// item; a rail item that opened a view keeps that item on show.
     pub fn select_tab(&mut self, tab: Tab) {
         if self.tab != tab {
+            // A leave from the Map tab disarms an armed cell pick (EDAUD-23): the pick belongs
+            // to the map the user was shown, not to one they come back to later.
+            if tab != Tab::Map && self.place.cell_pick {
+                self.disarm_cell_pick();
+            }
             self.tab = tab;
             self.section = Section::of_tab(tab);
             self.start_open = false;
@@ -2437,6 +3255,51 @@ impl Editor {
             // The project file keeps the tab and the item it was left on (UX-22).
             self.record_project_session();
             self.act(Action::Select(tab));
+        }
+    }
+
+    /// Take an armed cell pick back (EDAUD-23): the campaign picker's request is gone, so a
+    /// later click on the map places or selects as usual.
+    pub fn disarm_cell_pick(&mut self) {
+        self.place.cell_pick = false;
+        self.pending_cell_target = None;
+    }
+
+    /// Follow the campaign's link-unit request: show the Map tab and focus the selected unit's
+    /// Story character field. The typed map write the old form did is gone, so a link and the
+    /// map's own edits go through one document and one Save (EDAUD-22, EDAUD-03).
+    fn follow_campaign_requests(&mut self) {
+        // An armed pick that lost its arm (Esc on the map, a tab, map or project change) drops
+        // its target: the next pick arms its own (EDAUD-23).
+        if !self.place.cell_pick {
+            self.pending_cell_target = None;
+        }
+        if self.campaign.take_select_on_map() {
+            self.select_tab(Tab::Map);
+            if self.place.selected_unit().is_some() {
+                self.place.focus_story = true;
+            } else {
+                self.notice = Some(Notice::Info(
+                    "Select a unit on the map: its NPC id and side are under Story character"
+                        .to_string(),
+                ));
+            }
+        }
+        // A picker's one-click cell pick (EDAUD-23): the Map tab takes the next click, the cell
+        // lands in the form that asked, and the Campaign tab comes back.
+        if let Some(target) = self.campaign.take_cell_pick_request() {
+            self.place.cell_pick = true;
+            self.pending_cell_target = Some(target);
+            self.select_tab(Tab::Map);
+            self.notice = Some(Notice::Info(
+                "Click a cell on the map: the form takes it (Esc cancels)".to_string(),
+            ));
+        }
+        if let Some(cell) = self.place.take_picked_cell() {
+            if let Some(target) = self.pending_cell_target.take() {
+                self.campaign.deliver_cell(target, cell);
+                self.select_tab(Tab::Campaign);
+            }
         }
     }
 
@@ -2741,11 +3604,11 @@ impl Editor {
             BarAction::NewProject => self.act(Action::NewProject),
             BarAction::OpenProject => self.act(Action::OpenProject),
             BarAction::OpenMap => self.act(Action::OpenMap),
+            BarAction::NewMap => self.open_new_map(),
             BarAction::SaveAs => self.act(Action::SaveProjectAs),
             BarAction::StartPage => self.show_start_page(),
             BarAction::Settings => self.open_settings(),
             BarAction::CloseProject => self.act(Action::CloseProject),
-            BarAction::MediaLibrary => self.media.open = true,
             BarAction::ExportOriginal => self.original.open = true,
             BarAction::Quit => self.act(Action::Quit),
             BarAction::Palette => self.open_palette(palette::Mode::Commands),
@@ -2769,11 +3632,11 @@ impl Editor {
             Do::NewProject => self.act(Action::NewProject),
             Do::OpenProject => self.request_open(),
             Do::OpenMap => self.act(Action::OpenMap),
+            Do::NewMap => self.open_new_map(),
             Do::Save => self.request_save(),
             Do::SaveAs => self.act(Action::SaveProjectAs),
             Do::Play => self.act(Action::Play),
             Do::CheckMod => self.act(Action::CheckMod),
-            Do::MediaLibrary => self.media.open = true,
             Do::ExportOriginal => self.original.open = true,
             Do::Quit => self.act(Action::Quit),
             Do::Undo => {
@@ -2782,6 +3645,10 @@ impl Editor {
             Do::Redo => {
                 self.redo();
             }
+            Do::Find => self.section_find(),
+            Do::Delete => self.section_delete(),
+            Do::Rename => self.section_rename(),
+            Do::Duplicate => self.section_duplicate(),
             Do::Dock(tab) => self.show_dock_tab(tab),
             Do::Section(section) => self.open_section(section),
             // The faction editor's commands (UX-11): the same code the rail and its buttons run.
@@ -2791,27 +3658,33 @@ impl Editor {
                 self.faction.open_new_dialog(self.faction.race);
             }
             Do::FactionDuplicate => {
-                self.select_tab(Tab::Factions);
-                self.prepare_tab();
-                let revision = self.data.dbedit.revision();
-                if let Some(doc) = self.data.dbedit.doc.as_ref() {
-                    self.faction.ensure_selection(doc, revision);
+                if self.data.dbedit.doc.is_some() {
+                    self.duplicate_faction_dialog();
+                } else if self.install_dir().is_none() {
+                    self.notice =
+                        Some(Notice::Info("Factions: no game data is loaded".to_string()));
+                } else {
+                    // The database read may still be running: the command runs when the
+                    // document is there (run_pending_faction).
+                    self.select_tab(Tab::Factions);
+                    self.prepare_tab();
+                    self.pending_faction = Some(PendingFaction::Duplicate);
                 }
-                self.faction.open_duplicate_dialog();
             }
             Do::FactionValidate => {
-                self.select_tab(Tab::Factions);
-                self.prepare_tab();
-                let revision = self.data.dbedit.revision();
-                match self.data.dbedit.doc.as_ref() {
-                    Some(doc) => {
-                        self.faction.ensure_selection(doc, revision);
-                        self.faction.validate(doc, revision);
-                    }
-                    None => {
-                        self.notice =
-                            Some(Notice::Info("Factions: no game data is loaded".to_string()))
-                    }
+                if self.data.dbedit.doc.is_some() {
+                    self.select_tab(Tab::Factions);
+                    self.prepare_tab();
+                    self.validate_faction();
+                } else if self.install_dir().is_none() {
+                    self.notice =
+                        Some(Notice::Info("Factions: no game data is loaded".to_string()));
+                } else {
+                    // The database read may still be running: the command runs when the
+                    // document is there (run_pending_faction).
+                    self.select_tab(Tab::Factions);
+                    self.prepare_tab();
+                    self.pending_faction = Some(PendingFaction::Validate);
                 }
             }
             Do::Palette => self.open_palette(palette::Mode::Commands),
@@ -2833,6 +3706,127 @@ impl Editor {
                 "Ran {}",
                 command.sentence(chord.as_deref())
             )));
+        }
+    }
+
+    /// Open the Faction duplicate dialog for the race on show (the palette's Duplicate faction
+    /// command and the section-scoped Duplicate command on the Factions tab).
+    fn duplicate_faction_dialog(&mut self) {
+        self.select_tab(Tab::Factions);
+        self.prepare_tab();
+        let revision = self.data.dbedit.revision();
+        if let Some(doc) = self.data.dbedit.doc.as_ref() {
+            self.faction.ensure_selection(doc, revision);
+        }
+        self.faction.open_duplicate_dialog();
+    }
+
+    /// EDAUD-29: what the section-scoped Find command answers on the tab on show.
+    fn section_find(&mut self) {
+        match self.tab {
+            Tab::Map => self.catalog.request_find(),
+            Tab::Data => {
+                self.data_tab.family = data_tab::Family::Data;
+                self.data.request_find();
+            }
+            Tab::Factions => self.faction.request_find(),
+            Tab::Spells => self.data.spells_mut().request_find(),
+            Tab::Particles => self.particles.request_find(),
+            Tab::Campaign => {
+                self.campaign.request_find();
+            }
+            Tab::Cinematics => self.cinematic.request_find(),
+            Tab::Scripts => self.script.request_find(),
+            Tab::Assets => self.assets.request_find(),
+            Tab::Settings => self.settings_state.focus_search = true,
+            Tab::ModSettings => {}
+        }
+    }
+
+    /// EDAUD-29: what the section-scoped Delete command answers on the tab on show.
+    fn section_delete(&mut self) {
+        match self.tab {
+            Tab::Map => {
+                if let Some(map) = self.terrain.map.as_mut() {
+                    if self.place.delete_selected(map) {
+                        self.journal.note(MapEdit::Placements);
+                        self.notice =
+                            Some(Notice::Info("deleted the selected placement".to_string()));
+                    }
+                }
+            }
+            Tab::Campaign => match self.campaign.delete_selected_quest() {
+                Ok(message) => self.notice = Some(Notice::Info(message)),
+                Err(why) => self.notice = Some(Notice::Error(format!("Delete: {why}"))),
+            },
+            Tab::Cinematics => match self.cinematic.delete_selected() {
+                Ok(()) => {
+                    self.notice = Some(Notice::Info("deleted the selected block".to_string()))
+                }
+                Err(why) => self.notice = Some(Notice::Error(format!("Delete: {why}"))),
+            },
+            Tab::Assets => match self.assets.delete_selected(&mut self.import) {
+                Ok(message) => self.notice = Some(Notice::Info(message)),
+                Err(why) => self.notice = Some(Notice::Error(format!("Delete: {why}"))),
+            },
+            _ => {}
+        }
+    }
+
+    /// EDAUD-29: what the section-scoped Rename command answers on the tab on show.
+    fn section_rename(&mut self) {
+        match self.tab {
+            Tab::Data => {
+                self.data_tab.family = data_tab::Family::Data;
+                self.data.focus_rename();
+            }
+            Tab::Campaign => {
+                self.campaign.request_rename();
+            }
+            Tab::Particles => self.particles.request_rename(),
+            _ => {}
+        }
+    }
+
+    /// EDAUD-29: what the section-scoped Duplicate command answers on the tab on show.
+    fn section_duplicate(&mut self) {
+        match self.tab {
+            Tab::Map => {
+                if let Some(map) = self.terrain.map.as_mut() {
+                    if self.place.duplicate_selected(map) {
+                        self.journal.note(MapEdit::Placements);
+                        self.notice = Some(Notice::Info(
+                            "duplicated the selected placement".to_string(),
+                        ));
+                    }
+                }
+            }
+            Tab::Data => match self.data.apply_step("dup") {
+                Ok(()) => self.notice = Some(Notice::Info("duplicated the row".to_string())),
+                Err(why) => self.notice = Some(Notice::Error(format!("Duplicate: {why}"))),
+            },
+            Tab::Factions => self.duplicate_faction_dialog(),
+            Tab::Campaign => match self.campaign.duplicate_selected_quest() {
+                Ok(id) => {
+                    self.notice = Some(Notice::Info(format!("duplicated the quest (new id {id})")))
+                }
+                Err(why) => self.notice = Some(Notice::Error(format!("Duplicate: {why}"))),
+            },
+            Tab::Particles => {
+                self.particles.duplicate_effect();
+                self.notice = Some(Notice::Info("duplicated the effect".to_string()));
+            }
+            Tab::Cinematics => match self.cinematic.duplicate_scene() {
+                Ok(()) => self.notice = Some(Notice::Info("duplicated the cutscene".to_string())),
+                Err(why) => self.notice = Some(Notice::Error(format!("Duplicate: {why}"))),
+            },
+            Tab::Spells => match self.data.spells_mut().duplicate_selected_line() {
+                Ok(new) => {
+                    self.notice = Some(Notice::Info(format!("duplicated the line (new id {new})")))
+                }
+                Err(why) => self.notice = Some(Notice::Error(format!("Duplicate: {why}"))),
+            },
+            _ => {}
         }
     }
 
@@ -2858,7 +3852,147 @@ impl Editor {
             {
                 Some("no game folder is known: set it first".to_string())
             }
+            Do::Find => self.find_blocked(),
+            Do::Delete => self.delete_blocked(),
+            Do::Rename => self.rename_blocked(),
+            Do::Duplicate => self.duplicate_blocked(),
             _ => None,
+        }
+    }
+
+    /// Why Find cannot act on the tab on show (EDAUD-29).
+    fn find_blocked(&self) -> Option<String> {
+        match self.tab {
+            Tab::Particles if !self.particles.has_document() => {
+                Some("open an effect first".to_string())
+            }
+            Tab::Campaign if self.campaign.view != crate::campaign::view::View::Texts => Some(
+                "this Campaign view has no search field (open Texts to search its texts)"
+                    .to_string(),
+            ),
+            Tab::ModSettings => Some("the Project page has no search field".to_string()),
+            _ => None,
+        }
+    }
+
+    /// Why Delete cannot act on the tab on show (EDAUD-29).
+    fn delete_blocked(&self) -> Option<String> {
+        match self.tab {
+            Tab::Map => {
+                if self.terrain.has_map() && self.place.selection != crate::place::Selection::None {
+                    None
+                } else {
+                    Some("no placed record is selected".to_string())
+                }
+            }
+            Tab::Campaign => (!self.campaign.has_selected_book_quest())
+                .then(|| "select a quest of the book in the Quests view to remove it".to_string()),
+            Tab::Cinematics => (!self.cinematic.has_selected_block())
+                .then(|| "select a timeline block to delete".to_string()),
+            Tab::Assets => {
+                let ready = self.assets.page == crate::assets::Page::Browse
+                    && self.assets.selected().is_some_and(|asset| {
+                        asset.from_mod
+                            && self
+                                .import
+                                .finished
+                                .iter()
+                                .any(|record| record.target == asset.name)
+                    });
+                (!ready).then(|| {
+                    "select an imported file of this mod on the All assets page".to_string()
+                })
+            }
+            Tab::Data => Some("Game data has no Delete command for a row yet".to_string()),
+            Tab::Factions => Some("Factions has no Delete command".to_string()),
+            Tab::Spells => Some("Spells has no Delete command".to_string()),
+            Tab::Particles => {
+                Some("Effects has no Delete command (remove a row in the inspector)".to_string())
+            }
+            Tab::Scripts => Some("Scripts has no Delete command".to_string()),
+            Tab::ModSettings | Tab::Settings => Some("there is nothing to delete here".to_string()),
+        }
+    }
+
+    /// Why Rename cannot act on the tab on show (EDAUD-29).
+    fn rename_blocked(&self) -> Option<String> {
+        match self.tab {
+            Tab::Data => {
+                if self.data_tab.family == data_tab::Family::Data && self.data.can_rename_selected()
+                {
+                    None
+                } else {
+                    Some("select a named row in the Friendly view to rename".to_string())
+                }
+            }
+            Tab::Campaign => (!self.campaign.has_selected_book_quest())
+                .then(|| "select a quest of the book in the Quests view to rename".to_string()),
+            Tab::Particles => {
+                (!self.particles.has_document()).then(|| "open an effect to rename".to_string())
+            }
+            _ => Some("this section has no Rename command".to_string()),
+        }
+    }
+
+    /// Why Duplicate cannot act on the tab on show (EDAUD-29).
+    fn duplicate_blocked(&self) -> Option<String> {
+        match self.tab {
+            Tab::Map => {
+                if self.terrain.has_map() && self.place.selection != crate::place::Selection::None {
+                    None
+                } else {
+                    Some("no placed record is selected".to_string())
+                }
+            }
+            Tab::Data => {
+                if self.data.dbedit.doc.is_some() && self.data.selection().1.is_some() {
+                    None
+                } else {
+                    Some("select a row to duplicate".to_string())
+                }
+            }
+            Tab::Factions => {
+                if self.data.dbedit.doc.is_some() {
+                    None
+                } else {
+                    Some("no game data is loaded".to_string())
+                }
+            }
+            Tab::Campaign => {
+                if !self.campaign.is_loaded() {
+                    Some("load the campaign first (campaign:INSTALL)".to_string())
+                } else if self.campaign.view != crate::campaign::view::View::Quests {
+                    Some("the Quests page is not on show".to_string())
+                } else if self.campaign.quest_ui.selected.is_none() {
+                    Some("select a quest to duplicate".to_string())
+                } else {
+                    None
+                }
+            }
+            Tab::Particles => {
+                if self.particles.has_open_effect() {
+                    None
+                } else {
+                    Some("no effect is open to duplicate".to_string())
+                }
+            }
+            Tab::Cinematics => {
+                if self.cinematic.scene().is_none() {
+                    Some("no cutscene is selected (open a script)".to_string())
+                } else {
+                    None
+                }
+            }
+            Tab::Spells => {
+                if self.data.spells().doc().is_none() {
+                    Some("no spell data is loaded".to_string())
+                } else if self.data.spells().selected_line().is_none() {
+                    Some("select a line to duplicate".to_string())
+                } else {
+                    None
+                }
+            }
+            _ => Some("this section has no Duplicate command yet".to_string()),
         }
     }
 
@@ -2896,6 +4030,17 @@ impl Editor {
             Target::Table(kind) => {
                 self.show_game_data();
                 if let Err(e) = self.data.apply_step(&format!("kind={}", kind.key())) {
+                    self.failed(format!("go to: {e}"));
+                }
+            }
+            Target::Row {
+                kind: Kind::Spells,
+                key,
+            } => {
+                // A spell line row goes to the Spells editor (EDAUD-21), not to its Game data row.
+                self.show_spells();
+                let line = u16::try_from(key).unwrap_or(u16::MAX);
+                if let Err(e) = self.data.spells_mut().select_line(line) {
                     self.failed(format!("go to: {e}"));
                 }
             }
@@ -2937,6 +4082,63 @@ impl Editor {
                     self.notice = Some(Notice::Info(why));
                 }
             }
+            Target::Effect(name) => {
+                self.open_section(Section::Effects);
+                self.prepare_tab();
+                self.load_particles();
+                self.particles.open_mod_effect(&name);
+            }
+            Target::Cutscene { platform, name } => {
+                self.open_section(Section::Cutscenes);
+                self.prepare_tab();
+                if self.cinematic.cutscene_files().is_empty() {
+                    // The open below needs the scripts: the read runs off the UI thread and the
+                    // open waits for it frame by frame (apply_pending_cutscene, EDLOAD-CUT);
+                    // the panel's Load button stays async.
+                    match self.install_dir() {
+                        Some(install) => {
+                            if self.cinematic.load_job().is_none() {
+                                self.cinematic.load(&install);
+                            }
+                            self.pending_cutscene = Some((platform, name));
+                        }
+                        None => self.failed("go to: no game folder is open"),
+                    }
+                } else if let Err(e) = self.cinematic.open_script(platform, &name) {
+                    self.failed(format!("go to: {e}"));
+                }
+            }
+            Target::Asset(name) => {
+                self.open_section(Section::Assets);
+                self.prepare_tab();
+                let install = self.install_dir();
+                let mod_dir = self.project_dir();
+                self.assets.ensure_catalogue(
+                    install.as_deref(),
+                    mod_dir.as_deref(),
+                    self.media.library(),
+                );
+                if !self.assets.jump_to_asset(&name) {
+                    self.off(&format!("the hub does not list {name}"));
+                }
+            }
+            Target::Npc(npc) => {
+                self.open_section(Section::Campaign);
+                self.prepare_tab();
+                self.campaign.open_npc(npc);
+            }
+            Target::Text(id) => {
+                // The raw row opens once the Data tab has its document (apply_pending_data_row).
+                self.pending_data_row = Some((TEXT_TABLE, i64::from(id)));
+                self.open_section(Section::GameData);
+                self.prepare_tab();
+            }
+            Target::SpellLine(id) => {
+                self.show_spells();
+                if let Err(e) = self.data.spells_mut().select_line(id) {
+                    self.failed(format!("go to: {e}"));
+                }
+            }
         }
         if self.notice == before {
             self.notice = Some(Notice::Info(format!("Go to {}", target.word())));
@@ -2948,6 +4150,30 @@ impl Editor {
         self.open_section(Section::GameData);
         self.prepare_tab();
         self.data_tab.family = data_tab::Family::Data;
+    }
+
+    /// Load the Effects editor's library from the install once: a Go to effect needs it before
+    /// the tab's first draw does.
+    fn load_particles(&mut self) {
+        if self.particles.probe("loaded").as_deref() == Some("yes") {
+            return;
+        }
+        if let Some(install) = self.install_dir() {
+            self.particles.load(&install);
+        }
+    }
+
+    /// Show the Spells editor with its document loaded: a Go to spell or spell line needs it
+    /// before the tab's first draw does.
+    fn show_spells(&mut self) {
+        self.open_section(Section::Spells);
+        self.prepare_tab();
+        if self.data.spells_mut().doc().is_some() {
+            return;
+        }
+        if let Some(install) = self.install_dir() {
+            self.data.spells_mut().load(&install);
+        }
     }
 
     /// Gather what Go to anything can reach: the catalogue's named rows, the races, the maps of
@@ -2981,14 +4207,74 @@ impl Editor {
             .map(|file| (file.label.clone(), file.path.clone()))
             .collect();
         let maps = map_files(install.as_deref(), mod_dir.as_deref());
+        // The Effects: the mod's object scripts' saved effect names, the names the Effects
+        // editor lists once its library is loaded.
+        let effects = effect_names(mod_dir.as_deref());
+        // The cutscene scripts, by the game's own naming rule (`n0_Cutscene<Name>.lua`).
+        let cutscenes = cutscene_corpus(install.as_deref(), mod_dir.as_deref());
+        // The Assets hub's catalogue, so an asset is reachable before the hub was opened.
+        self.assets
+            .ensure_catalogue(install.as_deref(), mod_dir.as_deref(), self.media.library());
+        let assets: Vec<String> = self
+            .assets
+            .assets()
+            .iter()
+            .take(4000)
+            .map(|asset| asset.name.clone())
+            .collect();
+        let npcs = npc_corpus(&self.script.files);
+        let (texts, spell_lines) = self.text_and_line_corpus();
         self.corpus = palette::Corpus {
             maps,
             scripts,
             factions,
             quests,
             rows,
+            effects,
+            cutscenes,
+            assets,
+            npcs,
+            texts,
+            spell_lines,
         };
         self.corpus_from = Some(key);
+    }
+
+    /// The text table's rows (2016) and the spell lines (2054) the loaded document holds, by id
+    /// and display name: what Go to anything's Texts and Spell lines reach (EDAUD-21).
+    fn text_and_line_corpus(&self) -> (GoList, GoList) {
+        /// The most rows of each list: the tables hold thousands and the palette shows twelve.
+        const MOST: usize = 4000;
+        let Some(doc) = self.data.dbedit.doc.as_ref() else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut texts = Vec::new();
+        for key in doc.keys(TEXT_TABLE) {
+            if texts.len() >= MOST {
+                break;
+            }
+            let Ok(id) = u16::try_from(key) else {
+                continue;
+            };
+            let text = doc.display_name(TEXT_TABLE, key);
+            if !text.is_empty() {
+                texts.push((id, first_words(&text, 70)));
+            }
+        }
+        let mut lines = Vec::new();
+        for key in doc.keys(crate::catalog::kinds::SPELL_LINES) {
+            if lines.len() >= MOST {
+                break;
+            }
+            let Ok(id) = u16::try_from(key) else {
+                continue;
+            };
+            let name = doc.display_name(crate::catalog::kinds::SPELL_LINES, key);
+            if !name.is_empty() {
+                lines.push((id, name));
+            }
+        }
+        (texts, lines)
     }
 
     /// The named rows of the player-facing tables, for Go to anything.
@@ -3041,7 +4327,11 @@ impl Editor {
             &self.shortcuts,
         );
         let Some(row) = shown.get(index) else {
-            return Err(format!("only {} row(s) are shown", shown.len()));
+            return Err(format!(
+                "only {} row{} are shown",
+                shown.len(),
+                crate::ui::widgets::plural_suffix(shown.len())
+            ));
         };
         self.palette.active = index;
         let answer = palette::Answer::of(row);
@@ -3178,7 +4468,11 @@ impl Editor {
                 self.notice = Some(Notice::Info(if changed == 0 {
                     "Every key is the default again".to_string()
                 } else {
-                    format!("{changed} key(s) saved to {}", path.display())
+                    format!(
+                        "{changed} key{} saved to {}",
+                        crate::ui::widgets::plural_suffix(changed),
+                        path.display()
+                    )
                 }));
             }
             Err(why) => {
@@ -3283,6 +4577,8 @@ impl Editor {
             egui::Stroke::new(1.0, style::EMBER_FORGE.line),
         );
         self.dock = state;
+        // The Fix button a Problems row laid out, for a click step's probe (`problems.fix`).
+        self.problems_fix_at = response.problems.fix_at;
         if response.undo {
             self.undo();
         }
@@ -3294,9 +4590,6 @@ impl Editor {
         }
         if let Some(on) = response.original {
             self.set_original_check(on);
-        }
-        if response.problems.check {
-            self.act(Action::CheckMod);
         }
         if let Some(jump) = response.problems.jump.clone() {
             self.go_to_problem(&jump);
@@ -3342,6 +4635,383 @@ impl Editor {
         self.dock.height = height;
     }
 
+    /// The heavy loads running now, each with its status line (EDAUD-46): the status bar names
+    /// them, and [`Self::cancel_job`] abandons the named one. The package panel's publish has
+    /// its own Cancel where it shows.
+    pub fn job_lines(&self) -> Vec<(String, &'static str)> {
+        let mut out = Vec::new();
+        if let Some(job) = self.data.load_job() {
+            out.push((job.line(), "database"));
+        }
+        if let Some(job) = self.data.dbedit.load_job() {
+            out.push((job.line(), "raw-database"));
+        }
+        if let Some(job) = self.campaign.load_job() {
+            out.push((job.line(), "campaign"));
+        }
+        if let Some(job) = self.campaign.progression_job() {
+            out.push((job.line(), "chain"));
+        }
+        if let Some(job) = self.cinematic.load_job() {
+            out.push((job.line(), "cutscenes"));
+        }
+        if let Some(line) = self.particles.load_job_line() {
+            out.push((line, "effects"));
+        }
+        if let Some(line) = self.check_job_line() {
+            out.push((line, "check"));
+        }
+        out
+    }
+
+    /// Abandon the heavy load the status bar names (EDAUD-46): the thread's read runs to its
+    /// end detached, nothing is applied.
+    pub fn cancel_job(&mut self, kind: &str) {
+        match kind {
+            "database" => self.data.cancel_load(),
+            "raw-database" => self.data.dbedit.cancel_load(),
+            "campaign" => self.campaign.cancel_load(),
+            "chain" => self.campaign.cancel_progression(),
+            "cutscenes" => self.cinematic.cancel_load(),
+            "effects" => self.particles.cancel_load(),
+            "check" => self.cancel_check(),
+            _ => {}
+        }
+    }
+
+    /// Check mod off the UI thread (EDAUD-46): the project's validation reads the mod's files on
+    /// its own thread; the result is applied in [`Self::follow_check`].
+    pub fn start_check(&mut self, dir: std::path::PathBuf, install: Option<std::path::PathBuf>) {
+        self.check_job = Some(crate::background::Job::start(
+            "Checking the mod",
+            move |report| {
+                report.step("reading the project's files");
+                crate::package::steps::check_project(&dir, install.as_deref())
+            },
+        ));
+    }
+
+    /// Read the Map tab's object library again (FACTION-01-6): the repair wrote the mod's own
+    /// `sql_object.lua`, and the library the open map draws its objects from still holds the
+    /// rows it read before. The read runs on its own thread (EDAUD-46's pattern — the scripts
+    /// and the install's art are seconds of work); [`Self::follow_map_library`] applies the
+    /// result, and the shell builds the viewport's scene with it.
+    pub fn start_map_library_reload(&mut self) {
+        if self.map_library_job.is_some() {
+            return;
+        }
+        let install = self.install_dir();
+        let mod_dir = self.project_dir();
+        self.map_library_job = Some(crate::background::Job::start(
+            "Reading the object library",
+            move |report| {
+                report.step("reading the install's object library");
+                let install = install.unwrap_or_default();
+                let db = crate::catalog::icons::database_of(&install)
+                    .ok_or_else(|| "the install's database does not read".to_string())?;
+                let art = crate::install::open_art(&install, &db)
+                    .map_err(|e| format!("the install's art does not open: {e}"))?;
+                report.step("reading the mod's object rows");
+                Ok(crate::place::scene::map_library(&art, mod_dir.as_deref()))
+            },
+        ));
+    }
+
+    /// The install check both Undead entrances share (GAMEDATA-UNDEAD item 3a): the example
+    /// builds from the player's install, so without a game folder that reads there is nothing
+    /// to build from, and both entrances refuse with the same sentence.
+    fn undead_example_install(&self) -> Result<(), String> {
+        let reads = self
+            .install_dir()
+            .as_deref()
+            .is_some_and(crate::ui::first_run::is_game_folder);
+        if reads {
+            Ok(())
+        } else {
+            Err(
+                "The Undead example builds from your SpellForce install: set the game folder \
+                 in the title bar's Game folder (or on the start page) first, then open the \
+                 example."
+                    .to_string(),
+            )
+        }
+    }
+
+    /// The Undead example's folder ask, refused with a clear sentence when no install is set
+    /// (GAMEDATA-UNDEAD item 3a).
+    pub fn undead_example_ask(&mut self) -> Result<(), String> {
+        self.undead_example_install()?;
+        self.ask_undead_example();
+        Ok(())
+    }
+
+    /// Build the Undead example into `dir` off the UI thread (EDAUD-46's pattern, GAMEDATA-UNDEAD
+    /// item 3a): the recipe and the install are read on the job, the project opens when the job
+    /// has ended ([`Self::follow_undead_example`]). Refused with a sentence while a build is
+    /// already running, and with a clear sentence when the folder is not empty - the build
+    /// never overwrites a modder's own edits.
+    pub fn undead_example_start(&mut self, dir: &std::path::Path) -> Result<(), String> {
+        if self.undead_job.is_some() {
+            return Err(
+                "The Undead example is already being built - wait for it to finish \
+                        before starting it again."
+                    .to_string(),
+            );
+        }
+        self.undead_example_install()?;
+        if dir
+            .read_dir()
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "The Undead example builds into an empty folder: {} already holds files, \
+                 and the example never overwrites your own edits - pick an empty folder.",
+                dir.display()
+            ));
+        }
+        let install = self.install_dir().unwrap_or_default();
+        let dir = dir.to_path_buf();
+        self.undead_job = Some(crate::background::Job::start(
+            "Building the Undead example",
+            move |report| {
+                report.step("building the example from the recipe and your install");
+                crate::faction::undead_example::build(&install, &dir)?;
+                Ok(dir)
+            },
+        ));
+        Ok(())
+    }
+
+    /// Apply the Undead example's build when its thread has ended: the project it wrote opens
+    /// like any other (`Action::OpenPath`, the start page closes). A thread that never started
+    /// or died without a result clears the job and says so (EDAUD-46 review).
+    pub fn follow_undead_example(&mut self) {
+        let Some(job) = self.undead_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.undead_job = None;
+                self.notice = Some(Notice::Error(format!(
+                    "the Undead example was not built: {}",
+                    failure.describe()
+                )));
+            }
+            crate::background::Polled::Done(result) => {
+                self.undead_job = None;
+                match result {
+                    Ok(dir) => {
+                        let path = dir.join(crate::faction::undead_example::PROJECT_FILE);
+                        self.notice = Some(Notice::Info(format!(
+                            "The Undead example is built in {}",
+                            dir.display()
+                        )));
+                        self.act(Action::OpenPath(path));
+                    }
+                    Err(why) => {
+                        self.notice = Some(Notice::Error(format!(
+                            "the Undead example was not built: {why}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply the re-read object library when its thread has ended (the shell builds the scene
+    /// with it). A thread that never started or died without a result clears the job and says
+    /// so; the drawing keeps the library it had.
+    pub fn follow_map_library(&mut self) {
+        let Some(job) = self.map_library_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.map_library_job = None;
+                self.notice = Some(Notice::Error(format!(
+                    "the object library was not read again: {}",
+                    failure.describe()
+                )));
+            }
+            crate::background::Polled::Done(result) => {
+                self.map_library_job = None;
+                match result {
+                    Ok(library) => {
+                        self.map_library = Some(std::sync::Arc::new(library));
+                    }
+                    Err(why) => {
+                        self.notice = Some(Notice::Error(format!(
+                            "the object library was not read again: {why}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply the check's result when its thread has ended, and chain the original check when the
+    /// settings ask for one (EDAUD-46). A thread that never started or died without a result (a
+    /// panic included) clears the job and says so (EDAUD-46 review).
+    pub fn follow_check(&mut self, original_check: bool) {
+        let Some(job) = self.check_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.check_job = None;
+                self.notice = Some(Notice::Error(format!(
+                    "the check failed: {}",
+                    failure.describe()
+                )));
+            }
+            crate::background::Polled::Done(checked) => {
+                self.check_job = None;
+                self.apply_check(checked, original_check);
+            }
+        }
+    }
+
+    /// Apply the chained original check's rows when its thread has ended (EDAUD-46). A thread
+    /// that never started or died without a result clears the job and says so (EDAUD-46 review).
+    pub fn follow_original_check(&mut self) {
+        let Some(job) = self.original_job.as_mut() else {
+            return;
+        };
+        match job.poll() {
+            crate::background::Polled::Running => {}
+            crate::background::Polled::Failed(failure) => {
+                self.original_job = None;
+                self.notice = Some(Notice::Error(format!(
+                    "the original check failed: {}",
+                    failure.describe()
+                )));
+            }
+            crate::background::Polled::Done(rows) => {
+                self.original_job = None;
+                self.problems
+                    .set(crate::ui::problems::Source::Original, rows);
+            }
+        }
+    }
+
+    /// Wait for the check's threads and apply everything: the shell's scripted path uses this,
+    /// so the run's next steps see the Problems list (EDAUD-46).
+    pub fn check_finish(&mut self, original_check: bool) {
+        if let Some(job) = self.check_job.take() {
+            if let Some(checked) = job.finish() {
+                self.apply_check(checked, original_check);
+            }
+        }
+        if let Some(job) = self.original_job.take() {
+            if let Some(rows) = job.finish() {
+                self.problems
+                    .set(crate::ui::problems::Source::Original, rows);
+            }
+        }
+    }
+
+    /// The running check the status bar names (EDAUD-46).
+    pub fn check_job_line(&self) -> Option<String> {
+        if let Some(job) = &self.check_job {
+            return Some(job.line());
+        }
+        self.original_job.as_ref().map(|job| job.line())
+    }
+
+    /// Abandon a running check: the threads' reads run to their end detached, nothing is
+    /// applied (EDAUD-46).
+    pub fn cancel_check(&mut self) {
+        if let Some(job) = self.check_job.as_mut() {
+            job.cancel();
+        }
+        self.check_job = None;
+        if let Some(job) = self.original_job.as_mut() {
+            job.cancel();
+        }
+        self.original_job = None;
+    }
+
+    /// Abandon every heavy load at once (EDAUD-46 review): the results were read for the
+    /// project, mod folder or game folder that was open when they started, so a change of any
+    /// of those must not apply them into the project that replaced it. The threads' reads run
+    /// to their end detached, nothing is applied.
+    pub fn abandon_heavy_loads(&mut self) {
+        self.cancel_check();
+        self.data.cancel_load();
+        self.data.dbedit.cancel_load();
+        self.campaign.cancel_load();
+        self.campaign.cancel_progression();
+        self.cinematic.cancel_load();
+        self.particles.cancel_load();
+        self.package.cancel_publish();
+    }
+
+    /// A finished check: the log line per finding, the counts and the Problems dock; the
+    /// original check's threads read the database and run the rules (EDAUD-46).
+    fn apply_check(&mut self, checked: crate::package::steps::CheckReport, original_check: bool) {
+        for finding in &checked.report.findings {
+            eprintln!(
+                "editor: check {:?} {}: {}",
+                finding.severity, finding.subject, finding.message
+            );
+        }
+        let summary = checked.summary();
+        eprintln!("editor: {summary}");
+        let dir = checked
+            .project_file
+            .as_deref()
+            .map(crate::package::validate::project_dir)
+            .unwrap_or_default();
+        let checked_project = checked.project_file.is_some();
+        self.set_check(checked.report, &dir);
+        if checked_project && original_check {
+            // The original rules' base is the open document's baseline (the player's database);
+            // without one the thread reads the install's own GameData.cff. The baseline clone
+            // copies parsed tables in memory, and it is the price of reading nothing twice.
+            let base = self
+                .data
+                .dbedit
+                .doc
+                .as_ref()
+                .map(|doc| doc.baseline().clone());
+            let install = self.install_dir();
+            self.original_job = Some(crate::background::Job::start(
+                "Checking the original",
+                move |report| {
+                    report.step("reading the original database");
+                    let loaded = match (&base, &install) {
+                        (None, Some(install)) => sf_data::Database::load(
+                            &crate::install::data_dir(install).join("GameData.cff"),
+                        )
+                        .ok(),
+                        _ => None,
+                    };
+                    let base = base.as_ref().or(loaded.as_ref());
+                    match crate::original::check(&dir, install.as_deref(), base) {
+                        Ok(notes) => {
+                            for note in &notes {
+                                eprintln!("editor: original check: {}", note.line());
+                            }
+                            crate::original::problems(&notes, &dir)
+                        }
+                        Err(e) => vec![crate::ui::problems::Problem::new(
+                            crate::ui::problems::Severity::Error,
+                            crate::ui::problems::Source::Original,
+                            "original",
+                            format!("the check could not run: {e}"),
+                        )],
+                    }
+                },
+            ));
+        } else {
+            self.problems.clear(crate::ui::problems::Source::Original);
+        }
+    }
+
     /// Take a finished `Check mod` into the Problems service: its rows replace the package
     /// source's, and the status line counts the whole Problems list.
     pub fn set_check(&mut self, report: crate::package::validate::Report, dir: &std::path::Path) {
@@ -3362,8 +5032,13 @@ impl Editor {
     fn check_notice_of(&self, error: bool) -> Notice {
         let counts = self.problems.counts();
         let line = format!(
-            "check: {} error(s), {} warning(s), {} note(s)",
-            counts.errors, counts.warnings, counts.infos
+            "check: {} error{}, {} warning{}, {} note{}",
+            counts.errors,
+            crate::ui::widgets::plural_suffix(counts.errors),
+            counts.warnings,
+            crate::ui::widgets::plural_suffix(counts.warnings),
+            counts.infos,
+            crate::ui::widgets::plural_suffix(counts.infos)
         );
         if error {
             Notice::Error(line)
@@ -3500,7 +5175,9 @@ impl Editor {
                     possible(self.cinematic.can_undo(), "cutscene")
                 }
             }
-            Tab::ModSettings => Quick::off("There is nothing to undo in the settings"),
+            Tab::ModSettings | Tab::Settings => {
+                Quick::off("There is nothing to undo in the settings")
+            }
             // The hub's edits write the mod at once (a skin replacement) or have no stack of
             // their own; the layout tool's edits wait for Save but keep no undo.
             Tab::Assets => Quick::off("There is nothing to undo in the assets"),
@@ -3547,6 +5224,10 @@ impl Editor {
         }
         if self.campaign.has_unsaved() {
             out.push("campaign");
+        }
+        // The saved-game quest book is written by its own Write under the one Save (EDAUD-01).
+        if self.savequest.has_unsaved() {
+            out.push("save game");
         }
         if self.particles.has_unsaved() {
             out.push("effects");
@@ -3605,7 +5286,9 @@ impl Editor {
                     false
                 }
             },
-            Tab::ModSettings => self.off("there is nothing to undo in the settings"),
+            Tab::ModSettings | Tab::Settings => {
+                self.off("there is nothing to undo in the settings")
+            }
             Tab::Assets => self.off("there is nothing to undo in the assets"),
         }
     }
@@ -3637,7 +5320,9 @@ impl Editor {
                     false
                 }
             },
-            Tab::ModSettings => self.off("there is nothing to redo in the settings"),
+            Tab::ModSettings | Tab::Settings => {
+                self.off("there is nothing to redo in the settings")
+            }
             Tab::Assets => self.off("there is nothing to redo in the assets"),
         }
     }
@@ -3657,6 +5342,10 @@ impl Editor {
                 | Tab::Campaign
                 | Tab::Scripts
                 | Tab::Particles
+                // The Assets hub's licence steps and the Project page's typed fields join too
+                // (EDAUD-06); their undo is no longer the plain refusal.
+                | Tab::Assets
+                | Tab::ModSettings
         )
     }
 
@@ -3714,6 +5403,29 @@ impl Editor {
             Owner::Effect => {
                 let done = self.particles.undo();
                 self.data.spells_mut().refresh_cues();
+                done
+            }
+            // The saved-game quest book (EDAUD-02): its edits are routed like every other
+            // editor's, so the Campaign tab's Ctrl+Z reaches the book too.
+            Owner::SaveGame => self.savequest.undo(),
+            // The project file's fields (EDAUD-06): only the fields the committed session
+            // changed go back; the current values wait on the redo stack. The edit stays
+            // unsaved until one Save.
+            Owner::Project => match self.project_undo.pop() {
+                Some(delta) => {
+                    delta.apply(&mut self.project, false);
+                    self.project_redo.push(delta);
+                    true
+                }
+                None => false,
+            },
+            // The import records' licence write (EDAUD-06): the manifest before the batch
+            // licence is restored; the catalogue re-reads its records.
+            Owner::Assets => {
+                let done = self.assets.undo_licence();
+                if done {
+                    self.import.invalidate_finished();
+                }
                 done
             }
         };
@@ -3787,6 +5499,25 @@ impl Editor {
             Owner::Effect => {
                 let done = self.particles.redo();
                 self.data.spells_mut().refresh_cues();
+                done
+            }
+            // The mirror of the undo arm above (EDAUD-02).
+            Owner::SaveGame => self.savequest.redo(),
+            // The mirror of the project arm above (EDAUD-06).
+            Owner::Project => match self.project_redo.pop() {
+                Some(delta) => {
+                    delta.apply(&mut self.project, true);
+                    self.project_undo.push(delta);
+                    true
+                }
+                None => false,
+            },
+            // The mirror of the assets arm above (EDAUD-06).
+            Owner::Assets => {
+                let done = self.assets.redo_licence();
+                if done {
+                    self.import.invalidate_finished();
+                }
                 done
             }
         };
@@ -3918,6 +5649,8 @@ impl Editor {
             self.map_seen = seen;
             self.journal.forget();
             self.forget_map_history();
+            // Another map (or none) is not the one the pick was asked on (EDAUD-23).
+            self.disarm_cell_pick();
             if let Some(map) = self.terrain.map.as_ref() {
                 let (side, tiles) = (map.side(), map.tiles().tiles().to_vec());
                 self.map_tab.opened(side, &tiles);
@@ -4089,6 +5822,25 @@ impl Editor {
                                  (Settings: Autosave)",
                                 );
                             }
+                            // The heavy loads running now, each named with its progress, and
+                            // the Cancel that abandons its result (EDAUD-46).
+                            for (line, kind) in self.job_lines() {
+                                ui.separator();
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(line)
+                                            .small()
+                                            .color(style::EMBER_FORGE.warn),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(
+                                    "The read runs off the UI thread; the window stays live",
+                                );
+                                if ui.small_button("Cancel").clicked() {
+                                    self.cancel_job(kind);
+                                }
+                            }
                             if self.tab == Tab::Map && !no_project {
                                 ui.separator();
                                 if let Some(kind) = self.terrain.last_edit() {
@@ -4130,8 +5882,11 @@ impl Editor {
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(format!(
-                                                "{} placed row(s)",
-                                                self.placed.len()
+                                                "{} placed row{}",
+                                                self.placed.len(),
+                                                crate::ui::widgets::plural_suffix(
+                                                    self.placed.len()
+                                                )
                                             ))
                                             .small()
                                             .color(style::EMBER_FORGE.mute),
@@ -4246,7 +6001,7 @@ impl Editor {
                         .inner_margin(egui::Margin::same(margin as i8)),
                 )
                 .show(ui, |ui| {
-                    action = start::page(ui, &view);
+                    action = start::page(ui, &view, &mut self.start_undead_button);
                 });
             match action {
                 Some(start::Action::NewProject) => self.open_new_project(Template::Blank),
@@ -4254,6 +6009,7 @@ impl Editor {
                 Some(start::Action::OpenProject) => self.act(Action::OpenProject),
                 Some(start::Action::OpenMap) => self.act(Action::OpenMap),
                 Some(start::Action::OpenRecent(path)) => self.act(Action::OpenPath(path)),
+                Some(start::Action::OpenUndeadExample) => self.act(Action::UndeadExample),
                 Some(start::Action::Settings) => self.open_settings(),
                 None => {}
             }
@@ -4343,6 +6099,14 @@ impl Editor {
                             &mut self.terrain,
                             &mut self.place,
                         );
+                        // The project's named map markers over the view (EDAUD-49).
+                        map_tab::draw_markers(
+                            ui,
+                            response.rect,
+                            &self.terrain,
+                            &self.project.markers,
+                            self.terrain.map.as_ref().map(|map| map.source.as_path()),
+                        );
                         self.map_tab.areas = Some(map_tab::overlay_areas(response.rect));
                         if let Some(tool) = overlay.picked_tool {
                             let applied = crate::terrain::tool_strip::pick(
@@ -4383,11 +6147,18 @@ impl Editor {
                 Tab::Factions => self.draw_faction_tab(ui),
                 Tab::Spells => {
                     // UX-16: the spell editor's own rail view (the Game data chip keeps it too).
+                    if let Some(line) = self.data.load_job_line() {
+                        ui.label(line);
+                    }
                     crate::spells::show(ui, self.data.spells_mut());
                 }
                 Tab::Particles => {
                     // e-particles' editor: the tree, the tracks and the live 3-D preview.
                     let _ = crate::particles::show(ui, &mut self.particles);
+                    // A second effect asked for while this one had unsaved changes (EDAUD-05).
+                    if let Some(name) = self.particles.take_pending_open() {
+                        self.ask_guard(Guarded::OpenEffect(name));
+                    }
                 }
                 Tab::Campaign => {
                     // The saved-game book is a fold behind the toolbar's button (UX-18), or shown
@@ -4396,7 +6167,30 @@ impl Editor {
                         crate::savegame::show(ui, &mut self.savequest);
                         ui.separator();
                     }
-                    crate::campaign::show(ui, &mut self.campaign);
+                    crate::campaign::show(ui, &mut self.campaign, &self.project.markers);
+                    // A named place the quest form saved (EDAUD-49): one marker per name on its
+                    // map, kept with the project; the edit stays unsaved until one Save.
+                    if let Some((name, map, cell, radius)) = self.campaign.take_marker_add() {
+                        self.project
+                            .markers
+                            .retain(|m| m.map != map || m.name != name);
+                        self.project.markers.push(crate::project::MapMarker {
+                            name,
+                            map,
+                            cell,
+                            radius,
+                        });
+                        self.dirty = true;
+                    }
+                    // A marker combo's Remove (EDAUD-49 review): the marker leaves the
+                    // project, the edit stays unsaved until one Save.
+                    if let Some((name, map)) = self.campaign.take_marker_remove() {
+                        self.project
+                            .markers
+                            .retain(|m| m.map != map || m.name != name);
+                        self.dirty = true;
+                    }
+                    self.follow_campaign_requests();
                 }
                 Tab::Cinematics => crate::cinematic::show(ui, &mut self.cinematic),
                 Tab::Scripts => {
@@ -4418,14 +6212,52 @@ impl Editor {
                     if script.problems {
                         self.show_dock_tab(dock::DockTab::Problems);
                     }
+                    // A second script asked for while this one had unsaved changes: the
+                    // save-first question takes the answer, then opens it (EDAUD-05).
+                    if let Some(path) = self.script.take_pending_open() {
+                        self.ask_guard(Guarded::OpenScript(path));
+                    }
                 }
                 Tab::Assets => self.draw_assets_tab(ui),
                 Tab::ModSettings => self.project_hub(ui),
+                Tab::Settings => self.draw_settings_tab(ui),
             });
         });
         // A picker in the tab just drawn may have chosen another language: the one setting takes
         // it, so the status line and the next tab entry read the same index (B8).
         self.sync_language();
+    }
+
+    /// Place the selected faction's start kit on the open map: the AI & start tab's button and
+    /// the `faction:place-start-kit` step share this. The kit's buildings go into the map's
+    /// starting-buildings chunk (0xB) around the map's first start point, owner `seat`, one
+    /// undo step of the placement history (RTS-01-41).
+    fn place_start_kit(&mut self, seat: u16) -> Result<String, String> {
+        let revision = self.data.dbedit.revision();
+        let Some(faction) = self.selected_faction(revision) else {
+            return Err("no faction is selected (pick one on the Factions tab first)".to_string());
+        };
+        let kit = faction.start.buildings.clone();
+        if kit.is_empty() {
+            return Err(format!("{}'s start kit places no buildings", faction.name));
+        }
+        let Some(map) = self.terrain.map.as_mut() else {
+            return Err("no map is open (open or create one first)".to_string());
+        };
+        let Some(start) = map.document().views.start_points.first().copied() else {
+            return Err("the open map has no start point to place the kit at".to_string());
+        };
+        let (sx, sy) = (start.w0, start.w1);
+        let race = faction.race;
+        let name = faction.name.clone();
+        let placed = self
+            .place
+            .place_start_kit(map, &kit, race, seat, (sx, sy))?;
+        Ok(format!(
+            "{name}: start kit placed at the map's first start point ({sx},{sy}), owner {seat}: \
+             {placed} building{} into chunk 0xB",
+            crate::ui::widgets::plural_suffix(placed)
+        ))
     }
 
     /// The Factions rail item: the faction editor over the Data tab's document, so an edit here
@@ -4438,6 +6270,10 @@ impl Editor {
         self.faction
             .set_project(project.as_deref(), &self.project.mod_id);
         let Some(mut doc) = self.data.dbedit.take_doc() else {
+            if let Some(line) = self.data.load_job_line() {
+                ui.label(line);
+                return;
+            }
             if style::empty_state(
                 ui,
                 "The faction editor reads the game's data tables",
@@ -4480,6 +6316,20 @@ impl Editor {
         // "Try on a skirmish map": the shell writes the map and starts the game.
         if let Some(request) = outcome.try_map {
             self.act(Action::TryFaction(request));
+        }
+        // "Open the Undead example" (GAMEDATA-UNDEAD item 3): the same ask the start page's
+        // button makes, from the Factions page.
+        if self.faction.pending_open_example {
+            self.faction.pending_open_example = false;
+            self.act(Action::UndeadExample);
+        }
+        // The AI & start tab's "place the start kit" button: the same placement the
+        // `faction:place-start-kit` step runs, with its refusal as the tab's notice.
+        if let Some(seat) = self.faction.pending_place_kit.take() {
+            match self.place_start_kit(seat) {
+                Ok(line) => self.faction.notice = Some((false, line)),
+                Err(e) => self.faction.notice = Some((true, e)),
+            }
         }
     }
 
@@ -4547,6 +6397,9 @@ impl Editor {
         match verb.trim().to_ascii_lowercase().as_str() {
             "load" => {
                 self.data.load(std::path::Path::new(value));
+                // The run's next steps need the document: wait for the load's thread
+                // (EDAUD-46), like the shell's database step does.
+                self.data.follow_load_blocking();
                 self.select_tab(Tab::Factions);
                 Ok(())
             }
@@ -4560,8 +6413,6 @@ impl Editor {
             "name" => {
                 self.select_tab(Tab::Factions);
                 self.prepare_tab();
-                self.faction
-                    .set_tab(crate::faction::view::Tab::LookAndNames);
                 let name = self.selected_faction_name()?;
                 let Some(mut doc) = self.data.dbedit.take_doc() else {
                     return Err("no database is loaded".to_string());
@@ -4582,8 +6433,6 @@ impl Editor {
             "fill" => {
                 self.select_tab(Tab::Factions);
                 self.prepare_tab();
-                self.faction
-                    .set_tab(crate::faction::view::Tab::LookAndNames);
                 let revision = self.data.dbedit.revision();
                 let Some(faction) = self.selected_faction(revision) else {
                     return Err("faction:fill: no faction is loaded".to_string());
@@ -4606,9 +6455,11 @@ impl Editor {
                         let written: usize =
                             filled.iter().map(|(_, languages)| languages.len()).sum();
                         let line = format!(
-                            "filled {written} missing translation(s) in {} text row(s) from \
+                            "filled {written} missing translation{} in {} text row{} from \
                              English",
-                            filled.len()
+                            crate::ui::widgets::plural_suffix(written),
+                            filled.len(),
+                            crate::ui::widgets::plural_suffix(filled.len())
                         );
                         self.faction.look.show_filled(&filled);
                         self.faction.notice = Some((false, line.clone()));
@@ -4618,13 +6469,35 @@ impl Editor {
                     Err(e) => Err(e),
                 }
             }
+            // A scripted scroll of a faction panel (`faction:scroll=N`): the roster details'
+            // and the tech inspector's ScrollAreas take it on their next frame (the
+            // scenario's captures show the sections below the fold).
+            "scroll" => {
+                let offset: f32 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:scroll needs a number: '{value}'"))?;
+                self.faction.roster.pending_scroll = Some(offset);
+                self.data.tech_mut().pending_scroll = Some(offset);
+                self.faction.ai_scroll = Some(offset);
+                Ok(())
+            }
             // The Look & names tab's colour and crest (its own state takes them next frame).
             "look" | "colour" | "crest" => {
                 self.select_tab(Tab::Factions);
                 self.prepare_tab();
-                self.faction
-                    .set_tab(crate::faction::view::Tab::LookAndNames);
                 self.faction.look.apply_step(text)
+            }
+            // The faction's start kit placed on the open map (UX-13): the AI & start tab's
+            // button runs the same placement (see [`Self::place_start_kit`]); SEAT is the
+            // owner, 1 by default.
+            "place-start-kit" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let seat = value.parse::<u16>().unwrap_or(1);
+                let line = self.place_start_kit(seat)?;
+                self.notice = Some(Notice::Info(line));
+                Ok(())
             }
             // The try-on-a-skirmish-map tool (EDT-04).
             "tryopen" | "trystem" | "trywrite" | "tryplay" => {
@@ -4661,24 +6534,29 @@ impl Editor {
             "rename" => {
                 self.select_tab(Tab::Factions);
                 self.prepare_tab();
-                self.faction
-                    .set_tab(crate::faction::view::Tab::LookAndNames);
                 let revision = self.data.dbedit.revision();
                 let Some(faction) = self.selected_faction(revision) else {
                     return Err("faction:rename: no faction is loaded".to_string());
                 };
                 let (language, words) = value
                     .split_once(',')
-                    .ok_or_else(|| "faction:rename needs LANG,WORDS".to_string())?;
-                let language: u8 = language
-                    .trim()
-                    .parse()
-                    .map_err(|_| "faction:rename needs a language number first".to_string())?;
+                    .ok_or_else(|| "faction:rename needs LANG|*,WORDS".to_string())?;
                 let Some(mut doc) = self.data.dbedit.take_doc() else {
                     return Err("no database is loaded".to_string());
                 };
-                let result =
-                    crate::faction::look::rename_faction(&mut doc, &faction, language, words);
+                let result = if language.trim() == "*" {
+                    crate::faction::look::set_name(
+                        &mut doc,
+                        &faction.name,
+                        &format!("{},*,{words}", faction.name_text),
+                    )
+                } else {
+                    let language: u8 = language
+                        .trim()
+                        .parse()
+                        .map_err(|_| "faction:rename needs a language number first".to_string())?;
+                    crate::faction::look::rename_faction(&mut doc, &faction, language, words)
+                };
                 self.data.dbedit.put_doc(doc);
                 match result {
                     Ok(line) => {
@@ -4727,21 +6605,46 @@ impl Editor {
                 let Some(faction) = self.selected_faction(revision) else {
                     return Err("faction:add: no faction is loaded".to_string());
                 };
-                let explicit = if id.trim().is_empty() {
+                let (source_word, upgrade_building) = if kind == "upgrade" {
+                    match id.split_once(',') {
+                        Some((source, building)) => {
+                            let building: u16 = building
+                                .trim()
+                                .parse()
+                                .map_err(|_| "faction:add=upgrade: BUILDING is not an id")?;
+                            (source, Some(building))
+                        }
+                        None => (id, None),
+                    }
+                } else {
+                    (id, None)
+                };
+                let explicit = if source_word.trim().is_empty() {
                     None
                 } else {
-                    Some(
-                        id.trim()
-                            .parse::<u16>()
-                            .map_err(|_| format!("faction:add: '{id}' is not an id"))?,
-                    )
+                    Some(source_word.trim().parse::<u16>().map_err(|_| {
+                        format!("faction:add: '{}' is not an id", source_word.trim())
+                    })?)
                 };
                 let source = match (kind.as_str(), explicit) {
-                    ("unit", Some(id)) | ("building", Some(id)) => id,
+                    ("unit", Some(id)) | ("building", Some(id)) | ("upgrade", Some(id)) => id,
                     ("unit", None) => self.pick_foreign_unit(faction.race)?,
                     ("building", None) => self.pick_foreign_building(faction.race)?,
+                    ("upgrade", None) => self
+                        .data
+                        .dbedit
+                        .doc
+                        .as_ref()
+                        .and_then(|doc| {
+                            doc.keys(crate::faction::model::UPGRADES)
+                                .into_iter()
+                                .find_map(|key| u16::try_from(key).ok())
+                        })
+                        .ok_or_else(|| "no research row of the game is available".to_string())?,
                     (other, _) => {
-                        return Err(format!("faction:add takes unit or building, not '{other}'"))
+                        return Err(format!(
+                            "faction:add takes unit, building or upgrade, not '{other}'"
+                        ))
                     }
                 };
                 let mod_dir = self.project_dir();
@@ -4749,6 +6652,37 @@ impl Editor {
                     return Err("no database is loaded".to_string());
                 };
                 match kind.as_str() {
+                    "upgrade" => {
+                        let building = match upgrade_building.or(self.data.tech_mut().selected) {
+                            Some(building) => building,
+                            None => {
+                                self.data.dbedit.put_doc(doc);
+                                return Err(
+                                    "faction:add=upgrade needs a selected building or BUILDING"
+                                        .to_string(),
+                                );
+                            }
+                        };
+                        let result = crate::faction::wizard::add_upgrade_from(
+                            &mut doc,
+                            faction.race,
+                            building,
+                            source,
+                        );
+                        self.data.dbedit.put_doc(doc);
+                        match result {
+                            Ok(added) => {
+                                self.faction.set_tab(crate::faction::view::Tab::Buildings);
+                                self.data.tech_mut().selected = Some(building);
+                                self.data.dbedit.bump();
+                                self.dirty = true;
+                                self.faction.notice = Some((false, added.step.clone()));
+                                self.notice = Some(Notice::Info(added.step));
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
                     "unit" => {
                         let result = crate::faction::wizard::add_unit_from(
                             &mut doc,
@@ -4800,6 +6734,461 @@ impl Editor {
                     }
                 }
             }
+            // A built branch removing a roster unit or a building, as `remove=unit,ID` /
+            // `remove=building,ID`.
+            "remove" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (kind, id) = value
+                    .split_once(',')
+                    .ok_or_else(|| "faction:remove needs unit,ID or building,ID".to_string())?;
+                let kind = kind.trim().to_ascii_lowercase();
+                let id: u16 = id
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:remove: '{id}' is not an id"))?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:remove: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let result = match kind.as_str() {
+                    "unit" => crate::faction::edits::remove_unit(&mut doc, faction.race, id),
+                    "building" => {
+                        let race = faction.race;
+                        let owned = doc
+                            .value_of(crate::faction::model::BUILDINGS, i64::from(id), "RaceID")
+                            .and_then(|v| v.as_i64())
+                            .is_some_and(|r| r == i64::from(race));
+                        if !owned {
+                            Err(format!("building {id} is not a building of race {race}"))
+                        } else {
+                            let name =
+                                doc.display_name(crate::faction::model::BUILDINGS, i64::from(id));
+                            let step = format!(
+                                "{}: building #{} removed",
+                                faction.name,
+                                if name.trim().is_empty() {
+                                    format!("#{id}")
+                                } else {
+                                    name.trim().to_string()
+                                }
+                            );
+                            crate::faction::view::as_step(&mut doc, step.clone(), |doc| {
+                                doc.remove_row(crate::faction::model::BUILDINGS, i64::from(id))
+                                    .map_err(|e| e.to_string())
+                            })
+                            .map(|()| step)
+                        }
+                    }
+                    other => Err(format!(
+                        "faction:remove takes unit or building, not '{other}'"
+                    )),
+                };
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        if kind == "unit" {
+                            self.faction.roster.selected = None;
+                        }
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // Replace a building's costs: `building-cost=BUILDING,GOOD,AMOUNT[...]`.
+            "building-cost" | "unit-cost" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (id, costs) = value
+                    .split_once(',')
+                    .ok_or_else(|| format!("faction:{verb} needs ID,GOOD,AMOUNT"))?;
+                let id: u16 = id
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:{verb}: '{id}' is not an id"))?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err(format!("faction:{verb}: no faction is loaded"));
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let parsed = crate::faction::edits::parse_costs(&doc, costs);
+                let result = parsed.and_then(|costs| {
+                    if verb == "building-cost" {
+                        crate::faction::edits::set_building_costs(
+                            &mut doc,
+                            faction.race,
+                            id,
+                            &costs,
+                        )
+                    } else {
+                        crate::faction::edits::set_unit_costs(&mut doc, faction.race, id, &costs)
+                    }
+                });
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // Set the one building a unit requires (2001): `unit-at=UNIT,BUILDING` (0 clears it).
+            "unit-at" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (unit, building) = value
+                    .split_once(',')
+                    .ok_or_else(|| "faction:unit-at needs UNIT,BUILDING".to_string())?;
+                let unit: u16 = unit
+                    .trim()
+                    .parse()
+                    .map_err(|_| "faction:unit-at: UNIT is not an id".to_string())?;
+                let building: u16 = building
+                    .trim()
+                    .parse()
+                    .map_err(|_| "faction:unit-at: BUILDING is not an id".to_string())?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:unit-at: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let result = crate::faction::edits::set_unit_building(
+                    &mut doc,
+                    faction.race,
+                    unit,
+                    building,
+                );
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.set_tab(crate::faction::view::Tab::Roster);
+                        self.faction.roster.selected = Some(unit);
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // One plan item's icon mesh: `icon=ITEM,MESH`.
+            "icon" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (item, mesh) = value
+                    .split_once(',')
+                    .ok_or_else(|| "faction:icon needs ITEM,MESH".to_string())?;
+                let item: u16 = item
+                    .trim()
+                    .parse()
+                    .map_err(|_| "faction:icon: ITEM is not an id".to_string())?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:icon: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let result =
+                    crate::faction::edits::set_plan_icon(&mut doc, faction.race, item, mesh.trim());
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // The race's own worker body items: `worker-body=PLAIN[,EMPLOYED]`.
+            "worker-body" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let mut parts = value.split(',').map(str::trim);
+                let parse = |word: Option<&str>, what: &str| -> Result<u16, String> {
+                    word.ok_or_else(|| "faction:worker-body needs PLAIN[,EMPLOYED]".to_string())?
+                        .parse()
+                        .map_err(|_| format!("faction:worker-body: {what} is not an item id"))
+                };
+                let plain = parse(parts.next(), "PLAIN")?;
+                let employed = match parts.next() {
+                    Some("") | None => plain,
+                    Some(word) => word.parse().map_err(|_| {
+                        "faction:worker-body: EMPLOYED is not an item id".to_string()
+                    })?,
+                };
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:worker-body: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let result =
+                    crate::faction::edits::set_worker_body(&mut doc, faction.race, plain, employed);
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.set_tab(crate::faction::view::Tab::Economy);
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // A building's model row from the shipped library: `building-model=BUILDING,SOURCE`.
+            "building-model" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (building, source) = value
+                    .split_once(',')
+                    .ok_or_else(|| "faction:building-model needs BUILDING,SOURCE".to_string())?;
+                let building: u16 = building
+                    .trim()
+                    .parse()
+                    .map_err(|_| "faction:building-model: BUILDING is not an id".to_string())?;
+                let source: u16 = source
+                    .trim()
+                    .parse()
+                    .map_err(|_| "faction:building-model: SOURCE is not an id".to_string())?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:building-model: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let mut artifacts = self
+                    .data
+                    .dbedit
+                    .faction_artifacts
+                    .take()
+                    .unwrap_or_else(|| crate::faction::artifacts::ScriptArtifacts::from_doc(&doc));
+                let result = crate::faction::edits::set_building_model(
+                    &mut doc,
+                    &mut artifacts,
+                    faction.race,
+                    building,
+                    source,
+                );
+                self.data.dbedit.faction_artifacts = Some(artifacts);
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.model_choice.insert(building, source);
+                        self.faction.set_tab(crate::faction::view::Tab::Buildings);
+                        self.data.tech_mut().selected = Some(building);
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // A building's prerequisite and hit points, as the Buildings & tech inspector edits
+            // them: `requires=BUILDING,REQUIRES` and `life=BUILDING,N`.
+            "requires" | "life" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (building, number) = value
+                    .split_once(',')
+                    .ok_or_else(|| format!("faction:{verb} needs BUILDING,N"))?;
+                let building: u16 = building
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:{verb}: BUILDING is not an id"))?;
+                let number: u16 = number
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:{verb}: N is not a whole number"))?;
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err(format!("faction:{verb}: no faction is loaded"));
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let result = if verb == "requires" {
+                    crate::faction::edits::set_building_requires(
+                        &mut doc,
+                        faction.race,
+                        building,
+                        number,
+                    )
+                } else {
+                    crate::faction::edits::set_building_life(
+                        &mut doc,
+                        faction.race,
+                        building,
+                        number,
+                    )
+                };
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.set_tab(crate::faction::view::Tab::Buildings);
+                        self.data.tech_mut().selected = Some(building);
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // Rename one referenced table row's name across every language:
+            // `rename-building=ID,NAME`, `rename-unit=`, `rename-upgrade=`, `rename-item=`,
+            // `rename-object=`.
+            "rename-building" | "rename-unit" | "rename-upgrade" | "rename-item"
+            | "rename-object" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let (id, words) = value
+                    .split_once(',')
+                    .ok_or_else(|| format!("faction:{verb} needs ID,NAME"))?;
+                let id: u16 = id
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("faction:{verb}: ID is not a whole number"))?;
+                let chunk = match verb {
+                    "rename-building" => crate::faction::model::BUILDINGS,
+                    "rename-unit" => crate::faction::model::UNITS,
+                    "rename-upgrade" => crate::faction::model::UPGRADES,
+                    "rename-item" => crate::faction::model::ITEMS,
+                    _ => crate::faction::model::OBJECTS,
+                };
+                if !self
+                    .data
+                    .dbedit
+                    .doc
+                    .as_ref()
+                    .is_some_and(|doc| doc.row_exists(chunk, i64::from(id)))
+                {
+                    return Err(format!("faction:{verb}: no row {id} in table {chunk}"));
+                }
+                let revision = self.data.dbedit.revision();
+                let rune_race = self
+                    .selected_faction(revision)
+                    .map(|faction| faction.rune_race);
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let plan_items: Vec<u16> = if matches!(
+                    chunk,
+                    crate::faction::model::BUILDINGS | crate::faction::model::UNITS
+                ) {
+                    let field = if chunk == crate::faction::model::BUILDINGS {
+                        "BuildingID"
+                    } else {
+                        "UnitID"
+                    };
+                    doc.keys(crate::faction::model::ITEMS)
+                        .into_iter()
+                        .filter(|key| {
+                            doc.value_of(crate::faction::model::ITEMS, *key, field)
+                                .and_then(|v| v.as_i64())
+                                == Some(i64::from(id))
+                                && rune_race.is_some_and(|rune| {
+                                    doc.value_of(crate::faction::model::ITEMS, *key, "ItemType2")
+                                        .and_then(|v| v.as_i64())
+                                        == Some(i64::from(rune))
+                                })
+                        })
+                        .filter_map(|key| u16::try_from(key).ok())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let result = crate::faction::look::rename_row_text(&mut doc, chunk, id, words)
+                    .and_then(|line| {
+                        for item in plan_items {
+                            crate::faction::look::rename_row_text(
+                                &mut doc,
+                                crate::faction::model::ITEMS,
+                                item,
+                                words,
+                            )?;
+                        }
+                        Ok(line)
+                    });
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(line) => {
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            // Rename every worker rune of the selected race: `rename-runes=NAME`.
+            "rename-runes" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:rename-runes: no faction is loaded".to_string());
+                };
+                let Some(mut doc) = self.data.dbedit.take_doc() else {
+                    return Err("no database is loaded".to_string());
+                };
+                let mut result = Ok(String::new());
+                let mut renamed = 0usize;
+                for rune in &faction.worker_runes {
+                    result = crate::faction::look::rename_row_text(
+                        &mut doc,
+                        crate::faction::model::ITEMS,
+                        rune.item,
+                        value,
+                    );
+                    if result.is_err() {
+                        break;
+                    }
+                    renamed += 1;
+                }
+                self.data.dbedit.put_doc(doc);
+                match result {
+                    Ok(_) => {
+                        let line = format!(
+                            "{renamed} worker rune name{}: {value}",
+                            crate::ui::widgets::plural_suffix(renamed)
+                        );
+                        self.data.dbedit.bump();
+                        self.dirty = true;
+                        self.faction.notice = Some((false, line.clone()));
+                        self.notice = Some(Notice::Info(line));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             _ => {
                 self.select_tab(Tab::Factions);
                 self.faction.apply_step(text)
@@ -4828,6 +7217,21 @@ impl Editor {
     /// One `faction.*` probe value (the shell's `probe:KEY` step): the Factions editor's state
     /// and, for a rule's answer, the same evaluation the checklist runs.
     pub(crate) fn faction_probe(&self, key: &str) -> Result<String, String> {
+        // The repair scenario's check of what the mod's own sql_object.lua draws at the legacy
+        // key and at the race's monument kind (FACTION-01-6).
+        if key == "faction.monument-models" {
+            let doc = self
+                .data
+                .dbedit
+                .doc
+                .as_ref()
+                .ok_or("no database is loaded")?;
+            let mod_dir = self
+                .project_dir()
+                .ok_or("Save the project first: the probe reads the mod's files")?;
+            let race = self.faction.race.ok_or("no race is selected")?;
+            return crate::faction::repair::model_sentence(doc, &mod_dir, race);
+        }
         let doc = self.data.dbedit.doc.as_ref();
         self.faction.probe(key, doc)
     }
@@ -4953,6 +7357,9 @@ impl Editor {
             dirty,
             saved,
         };
+        // One typed session is one undo step (EDAUD-06): the hub's typed install field starts
+        // it, its commit (or an atomic control's click) records it.
+        let before = self.project.clone();
         let mut hub = crate::hub::Response::default();
         egui::ScrollArea::vertical()
             .id_salt("project-page")
@@ -4965,6 +7372,12 @@ impl Editor {
             });
         if hub.changed {
             self.dirty = true;
+            if self.project_editing.is_none() {
+                self.project_editing = Some(before);
+            }
+        }
+        if hub.committed {
+            self.commit_project_edit("the Play settings");
         }
         if hub.install_changed {
             let typed = self.project.play.install.trim().to_string();
@@ -4995,6 +7408,28 @@ impl Editor {
         }
     }
 
+    /// Record the typed session's step (EDAUD-06): the project state before the first
+    /// keystroke enters the undo stack, the redo branch is dropped, and the project History
+    /// names the step. A session that changed nothing records nothing.
+    fn commit_project_edit(&mut self, what: &str) {
+        let Some(before) = self.project_editing.take() else {
+            return;
+        };
+        if before == self.project {
+            return;
+        }
+        // Only the fields the session changed are kept (EDAUD-06): the undo restores those, so
+        // a favourite or an imported content file typed later is not reverted with the name.
+        self.project_undo
+            .push(ProjectDelta::between(&before, &self.project));
+        if self.project_undo.len() > 100 {
+            self.project_undo.remove(0);
+        }
+        self.project_redo.clear();
+        self.history.record(Owner::Project, what.to_string());
+        self.dirty = true;
+    }
+
     fn project_fields(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(
@@ -5010,30 +7445,36 @@ impl Editor {
             );
         });
         ui.separator();
+        // One typed session is one undo step (EDAUD-06): the state before the first keystroke
+        // is kept until a field is left (focus, or Enter), then recorded.
+        let before = self.project.clone();
         let mut dirty = false;
+        let mut committed = false;
         egui::Grid::new("project-form")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Mod name (id)").on_hover_text("The short name the game knows this mod by: letters, digits and dashes, no spaces");
-                dirty |= ui.add(crate::ui::widgets::line_edit(&mut self.project.mod_id)).changed();
+                let field = ui.add(crate::ui::widgets::line_edit(&mut self.project.mod_id));
+                dirty |= field.changed();
+                committed |= field_committed(&field, ui);
                 ui.end_row();
                 ui.label("Display name").on_hover_text("The name players see when they pick the mod");
-                dirty |= ui
-                    .add(crate::ui::widgets::line_edit(&mut self.project.display_name))
-                    .changed();
+                let field = ui.add(crate::ui::widgets::line_edit(&mut self.project.display_name));
+                dirty |= field.changed();
+                committed |= field_committed(&field, ui);
                 ui.end_row();
                 ui.label("Version").on_hover_text("Your mod's version, for example 0.1.0");
-                dirty |= ui.add(crate::ui::widgets::line_edit(&mut self.project.version)).changed();
+                let field = ui.add(crate::ui::widgets::line_edit(&mut self.project.version));
+                dirty |= field.changed();
+                committed |= field_committed(&field, ui);
                 ui.end_row();
             });
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Needs these mods (one id per line)").strong());
         let mut deps = self.project.dependencies.join("\n");
-        if ui
-            .add(egui::TextEdit::multiline(&mut deps).desired_rows(3))
-            .changed()
-        {
+        let deps_field = ui.add(egui::TextEdit::multiline(&mut deps).desired_rows(3));
+        if deps_field.changed() {
             self.project.dependencies = deps
                 .lines()
                 .map(str::trim)
@@ -5041,6 +7482,13 @@ impl Editor {
                 .map(str::to_string)
                 .collect();
             dirty = true;
+        }
+        committed |= field_committed(&deps_field, ui);
+        if dirty && self.project_editing.is_none() {
+            self.project_editing = Some(before);
+        }
+        if committed {
+            self.commit_project_edit("the project's fields");
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Content files").strong());
@@ -5178,6 +7626,141 @@ fn map_files(
     out
 }
 
+/// The text table's chunk id (2016): one row per text id and language.
+const TEXT_TABLE: u16 = 2016;
+
+/// One Go to anything list of ids with their display words (texts, spell lines).
+type GoList = Vec<(u16, String)>;
+
+/// The first `most` characters of a text, on one line, for a palette row.
+fn first_words(text: &str, most: usize) -> String {
+    let line = text.split(['\r', '\n']).next().unwrap_or(text).trim();
+    if line.chars().count() <= most {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The effect names the mod's `object/*.lua` scripts save (`EffectSave("name")`), each once:
+/// what Go to anything offers as effects before the Effects editor's library is loaded.
+fn effect_names(mod_dir: Option<&std::path::Path>) -> Vec<String> {
+    /// The most scripts read, and the largest one, so a huge mod folder stays bounded.
+    const FILES: usize = 64;
+    const BYTES: u64 = 4 * 1024 * 1024;
+    const NAMES: usize = 2000;
+    let Some(dir) = mod_dir else {
+        return Vec::new();
+    };
+    let mut paths = crate::staged::read_dir(&dir.join("object"));
+    paths.sort();
+    let mut names: Vec<String> = Vec::new();
+    let mut read = 0usize;
+    for path in paths {
+        if read >= FILES {
+            break;
+        }
+        let is_lua = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("lua"));
+        if !is_lua {
+            continue;
+        }
+        let Some(bytes) = crate::staged::read(&path) else {
+            continue;
+        };
+        if bytes.len() as u64 > BYTES {
+            continue;
+        }
+        read += 1;
+        for name in crate::particles::mod_effects::saved_names(&bytes).unwrap_or_default() {
+            if names.len() >= NAMES {
+                return names;
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The cutscene scripts under the install's Lua text and the mod's `script/` tree, by platform
+/// and file name: the game's naming rule (`n0_Cutscene<Name>.lua`) is what marks them.
+fn cutscene_corpus(
+    install: Option<&std::path::Path>,
+    mod_dir: Option<&std::path::Path>,
+) -> Vec<(u32, String)> {
+    /// The most cutscenes the list keeps.
+    const MOST: usize = 600;
+    let mut out: Vec<(u32, String)> = Vec::new();
+    if let Some(install) = install {
+        let root = crate::cinematic::parse::lua_root(install);
+        for file in crate::cinematic::parse::discover(&root) {
+            out.push((file.platform, file.name));
+        }
+    }
+    if let Some(mod_dir) = mod_dir {
+        let script = mod_dir.join("script");
+        for entry in std::fs::read_dir(&script).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(folder) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let Some(platform) = folder
+                .strip_prefix(['p', 'P'])
+                .and_then(|digits| digits.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            for file in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if !name.to_ascii_lowercase().ends_with(".lua")
+                    || !crate::cinematic::parse::cutscene_named(&name)
+                {
+                    continue;
+                }
+                if !out
+                    .iter()
+                    .any(|(at, known)| *at == platform && *known == name)
+                {
+                    out.push((platform, name));
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    out.truncate(MOST);
+    out
+}
+
+/// The NPCs the script list names (`n<NPC>.lua`), each once with its file: what Go to anything
+/// offers as NPC dialog trees.
+fn npc_corpus(files: &[crate::script::sources::ScriptFile]) -> Vec<(u32, String)> {
+    /// The most NPCs the list keeps.
+    const MOST: usize = 4000;
+    let mut out: Vec<(u32, String)> = Vec::new();
+    for file in files {
+        if out.len() >= MOST {
+            break;
+        }
+        let Some(name) = file.path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(npc) = crate::campaign::scripts::npc_of_file(name) else {
+            continue;
+        };
+        if out.iter().any(|(known, _)| *known == npc) {
+            continue;
+        }
+        out.push((npc, format!("NPC {npc} · {}", file.label)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5249,6 +7832,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// EDAUD-47: the scripted `newmap:` step fills the dialog and presses Create through the
+    /// dialog's own check; the editor asks the shell for the write, it does not write itself.
+    #[test]
+    fn the_scripted_new_map_step_fills_and_confirms() {
+        let mut editor = Editor::new();
+        let root =
+            std::env::temp_dir().join(format!("editor-script-newmap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let path = root.join("maps").join("made.map");
+        editor
+            .new_map_step(&format!(
+                "open,side=512,tile=9,height=120,climate=3,path={}",
+                path.display()
+            ))
+            .expect("the step fills the dialog");
+        let state = editor.new_map.as_ref().expect("the dialog is open");
+        assert_eq!(
+            (state.side, state.tile, state.height, state.climate),
+            (512, 9, 120, 3)
+        );
+        assert_eq!(state.path, path.display().to_string());
+        editor.new_map_step("create").expect("the step creates");
+        assert!(editor.new_map.is_none(), "the dialog closes");
+        let actions = editor.take_actions();
+        let Some(Action::CreateMap(request)) = actions.first() else {
+            panic!("the step must ask for the map to be written: {actions:?}");
+        };
+        assert_eq!(request.path, path);
+        assert_eq!((request.side, request.tile), (512, 9));
+        assert!(!path.exists(), "the editor does not write; the shell does");
+        // The dialog's own refusal comes back and keeps the dialog up.
+        editor.new_map_step("open,side=100").expect("fills");
+        assert!(editor.new_map_step("create").is_err());
+        assert!(editor.new_map.is_some());
+        editor.new_map_step("cancel").expect("closes");
+        assert!(editor.new_map.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A new mod is proposed under the install's mods folder, named by the mod's id - never at
     /// the game root; a rename before Create moves the folder.
     #[test]
@@ -5317,6 +7939,319 @@ mod tests {
         assert!(editor.cancel_guard());
         assert!(editor.guard().is_none(), "Cancel takes the question away");
         assert!(editor.has_edits(), "Cancel leaves the work alone");
+    }
+
+    /// A save image whose `DB.sav` dump carries one active quest row (the save editor's own
+    /// synthetic save; game data is never committed).
+    fn save_image() -> Vec<u8> {
+        use sf_gamesave::scripts::{QuestBook, QuestRow, HUMAN_PLAYER};
+        let container = |chunks: &[(u32, u16, Vec<u8>)]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for word in [0xDD72_DD12u32, 3, 1, 0xA1, 0] {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            for (id, version, payload) in chunks {
+                out.extend_from_slice(&id.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                out.extend_from_slice(&version.to_le_bytes());
+                out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                out.extend_from_slice(payload);
+            }
+            out
+        };
+        let book = QuestBook {
+            head: 1,
+            rows: vec![QuestRow {
+                player: HUMAN_PLAYER,
+                quest: 424,
+                state: 3,
+                counter: 0,
+                order: 0,
+                spare: 0,
+            }],
+        }
+        .encode();
+        let mut dump = vec![0u8; 63];
+        dump[..6].copy_from_slice(b"DB.sav");
+        dump.extend_from_slice(&container(&[(0x0812, 2, book)]));
+        container(&[(0x24, 1, dump)])
+    }
+
+    /// A saved-game quest-book edit is unsaved work: the save-first question covers it, and the
+    /// book's write settles it (EDAUD-01).
+    #[test]
+    fn the_save_games_edits_are_unsaved_work() {
+        use crate::savegame::book::QuestState;
+        let dir =
+            std::env::temp_dir().join(format!("editor-savequest-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.sav");
+        std::fs::write(&path, save_image()).unwrap();
+        let mut editor = Editor::new();
+        // No install: the book opens, its titles stay ids.
+        editor.savequest.set_install(std::path::Path::new(""));
+        editor.savequest.open_path(&path);
+        assert!(editor.savequest.save().is_some(), "the save opened");
+        assert!(!editor.has_unsaved());
+        editor
+            .savequest
+            .stage(sf_gamesave::scripts::HUMAN_PLAYER, 424, QuestState::SOLVED);
+        editor.savequest.apply_pending();
+        assert!(
+            editor.dirty_items().contains(&"save game"),
+            "the book's edit is listed: {:?}",
+            editor.dirty_items()
+        );
+        assert!(editor.ask_guard(Guarded::Quit), "the guard covers the book");
+        editor.cancel_guard();
+        editor.savequest.write();
+        assert!(
+            !editor.dirty_items().contains(&"save game"),
+            "the write settles it"
+        );
+        assert!(!editor.has_unsaved());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-32: the mod's other scripts are checked in the background, so the Problems list
+    /// holds them even though their file is not the one open.
+    #[test]
+    fn the_other_mod_scripts_are_checked_behind_the_open_one() {
+        let dir =
+            std::env::temp_dir().join(format!("editor-script-scan-feed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("script")).unwrap();
+        std::fs::write(dir.join("script").join("good.lua"), b"x = 1\n").unwrap();
+        std::fs::write(dir.join("script").join("bad.lua"), b"if x then\n  y = 1\n").unwrap();
+        let mut editor = Editor::new();
+        editor.path = Some(dir.join("test.sfedit"));
+        editor.script.set_sources(Some(&dir), None);
+        editor.script.rescan();
+        editor.select_tab(Tab::Scripts);
+        // The scan starts on the first feed and its results arrive from the worker thread.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            editor.refresh_script_problems();
+            let places: Vec<String> = editor
+                .problems
+                .rows_of(Source::Script)
+                .iter()
+                .map(|row| row.place.clone())
+                .collect();
+            if places.iter().any(|place| place.starts_with("bad.lua")) {
+                assert!(
+                    !places.iter().any(|place| place.starts_with("good.lua")),
+                    "the good script has no row: {places:?}"
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background scan never reported bad.lua: {places:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-02: a saved-game quest-book edit enters the project History under `Owner::SaveGame`,
+    /// so the Campaign tab's Ctrl+Z undoes it and Ctrl+Y brings it back - the book is no longer
+    /// the one editor whose edits only its button can undo.
+    #[test]
+    fn a_save_game_edit_is_a_project_history_step() {
+        use crate::savegame::book::QuestState;
+        let dir =
+            std::env::temp_dir().join(format!("editor-savequest-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("input.sav");
+        std::fs::write(&path, save_image()).unwrap();
+        let mut editor = Editor::new();
+        editor.savequest.set_install(std::path::Path::new(""));
+        editor.savequest.open_path(&path);
+        editor.follow_edits();
+        editor
+            .savequest
+            .stage(sf_gamesave::scripts::HUMAN_PLAYER, 424, QuestState::SOLVED);
+        editor.savequest.apply_pending();
+        editor.follow_edits();
+        assert_eq!(editor.history.len(), 1, "one applied edit, one step");
+        let step = editor.history.undo_step().expect("a step");
+        assert_eq!(step.owner(), Owner::SaveGame);
+        assert_eq!(step.name(), "quest 424 -> solved");
+        let state_of = |editor: &Editor| {
+            editor
+                .savequest
+                .save()
+                .and_then(|save| {
+                    save.rows()
+                        .iter()
+                        .find(|r| r.player == sf_gamesave::scripts::HUMAN_PLAYER && r.quest == 424)
+                })
+                .map(|r| r.state)
+        };
+        editor.select_tab(Tab::Spells);
+        assert!(editor.undo(), "the project undo routes the book's edit");
+        assert_eq!(
+            state_of(&editor),
+            Some(3),
+            "the row is back at its read state"
+        );
+        assert!(editor.redo(), "the redo brings the edit back");
+        assert_eq!(state_of(&editor), Some(QuestState::SOLVED.0));
+        editor.follow_edits();
+        assert_eq!(editor.history.len(), 1, "undo and redo record no steps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The save-first question is a modal (EDAUD-51): while it is up, a click lands on its
+    /// backdrop and not on the editor behind it.
+    #[test]
+    fn the_save_guard_eats_clicks_on_the_editor_behind_it() {
+        let ctx = egui::Context::default();
+        crate::ui::style::apply(&ctx);
+        let mut editor = Editor::new();
+        editor.dirty = true;
+        assert!(editor.ask_guard(Guarded::Quit));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let frame = |editor: &mut Editor, events: Vec<egui::Event>| -> (egui::Rect, bool) {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut rect = egui::Rect::NOTHING;
+            let mut hit = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = ui.button("Behind the guard");
+                rect = response.rect;
+                hit = response.clicked();
+                editor.guard_window(ui.ctx());
+            });
+            // Nothing applies the font-atlas deltas here; they must not be dropped unhandled.
+            output.textures_delta.clear();
+            (rect, hit)
+        };
+        let (rect, hit) = frame(&mut editor, Vec::new());
+        assert!(!hit);
+        let at = rect.center();
+        frame(&mut editor, vec![egui::Event::PointerMoved(at)]);
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(&mut editor, vec![press(true)]);
+        let (_, hit) = frame(&mut editor, vec![press(false)]);
+        assert!(!hit, "the modal backdrop takes the click");
+    }
+
+    /// The Campaign tab's link-unit button sends the modder to the Map tab's Story character
+    /// field of the selected unit (EDAUD-22); the typed map-file write it replaced is gone, so a
+    /// link and the map's own edits go through one document and one Save (EDAUD-03).
+    #[test]
+    fn the_link_unit_button_goes_to_the_maps_story_field() {
+        let dir = std::env::temp_dir().join(format!("editor-link-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("link.map");
+        std::fs::write(&path, crate::place::model::tests_support::sample_map()).unwrap();
+        let mut editor = Editor::new();
+        editor.terrain.open(&path).expect("the map opens");
+        {
+            let map = editor.terrain.map.as_mut().expect("open");
+            crate::place::state(&mut editor.place, map, None, None);
+            assert!(editor.place.place_pick(
+                map,
+                &crate::place::Pick::new(crate::place::Family::Unit, 300, "a"),
+                (1, 1)
+            ));
+            editor.place.selection = crate::place::Selection::Unit(0);
+        }
+        editor.campaign.ask_select_on_map();
+        editor.follow_campaign_requests();
+        assert_eq!(editor.tab, Tab::Map);
+        assert!(editor.place.focus_story, "the NPC field takes the focus");
+        // The request is spent: a second frame asks nothing.
+        editor.place.focus_story = false;
+        editor.follow_campaign_requests();
+        assert!(!editor.place.focus_story);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-23: an armed cell pick is disarmed when the user leaves the Map tab, changes the
+    /// map or the project, so a later click is never thrown to the Campaign tab; and the pick
+    /// does not start the Story-character link a select-on-map would.
+    #[test]
+    fn an_armed_cell_pick_disarms_on_a_tab_map_or_project_change() {
+        let dir = std::env::temp_dir().join(format!("editor-cell-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pick.map");
+        std::fs::write(&path, crate::place::model::tests_support::sample_map()).unwrap();
+        let mut editor = Editor::new();
+
+        // Arming shows the Map tab and holds the target.
+        editor
+            .campaign
+            .ask_cell_pick(crate::campaign::PickTarget::AddPortalCell);
+        editor.follow_campaign_requests();
+        assert_eq!(editor.tab, Tab::Map);
+        assert!(editor.place.cell_pick, "the pick is armed");
+        assert!(editor.pending_cell_target.is_some());
+
+        // A leave from the Map tab disarms it: the next click places or selects.
+        editor.select_tab(Tab::Campaign);
+        assert!(!editor.place.cell_pick, "the tab change disarmed the pick");
+        assert!(editor.pending_cell_target.is_none(), "the target is gone");
+        assert_eq!(editor.campaign.take_cell_pick_request(), None);
+
+        // With a unit selected, the pick still does not start the Story-character link:
+        // ask_cell_pick is no select-on-map.
+        editor.terrain.open(&path).expect("the map opens");
+        editor.watch_map();
+        {
+            let map = editor.terrain.map.as_mut().expect("open");
+            crate::place::state(&mut editor.place, map, None, None);
+            assert!(editor.place.place_pick(
+                map,
+                &crate::place::Pick::new(crate::place::Family::Unit, 300, "a"),
+                (1, 1)
+            ));
+            editor.place.selection = crate::place::Selection::Unit(0);
+        }
+        editor
+            .campaign
+            .ask_cell_pick(crate::campaign::PickTarget::AddPortalCell);
+        editor.follow_campaign_requests();
+        assert!(editor.place.cell_pick);
+        assert!(!editor.place.focus_story, "no Story-character link started");
+        assert_eq!(editor.tab, Tab::Map);
+
+        // A map change (open, close, swap) disarms it too.
+        let second = dir.join("pick2.map");
+        std::fs::write(&second, crate::place::model::tests_support::sample_map()).unwrap();
+        editor.terrain.open(&second).expect("the second map opens");
+        editor.watch_map();
+        assert!(!editor.place.cell_pick, "the map change disarmed the pick");
+        assert!(editor.pending_cell_target.is_none());
+
+        // A project change (new) disarms it as well.
+        editor
+            .campaign
+            .ask_cell_pick(crate::campaign::PickTarget::AddPortalCell);
+        editor.follow_campaign_requests();
+        assert!(editor.place.cell_pick);
+        editor.new_project();
+        assert!(
+            !editor.place.cell_pick,
+            "the project change disarmed the pick"
+        );
+        assert!(editor.pending_cell_target.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5418,7 +8353,7 @@ mod tests {
             "D:\\\u{2026}\\b\\e2_Saltmarch.map"
         );
         assert_eq!(shorten_path("a/b"), "a/b", "a short path stays as it is");
-        let text = "Created D:/very/long/folder/x.map (3 staged file(s) written)";
+        let text = "Created D:/very/long/folder/x.map (3 staged files written)";
         let elided = middle_elided(text, 30);
         assert!(elided.starts_with("Created"), "{elided}");
         assert!(elided.ends_with("written)"), "{elided}");
@@ -5675,6 +8610,265 @@ mod tests {
         assert_eq!(editor.history.len(), 2, "jumping records no steps");
     }
 
+    /// EDAUD-06: a project undo restores only the fields the step edited. A favourite and a
+    /// content file added after the edit are no History steps, so they survive the undo and
+    /// the redo brings the edited values back without touching them either.
+    #[test]
+    fn a_project_undo_restores_only_the_fields_the_step_edited() {
+        let mut editor = Editor::new();
+        // The typed session, as the project page runs it: the state before the first
+        // keystroke waits, and leaving the field records the step.
+        let before = editor.project.clone();
+        editor.project.display_name = "Renamed mod".to_string();
+        editor.project.version = "0.2.0".to_string();
+        editor.project_editing = Some(before);
+        editor.commit_project_edit("the project's fields");
+        editor.follow_edits();
+        assert_eq!(editor.history.len(), 1, "one session, one step");
+        assert_eq!(
+            editor.history.undo_step().map(|s| s.owner()),
+            Some(Owner::Project)
+        );
+
+        // After the edit, two changes that are no History step: a starred asset and the
+        // content file an import added.
+        editor.project.favourites = vec!["texture/ember_sword.ktx2".to_string()];
+        editor.project.content = vec![crate::project::ContentFile {
+            path: "maps/added.map".to_string(),
+            kind: "map".to_string(),
+        }];
+
+        // The undo takes the name and the version back and nothing else.
+        assert!(editor.undo());
+        assert_eq!(editor.project.display_name, "New mod");
+        assert_eq!(editor.project.version, "0.1.0");
+        assert_eq!(
+            editor.project.favourites,
+            vec!["texture/ember_sword.ktx2".to_string()],
+            "the favourite is no History step, the undo leaves it"
+        );
+        assert_eq!(editor.project.content.len(), 1, "the content file survives");
+
+        // The redo brings the edited values back; the non-steps still stay.
+        assert!(editor.redo());
+        assert_eq!(editor.project.display_name, "Renamed mod");
+        assert_eq!(editor.project.version, "0.2.0");
+        assert_eq!(editor.project.favourites.len(), 1);
+        assert_eq!(editor.project.content.len(), 1);
+    }
+
+    /// EDAUD-49: a named map marker is saved with the project (no History step of its
+    /// own, like a favourite), and a project undo does not take it back with the
+    /// step's fields; the redo brings the edited fields without dropping it either.
+    #[test]
+    fn a_named_marker_survives_a_project_undo() {
+        let mut editor = Editor::new();
+        let before = editor.project.clone();
+        editor.project.display_name = "Renamed mod".to_string();
+        editor.project_editing = Some(before);
+        editor.commit_project_edit("the project's fields");
+        editor.follow_edits();
+
+        // After the edit, the quest form's save-as-marker: the shell writes it with
+        // the project and marks the project dirty, no History step.
+        editor.project.markers.push(crate::project::MapMarker {
+            name: "The old bridge".to_string(),
+            map: "Campaign\\001_liannon".to_string(),
+            cell: (120, 84),
+            radius: 6,
+        });
+        editor.dirty = true;
+
+        assert!(editor.undo());
+        assert_eq!(editor.project.display_name, "New mod");
+        assert_eq!(editor.project.markers.len(), 1, "the marker survives");
+        assert_eq!(editor.project.markers[0].name, "The old bridge");
+
+        assert!(editor.redo());
+        assert_eq!(editor.project.display_name, "Renamed mod");
+        assert_eq!(editor.project.markers.len(), 1);
+    }
+
+    /// EDAUD-49 review: the marker combo's Remove reaches the shell — the named marker leaves
+    /// the project's markers and the project is dirty until one Save. The other markers and
+    /// the maps stay.
+    #[test]
+    fn a_markers_remove_reaches_the_shell() {
+        let mut editor = Editor::new();
+        editor.select_tab(Tab::Campaign);
+        for (name, map) in [
+            ("Gate A", "Campaign\\001_liannon"),
+            ("Gate B", "Campaign\\001_liannon"),
+            ("Gate A", "Campaign\\002_nordmar"),
+        ] {
+            editor.project.markers.push(crate::project::MapMarker {
+                name: name.to_string(),
+                map: map.to_string(),
+                cell: (12, 10),
+                radius: 3,
+            });
+        }
+        editor.campaign.quest_ui.marker_remove =
+            Some(("Gate A".to_string(), "Campaign\\001_liannon".to_string()));
+        let _ = frame(&mut editor);
+        assert_eq!(
+            editor.project.markers.len(),
+            2,
+            "only the named marker on its map is dropped"
+        );
+        assert_eq!(editor.project.markers[0].name, "Gate B");
+        assert_eq!(editor.project.markers[1].map, "Campaign\\002_nordmar");
+        assert!(editor.dirty, "the remove waits for one Save");
+    }
+
+    /// EDAUD-46 review: a check whose thread dies without a result (a panic included) is
+    /// never mistaken for one still running — the job is cleared and the section says why.
+    #[test]
+    fn a_panicking_check_clears_its_job_and_says_so() {
+        let mut editor = Editor::new();
+        editor.check_job = Some(crate::background::Job::start(
+            "Checking the mod",
+            |_report| -> crate::package::steps::CheckReport {
+                panic!("the check blew up");
+            },
+        ));
+        for _ in 0..500 {
+            editor.follow_check(false);
+            if editor.check_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(editor.check_job.is_none(), "the failed slot is cleared");
+        let Some(Notice::Error(text)) = &editor.notice else {
+            panic!("the failure is an error notice: {:?}", editor.notice);
+        };
+        assert!(text.contains("the check failed"), "{text}");
+        assert!(text.contains("panic"), "{text}");
+    }
+
+    /// EDAUD-46 review: the chained original check's thread dying without a result clears its
+    /// job and says so too.
+    #[test]
+    fn a_panicking_original_check_clears_its_job_and_says_so() {
+        let mut editor = Editor::new();
+        editor.original_job = Some(crate::background::Job::start(
+            "Checking the original",
+            |_report| -> Vec<crate::ui::problems::Problem> {
+                panic!("the original check blew up");
+            },
+        ));
+        for _ in 0..500 {
+            editor.follow_original_check();
+            if editor.original_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(editor.original_job.is_none(), "the failed slot is cleared");
+        let Some(Notice::Error(text)) = &editor.notice else {
+            panic!("the failure is an error notice: {:?}", editor.notice);
+        };
+        assert!(text.contains("the original check failed"), "{text}");
+    }
+
+    /// EDAUD-46 review: a heavy load read for one project must not land in the project that
+    /// replaced it — a new project abandons the running loads, and the finished read applies
+    /// nothing.
+    #[test]
+    fn a_new_project_abandons_a_running_load() {
+        let mut editor = Editor::new();
+        editor
+            .campaign
+            .load(std::path::Path::new("Z:/no-such-install"));
+        assert!(editor.campaign.load_job().is_some(), "the read is running");
+        editor.new_project();
+        assert!(
+            editor.campaign.load_job().is_none(),
+            "the read was abandoned with the old project"
+        );
+        // The thread's read runs to its end detached; whatever it found applies to nothing.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        editor.campaign.follow_load();
+        assert!(!editor.campaign.is_loaded(), "nothing was applied");
+        assert!(editor.campaign.progression_job().is_none());
+    }
+
+    /// EDAUD-46: the database load runs off the UI thread — the load's job is running right
+    /// after the click (the window stays live), and the wait-for-it path applies the document,
+    /// the catalogue and the spell view from the reads.
+    #[test]
+    fn a_database_load_runs_off_the_ui_thread() {
+        let Ok(install) = std::env::var("SPELLFORCE_INSTALL") else {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        };
+        let mut editor = Editor::new();
+        editor.data.load(std::path::Path::new(&install));
+        assert!(
+            editor.data.load_job_line().is_some(),
+            "the load's job is running; the window is not blocked"
+        );
+        // The scripted path waits for the thread and applies everything.
+        editor.data.follow_load_blocking();
+        assert!(editor.data.dbedit.doc.is_some(), "the document is applied");
+        assert!(
+            !editor
+                .data
+                .catalog
+                .catalog()
+                .entries(crate::catalog::Kind::Units)
+                .is_empty(),
+            "the catalogue is built from the same read"
+        );
+        assert!(
+            editor
+                .data
+                .spells()
+                .doc()
+                .is_some_and(|doc| doc.has_table(2002)),
+            "the spell view's document is applied"
+        );
+    }
+
+    /// EDAUD-46: the campaign load (the install's database and its maps) runs off the UI
+    /// thread; the wait-for-it path applies the chains.
+    #[test]
+    fn a_campaign_load_runs_off_the_ui_thread() {
+        let Ok(install) = std::env::var("SPELLFORCE_INSTALL") else {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        };
+        let mut editor = Editor::new();
+        editor.campaign.load(std::path::Path::new(&install));
+        assert!(
+            editor.campaign.load_job().is_some(),
+            "the load's job is running"
+        );
+        editor.campaign.follow_load_blocking();
+        assert!(editor.campaign.is_loaded(), "the campaign data is applied");
+        assert!(editor.campaign.chain().is_some(), "the chains are built");
+    }
+
+    /// EDAUD-46: a Check mod runs off the UI thread; the wait-for-it path applies the Problems
+    /// and leaves no job behind.
+    #[test]
+    fn a_check_runs_off_the_ui_thread() {
+        let dir = std::env::temp_dir().join(format!("editor-check-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp project");
+        let project = crate::project::Project::new();
+        let path = dir.join("demo.sfedit");
+        std::fs::write(&path, project.to_json().expect("json")).expect("write");
+        let mut editor = Editor::new();
+        editor.start_check(dir.clone(), None);
+        assert!(editor.check_job_line().is_some(), "the check is running");
+        editor.check_finish(false);
+        assert!(editor.check_job_line().is_none(), "the check is applied");
+        assert!(editor.check_job.is_none() && editor.original_job.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_cutscene_edit_is_one_project_history_step_and_ctrl_z_takes_it_back() {
         let dir = std::env::temp_dir().join(format!(
@@ -5700,6 +8894,9 @@ mod tests {
         let mut cinematic = crate::cinematic::CinematicState::new();
         cinematic.load(&install);
         cinematic.set_mod_dir(Some(&mod_dir));
+        // The scripted add needs the load's scripts: wait for the load's thread, exactly as the
+        // shell's `cinematic:INSTALL` step does (EDAUD-46).
+        cinematic.follow_load_blocking();
         cinematic
             .apply_step("add=LookAtDirection,actor:5,3")
             .expect("the cutscene edit");
@@ -5936,24 +9133,23 @@ mod tests {
         // The request is drained: a second frame asks for nothing.
         editor.follow_spell_effect();
         assert_eq!(editor.pending_effect.as_deref(), Some("FireBurst"));
-        // Entering the tab takes it; without an install the copy reports its own reason.
+        // Entering the tab starts the library's read; the copy lands when the read's result
+        // is applied (the panel's poll in the app, follow_load_blocking here).
+        editor.prepare_tab();
+        editor.particles.follow_load_blocking();
         editor.prepare_tab();
         assert_eq!(editor.pending_effect, None);
-        // With an install the copy really lands in the Effects editor.
-        let mut editor = Editor::new();
-        if editor.install_dir().is_some() {
-            editor.select_tab(Tab::Particles);
-            editor.data.spells_mut().request_named_effect("FireBurst");
-            editor.follow_spell_effect();
-            editor.prepare_tab();
-            assert_eq!(editor.pending_effect, None);
-            let name = editor.particles.document().map(|doc| doc.name.clone());
-            assert!(
-                name.as_deref()
-                    .is_some_and(|name| name.contains("FireBurst")),
-                "the effect is copied into the Effects editor: {name:?}"
-            );
+        // The copy itself needs the install's effect library.
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
         }
+        let name = editor.particles.document().map(|doc| doc.name.clone());
+        assert!(
+            name.as_deref()
+                .is_some_and(|name| name.contains("FireBurst")),
+            "the effect is copied into the Effects editor: {name:?}"
+        );
     }
 
     /// EDT-06: an effect edit enters the project History under `Owner::Effect`, and the project
@@ -6001,6 +9197,8 @@ mod tests {
             return;
         };
         editor.data.load(&install);
+        // The read's thread applies the tables before the step runs (EDAUD-46).
+        editor.data.follow_load_blocking();
         if editor.data.dbedit.doc.is_none() {
             println!("skip: the game data does not load");
             return;
@@ -6186,6 +9384,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// EDAUD-31: a syntax error in the game's read-only script is a note, not an error: it is not
+    /// the mod's, cannot be fixed here, and must not count on the rail or beside Check mod.
+    #[test]
+    fn a_read_only_game_scripts_syntax_error_is_a_note_not_an_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "openforce-editor-readonly-problems-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mod_dir = dir.join("mod");
+        let base = dir.join("install").join("script").join("gds");
+        std::fs::create_dir_all(&mod_dir).expect("the temp mod folder");
+        std::fs::create_dir_all(&base).expect("the temp script tree");
+        let script = base.join("Broken.lua");
+        std::fs::write(&script, "local a = 1\n\nx = = 1\n").expect("the temp script");
+
+        let mut editor = Editor::new();
+        editor
+            .script
+            .set_sources(Some(&mod_dir), Some(&dir.join("install")));
+        editor.select_tab(Tab::Scripts);
+        assert!(editor.script.open(&script));
+        assert!(editor.script.readonly);
+        editor.script.refresh_problems();
+        editor.refresh_problems(std::time::Instant::now());
+
+        let rows = editor.problems.rows_of(Source::Script);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].severity, crate::ui::problems::Severity::Info);
+        assert!(rows[0].message.contains("read-only"), "{}", rows[0].message);
+        assert_eq!(
+            editor.problem_counts(),
+            ProblemCounts::new(true, 0, 0),
+            "the note adds no error or warning to the title bar"
+        );
+        let badges = chrome::RailBadge::of(&editor.problems);
+        assert!(
+            badges.iter().all(|badge| badge.section != Section::Scripts),
+            "{badges:?}"
+        );
+        // The same syntax error in a mod script stays an error.
+        let own = mod_dir.join("script").join("Mine.lua");
+        std::fs::create_dir_all(own.parent().expect("parent")).expect("the mod script tree");
+        std::fs::write(&own, "x = = 1\n").expect("the temp mod script");
+        assert!(editor.script.open(&own));
+        assert!(!editor.script.readonly);
+        editor.script.refresh_problems();
+        editor.refresh_problems(std::time::Instant::now());
+        assert_eq!(
+            editor.problems.rows_of(Source::Script)[0].severity,
+            crate::ui::problems::Severity::Error
+        );
+        assert_eq!(editor.problem_counts().errors, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A Problems row's Go reaches the line of the script that is already open, even while the
     /// buffer is dirty (the live syntax check names the open buffer); a different script still
     /// waits for the Save (UX-22, found by the hub scenario).
@@ -6258,26 +9512,48 @@ mod tests {
             if let Some(tab) = route.tab_of() {
                 assert_eq!(editor.tab, tab, "{} opens its tab", section.title());
             }
-            match route {
-                Route::SettingsWindow => assert!(editor.settings_open, "Settings opens its window"),
-                Route::ImportWindow => {
-                    assert!(editor.import_open, "Assets opens the import window")
-                }
-                _ => {}
+            if route == Route::ImportWindow {
+                assert!(editor.import_open, "Assets opens the import window");
             }
         }
     }
 
     #[test]
-    fn the_settings_item_marks_until_its_window_closes() {
+    fn the_settings_item_is_a_tab_that_remembers_its_page() {
         let mut editor = Editor::new();
         editor.open_section(Section::Settings);
-        assert!(editor.settings_open);
+        assert_eq!(editor.tab, Tab::Settings);
         assert_eq!(editor.section(), Some(Section::Settings));
-        editor.settings_open = false;
-        frame(&mut editor);
-        // The window's own close puts the tab's item back on the rail.
-        assert_eq!(editor.section(), Section::of_tab(editor.tab));
+        let output = frame(&mut editor);
+        assert!(!output.shapes.is_empty(), "the Settings tab draws");
+        // A page chosen in the tab is remembered across looking at another tab, and closes
+        // with the tab when another section is selected.
+        editor.settings_state.page = settings::SettingsPage::Autosave;
+        editor.settings_state.search = "language".to_string();
+        let _ = frame(&mut editor);
+        assert_eq!(editor.settings.settings_page, "autosave");
+        editor.open_section(Section::Maps);
+        assert_eq!(editor.tab, Tab::Map);
+        assert_ne!(editor.section(), Some(Section::Settings));
+        editor.open_section(Section::Settings);
+        assert_eq!(editor.tab, Tab::Settings);
+        assert_eq!(editor.settings_state.page, settings::SettingsPage::Autosave);
+        assert_eq!(editor.settings_state.search, "language");
+        // The remembered page is what a fresh editor reads back from the settings file.
+        let mut fresh = Editor::with_settings(editor.settings.clone(), None);
+        fresh.open_settings();
+        assert_eq!(fresh.settings_state.page, settings::SettingsPage::Autosave);
+    }
+
+    #[test]
+    fn the_settings_command_opens_the_settings_tab() {
+        let mut editor = Editor::new();
+        let command = crate::ui::commands::by_id("go.settings").expect("go.settings is registered");
+        editor.run_command(command);
+        assert_eq!(editor.tab, Tab::Settings);
+        assert_eq!(editor.section(), Some(Section::Settings));
+        let output = frame(&mut editor);
+        assert!(!output.shapes.is_empty());
     }
 
     #[test]
@@ -6367,7 +9643,7 @@ mod tests {
 
     #[test]
     fn the_language_pickers_write_the_one_setting() {
-        // B8: the Settings window, the raw tables, the campaign and the cutscene pickers are one
+        // B8: the Settings tab, the raw tables, the campaign and the cutscene pickers are one
         // setting; a choice in any of them is the one the status line and the other views read.
         let dir = std::env::temp_dir().join(format!("openforce-language-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6418,7 +9694,7 @@ mod tests {
         assert_eq!(editor.campaign.language(), 0);
         assert_eq!(editor.cinematic.language(), 0);
 
-        // A change in the Settings window reaches both views without a tab entry.
+        // A change in the Settings tab reaches both views without a tab entry.
         editor.settings.language = 3;
         editor.apply_language();
         assert_eq!(editor.campaign.language(), 3);
@@ -6462,21 +9738,197 @@ mod tests {
         editor.run_command(crate::ui::commands::by_id("faction.new").unwrap());
         assert_eq!(editor.tab, Tab::Factions);
         assert!(editor.faction.dialog_open());
-        // Duplicate does the same with the shown race prefilled.
+        // Duplicate does the same with the shown race prefilled; the document's read applies
+        // first (EDAUD-46), and the held command runs when it is there.
         let mut editor = Editor::new();
         editor.run_command(crate::ui::commands::by_id("faction.duplicate").unwrap());
         assert_eq!(editor.tab, Tab::Factions);
+        frames_until(&mut editor, |e| e.pending_faction.is_none());
         assert!(editor.faction.dialog_open());
         // Validate runs the same checklist the header button does and reports its counts.
         let mut editor = Editor::new();
         editor.run_command(crate::ui::commands::by_id("faction.validate").unwrap());
         assert_eq!(editor.tab, Tab::Factions);
-        if editor.data.dbedit.doc.is_some() {
-            assert!(
-                editor.faction.notice.is_some(),
-                "Validate reports its counts"
-            );
+        frames_until(&mut editor, |e| e.pending_faction.is_none());
+        assert!(editor.data.dbedit.doc.is_some(), "the tables arrived");
+        assert!(
+            editor.faction.notice.is_some(),
+            "Validate reports its counts"
+        );
+        // With the tables there it still shows the editor it reports in.
+        editor.select_tab(Tab::Map);
+        editor.run_command(crate::ui::commands::by_id("faction.validate").unwrap());
+        assert_eq!(editor.tab, Tab::Factions);
+        // A command whose read is cancelled is dropped with a message, not kept for later.
+        let mut editor = Editor::new();
+        editor.run_command(crate::ui::commands::by_id("faction.duplicate").unwrap());
+        editor.cancel_job("database");
+        editor.prepare_tab();
+        assert_eq!(editor.pending_faction, None);
+        assert!(!editor.faction.dialog_open());
+        assert!(matches!(editor.notice, Some(Notice::Error(_))));
+    }
+
+    /// Run the frame's own step until `done`: what the window does while a load reads.
+    fn frames_until(editor: &mut Editor, done: impl Fn(&Editor) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(editor) {
+            assert!(start.elapsed().as_secs() < 600, "the load never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            editor.prepare_tab();
         }
+    }
+
+    /// A project that opens on a quest or a spell waits for that tab's read frame by frame, and
+    /// a cancelled read answers instead of waiting.
+    #[test]
+    fn a_saved_selection_waits_for_its_read() {
+        let mut editor = Editor::new();
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        }
+        editor.pending_selection = Some("spell:1".to_string());
+        editor.prepare_tab();
+        assert_eq!(editor.tab, Tab::Spells);
+        assert!(editor.pending_selection.is_some(), "the read still runs");
+        frames_until(&mut editor, |e| e.pending_selection.is_none());
+        assert_eq!(editor.selection_key(), "spell:1");
+        editor.pending_selection = Some("quest:1:1".to_string());
+        editor.prepare_tab();
+        assert_eq!(editor.tab, Tab::Campaign);
+        assert!(editor.campaign.load_job().is_some(), "read on its thread");
+        editor.cancel_job("campaign");
+        editor.prepare_tab();
+        assert_eq!(editor.pending_selection, None);
+        assert!(matches!(editor.notice, Some(Notice::Info(_))));
+    }
+
+    /// A palette Go to cutscene waits for the scripts' read frame by frame (EDLOAD-CUT): the
+    /// read never blocks the UI thread, and the open lands when the scripts arrive.
+    #[test]
+    fn a_go_to_cutscene_waits_for_its_read() {
+        let mut editor = Editor::new();
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        }
+        let name = "n0_CutsceneTheBeginning.lua".to_string();
+        editor.go_to(Target::Cutscene {
+            platform: 63,
+            name: name.clone(),
+        });
+        assert_eq!(editor.tab, Tab::Cinematics);
+        assert_eq!(
+            editor
+                .pending_cutscene
+                .as_ref()
+                .map(|(p, n)| (*p, n.as_str())),
+            Some((63, name.as_str())),
+            "the open waits for the scripts' read"
+        );
+        frames_until(&mut editor, |e| e.pending_cutscene.is_none());
+        assert!(editor.cinematic.scene().is_some(), "the cutscene opened");
+        // A second Go to when the scripts are there opens at once: no wait is held.
+        editor.go_to(Target::Cutscene { platform: 63, name });
+        assert!(editor.pending_cutscene.is_none(), "the scripts were read");
+        assert!(editor.cinematic.scene().is_some());
+    }
+
+    /// A project folder named while the database still reads is adopted when the read lands
+    /// (the record only counts once the folder was really read in): the Factions tab's autoload
+    /// runs off the UI thread, and the frames step with prepare_tab, not follow_load_blocking.
+    #[test]
+    fn a_mod_folder_named_while_the_read_runs_is_adopted_when_it_lands() {
+        let mut editor = Editor::new();
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        }
+        editor.select_tab(Tab::Factions);
+        editor.prepare_tab();
+        assert!(editor.data.load_job().is_some(), "the read runs");
+        // The project's folder is named while the read still runs (the shell's set on entry):
+        // its saved table change must reach the document that arrives afterwards.
+        let dir = std::env::temp_dir().join(format!("sf-editor176-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("data").join("2002.json"),
+            br#"{ "rows": [ { "key": 1, "fields": { "ManaUsage": 42 } } ] }"#,
+        )
+        .unwrap();
+        editor.data.set_mod_dir(&dir);
+        frames_until(&mut editor, |e| e.data.dbedit.doc.is_some());
+        let value = editor
+            .data
+            .dbedit
+            .doc
+            .as_ref()
+            .and_then(|doc| doc.value_of(2002, 1, "ManaUsage"))
+            .expect("the table's row");
+        assert_eq!(
+            value.as_f64(),
+            Some(42.0),
+            "the folder's saved change reached the document: {value}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same race on the Spells tab: the spell view's document comes from the shared read,
+    /// and the folder named while it ran is adopted when the document lands.
+    #[test]
+    fn a_spell_folder_named_while_the_read_runs_is_adopted_when_it_lands() {
+        let mut editor = Editor::new();
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        }
+        editor.select_tab(Tab::Spells);
+        editor.prepare_tab();
+        assert!(editor.data.load_job().is_some(), "the read runs");
+        let dir = std::env::temp_dir().join(format!("sf-editor176-spells-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(
+            dir.join("data").join("2002.json"),
+            br#"{ "rows": [ { "key": 1, "fields": { "ManaUsage": 42 } } ] }"#,
+        )
+        .unwrap();
+        editor.data.set_mod_dir(&dir);
+        frames_until(&mut editor, |e| e.data.spells().doc().is_some());
+        let value = editor
+            .data
+            .spells()
+            .doc()
+            .and_then(|doc| doc.value_of(2002, 1, "ManaUsage"))
+            .expect("the spell row");
+        assert_eq!(
+            value.as_f64(),
+            Some(42.0),
+            "the folder's saved change reached the spell document: {value}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An effect library that cannot be read answers Show in Effects once; it is not read again
+    /// every frame.
+    #[test]
+    fn a_failed_effect_read_answers_once() {
+        let mut editor = Editor::new();
+        if editor.install_dir().is_none() {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        }
+        editor.select_tab(Tab::Particles);
+        editor.prepare_tab();
+        editor.pending_effect = Some("FireBurst".to_string());
+        editor
+            .particles
+            .load(std::path::Path::new("no-such-game-folder"));
+        frames_until(&mut editor, |e| e.pending_effect.is_none());
+        assert!(matches!(editor.notice, Some(Notice::Error(_))));
+        assert!(!editor.particles.is_reading());
     }
 
     #[test]
@@ -6487,6 +9939,7 @@ mod tests {
         };
         let mut editor = Editor::new();
         editor.campaign.load(std::path::Path::new(&install));
+        editor.campaign.follow_load_blocking();
         if !editor.campaign.is_loaded() {
             println!("skip: the campaign data does not load");
             return;
@@ -6533,6 +9986,47 @@ mod tests {
         assert_eq!(editor.tab, Tab::Campaign);
         assert_eq!(editor.section(), Some(Section::Campaign));
         assert_eq!(editor.campaign.quest_ui.selected, Some(id), "{name}");
+    }
+
+    /// EDAUD-21: the new Go to anything targets land in their editors. The text row opens in
+    /// Game data and the spell line in the Spells editor; both need the install's tables, so the
+    /// test skips without a game folder.
+    #[test]
+    fn go_to_anything_reaches_a_text_row_and_a_spell_line() {
+        let Ok(install) = std::env::var("SPELLFORCE_INSTALL") else {
+            println!("skip: no game folder (SPELLFORCE_INSTALL)");
+            return;
+        };
+        let mut editor = Editor::new();
+        editor.show_game_data();
+        // The read runs off the UI thread (EDAUD-46); the wait-for-it path applies the tables.
+        editor.data.follow_load_blocking();
+        if editor.data.dbedit.doc.is_none() {
+            println!("skip: the game data does not load from {install}");
+            return;
+        }
+        let (texts, lines) = editor.text_and_line_corpus();
+        let Some((text, words)) = texts.first() else {
+            println!("skip: the text table is empty");
+            return;
+        };
+        editor.go_to(Target::Text(*text));
+        assert_eq!(editor.tab, Tab::Data);
+        assert_eq!(
+            editor.pending_data_row, None,
+            "text {text} ({words}) opened its row"
+        );
+        let Some((line, name)) = lines.first() else {
+            println!("skip: the spell-line table is empty");
+            return;
+        };
+        editor.go_to(Target::SpellLine(*line));
+        assert_eq!(editor.tab, Tab::Spells);
+        assert_eq!(
+            editor.data.spells_mut().selected_line(),
+            Some(*line),
+            "spell line {line} ({name})"
+        );
     }
 
     #[test]
@@ -6593,7 +10087,7 @@ mod tests {
         let status = |editor: &Editor| editor.notice.as_ref().map(|n| n.text().to_string());
         assert_eq!(
             status(&editor).as_deref(),
-            Some("check: 0 error(s), 1 warning(s), 0 note(s)")
+            Some("check: 0 errors, 1 warning, 0 notes")
         );
         // A live source adds an error after the check ran: the line follows the list.
         editor.problems.set(
@@ -6608,7 +10102,7 @@ mod tests {
         editor.follow_check_notice();
         assert_eq!(
             status(&editor).as_deref(),
-            Some("check: 1 error(s), 1 warning(s), 0 note(s)")
+            Some("check: 1 error, 1 warning, 0 notes")
         );
         assert_eq!(editor.notice.as_ref().map(Notice::is_error), Some(true));
         // Another message is left alone, also when the list changes again.
@@ -6657,6 +10151,115 @@ mod tests {
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text().contains("open the map")));
+        // EDAUD-33: Effects and Assets rows have their own Go targets.
+        editor.go_to_problem(&Jump::Effect { name: None });
+        assert_eq!(editor.tab, Tab::Particles);
+        editor.go_to_problem(&Jump::Asset {
+            name: None,
+            import: true,
+        });
+        assert_eq!(editor.tab, Tab::Assets);
+        assert_eq!(editor.assets.page, crate::assets::Page::Import);
+        editor.go_to_problem(&Jump::Asset {
+            name: Some("texture/a.dds".to_string()),
+            import: false,
+        });
+        assert_eq!(editor.assets.page, crate::assets::Page::Browse);
+    }
+
+    /// EDAUD-33: a broken effect and an import missing its licence reach the one Problems list
+    /// with their source and Go target, and each counts on its rail item.
+    #[test]
+    fn effect_and_asset_problems_reach_the_one_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "openforce-editor-effect-asset-problems-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp folder");
+        let source = dir.join("unknown.bin");
+        std::fs::write(&source, b"not an asset").expect("the temp file");
+
+        let mut editor = Editor::new();
+        editor.path = Some(dir.join("demo.sfedit"));
+        // A broken effect: a name the writer refuses.
+        editor.particles.new_named("Bad Name");
+        // A queued file still missing its licence.
+        editor.import.add_file(&source).expect("queued");
+        editor.refresh_problems(std::time::Instant::now());
+
+        let effects = editor.problems.rows_of(Source::Effect);
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        assert_eq!(effects[0].severity, crate::ui::problems::Severity::Error);
+        assert_eq!(effects[0].jump, Some(Jump::Effect { name: None }));
+        let assets = editor.problems.rows_of(Source::Asset);
+        assert!(
+            assets
+                .iter()
+                .any(|row| row.severity == crate::ui::problems::Severity::Warning
+                    && row.message.contains("licence")),
+            "{assets:?}"
+        );
+        assert!(editor.problem_counts().errors >= 1);
+        assert!(editor.problem_counts().warnings >= 1);
+        let badges = chrome::RailBadge::of(&editor.problems);
+        assert!(badges.iter().any(|badge| badge.section == Section::Effects));
+        assert!(badges.iter().any(|badge| badge.section == Section::Assets));
+        let effect_jump = effects[0].jump.clone().expect("the effect jump");
+        let asset_jump = assets[0].jump.clone().expect("the asset jump");
+        // Go opens the editor each row names.
+        editor.go_to_problem(&effect_jump);
+        assert_eq!(editor.tab, Tab::Particles);
+        editor.go_to_problem(&asset_jump);
+        assert_eq!(editor.tab, Tab::Assets);
+        assert_eq!(editor.assets.page, crate::assets::Page::Import);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDAUD-29: the section-scoped commands reach the tab on show's own fields and actions, and
+    /// say why on a tab without that action.
+    #[test]
+    fn the_section_commands_answer_on_the_tab_on_show() {
+        let mut editor = Editor::new();
+        // Settings: Find focuses the settings search.
+        editor.select_tab(Tab::Settings);
+        assert!(editor
+            .command_why(commands::by_id("edit.find").expect("find"))
+            .is_none());
+        editor.run_command(commands::by_id("edit.find").expect("find"));
+        assert!(editor.settings_state.focus_search);
+        // A tab without a search field says why.
+        editor.select_tab(Tab::ModSettings);
+        let find = commands::by_id("edit.find").expect("find");
+        assert!(editor.command_why(find).is_some());
+        editor.run_command(find);
+        assert!(editor
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text().contains("no search field")));
+        // The Map tab's placement handler owns Del and Ctrl+D: the registry does not take them.
+        editor.select_tab(Tab::Map);
+        assert!(!editor.keyboard_accepts(commands::by_id("edit.delete").expect("delete")));
+        // Data: Rename needs a named row; Duplicate a selected one.
+        editor.select_tab(Tab::Data);
+        assert!(editor
+            .command_why(commands::by_id("edit.rename").expect("rename"))
+            .is_some());
+        // Effects: Rename focuses the effect name once one is open.
+        editor.select_tab(Tab::Particles);
+        assert!(editor
+            .command_why(commands::by_id("edit.rename").expect("rename"))
+            .is_some());
+        editor.particles.new_named("Named");
+        assert!(editor
+            .command_why(commands::by_id("edit.rename").expect("rename"))
+            .is_none());
+        editor.run_command(commands::by_id("edit.rename").expect("rename"));
+        // Assets: Find turns to the browser on any page and focuses its search.
+        editor.select_tab(Tab::Assets);
+        editor.assets.open_page(crate::assets::Page::Import);
+        editor.run_command(commands::by_id("edit.find").expect("find"));
+        assert_eq!(editor.assets.page, crate::assets::Page::Browse);
     }
 
     #[test]
@@ -6722,7 +10325,10 @@ mod tests {
             .palette_step(palette::Mode::Commands, "type=no such command")
             .expect("the query is typed");
         let err = editor.palette_pick(99).expect_err("there is no 100th row");
-        assert!(err.contains("row(s)"), "the error names the count: {err}");
+        assert!(
+            err.contains("row") && !err.contains("row(s)"),
+            "the error names the count, pluralised: {err}"
+        );
     }
 
     #[test]
@@ -6811,7 +10417,11 @@ mod tests {
             editor.shortcuts.chord_text("project.save").as_deref(),
             Some("Ctrl+S")
         );
-        assert_eq!(editor.shortcuts.chord_text("project.check"), None);
+        assert_eq!(
+            editor.shortcuts.chord_text("project.check").as_deref(),
+            Some("F7"),
+            "Check mod's default key is F7"
+        );
         assert!(editor.keys_step("rebind=no.such.command,Ctrl+Q").is_err());
         assert!(
             editor.keys_step("rebind=project.save,S").is_err(),
@@ -6856,5 +10466,64 @@ mod tests {
         assert_eq!(editor.tab, Tab::Assets);
         assert_eq!(editor.assets.page, crate::assets::Page::Layouts);
         assert_eq!(editor.section(), Some(Section::Assets));
+    }
+
+    /// A second Undead example start while a build is already running is refused with a
+    /// sentence, before any other check (GAMEDATA-UNDEAD item 4's review): the run does not
+    /// queue a second build over the first.
+    #[test]
+    fn the_example_start_refuses_while_a_build_runs() {
+        let mut editor = Editor::new();
+        let dir = std::env::temp_dir().join(format!("undead184-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the build folder");
+        editor.undead_job = Some(crate::background::Job::start(
+            "Building the Undead example",
+            {
+                let built = dir.clone();
+                move |_| Ok(built)
+            },
+        ));
+        let why = editor
+            .undead_example_start(&dir)
+            .expect_err("a build is already running");
+        assert!(why.contains("already being built"), "{why}");
+        assert!(editor.undead_job.is_some(), "the running build is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The ended build opens the project like any other open does: the follow-up acts
+    /// `Action::OpenPath` on the project file the build wrote (the shell asks the save-first
+    /// question over it, as every other open goes through).
+    #[test]
+    fn the_finished_build_opens_the_project_like_any_open() {
+        let mut editor = Editor::new();
+        let dir = std::env::temp_dir().join(format!("undead184-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the build folder");
+        editor.undead_job = Some(crate::background::Job::start(
+            "Building the Undead example",
+            {
+                let built = dir.clone();
+                move |_| Ok(built)
+            },
+        ));
+        for _ in 0..2000 {
+            editor.follow_undead_example();
+            if editor.undead_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(editor.undead_job.is_none(), "the build job never ended");
+        let actions = editor.take_actions();
+        assert_eq!(
+            actions.last(),
+            Some(&Action::OpenPath(
+                dir.join(crate::faction::undead_example::PROJECT_FILE)
+            )),
+            "the ended build opens the project it wrote: {actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

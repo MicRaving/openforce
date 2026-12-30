@@ -94,6 +94,13 @@ pub const PLAY_RECT: Rect = Rect {
     w: 227,
     h: 36,
 };
+/// The "Get more campaigns" button, detail-panel-relative, above Play (ours, MODREPO-01-150).
+pub const GET_MORE_RECT: Rect = Rect {
+    x: 108,
+    y: 488,
+    w: 227,
+    h: 36,
+};
 /// The Back button, canvas-relative `(52, 678, 48, 48)`.
 pub const BACK_RECT: Rect = Rect {
     x: 52,
@@ -158,8 +165,10 @@ pub fn reject_lines(rejected: &[String]) -> Vec<String> {
 /// The detail label the framework seeds with a space before a row is picked.
 const PLACEHOLDER: &str = " ";
 /// The play button, the author line and the rejected-manifest lines (ours; translated by
-/// [`crate::own_text`], UI-01-R26-lang28).
+/// [`crate::own_text`], UI-01-324).
 pub const PLAY_LABEL: &str = "Play";
+/// The button that opens the setup's mod browser filtered to campaigns (MODREPO-01-150).
+pub const GET_MORE_LABEL: &str = "Get more campaigns";
 pub const BY_AUTHOR: &str = "by {}";
 pub const UNKNOWN_AUTHOR: &str = "Unknown";
 pub const NOT_REGISTERED: &str = "Not registered ({}):";
@@ -172,6 +181,8 @@ pub enum CustomCampaignsAction {
     Select(usize),
     /// PLAY: start the selected campaign.
     Start,
+    /// Get more campaigns: open the setup's mod browser (ours, MODREPO-01-150).
+    GetMore,
     /// Back to the main menu.
     Back,
 }
@@ -182,6 +193,33 @@ pub struct CampaignRow {
     pub name: String,
     pub author: String,
     pub description: String,
+    /// A mod of the original's layout that is not converted (MOD-02-50): the detail panel shows
+    /// the "not converted" badge instead of the author, and the app puts the banner in the
+    /// description.
+    pub legacy: bool,
+}
+
+/// The badge of a legacy entry (its author line), translated by [`crate::own_text`].
+pub const NOT_CONVERTED: &str = "Not converted";
+/// The two lines of the legacy entry's banner (MOD-02-55), the first with the mod's name:
+/// "`<name>` is not converted for OpenForce: it uses its original files. Convert it in the setup
+/// for HD textures and faster loading."
+pub const LEGACY_BANNER: &str = "{} is not converted for OpenForce: it uses its original files.";
+pub const LEGACY_BANNER_HINT: &str = "Convert it in the setup for HD textures and faster loading.";
+/// Another source of the same id is not used (MOD-02-52), by the loser's path: the first when it
+/// is an unconverted copy and the winner is converted, the second otherwise (two versions, two
+/// packages).
+pub const SHADOWED_LEGACY: &str =
+    "An unconverted copy in mods\\{} is not used: this converted one is.";
+pub const SHADOWED_OTHER: &str = "Another copy in mods\\{} is not used: this one is.";
+
+/// The banner of a legacy entry named `name`, both lines.
+pub fn legacy_banner(name: &str) -> String {
+    format!(
+        "{}\n{}",
+        crate::own_text::tr_with(LEGACY_BANNER, name),
+        crate::own_text::tr(LEGACY_BANNER_HINT)
+    )
 }
 
 /// The button tag of list row `index`: the framework's row tags run from 32 (MOD-02-17).
@@ -372,6 +410,25 @@ impl CustomCampaigns {
             }));
         }
 
+        // Get more campaigns: the setup's browser (ours, MODREPO-01-150).
+        screen.push(Widget::Button(Button {
+            name: "btGetMore".to_string(),
+            rect: Rect::new(
+                DETAIL_RECT.x + GET_MORE_RECT.x,
+                DETAIL_RECT.y + GET_MORE_RECT.y,
+                GET_MORE_RECT.w,
+                GET_MORE_RECT.h,
+            ),
+            skins: Arc::clone(&skins),
+            caption: crate::own_text::tr(GET_MORE_LABEL).to_uppercase(),
+            font: BUTTON_FONT,
+            colour: CAPTION_COLOUR,
+            action: CustomCampaignsAction::GetMore,
+            tag: 29,
+            enabled: true,
+            hint: None,
+        }));
+
         // PLAY starts the selection; with no campaign there is nothing to start.
         screen.push(Widget::Button(Button {
             name: "btPlay".to_string(),
@@ -466,6 +523,15 @@ impl CustomCampaigns {
             .row("list", canvas)
             .row("detail", canvas)
             .row("rejected", canvas)
+            .row(
+                "btGetMore",
+                Rect::new(
+                    DETAIL_RECT.x + GET_MORE_RECT.x,
+                    DETAIL_RECT.y + GET_MORE_RECT.y,
+                    GET_MORE_RECT.w,
+                    GET_MORE_RECT.h,
+                ),
+            )
             .row(
                 "btPlay",
                 Rect::new(
@@ -619,6 +685,21 @@ impl CustomCampaigns {
         }
         tree.add_button(
             root,
+            "btGetMore",
+            ButtonSpec {
+                skins: Arc::clone(&skins),
+                caption: crate::own_text::tr(GET_MORE_LABEL).to_uppercase(),
+                font: BUTTON_FONT,
+                colour: CAPTION_COLOUR,
+                action: CustomCampaignsAction::GetMore,
+                tag: 29,
+                enabled: true,
+                tip: None,
+            },
+        )
+        .map_err(refuse)?;
+        tree.add_button(
+            root,
             "btPlay",
             ButtonSpec {
                 skins: Arc::clone(&skins),
@@ -721,14 +802,18 @@ fn details(rows: &[CampaignRow], selected: Option<usize>) -> (String, String, St
     match selected.and_then(|i| rows.get(i)) {
         Some(row) => (
             row.name.clone(),
-            crate::own_text::tr_with(
-                BY_AUTHOR,
-                &if row.author.is_empty() {
-                    crate::own_text::tr(UNKNOWN_AUTHOR)
-                } else {
-                    row.author.clone()
-                },
-            ),
+            if row.legacy {
+                crate::own_text::tr(NOT_CONVERTED)
+            } else {
+                crate::own_text::tr_with(
+                    BY_AUTHOR,
+                    &if row.author.is_empty() {
+                        crate::own_text::tr(UNKNOWN_AUTHOR)
+                    } else {
+                        row.author.clone()
+                    },
+                )
+            },
             row.description.clone(),
         ),
         None => (
@@ -779,6 +864,15 @@ mod tests {
             Rect::new(610, 590, 227, 36)
         );
         assert_eq!(BACK_RECT, Rect::new(52, 678, 48, 48));
+        assert_eq!(
+            Rect::new(
+                DETAIL_RECT.x + GET_MORE_RECT.x,
+                DETAIL_RECT.y + GET_MORE_RECT.y,
+                GET_MORE_RECT.w,
+                GET_MORE_RECT.h
+            ),
+            Rect::new(610, 538, 227, 36)
+        );
     }
 
     #[test]
@@ -831,6 +925,7 @@ mod tests {
             CustomCampaignsAction::Select(1)
         );
         assert_ne!(CustomCampaignsAction::Start, CustomCampaignsAction::Back);
+        assert_ne!(CustomCampaignsAction::GetMore, CustomCampaignsAction::Back);
     }
 }
 
@@ -854,16 +949,19 @@ mod tree_proof {
                 name: "Greyfell Demo".into(),
                 author: "Someone".into(),
                 description: "Short text.".into(),
+                legacy: false,
             },
             CampaignRow {
                 name: "The Long One".into(),
                 author: String::new(),
                 description: long,
+                legacy: false,
             },
             CampaignRow {
                 name: "Third".into(),
                 author: "Third Author".into(),
                 description: "One\ntwo\nthree".into(),
+                legacy: true,
             },
         ]
     }

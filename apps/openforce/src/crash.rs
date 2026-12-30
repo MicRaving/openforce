@@ -617,37 +617,213 @@ pub fn device_error(text: &str, code: i32) -> bool {
 }
 
 /// What an unhandled native fault says: `native fault 0xC0000005 at 0x7FF6...` (G1-NEW-2).
+/// The filter itself formats by hand into a stack buffer (`fault_line_bytes`); this
+/// named form stays for tests and the spec's wording.
 #[cfg(any(windows, test))]
+#[allow(dead_code)]
 pub fn native_fault_line(code: u32, address: usize) -> String {
     format!("FATAL: native fault 0x{code:08X} at 0x{address:X}")
 }
 
+/// The last native fault's code and address (auditshell76, REPORT.md:431): the
+/// unhandled-exception filter stores them lock-free and writes them with a stack
+/// buffer through `WriteFile` - no allocation, no locking, no logging helpers on the
+/// faulting thread, where a stack overflow or a held lock would re-fault or hang
+/// instead of letting the process die with the fault's exit code.
+#[cfg(windows)]
+static FAULT_CODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+static FAULT_ADDRESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The `native-fault.txt` path snapshot for the filter: fixed cells a normal-context
+/// writer refreshes (`note_fault_file`) and the filter reads lock-free. The path is
+/// `dir.join("native-fault.txt")` for the harness dir, else the log dir at install.
+#[cfg(windows)]
+const FAULT_PATH_CELLS: usize = 512;
+#[cfg(windows)]
+static FAULT_PATH: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU16]>> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+static FAULT_PATH_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(windows)]
+fn fault_path_cells() -> &'static [std::sync::atomic::AtomicU16] {
+    FAULT_PATH.get_or_init(|| {
+        (0..FAULT_PATH_CELLS)
+            .map(|_| std::sync::atomic::AtomicU16::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    })
+}
+
+/// Refresh the filter's `native-fault.txt` path from `dir` (a normal-context call:
+/// installing the trace, or naming the harness folder).
+#[cfg(windows)]
+fn note_fault_file(dir: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    let cells = fault_path_cells();
+    let wide: Vec<u16> = dir
+        .join("native-fault.txt")
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    let n = wide.len().min(cells.len());
+    for (i, c) in wide.iter().take(n).enumerate() {
+        if let Some(cell) = cells.get(i) {
+            cell.store(*c, Ordering::Relaxed);
+        }
+    }
+    FAULT_PATH_LEN.store(n, Ordering::Release);
+}
+
+/// The fault line in `out` (the same bytes [`native_fault_line`] prints, plus the
+/// newline), formatted by hand into the caller's stack buffer: no allocation.
+#[cfg(any(windows, test))]
+fn fault_line_bytes(code: u32, address: usize, out: &mut [u8]) -> usize {
+    fn put(out: &mut [u8], mut pos: usize, bytes: &[u8]) -> usize {
+        for &b in bytes {
+            if let Some(slot) = out.get_mut(pos) {
+                *slot = b;
+            }
+            pos += 1;
+        }
+        pos
+    }
+    fn hex(out: &mut [u8], mut pos: usize, mut v: u64, min_digits: usize) -> usize {
+        let mut digits = [0u8; 16];
+        let mut n = 0usize;
+        loop {
+            let d = (v & 0xF) as u8;
+            if let Some(slot) = digits.get_mut(n) {
+                *slot = if d < 10 { b'0' + d } else { b'A' + d - 10 };
+            }
+            n += 1;
+            v >>= 4;
+            if v == 0 && n >= min_digits {
+                break;
+            }
+        }
+        while n > 0 {
+            n -= 1;
+            if let Some(d) = digits.get(n) {
+                if let Some(slot) = out.get_mut(pos) {
+                    *slot = *d;
+                }
+            }
+            pos += 1;
+        }
+        pos
+    }
+    let mut pos = put(out, 0, b"FATAL: native fault 0x");
+    pos = hex(out, pos, u64::from(code), 8);
+    pos = put(out, pos, b" at 0x");
+    pos = hex(out, pos, address as u64, 1);
+    put(out, pos, b"\n")
+}
+
+/// Capture a native fault for the record and write its line to stderr and to
+/// `native-fault.txt` (when a folder was noted): lock-free stores, a stack buffer,
+/// and plain `WriteFile` - safe on a faulting thread with an exhausted stack or a
+/// held log lock (auditshell76, REPORT.md:431). The game-log copy the old filter
+/// wrote through `gamelog::write_line` is gone with the helpers; stderr and the
+/// fault file carry the same bytes.
+#[cfg(windows)]
+fn capture_native_fault(code: u32, address: usize) {
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+    };
+    // `WriteFile` is behind windows-sys' `Win32_System_IO` feature, which this crate
+    // does not enable; declare the kernel32 entry directly (no new dependency).
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn WriteFile(
+            handle: *mut std::ffi::c_void,
+            buffer: *const u8,
+            to_write: u32,
+            written: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+    FAULT_CODE.store(code, Ordering::Relaxed);
+    FAULT_ADDRESS.store(address, Ordering::Relaxed);
+    let mut buf = [0u8; 64];
+    let n = fault_line_bytes(code, address, &mut buf).min(buf.len());
+    let Some(line) = buf.get(..n) else {
+        return;
+    };
+    let line_len = u32::try_from(line.len()).unwrap_or(u32::MAX);
+    // SAFETY: plain Win32 calls on handles the system gave us, with our stack buffer.
+    unsafe {
+        let err = GetStdHandle(STD_ERROR_HANDLE);
+        if !err.is_null() && err != INVALID_HANDLE_VALUE {
+            let mut written = 0u32;
+            let _ = WriteFile(
+                err,
+                line.as_ptr(),
+                line_len,
+                &mut written,
+                std::ptr::null_mut(),
+            );
+        }
+        if let Some(cells) = FAULT_PATH.get() {
+            let len = FAULT_PATH_LEN
+                .load(Ordering::Acquire)
+                .min(cells.len())
+                .min(FAULT_PATH_CELLS);
+            if len > 0 {
+                let mut path = [0u16; FAULT_PATH_CELLS + 1];
+                for (i, slot) in path.iter_mut().take(len).enumerate() {
+                    if let Some(cell) = cells.get(i) {
+                        *slot = cell.load(Ordering::Relaxed);
+                    }
+                }
+                let file = CreateFileW(
+                    path.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL,
+                    std::ptr::null_mut(),
+                );
+                if !file.is_null() && file != INVALID_HANDLE_VALUE {
+                    let mut written = 0u32;
+                    let _ = WriteFile(
+                        file,
+                        line.as_ptr(),
+                        line_len,
+                        &mut written,
+                        std::ptr::null_mut(),
+                    );
+                    let _ = CloseHandle(file);
+                }
+            }
+        }
+    }
+}
+
 /// A native fault (an access violation in a driver, a stack overflow outside Rust's guard) ends
-/// the process with no panic and no message: this leaves its code and address on stderr, in the
-/// game log and, for a harness run, in `native-fault.txt` of the run folder (G1-NEW-2).
+/// the process with no panic and no message: the filter captures its code and address
+/// lock-free and writes the line to stderr and `native-fault.txt` (G1-NEW-2), then the
+/// system's own handling (and exit code) follows.
 #[cfg(windows)]
 pub fn install_native_fault_trace() {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         SetUnhandledExceptionFilter, EXCEPTION_POINTERS,
     };
+    if let Some(dir) = crate::gamelog::log_dir() {
+        note_fault_file(&dir);
+    }
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes a valid pointer pair for the duration of the call.
         let record = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) };
         if let Some(record) = record {
-            let line = native_fault_line(
+            capture_native_fault(
                 record.ExceptionCode as u32,
                 record.ExceptionAddress as usize,
             );
-            eprintln!("{line}");
-            crate::gamelog::write_line(&line);
-            let dir = HARNESS_DIR
-                .try_lock()
-                .ok()
-                .and_then(|d| d.clone())
-                .or_else(crate::gamelog::log_dir);
-            if let Some(dir) = dir {
-                let _ = std::fs::write(dir.join("native-fault.txt"), format!("{line}\n"));
-            }
         }
         0 // EXCEPTION_CONTINUE_SEARCH: the system's own handling (and exit code) follows
     }
@@ -676,6 +852,9 @@ pub fn set_harness_dir(dir: &Path) {
     *HARNESS_DIR
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
+    // The fault filter reads its fault-file path lock-free (auditshell76).
+    #[cfg(windows)]
+    note_fault_file(dir);
 }
 
 /// An error raised on the loop's own thread: publish it for the next frame, start the watchdog,
@@ -931,6 +1110,101 @@ pub(crate) mod tests {
             native_fault_line(0xC000_0005, 0x7FF6_1234),
             "FATAL: native fault 0xC0000005 at 0x7FF61234"
         );
+    }
+
+    /// auditshell76 (REPORT.md:431): the filter's stack-buffer line is the
+    /// `native_fault_line` bytes plus the newline, for small and full-width values.
+    #[test]
+    fn the_stack_buffer_fault_line_matches_the_named_line() {
+        for (code, address) in [
+            (0xC000_0005u32, 0x7FF6_1234usize),
+            (0, 0),
+            (0xFFFF_FFFF, usize::MAX),
+            (0x8000_0003, 0x10),
+        ] {
+            let mut buf = [0u8; 64];
+            let n = fault_line_bytes(code, address, &mut buf);
+            let mut want = native_fault_line(code, address).into_bytes();
+            want.push(b'\n');
+            assert_eq!(
+                buf.get(..n),
+                Some(want.as_slice()),
+                "{code:#X} at {address:#X}"
+            );
+        }
+    }
+
+    /// auditshell76 (REPORT.md:431): capturing a fault stores its code and address
+    /// lock-free (the filter's whole state), readable afterwards.
+    #[cfg(windows)]
+    #[test]
+    fn a_captured_fault_keeps_its_code_and_address() {
+        capture_native_fault(0xC000_0005, 0x1234);
+        assert_eq!(FAULT_CODE.load(Ordering::Relaxed), 0xC000_0005);
+        assert_eq!(FAULT_ADDRESS.load(Ordering::Relaxed), 0x1234);
+    }
+
+    /// auditshell76 (REPORT.md:431): the unhandled-exception filter must not allocate,
+    /// lock or do helper file IO. The child (this test re-run under an env flag) holds
+    /// the harness-dir lock across a deliberate access violation: a filter that locks
+    /// or goes through the log helpers cannot write `native-fault.txt` then (and a
+    /// locking one hangs), while a lock-free capture plus a stack-buffer `WriteFile`
+    /// still leaves the file and lets the process die with the fault's exit code.
+    #[cfg(windows)]
+    #[test]
+    fn a_native_fault_under_a_held_lock_still_terminates_with_its_code() {
+        if std::env::var_os("AUDITSHELL76_FAULT_CHILD").is_some() {
+            let dir = PathBuf::from(
+                std::env::var_os("AUDITSHELL76_FAULT_DIR").expect("the parent names the folder"),
+            );
+            set_harness_dir(&dir);
+            install_native_fault_trace();
+            // Hold the lock the old filter needed, then fault on this thread.
+            let _held = HARNESS_DIR
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // SAFETY: deliberate fault injection in the child process only.
+            unsafe {
+                std::ptr::null_mut::<u8>().write_volatile(1);
+            }
+            return;
+        }
+        let dir = temp("fault76");
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let mut child = std::process::Command::new(exe)
+            .arg("a_native_fault_under_a_held_lock_still_terminates_with_its_code")
+            .arg("--nocapture")
+            .env("AUDITSHELL76_FAULT_CHILD", "1")
+            .env("AUDITSHELL76_FAULT_DIR", &dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the fault child");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            match child.try_wait().expect("the fault child's status") {
+                Some(status) => break Some(status),
+                None if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => break None,
+            }
+        };
+        let Some(status) = status else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the fault child hung instead of terminating with the fault code");
+        };
+        assert_eq!(
+            status.code(),
+            Some(0xC000_0005u32 as i32),
+            "the process must die with the access violation's exit code"
+        );
+        let fault = std::fs::read_to_string(dir.join("native-fault.txt"))
+            .expect("the filter left native-fault.txt although the harness lock was held");
+        assert!(fault.contains("native fault 0xC0000005"), "{fault}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The device tests share the process-wide hand-over statics; the shell's device-loss test

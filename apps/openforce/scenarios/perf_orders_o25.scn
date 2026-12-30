@@ -2,7 +2,9 @@
 # commands freeze the game for seconds"). 59 own figures are selected and sent with the real
 # right click to cells around the hero; the "slow frame" lines of the run's stderr (update >= 100
 # ms, with the phases named) are the measurement, not a golden image.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers perf
+set retired suite243, timing measurement, play it by name on a quiet machine: timing only; selection/walking expects label state
 set window 1280 720
 set autostart on
 set map map/campaign/002_eloni.map
@@ -22,8 +24,14 @@ setup spawn 1377 304 164 1 28
 wait 3s
 setup select_own
 wait 1s
+# expect: the 30 + 28 spawned figures are selected (the header's 59 with the hero), else no group
+# order is measured; source: this file's spawn steps.
+expect selection.len >= 58
 rclick cell 312 168
-wait 6s
+wait 1s
+# expect: the order sends the group walking; source: header (owner row O2-5).
+expect group.walking >= 1
+wait 5s
 rclick cell 290 150
 wait 6s
 rclick cell 308 156

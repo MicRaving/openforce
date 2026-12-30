@@ -9,6 +9,7 @@
 //! - `NEAREST_WEIGHTS=1`: skin by the closest host vertex (the old rule, to compare).
 //! - `FULL=1`: write the full head (version 1) instead of the packed one (version 2).
 //! - `KEEP_FAILED=1`: write the head even when the gate fails.
+//! - `CUT=1`: cut the head out of its own model (version 3, FACE-02-72).
 //!
 //! ICT-FaceKit (USC ICT, MIT) is the template; its data reaches only the output file.
 
@@ -31,12 +32,25 @@ fn main() {
     println!("template loaded ({TEMPLATE_CREDIT})");
     let env = |k: &str| std::env::var_os(k).is_some();
     let hd_dir = host::hd_dir().filter(|_| !env("SHIPPED_HOST"));
-    let src = pipeline::gather_from_corpus(&corpus, &stem, hd_dir.as_deref()).expect("sources");
+    let mut src = pipeline::gather_from_corpus(&corpus, &stem, hd_dir.as_deref()).expect("sources");
+    if src.hd.is_none() && !env("SHIPPED_HOST") {
+        // A packed install: the HD model inside the curated game folder's models_hd.ofpak
+        // (`OPENFORCE_GAMEDATA`, or the shard).
+        if let Some(gamedata) = sf_assets::GamedataDir::resolve() {
+            src.hd = gamedata
+                .sources()
+                .read(&format!("models_hd/{}.glb", stem.to_ascii_lowercase()));
+            if src.hd.is_some() {
+                println!("{stem}: HD model from {}", gamedata.root().display());
+            }
+        }
+    }
     let settings = Settings {
         nearest_weights: env("NEAREST_WEIGHTS"),
         pack: (!env("FULL")).then(Default::default),
         keep_failed: env("KEEP_FAILED"),
         picture: true,
+        cut: env("CUT"),
     };
     if env("COMPARE") {
         compare(&template, &src, &out);

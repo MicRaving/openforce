@@ -8,6 +8,7 @@
 # `preview-hdr-r51-r51.bat` with OPENFORCE_HDR=on; the run log's first line names the surface
 # the window opened (`... (HDR, scRGB extended linear), paper white 200 nits, peak N nits`) or
 # says it fell back to SDR. A machine without an HDR surface shows the SDR picture.
+# owner-review: HDR highlights against paper white by day, night and under the menu
 set covers render
 set windowmode borderless
 set intro off
@@ -33,6 +34,8 @@ capture hdr_night
 # 3. The UI over the night scene: menus and the HUD are drawn at the paper white, not above it.
 key escape
 wait 20s
+# expect: the menu is not over the night scene; source: header state 3
+expect game_menu == true
 capture hdr_menu
 key escape
 wait 2s

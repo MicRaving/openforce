@@ -1,0 +1,148 @@
+# subcell29_review: the drawn walk, for the owner to judge live (CAM-01-16, CAM-01-17).
+# In the close-up (RPG) view the avatar's body moves at an even pace whatever way it walks; before,
+# a slanted walk changed its pace from cell to cell. Everyone else walks as before. Borderless
+# fullscreen at real time, each state 20 s or more, all over Greyfell's open ground:
+#   1. a held key straight along the cells;
+#   2. a slanted line (20 degrees off the cells), where the old pace change showed most;
+#   3. a diagonal line (45 degrees);
+#   4. the steep ground near the campaign's start, the view turning under the held key;
+#   5. the avatar and a group of ten walking together in the normal view (unchanged);
+# then the window is the owner's (`handover`).
+set covers input,sim
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 3
+set timeout 1200
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup vip
+setup peace
+
+# State 1: straight.
+setup hero_at 450 312
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 2s
+expect camera.third_person == true
+keydown w
+wait 22s
+capture subcell_straight
+expect hero.on_blocked == false
+expect hero.evading == false
+keyup w
+wait 1s
+
+# State 2: 20 degrees off the cells (70 pixels of look at 0.005 radians).
+setup hero_at 214 290
+wait 1s
+drag right px 700 360 to px 630 360
+wait 1s
+print camera
+keydown w
+wait 22s
+capture subcell_slanted
+expect hero.on_blocked == false
+expect hero.evading == false
+keyup w
+wait 1s
+
+# State 3: 45 degrees (another 87 pixels).
+setup hero_at 176 296
+wait 1s
+drag right px 700 360 to px 613 360
+wait 1s
+print camera
+keydown w
+wait 20s
+capture subcell_diagonal
+expect hero.on_blocked == false
+expect hero.evading == false
+keyup w
+wait 1s
+
+# State 4: the steep ground, the view turning.
+setup hero_at 82 277
+wait 1s
+drag right px 600 360 to px 757 360
+wait 1s
+print camera
+keydown w
+wait 6s
+drag right px 600 360 to px 626 360
+wait 6s
+drag right px 626 360 to px 600 360
+wait 6s
+drag right px 600 360 to px 626 360
+wait 6s
+capture subcell_curve
+expect hero.on_blocked == false
+keyup w
+wait 1s
+
+# State 5: a group in the normal view, up the screen.
+wheel -1
+wait 1s
+expect camera.third_person == false
+setup hero_at 450 230
+setup spawn 475 451 228 1 10
+wait 1s
+key space
+wait 1s
+setup select_own
+rclick cell 450 238
+setup select_hero
+rclick cell 449 239
+wait 2s
+key space
+wait 2s
+key space
+wait 300ms
+setup select_own
+rclick cell 450 248
+setup select_hero
+rclick cell 449 249
+wait 2500ms
+key space
+wait 2500ms
+key space
+wait 300ms
+setup select_own
+rclick cell 450 258
+setup select_hero
+rclick cell 449 259
+wait 2500ms
+key space
+wait 2500ms
+key space
+wait 300ms
+setup select_own
+rclick cell 450 268
+setup select_hero
+rclick cell 449 269
+wait 2500ms
+key space
+wait 2500ms
+key space
+wait 300ms
+setup select_own
+rclick cell 450 278
+setup select_hero
+rclick cell 449 279
+wait 2500ms
+key space
+wait 2500ms
+capture subcell_group
+expect hero.on_blocked == false
+handover

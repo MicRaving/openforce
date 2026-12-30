@@ -351,7 +351,7 @@ impl Shell {
                         .rev()
                         .map(|(campaign, free)| WarmRequest::Creator(*campaign, *free)),
                 )
-                // The free game's creator (owner 2026-12-02, UI-01-R26-netui29): Free Game no
+                // The free game's creator (owner 2026-12-02, UI-01-327): Free Game no
                 // longer shows the pre-load screen, so this is the screen its button opens on a
                 // machine without a character save (a save opens the free-game screen at once).
                 // It is popped before the campaigns' creators: the free-game click no longer has
@@ -363,7 +363,7 @@ impl Shell {
                         .map(|(campaign, free)| WarmRequest::Creator(*campaign, *free)),
                 )
                 // The other slots' pre-game screens (the free game's own, slot `None`, is not
-                // reached any more: no click opens it, UI-01-R26-netui29).
+                // reached any more: no click opens it, UI-01-327).
                 .chain(slots.iter().rev().map(|slot| WarmRequest::Pregame(*slot)))
                 // The first Campaign click needs the pre-game screen AND its inline saved-games
                 // list: the list goes last in the vector, so the worker pops it first.
@@ -794,7 +794,7 @@ impl Shell {
         let current = self.game_type.campaign_slot();
         self.prepare_warm_hero_for(current);
         // The free game used to open the pre-load screen `None` from its button (r60), sharing
-        // slot 0's folders (PLAY-01-01). Since owner 2026-12-02 (UI-01-R26-netui29) no click opens
+        // slot 0's folders (PLAY-01-01). Since owner 2026-12-02 (UI-01-327) no click opens
         // it: Free Game goes to the free-game screen or the creator, so only the current slot's
         // screen is prepared.
     }

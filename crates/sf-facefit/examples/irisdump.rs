@@ -51,9 +51,17 @@ fn replay(dir: &Path) {
         let pc = |c: [f32; 3]| c.map(|x| (x * 99.0).round() as i32);
         let stem = f.file_stem().unwrap().to_string_lossy().to_string();
         println!(
-            "{stem} {:?} {:?}",
+            "{stem} {:?} {:?} disc {}/{} mean {:?} pupil {:?} between {}/{} whites {}/{}",
             pc(pair[0].iris_raw),
-            pc(pair[1].iris_raw)
+            pc(pair[1].iris_raw),
+            pair[0].disc,
+            pair[1].disc,
+            pc(pair[0].eye_mean),
+            pair[0].pupil.map(|x| (x * 99.0).round() as i32),
+            pair[0].between,
+            pair[1].between,
+            pair[0].whites,
+            pair[1].whites
         );
         // `GRID=<part of a stem>`: the class grids and the brightness (0-9) of those heads.
         if std::env::var("GRID").is_ok_and(|g| stem.contains(&g)) {
@@ -74,6 +82,28 @@ fn replay(dir: &Path) {
                 println!();
             }
         }
+        // `HUE=<part of a stem>`: each sample as a hue letter (K dark, W grey, R, O, Y, G, C, B,
+        // M) and its brightness digit, row-major from the top.
+        if std::env::var("HUE").is_ok_and(|g| stem.contains(&g)) {
+            for e in &pair {
+                let (cols, rows) = (e.samples.cols, e.samples.rows);
+                for r in 0..rows {
+                    let line: String = (0..cols)
+                        .map(|c| match e.samples.colours[r * cols + c] {
+                            None => "..".to_string(),
+                            Some(x) => {
+                                let l = eyepaint::lum(x);
+                                let hi = (l * 9.99) as u8;
+                                let code = if l < 0.10 { 'K' } else { hue_char(x) };
+                                format!("{code}{hi}")
+                            }
+                        })
+                        .collect();
+                    println!("  {line}");
+                }
+                println!();
+            }
+        }
     }
 }
 
@@ -84,6 +114,40 @@ fn class_char(k: Class) -> char {
         Class::White => 'w',
         Class::Dark => 'd',
         Class::Iris => 'I',
+    }
+}
+
+/// A hue letter for a paint sample: K dark, W grey, else the dominant mix R, O, Y, G, C, B, M.
+fn hue_char(c: [f32; 3]) -> char {
+    let (r, g, b) = (c[0], c[1], c[2]);
+    let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+    if hi <= 1e-3 || (hi - lo) / hi < 0.22 {
+        return 'W';
+    }
+    if r >= g && g >= b {
+        if g > 0.78 * r {
+            'Y'
+        } else if g > 0.4 * r {
+            'O'
+        } else {
+            'R'
+        }
+    } else if r >= b && b > g {
+        'M'
+    } else if g >= r && r >= b {
+        if r > 0.78 * g {
+            'Y'
+        } else {
+            'G'
+        }
+    } else if g >= b && b > r {
+        'C'
+    } else if b >= g && g >= r {
+        'B'
+    } else if b >= r && r > g {
+        'M'
+    } else {
+        'G'
     }
 }
 
@@ -199,9 +263,11 @@ fn main() {
                 })
                 .count();
             println!(
-                "eye {k}: iris {:?} raw {:?} white {:?} n {} strict whites {strict}",
+                "eye {k}: iris {:?} raw {:?} mean {:?} disc {} white {:?} n {} strict whites {strict}",
                 pc(e.iris),
                 pc(e.iris_raw),
+                pc(e.eye_mean),
+                e.disc,
                 e.white.map(pc),
                 e.iris_count
             );

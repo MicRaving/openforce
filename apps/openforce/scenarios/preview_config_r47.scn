@@ -7,6 +7,8 @@
 # sooner after a key press.
 #
 # Borderless at the monitor's resolution; each state is held long enough to judge.
+# owner-review: camera distance, pitch, easing and pan speed, default against the demo tuning
+# no check: compares two tuning files by feel; which file is loaded is the launcher's choice.
 set windowmode borderless
 set covers render,input,audio
 set autostart on

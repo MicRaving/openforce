@@ -44,6 +44,7 @@ wait_until phase == InGame within 600s
 wait 3s
 setup peace
 expect map.stem == "002_eloni"
+setup fog off
 setup reveal all
 wait 1s
 print render.effects.clock_lag
@@ -77,7 +78,7 @@ print tick
 keep E_OBJ map.objects_standing
 print map.young_trees
 keep E_SCR script_effects
-keep E_FX render.effects.identity_world
+keep E_FX render.effects.identity_world except BuildingLightHuman@ Build@ Temple@ HumanMonumentClaimed@ Destroy@
 wait_until cloak == "morph" within 900s
 # The freeze's hand-over to the sim tick, recorded (TST-07); the visible stretch follows below.
 speed 1
@@ -94,6 +95,7 @@ watch 20 render.effects.clock render.effects.clock_back_max
 expect render.effects.clock_back_max == 0
 expect map.platform == 1
 expect map.stem == "001_liannon"
+setup fog off
 setup reveal all
 wait 1s
 print render.effects.clock_lag
@@ -143,7 +145,10 @@ keep L_FX render.effects.identity
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
+setup fog off
 wait 2f
 print render.effects.clock_lag
 expect render.effects.clock_lag < 2
@@ -180,35 +185,55 @@ wait_until cloak == "pan" within 900s
 print tick
 keep L2_OBJ map.objects_dumped
 keep L2_SCR script_effects
-keep L2_FX render.effects.identity_world
+keep L2_FX render.effects.identity_world except HeroMonumentClaimed@
 wait_until cloak == "morph" within 900s
 speed 1
 wait_until phase == InGame within 600s
 print tick
 expect map.platform == 2
+setup fog off
+wait 2f
 # A kept map entered again grows some of its cut trees back (RTS-01-16, 0x005B8D60 -> 0x006BC680,
 # run by the app since rts26, a04801b12): new rows of the tree list. Every other row of the table
 # is as it was left, and the growing trees are the ones of the departure and the grown-back ones.
+# How many entries pass the 76 % draw depends on the world RNG stream, so the scene guards that
+# some grew and that only grown rows changed.
 expect map.objects_standing == %E_OBJ
 print map.young_trees
-expect map.young_trees.len == 4
+expect map.young_trees.len >= 1
 expect script_effects == %E_SCR
-expect render.effects.identity_world == %E_FX
+# CAMPAIGN-01-24 (0x007270C0): leaving a map razes the player's buildings and frees the
+# player's monuments before its dump is written, so their old window lights, claim fires and
+# scaffold effects are gone on the return and the razed buildings draw their Destroy smoke.
+# Every other world effect row must be the same as before the portal.
+keep AFTER_FX render.effects.identity_world except BuildingLightHuman@ Build@ Temple@ HumanMonumentClaimed@ Destroy@
+expect %AFTER_FX == %E_FX
+expect render.effects.named lacks BuildingLightHuman
+expect render.effects.named lacks HumanMonumentClaimed
+expect render.effects.named lacks Build
+expect render.effects.named lacks Temple
+expect render.effects.named contains Destroy
 expect rts.plan_rows == %PLANS
 print render.effects.places
-speed 8
-wait_until cloak == "" within 120s
-wait 1s
-print render.effects.clock_lag
-expect render.effects.clock_lag < 2
-expect render.effects.clock_lag > -2
-print render.effects.places
+# One Destroy smoke per razed building (11 buildings fell at the removal pass).
+expect render.effects.places.Destroy.n == 11
 # Eloni after the round trip against Eloni loaded fresh: the spawn points' GroundWave and the
-# torches stand at their heights (2.87 and 2.52 on the load; 0 on the portal arrival before).
+# torches stand at their heights (2.86 and 2.52 on the fresh load; 0 on the portal arrival
+# before). Read at arrival while the spawn objects stand; the scripts take some of them down
+# later and an object's registered effect goes with it (0x00870440, render158).
 expect render.effects.places.GroundWave.dz > 2.5
 expect render.effects.places.GroundWave.dz < 3.2
 expect render.effects.places.Torch.dz > 2.2
 expect render.effects.places.Torch.dz < 2.8
+speed 8
+wait_until cloak == "" within 120s
+wait 1s
+setup fog off
+wait 1f
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+print render.effects.places
 view 252,45.0,138,252,20.0,168
 wait 1s
 capture 08_eloni_spawn_portal
@@ -228,9 +253,16 @@ speed 1
 wait_until phase == InGame within 600s
 print tick
 expect map.platform == 1
+setup fog off
+wait 2f
 expect map.objects_dumped == %L2_OBJ
 expect script_effects == %L2_SCR
-expect render.effects.identity_world == %L2_FX
+# CAMPAIGN-01-24 (0x007270C0): the removal pass freed the player's hero monument before
+# Liannon's dump was written, so its claimed fires are gone on the return; the rest of the
+# world's effect rows must be the same as before the portal.
+keep AFTER_L2 render.effects.identity_world except HeroMonumentClaimed@
+expect %AFTER_L2 == %L2_FX
+expect render.effects.named lacks HeroMonumentClaimed
 expect rts.plan_rows == %PLANS
 speed 8
 wait_until cloak == "" within 120s

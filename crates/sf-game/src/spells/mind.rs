@@ -101,12 +101,12 @@ impl World {
         })
     }
 
-    /// Set the hate `holder` has for `enemy` (0x006B6AE0 with mode 0).
+    /// Set the hate `holder` has for `enemy` ([`crate::combat::replace_hate`], 0x006B6AE0 with
+    /// mode 0). Forget calls it only for an entry with hate in it; Distract for every enemy that
+    /// fails its roll, one without an entry included.
     pub(super) fn set_hate(&mut self, holder: u16, enemy: u16, value: u16) {
         if let Some(f) = self.figure_mut(holder) {
-            if let Some(e) = f.hate.iter_mut().find(|e| e.figure == enemy && enemy != 0) {
-                e.hate = value;
-            }
+            crate::combat::replace_hate(f, enemy, value);
         }
     }
 
@@ -276,7 +276,7 @@ impl World {
                 | slot_flags::CHECK_SPELLS_BEFORE_JOB2
                 | slot_flags::CHECK_SPELLS_BEFORE_CHECK_BATTLE,
         );
-        self.interrupt(target);
+        self.stop_hypnotized(target);
         self.add_break(target);
         self.push_resolved(caster, target, slot.spell, false, 0);
     }
@@ -358,7 +358,7 @@ impl World {
                 | slot_flags::CHECK_SPELLS_BEFORE_JOB2
                 | slot_flags::CHECK_SPELLS_BEFORE_CHECK_BATTLE,
         );
-        self.interrupt(target);
+        self.stop_hypnotized(target);
         // The area's break is cast by the caster on each figure.
         let caster = Self::caster_of(slot);
         self.add_spell(
@@ -680,7 +680,13 @@ impl World {
             let unkillable = self
                 .figure(target)
                 .is_some_and(|t| t.flags & UNKILLABLE != 0);
-            let checks_friends = !matches!(c.test, ControlTest::Charisma { animal: true });
+            // The two on animals ask for no friend: Charm Animal (0x00732280) and Dominate Animal
+            // (0x00736500) have no 0x006FE953; Charm (0x00731DC0), Dominate (0x00736060) and
+            // Dominate Undead (0x00736A10) refuse a friend.
+            let checks_friends = !matches!(
+                c.test,
+                ControlTest::Level { animal: true } | ControlTest::Charisma { animal: true }
+            );
             if resisted || (checks_friends && friends) || !level_ok || unkillable {
                 self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, target, 10);
                 self.release_control(index, target);
@@ -702,6 +708,8 @@ impl World {
                 f.master = caster;
                 f.flags &= !figure_flags::FOLLOW;
             }
+            // It leaves its formation (0x006B2770, then the formation's RemoveFigure).
+            self.leave_formation(target);
             self.set_to_do(index, period, false);
             self.push_resolved(caster, target, slot.spell, false, 0);
             self.note(
@@ -833,7 +841,7 @@ impl World {
 
     /// Forget (0x0073B240): unless the target resists (record 11 of 10), a hit of 25 ticks; its
     /// hate for the caster goes on `roll(100) <= Params[0]`, falls to 75 % on `<= Params[1]`, 50 %
-    /// on `<= Params[2]`, 25 % on `<= Params[3]`.
+    /// on `<= Params[2]`, 25 % on `<= Params[3]`; where hate is left, the aggro is 0.
     pub(super) fn forget(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -874,9 +882,10 @@ impl World {
     }
 
     /// Disrupt (0x00735930): unless the target resists, a hit of 25 ticks; when it hates the
-    /// caster and is in a fight (0x006E0770) in a job it may stop, a target of level up to
-    /// `Params[0]` stops; up to `Params[1]` on `roll(100) <= 75`, `Params[2]` on `<= 50`,
-    /// `Params[3]` on `<= 25`.
+    /// caster one word is drawn, and when it is occupied with a cast that may stop (0x006E0770,
+    /// 0x006E3A40) a target of level up to `Params[0]` stops; up to `Params[1]` on
+    /// `roll(100) <= 75`, `Params[2]` on `<= 50`, `Params[3]` on `<= 25`. The body tests neither
+    /// the kind nor the unit of the target.
     pub(super) fn disrupt(&mut self, index: u16) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -891,13 +900,9 @@ impl World {
         let level = u32::from(self.figure(target).map_or(0, |t| t.level));
         self.spell_effect(fx::SPELL_HIT_TARGET, &slot, target, 25);
         if self.hate_of(target, caster) != 0 {
-            // 0x006E0770 gates the roll: only a target occupied with a cast (or walking to one)
-            // whose job may be interrupted (0x006E3A40) is rolled for at all.
-            let casting = self
-                .figure(target)
-                .is_some_and(|t| is_casting(t.job.id.0, t.job.action_type));
-            if casting && self.interruptible(target) {
-                let roll = u32::from(self.rng.draw(100));
+            // The word is drawn before the level bands and the two job tests.
+            let roll = u32::from(self.rng.draw(100));
+            if self.figure(target).is_some_and(|t| cast_may_stop(&t.job)) {
                 let stops = if level <= row.param(0) {
                     true
                 } else if level <= row.param(1) {
@@ -910,7 +915,7 @@ impl World {
                     false
                 };
                 if stops {
-                    self.interrupt(target);
+                    self.stop_cast(target);
                 }
             }
         }
@@ -918,19 +923,10 @@ impl World {
         self.spell_done(index);
     }
 
-    /// Whether the target's job is one a hold may stop (0x006E3A40: not 7, 0x8A, 0x4A, 0x44,
-    /// 0x45, 0x51, 0x0E).
-    fn interruptible(&self, target: u16) -> bool {
-        self.figure(target).is_some_and(|t| {
-            t.unit_id != 0x785
-                && !matches!(t.job.id.0, 7 | 0x8A | 0x4A | 0x44 | 0x45 | 0x51 | 0x0E)
-                && t.job.id.0 != 42
-        })
-    }
-
     /// Distract (0x00735C30, target kind 5): every enemy of the caster within `Params[0]` of it
     /// (a valid target) rolls; one that fails shows a hit of 25 ticks and its hate for the
-    /// caster falls by `Params[1]` %; one that resists is provoked and shows a resist.
+    /// caster falls by `Params[1]` % and its aggro to 0 (an enemy that did not know the caster
+    /// gets an empty entry for it); one that resists is provoked and shows a resist.
     pub(super) fn distract(&mut self, index: u16) {
         let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
             return;
@@ -961,9 +957,9 @@ impl World {
                 continue;
             }
             self.spell_effect(fx::SPELL_HIT_TARGET, &slot, f, 25);
-            let hate = u32::from(self.hate_of(f, caster));
-            let left = hate - hate * row.param(1).min(100) / 100;
-            self.set_hate(f, caster, left as u16);
+            let hate = self.hate_of(f, caster);
+            let share = u32::from(hate).wrapping_mul(row.param(1)) / 100;
+            self.set_hate(f, caster, hate.wrapping_sub(share as u16));
         }
         self.spell_done(index);
     }
@@ -984,6 +980,13 @@ pub fn control_strength(charisma: u32, caster_level: u32) -> u32 {
 /// an "is fighting" test (a fight job or IS_IN_FIGHT) does not fit the four cast-chain ids.
 fn is_casting(job: u16, action_type: u16) -> bool {
     matches!(job, 7 | 43 | 103 | 138) || (job == 39 && action_type != 0 && action_type < 10000)
+}
+
+/// Whether a hit or Disrupt may stop what this job does: a cast (0x006E0770) in a job that lets
+/// itself be stopped (0x006E3A40). Of the cast chain the resolve (7) and what follows it (138) do
+/// not, so the pre-cast (103), the cast (43) and the walk to a cast (39) remain.
+pub(crate) fn cast_may_stop(job: &crate::job::JobRecord) -> bool {
+    is_casting(job.id.0, job.action_type) && crate::world::stop_job_allowed(job.id)
 }
 
 #[cfg(test)]

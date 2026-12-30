@@ -1,0 +1,170 @@
+# shadowflicker82_play (lane shadowflicker82 follow-up; owner 2026-12-14: Extreme shadows
+# ripple over the screen in normal play). The DEFAULT play camera (no `view` close-up: the
+# camera a player has after loading the map), a live clock, the map's wind stilled, the sun
+# running from noon at the game's pace:
+#   ge_*  Lighting Extreme, the glide frames two frames apart;
+#   gh_*  the same at High;
+#   geH_* Extreme with the screen history off, geG_* with the global illumination off,
+#   geC_* with the contact shadows off (the bisect: none of them moves the rim metric).
+# The probe (target/shadowflicker82/probeF.py on this run dir) reports the frame-to-frame
+# change and the per-pixel reversals whole-frame and in the centre (near-cascade ground)
+# vs the rim (wide-cascade ground), so the near/wide share at play distance is measured.
+set covers render
+set retired a lane's measurement run (a live clock)
+set lighting extreme
+set window 1280 720
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+key space
+wait 3s
+wind 0 0 0
+hour 12 run
+speed 1
+wait 4s
+capture ge_0
+print render.xlight
+print render.shadow_motion
+wait 2f
+capture ge_1
+wait 2f
+capture ge_2
+wait 2f
+capture ge_3
+wait 2f
+capture ge_4
+wait 2f
+capture ge_5
+wait 2f
+capture ge_6
+wait 2f
+capture ge_7
+wait 2f
+capture ge_8
+wait 2f
+capture ge_9
+wait 2f
+capture ge_10
+wait 2f
+capture ge_11
+print render.shadow_motion
+
+xlight off
+wait 4s
+capture gh_0
+wait 2f
+capture gh_1
+wait 2f
+capture gh_2
+wait 2f
+capture gh_3
+wait 2f
+capture gh_4
+wait 2f
+capture gh_5
+wait 2f
+capture gh_6
+wait 2f
+capture gh_7
+wait 2f
+capture gh_8
+wait 2f
+capture gh_9
+wait 2f
+capture gh_10
+wait 2f
+capture gh_11
+print render.shadow_motion
+
+xlight on
+xtune xgi.ssgi_history 0
+hour 12 run
+wait 4s
+capture geH_0
+wait 2f
+capture geH_1
+wait 2f
+capture geH_2
+wait 2f
+capture geH_3
+wait 2f
+capture geH_4
+wait 2f
+capture geH_5
+wait 2f
+capture geH_6
+wait 2f
+capture geH_7
+wait 2f
+capture geH_8
+wait 2f
+capture geH_9
+wait 2f
+capture geH_10
+wait 2f
+capture geH_11
+xtune reset
+
+xtune xgi.gi 0
+wait 4s
+capture geG_0
+wait 2f
+capture geG_1
+wait 2f
+capture geG_2
+wait 2f
+capture geG_3
+wait 2f
+capture geG_4
+wait 2f
+capture geG_5
+wait 2f
+capture geG_6
+wait 2f
+capture geG_7
+wait 2f
+capture geG_8
+wait 2f
+capture geG_9
+wait 2f
+capture geG_10
+wait 2f
+capture geG_11
+xtune reset
+
+xtune xgi.contact 0
+wait 4s
+capture geC_0
+wait 2f
+capture geC_1
+wait 2f
+capture geC_2
+wait 2f
+capture geC_3
+wait 2f
+capture geC_4
+wait 2f
+capture geC_5
+wait 2f
+capture geC_6
+wait 2f
+capture geC_7
+wait 2f
+capture geC_8
+wait 2f
+capture geC_9
+wait 2f
+capture geC_10
+wait 2f
+capture geC_11
+xtune reset

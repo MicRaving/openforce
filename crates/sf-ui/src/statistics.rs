@@ -55,17 +55,43 @@ const CLOSE_AT: (i32, i32, u32, u32) = (897, 674, 57, 50);
 /// Palette 0x100 (0x00C0A0F8), the colour both labels and the title take.
 const LABEL_COLOUR: [u8; 3] = [232, 186, 76];
 const WHITE: [u8; 3] = [255, 255, 255];
-/// A palette for the colour cell (draft: the slot colours).
-const PALETTE: [[u8; 3]; 8] = [
-    [214, 54, 48],
-    [58, 110, 214],
-    [60, 170, 70],
-    [226, 200, 50],
-    [226, 130, 40],
-    [160, 80, 190],
-    [60, 190, 200],
-    [200, 200, 200],
+/// The four team colours of the statistics pictogram, the dwords at `0x00C0A63C` in the
+/// engine's byte order (blue, red, yellow, green).
+pub const TEAM_COLOURS: [[u8; 3]; 4] = [
+    [0x08, 0x04, 0xAB],
+    [0xFF, 0x00, 0x00],
+    [0xF0, 0xFF, 0x00],
+    [0x0B, 0xE8, 0x00],
 ];
+
+/// The character `0x00A1CAE0` repeats four times (`L"%c%c%c%c"`, `0x8E`): the team-ribbon glyph
+/// of the shipped face sheet.
+pub const PICTOGRAM_GLYPH: char = '\u{8e}';
+
+/// The four-glyph text of the team cell (`0x00A1CAE0`).
+pub const PICTOGRAM_TEXT: &str = "\u{8e}\u{8e}\u{8e}\u{8e}";
+
+/// The team cell's text and colour for the statistics record's team byte (`0x00A1CAE0`): a
+/// non-`0xFF` byte below 4 is four `0x8E` glyphs in the colour at `0x00C0A63C + byte * 4`; any
+/// other byte yields the empty string. The engine wraps the glyphs in a `%cRRGGBB...%d` colour
+/// run; a single-colour caption carries the same glyphs and colour directly.
+pub fn team_pictogram(team_byte: u8) -> Option<(&'static str, [u8; 3])> {
+    if team_byte == 0xFF || team_byte >= 4 {
+        return None;
+    }
+    TEAM_COLOURS
+        .get(usize::from(team_byte))
+        .map(|&colour| (PICTOGRAM_TEXT, colour))
+}
+
+/// The drawn text and colour of a row's team cell: empty and white for a byte without a
+/// pictogram.
+fn team_cell(team_byte: u8) -> (String, [u8; 3]) {
+    match team_pictogram(team_byte) {
+        Some((text, colour)) => (text.to_string(), colour),
+        None => (String::new(), WHITE),
+    }
+}
 
 /// The three modes (`btMode0..2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -93,9 +119,12 @@ pub enum StatEvent {
 #[derive(Clone, Debug, Default)]
 pub struct StatRow {
     pub name: String,
-    pub team: u8,
-    pub slot: u8,
-    pub efficiency: u32,
+    /// The statistics record's team byte: low byte of record `+0x18` (row `+0x24` in
+    /// `0x0096902F`), copied from the player slot's clan byte `+0x14E` by the avatar placement
+    /// `0x006BA730` -> `0x0074CDE0`. `0xFF` or 4 and above draw no pictogram.
+    pub team_byte: u8,
+    /// The Overview's share in percent (`0x009613A0`), shown with two decimals.
+    pub efficiency: f32,
     pub score: u32,
     /// Created, defeated units, produced buildings, destroyed buildings, largest army.
     pub units: [u32; 5],
@@ -175,6 +204,8 @@ pub struct StatisticsPanel {
     kept: Kept<StatAction>,
     /// The last pointer position, canvas pixels (the column headers are not hit-tested nodes).
     pointer_at: Option<(i32, i32)>,
+    /// The text in the `<>HintExtPreOptions` bar now, empty while no hint is shown (UI-01-367).
+    hint: String,
 }
 
 /// The screen's name, the first segment of every path.
@@ -184,14 +215,6 @@ impl StatisticsPanel {
     /// Build the panel over the install's art.
     pub fn new(loader: &mut AssetLoader, strings: &UiStrings, data: StatData) -> R<Self> {
         let s = |id: u16| strings.get(id);
-        // A control's extended hint (chunk 2059): its header line over its body, the body only
-        // while the ExtendedTooltips option is on (UiStrings::ext_tooltip).
-        let hint = |id: u16| -> String {
-            let Some((header, body)) = strings.ext_tooltip(id) else {
-                return String::new();
-            };
-            hint_text(header, body)
-        };
         let texts = Texts {
             title: s(0x1CA1),
             winner: s(0x1C94),
@@ -215,8 +238,9 @@ impl StatisticsPanel {
             player_hint: s(0x19A4),
             overview_hints: [s(0x1CA8), s(0x1CA9)],
             unit_hints: [s(0x1CA2), s(0x1CA3), s(0x1CA4), s(0x1CA5), s(0x1CA6)],
-            hints: [hint(0x1C7C), hint(0x1C7D), hint(0x1C7F)],
-            accept_hint: hint(0x11D1),
+            // Short hints (0x00975CD0, chunk 2058): chunk 2059 has no such rows (UI-01-367).
+            hints: [s(0x1C7C), s(0x1C7D), s(0x1C7F)],
+            accept_hint: s(0x11D1),
         };
         let gold = trio(loader, "ui_btn_standardgold")?;
         let gold_selected = Arc::new(ButtonSkins {
@@ -235,6 +259,7 @@ impl StatisticsPanel {
             gold,
             gold_selected,
             pointer_at: None,
+            hint: String::new(),
             accept: trio(loader, "ui_btn_nav_accept")?,
             kept: Kept::new(Tree::new(SCREEN_NAME)),
         };
@@ -251,6 +276,16 @@ impl StatisticsPanel {
     /// The widget tree.
     pub fn tree(&self) -> &Tree<StatAction> {
         self.kept.tree()
+    }
+
+    /// The number of player rows in the panel.
+    pub fn row_count(&self) -> usize {
+        self.data.rows.len()
+    }
+
+    /// One player row's data, in row order.
+    pub fn row(&self, index: usize) -> Option<&StatRow> {
+        self.data.rows.get(index)
     }
 
     /// The window-sized picture: the kept one with the damaged parts repainted.
@@ -401,22 +436,17 @@ impl StatisticsPanel {
         }
         for (r, row) in self.data.rows.iter().enumerate() {
             let group = tree.add_group(grid, &format!("row{r}")).map_err(refuse)?;
+            let (team_text, team_colour) = team_cell(row.team_byte);
             for c in 0..COLUMNS.len() {
-                let (align, colour) = match c {
-                    0 => (
-                        Align::Centre,
-                        PALETTE
-                            .get(usize::from(row.slot) % PALETTE.len())
-                            .copied()
-                            .unwrap_or(WHITE),
-                    ),
-                    1 => (Align::Left, WHITE),
-                    _ => (Align::Centre, WHITE),
+                let (text, align, colour) = match c {
+                    0 => (team_text.as_str(), Align::Centre, team_colour),
+                    1 => ("", Align::Left, WHITE),
+                    _ => ("", Align::Centre, WHITE),
                 };
                 tree.add(
                     group,
                     &format!("cell{r}_{c}"),
-                    Kind::text("", LABEL_FONT, align, colour),
+                    Kind::text(text, LABEL_FONT, align, colour),
                 )
                 .map_err(refuse)?;
             }
@@ -487,11 +517,12 @@ impl StatisticsPanel {
         }
         for (r, row) in self.data.rows.iter().enumerate() {
             let cells = self.cells(row);
-            show(
-                tree,
-                format!("grid.row{r}.cell{r}_0"),
-                Some(row.team.to_string()),
-            );
+            let (team_text, team_colour) = team_cell(row.team_byte);
+            let team_path = format!("grid.row{r}.cell{r}_0");
+            show(tree, team_path.clone(), Some(team_text));
+            if let Some(id) = tree.id(&team_path) {
+                tree.set_colour(id, team_colour);
+            }
             show(
                 tree,
                 format!("grid.row{r}.cell{r}_1"),
@@ -528,7 +559,7 @@ impl StatisticsPanel {
     /// The cells of a row in the mode now shown, column 2 on.
     pub fn cells(&self, row: &StatRow) -> Vec<String> {
         match self.mode {
-            StatMode::Overview => vec![format!("{}%", row.efficiency), row.score.to_string()],
+            StatMode::Overview => vec![format!("{:.2}%", row.efficiency), row.score.to_string()],
             StatMode::Units => row.units.iter().map(u32::to_string).collect(),
             StatMode::Resources => row.resources.iter().map(u32::to_string).collect(),
         }
@@ -577,12 +608,18 @@ impl StatisticsPanel {
             .map(str::to_string)
             .or_else(|| self.pointer_at.and_then(|(x, y)| self.header_hint_at(x, y)))
             .filter(|t| !t.trim().is_empty());
+        self.hint = hint.clone().unwrap_or_default();
         let mut tree = std::mem::replace(self.kept.tree_mut(), Tree::new(SCREEN_NAME));
         if let Some(id) = tree.id("HintExtPreOptions") {
             tree.set_text(id, hint.as_deref().unwrap_or(""));
             tree.set_hidden(id, hint.is_none());
         }
         *self.kept.tree_mut() = tree;
+    }
+
+    /// The text of the hint bar now, empty while no control with a tooltip is under the pointer.
+    pub fn hover_hint(&self) -> &str {
+        &self.hint
     }
 
     pub fn pointer_move(&mut self, x: i32, y: i32) {
@@ -735,16 +772,14 @@ impl StatisticsPanel {
                 let (x, width) = COLUMNS.get(col).copied().unwrap_or((0, 0));
                 Rect::new(GRID_X + x, base - 13, width, 16)
             };
+            let (team_text, team_colour) = team_cell(row.team_byte);
             Self::label(
                 &mut w,
                 format!("cell{r}_0"),
                 rect(0),
-                format!("{}", row.team),
+                team_text,
                 Align::Centre,
-                PALETTE
-                    .get(usize::from(row.slot) % PALETTE.len())
-                    .copied()
-                    .unwrap_or(WHITE),
+                team_colour,
             );
             Self::label(
                 &mut w,
@@ -777,6 +812,16 @@ impl StatisticsPanel {
             tag: 9,
             enabled: true,
             hint: Some(t.accept_hint.clone()),
+        }));
+        // The hint bar: always a widget (empty text draws nothing), as the tree always holds its
+        // hidden node, so a whole draw shows what the tree's kept picture shows.
+        w.push(Widget::Label(Label {
+            name: "HintExtPreOptions".into(),
+            rect: Rect::new(HINT_RECT.0, HINT_RECT.1, HINT_RECT.2, HINT_RECT.3),
+            text: self.hint.clone(),
+            font: HINT_FONT,
+            align: Align::Left,
+            colour: GOLD,
         }));
         let mut screen = Screen::new("UiStatistics");
         let (sw, sh) = self.shade.size();
@@ -811,11 +856,10 @@ mod tree_proof {
     use crate::tree::verify::compare;
 
     fn data() -> StatData {
-        let row = |name: &str, team: u8, slot: u8, k: u32| StatRow {
+        let row = |name: &str, team_byte: u8, k: u32| StatRow {
             name: name.into(),
-            team,
-            slot,
-            efficiency: 40 + k * 7,
+            team_byte,
+            efficiency: 40.0 + k as f32 * 7.5,
             score: 1200 + k * 345,
             units: [10 + k, 3 * k, 5 + k, k, 20 + 2 * k],
             resources: [100 * k, 90 * k, 80 * k, 70 * k, 60 * k, 50 * k, 40 * k],
@@ -824,10 +868,10 @@ mod tree_proof {
             seconds: 3725,
             winner: Some("Rohen".into()),
             rows: vec![
-                row("Rohen", 1, 0, 1),
-                row("Lyrian", 1, 1, 2),
-                row("Orc chief", 2, 2, 3),
-                row("Troll", 2, 3, 4),
+                row("Rohen", 0, 1),
+                row("Lyrian", 1, 2),
+                row("Orc chief", 2, 3),
+                row("Troll", 3, 4),
             ],
         }
     }
@@ -958,6 +1002,9 @@ mod tree_proof {
             if let Some(StatAction::Mode(_)) = want {
                 legacy = panel.legacy_screen();
             }
+            // The hint bar follows the control under the pointer in the tree; the legacy screen
+            // carries the same text in its `HintExtPreOptions` label.
+            legacy.set_label_text("HintExtPreOptions", panel.hover_hint());
             let damage = panel.kept.tree_mut().take_damage(&fonts, scale);
             match &damage {
                 Some(rects) => {
@@ -1072,5 +1119,41 @@ mod hint_bar {
         assert_eq!(hint_text("Team", ""), "Team");
         assert_eq!(hint_text("", "The body only"), "The body only");
         assert_eq!(hint_text("", ""), "");
+    }
+}
+
+#[cfg(test)]
+mod pictogram_tests {
+    use super::*;
+
+    #[test]
+    fn the_team_pictogram_is_the_engines_four_glyphs_and_colour_table() {
+        assert_eq!(PICTOGRAM_GLYPH as u32, 0x8E);
+        assert_eq!(PICTOGRAM_TEXT.chars().count(), 4);
+        assert!(PICTOGRAM_TEXT.chars().all(|c| c == PICTOGRAM_GLYPH));
+        assert_eq!(
+            team_pictogram(0),
+            Some((PICTOGRAM_TEXT, [0x08, 0x04, 0xAB]))
+        );
+        assert_eq!(
+            team_pictogram(1),
+            Some((PICTOGRAM_TEXT, [0xFF, 0x00, 0x00]))
+        );
+        assert_eq!(
+            team_pictogram(2),
+            Some((PICTOGRAM_TEXT, [0xF0, 0xFF, 0x00]))
+        );
+        assert_eq!(
+            team_pictogram(3),
+            Some((PICTOGRAM_TEXT, [0x0B, 0xE8, 0x00]))
+        );
+        assert_eq!(team_pictogram(4), None);
+        assert_eq!(team_pictogram(0xFF), None);
+        let empty: Vec<u32> = team_cell(0xFF).0.chars().map(u32::from).collect();
+        assert!(empty.is_empty());
+        assert_eq!(
+            team_cell(1).0.chars().map(u32::from).collect::<Vec<_>>(),
+            vec![0x8E, 0x8E, 0x8E, 0x8E]
+        );
     }
 }

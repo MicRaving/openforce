@@ -47,80 +47,35 @@ pub struct TestEntry {
 }
 
 /// The scenario quarantine. Every entry is retried once in the suite.
-pub static SCENARIOS: &[ScenarioEntry] = &[
-    ScenarioEntry {
-        name: "addon_extro3",
-        reason:
-            "load: the cold intro3 AV1 conversion (~47 s under four suite slots) pushes PreGame \
-                 past the scenario's 10 s budget; passes alone and warm (fix29c)",
-        since: "2026-12-04",
-    },
-    ScenarioEntry {
-        name: "net25_place",
-        reason: "load: the two-window UDP lobby join times out while the suite holds the machine; \
-                 passes alone (suite2)",
-        since: "2026-12-04",
-    },
-    ScenarioEntry {
-        name: "net25_drop",
-        reason: "load: the joiner's drop is not seen within the wait under load; passes alone \
-                 (golden28 run 1)",
-        since: "2026-12-04",
-    },
-    ScenarioEntry {
-        name: "net26_build",
-        reason: "load: the build order over two windows arrives late under load; passes alone \
-                 (the sf2 gate's suite)",
-        since: "2026-12-04",
-    },
-    ScenarioEntry {
-        name: "mp_lobby",
-        reason: "load: the two-window lobby handshake times out under load; passes alone \
-                 (golden28 run 2)",
-        since: "2026-12-05",
-    },
-    ScenarioEntry {
-        name: "menu_click_latency",
-        reason: "load: the 100 ms menu-frame budget is exceeded when other suite windows draw on \
-                 the machine; passes alone twice (suite2)",
-        since: "2026-12-04",
-    },
-    ScenarioEntry {
-        name: "overhaul_modtexture",
-        reason: "environment: its mod fixture (`target/overhaul19/texroot`) is built only in the \
+/// The six load-flaky scenarios (`addon_extro3`, `menu_click_latency`, `mp_lobby`, `net25_place`,
+/// `net25_drop`, `net26_build`) left the list on 2026-12-24 after ten complete passes each in
+/// the six-scenario suite under load (flaky29, lane loose181).
+pub static SCENARIOS: &[ScenarioEntry] = &[ScenarioEntry {
+    name: "overhaul_modtexture",
+    reason: "environment: its mod fixture (`target/overhaul19/texroot`) is built only in the \
                  main checkout; a lane never has it (golden28)",
-        since: "2026-12-04",
-    },
-];
+    since: "2026-12-04",
+}];
 
 /// The test quarantine. Every entry is retried once by `ci` and run by `xtask quarantine`.
-pub static TESTS: &[TestEntry] = &[
-    TestEntry {
-        select: &["-p", "sf-net", "--test", "all"],
-        test: "nat::a_mapping_the_router_confirms_is_the_one_kept",
-        reason: "load: the NAT probe's router answers time out on a busy machine; 5/5 alone and \
-                 passed the run before (batch29 ci3)",
-        since: "2026-12-04",
-    },
-    TestEntry {
-        select: &["-p", "sf-testkit", "--lib"],
-        test: "slots::tests::a_waiter_for_two_slots_goes_before_a_later_one_slot_taker",
-        reason: "load: the waiter races the other lanes' live slot locks; 3/3 alone (the sf2 \
-                 gate's suite)",
-        since: "2026-12-04",
-    },
-];
+/// Both earlier entries (sf-net `nat::a_mapping_the_router_confirms_is_the_one_kept` and
+/// sf-testkit `slots::a_waiter_for_two_slots_goes_before_a_later_one_slot_taker`) left the list
+/// on 2026-12-23 after their waits were made event-based and ten passes each under load
+/// (flaky29, lane loose181).
+pub static TESTS: &[TestEntry] = &[];
 
 /// The function's own name: the last `::` segment of a libtest name.
 fn leaf(name: &str) -> &str {
     name.rsplit("::").next().unwrap_or(name)
 }
 
-/// The quarantine entry for a failed test name. Matched on the name itself and, because a moved
-/// module keeps its entry, on the function's own name (which the lane log records and which is
-/// distinctive; a same-named test in another module would be retried once and then fail as today).
-pub fn test_is_quarantined(name: &str) -> Option<&'static TestEntry> {
-    TESTS
+/// [`test_is_quarantined_in`] over a given list (the tests exercise the matching rule with entries
+/// of their own, and the production path passes `TESTS` to the retry decision).
+pub(crate) fn test_is_quarantined_in<'a>(
+    entries: &'a [TestEntry],
+    name: &str,
+) -> Option<&'a TestEntry> {
+    entries
         .iter()
         .find(|e| e.test == name || leaf(e.test) == leaf(name))
 }
@@ -219,16 +174,37 @@ mod tests {
     /// The match `ci` uses on a name cargo printed: exact, and the tail after a module move.
     #[test]
     fn a_failed_name_matches_its_entry_by_tail() {
-        let entry = test_is_quarantined("nat::a_mapping_the_router_confirms_is_the_one_kept");
+        let sample = [TestEntry {
+            select: &["-p", "sf-net", "--test", "all"],
+            test: "nat::a_mapping_the_router_confirms_is_the_one_kept",
+            reason: "sample",
+            since: "2026-12-04",
+        }];
+        let entry = test_is_quarantined_in(
+            &sample,
+            "nat::a_mapping_the_router_confirms_is_the_one_kept",
+        );
         assert!(entry.is_some(), "the exact name matches");
-        let entry =
-            test_is_quarantined("nat::moved::a_mapping_the_router_confirms_is_the_one_kept");
+        let entry = test_is_quarantined_in(
+            &sample,
+            "nat::moved::a_mapping_the_router_confirms_is_the_one_kept",
+        );
         assert!(entry.is_some(), "a moved module keeps the entry");
         assert!(
-            test_is_quarantined("nat::a_different_router_test").is_none(),
+            test_is_quarantined_in(&sample, "nat::a_different_router_test").is_none(),
             "nothing else matches"
         );
-        assert!(scenario_is_quarantined("mp_lobby").is_some());
+        // The live list is empty after the event-based fixes, so every name is a real failure.
+        assert!(test_is_quarantined_in(
+            TESTS,
+            "nat::a_mapping_the_router_confirms_is_the_one_kept"
+        )
+        .is_none());
+        assert!(
+            scenario_is_quarantined("overhaul_modtexture").is_some(),
+            "the environment-only scenario stays listed"
+        );
+        assert!(scenario_is_quarantined("mp_lobby").is_none());
         assert!(scenario_is_quarantined("mp_lobby_join").is_none());
     }
 

@@ -1,0 +1,22 @@
+# requires sound :: the music director's track exists only with the mixer (--packed)
+# sound216_opener: a map whose opening piece waits for its cutscene (SOUND-01-53, OpenerWaitForCutscene = 1:
+# 23 maps in SndTracks.lua). The Shiel: plain piece 32 until the scene ends, then the opener 30
+# (entry_mountainworld.mp3). The scene runs to its end here; a skipped one ends the same way (unit test
+# the_music_hears_deaths_cutscene_ends_and_moves_once).
+set covers audio,campaign
+set window 1280 720
+set autostart on
+set speed 1
+set map map/campaign/004_the_shiel.map
+set timeout 900
+
+wait_until phase == InGame within 180s
+hour 12
+wait_until cutscene == true within 120s
+print music
+expect music.track != 30
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait_until music.track == 30 within 60s
+print music

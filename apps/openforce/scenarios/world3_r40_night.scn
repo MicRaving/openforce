@@ -3,7 +3,8 @@
 # pool is its own sphere cut by the ground, which is empty at that height, so the stone glows and
 # the ground stays dark. Then the stone claimed and producing: `BindstoneActive` on top of the
 # light (white smoke, the eye beams the data ships invisible). The developer menu's fog switch is
-# off, so the stone stands revealed in the moonlight with no veil over it.
+# off, so the stone stands revealed in the moonlight with no veil over it. The claimed captures
+# j13_stone_claimed(_b) are pending; the unclaimed pair is active.
 set covers render
 set window 1280 720
 set autostart on
@@ -41,7 +42,7 @@ clock 41.7
 wait 2f
 capture j13_stone_unclaimed_b
 wait 2s
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup queue 1721 1
 wait 6s
 print bindstone

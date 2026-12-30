@@ -1,0 +1,12 @@
+{
+  "id": "ui-combined",
+  "name": "Combined UI",
+  "version": "1.0.0",
+  "author": "OpenForce",
+  "licence": "GPL-3.0-or-later",
+  "description": "The combined UI redesign as a mod: HUD, main menu, load/save, settings and Escape screens in ui/screens.json, with their Lua handlers.",
+  "kind": "mod",
+  "scripts": [
+    { "script": "script/mod/ui-combined.lua", "platform": "*" }
+  ]
+}

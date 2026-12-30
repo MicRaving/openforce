@@ -16,6 +16,8 @@
 #   target\review\openforce-visaa31.exe run --scenario postaa31_review --realtime
 #
 # The window is the player's afterwards (`handover`).
+# owner-review: edge aliasing, shimmer and crispness per anti-aliasing/sharpen state
+# no check: aliasing and shimmer are pixels; the switches themselves are asserted in postaa31_cost.
 set covers render
 set windowmode borderless
 set autostart on

@@ -1,0 +1,47 @@
+# ui_combined: the combined UI as a mod (ui/screens.json + its Lua handlers), drawn by the
+# real HUD in the real game at 1920x1080. The mod is the editor's example project
+# (apps/editor/examples/ui-combined, the same folder the editor authors), named by the fixture's
+# mods.json. The HUD is compact clusters with the world between them (owner review,
+# hudowner154): resources top left, dial + clock + build/inventory/menu top right, the square
+# portrait with its quick-command column bottom left, the one-row action grid bottom centre, the
+# minimap with the original buttons bottom right. The run hovers and presses the document's
+# buttons: a tooltip, the inventory, the Attack quick command.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_ui145
+set covers ui
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 2s
+expect tuning.mods.0 == "ui-combined"
+capture ui_combined_hud_1080
+# The document's resource labels read HudState.resources, the same values the world gives here.
+print hud.resources
+# The document replaces the HUD (its `replaces` lists hud): true, or both pictures show.
+print hud.replaces
+# The inventory button of the top-right cluster (1710..1749 x 27..66 at 1920x1080 -> canvas
+# 912..933 x 19..47): its tooltip is the document's, its click the HUD's inventory command.
+move canvas 922 33
+wait 30f
+expect tip.title == "Inventory (I)"
+capture ui_combined_inventory_tip
+click canvas 922 33
+wait 1s
+expect ui.inventory == true
+capture ui_combined_inventory
+click canvas 922 33
+wait 1s
+expect ui.inventory == false
+# The quick-command column right of the portrait (177..207 x 894..1050: canvas 94..110 x
+# 636..746, five 30-px icons): Attack's tooltip, then its click arms attack-move (its mark lights).
+move canvas 102 669
+wait 30f
+expect tip.title == "Attack"
+click canvas 102 669
+wait 10f
+capture ui_combined_attack_armed

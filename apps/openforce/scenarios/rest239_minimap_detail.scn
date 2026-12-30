@@ -1,0 +1,63 @@
+# rest239_minimap_detail: the minimap view mark and kind-8 alert square, and the detail view's
+# level row for a selected hostile figure (UI-01-47, UI-01-54, UI-01-304; 0x00A2B9D0, 0x00A2F7D0,
+# 0x00A48A70). Captures are for the lead to judge; the probes assert the state.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup select_hero
+setup hero_at 190 297
+wait 1s
+
+# The camera's view mark is drawn (not absent): the probe carries its quad corners and size.
+print minimap
+expect minimap.mark.size >= 0.05
+capture 01_view_mark
+
+# Select a hostile figure near the hero: the detail view shows the level row (0x00A48A70's
+# relation test 0x009687af == 2).
+pan_to cell 190 297
+setup spawn 161 189 298 0
+wait 1s
+let m = nearest hostile
+click figure $m
+wait 500ms
+print detail
+print minimap
+capture 02_detail_hostile
+expect detail.level_row == true
+expect detail.selected != null
+
+# An own non-avatar figure selected: no level row (only the avatar and a hostile figure).
+setup spawn 1002 191 298 1
+wait 1s
+let a = nearest ally
+click figure $a
+wait 500ms
+print detail
+capture 03_detail_own
+expect detail.level_row == false
+expect detail.selected != null
+
+# A script's kind-8 alert (SetMinimapAlert Type=8, 0x00A2F7D0): one fixed square of half-side
+# 0.05 of the minimap rectangle, colour 0xD7E1FF, alpha falling from 255; kind 8 is carried on
+# the alert.
+setup minimap_alert 190 297 8
+wait 300ms
+print minimap
+capture 04_minimap_kind8
+expect minimap.alert_kinds contains 8
+expect minimap.alert_colours contains "d7e1ff"
+expect minimap.alerts >= 1
+
+# Its 3 s life ends (kind 8 cull 0x00A2E3A0: 3000 ms).
+wait 3s
+print minimap
+expect minimap.alerts == 0

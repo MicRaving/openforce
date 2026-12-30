@@ -80,8 +80,6 @@ pub enum List {
     /// Off, Attack only, Attack and cast (ours, owner 2026-11-15): what the avatar or a hero starts
     /// on its own.
     AutoAttack,
-    /// Classic, Pieces (ours, DESTRUCT-01): how a fallen building goes.
-    Collapse,
     /// The seven languages of the release (ours, LANG-01): the text's language.
     TextLanguage,
     /// The same seven: the speech's language, chosen separately.
@@ -98,7 +96,7 @@ pub enum List {
     ShadowLevel,
     /// Off, Simple, Full: the facial animation.
     Facial,
-    /// Off, Low, Medium, High (ours, RENDER-01-R26-visnorm31-2): the generated normal maps' relief.
+    /// Off, Low, Medium, High (ours, RENDER-01-90): the generated normal maps' relief.
     NormalMaps,
     /// Off, FXAA: the post-process anti-aliasing (ours, V-10).
     PostAa,
@@ -134,10 +132,6 @@ impl List {
             List::Hdr => &[LABEL_HDR_OFF, LABEL_HDR_AUTO, LABEL_HDR_ON],
             List::AiKnowledge => &[LABEL_AI_FAIR, LABEL_AI_FAITHFUL],
             List::AutoAttack => &[LABEL_AUTO_OFF, LABEL_AUTO_ATTACK, LABEL_AUTO_CAST],
-            List::Collapse => &[
-                crate::options_collapse::LABEL_CLASSIC,
-                crate::options_collapse::LABEL_PIECES,
-            ],
             // The language names come from `sf_data::language` (drawn by `entry_text`).
             List::TextLanguage | List::AudioLanguage => &[],
             List::Reflection => &crate::options_levels::REFLECTION_ENTRIES,
@@ -324,6 +318,11 @@ pub const LABEL_ALLIED_AURAS: u16 = 0xF2C2;
 /// The staggered group-order planning row (ours, PERF-01-STAGGER-18, owner 11-24):
 /// `Game.OrderStagger`, a checkbox, off by default.
 pub const LABEL_ORDER_STAGGER: u16 = 0xF2C3;
+/// "Formations fight on the way" (ours, FORMATION-01-11): `Game.FormationFight`, a checkbox,
+/// off by default. (0xF2C4 is the birds row.)
+pub const LABEL_FORMATION_FIGHT: u16 = 0xF2C5;
+/// "Extra hints" (ours, HINTS-01): `Game.ExtraHints`, a checkbox, on by default, display only.
+pub const LABEL_EXTRA_HINTS: u16 = 0xF2C6;
 /// The Mods button of the settings page (ours, MOD-OPT-01).
 pub const LABEL_MODS: u16 = 0xF0BC;
 /// The mod voices' rows (ours, r70, SOUND-01-MODS): the spotted line of a unit an enemy scout
@@ -340,7 +339,7 @@ pub const LABEL_AO: u16 = 0xF0FB;
 pub const LABEL_BLOOM: u16 = 0xF0FC;
 /// The General tab's caption (ours).
 pub const LABEL_GENERAL: u16 = 0xF0EC;
-const OUR_LABELS: [(u16, &str); 56] = [
+const OUR_LABELS: [(u16, &str); 59] = [
     (LABEL_GENERAL, "General"),
     (
         crate::options_language::LABEL_TEXT_LANGUAGE,
@@ -396,12 +395,6 @@ const OUR_LABELS: [(u16, &str); 56] = [
         crate::options_health::LABEL_HEALTH_BARS,
         crate::options_health::TEXT,
     ),
-    (
-        crate::options_collapse::LABEL_COLLAPSE,
-        crate::options_collapse::TEXT,
-    ),
-    (crate::options_collapse::LABEL_CLASSIC, "Classic (sink)"),
-    (crate::options_collapse::LABEL_PIECES, "Pieces"),
     (LABEL_DROP_POINT, "Show where workers deliver"),
     (LABEL_AI_KNOWLEDGE, "AI knowledge"),
     (LABEL_AI_FAIR, "Fair (own sight)"),
@@ -419,6 +412,24 @@ const OUR_LABELS: [(u16, &str); 56] = [
     ),
     (LABEL_ALLIED_AURAS, "Friendly auras on allies"),
     (LABEL_ORDER_STAGGER, "Spread large group orders over ticks"),
+    (LABEL_FORMATION_FIGHT, "Formations fight on the way"),
+    (LABEL_EXTRA_HINTS, "Extra hints"),
+    (
+        crate::options_sound::LABEL_VARIETY,
+        crate::options_sound::TEXT,
+    ),
+    (
+        crate::options_birds::LABEL_BIRDS,
+        crate::options_birds::TEXT,
+    ),
+    (
+        crate::options_traces::LABEL_TRACES,
+        crate::options_traces::TEXT,
+    ),
+    (
+        crate::options_variety::LABEL_VARIETY,
+        crate::options_variety::TEXT,
+    ),
     (crate::options_ambient::LABEL_OFF, "Off"),
     (crate::options_ambient::LABEL_LOW, "Low"),
     (crate::options_ambient::LABEL_HIGH, "High"),
@@ -435,7 +446,7 @@ const OUR_LABELS: [(u16, &str); 56] = [
 /// bindings, no rows here) and Mods (the rows that change the original's look). The `row` of each
 /// spec is its place on its page, in reading order (8 per column, 0x00A14630) - except the Mods
 /// tab's, whose scrollable list lays the rows out by their order (`options_mods`).
-pub const SPECS: [Spec; 67] = [
+pub const SPECS: [Spec; 73] = [
     // Mode 0, General: the languages, the camera and input behaviour, then the volumes.
     Spec {
         mode: 0,
@@ -549,6 +560,8 @@ pub const SPECS: [Spec; 67] = [
         1,
         Now,
     ),
+    // Varied sounds (ours, SOUND-01-47..-52): the page's last free slot, under the volumes.
+    crate::options_sound::SPEC,
     // Mode 1, Graphics: the video rows that remain, then the levels and the checkboxes.
     spec(
         1,
@@ -659,15 +672,9 @@ pub const SPECS: [Spec; 67] = [
         crate::options_levels::LABEL_SKY_CLASSIC,
         0,
     ),
-    // The building destruction row (ours, DESTRUCT-01): checked is the pieces look, unchecked
-    // the original's sinking building.
-    crate::options_levels::check(
-        1,
-        15,
-        "BuildingCollapse",
-        crate::options_levels::LABEL_DESTRUCTION,
-        1,
-    ),
+    // How buildings go up and down (ours, DESTRUCT-01): checked, in parts; unchecked, the
+    // original's rise and sink.
+    crate::options_collapse::SPEC,
     // The "Ground texture sharpness" and "Ground detail distance" rows stood at 16 and 17 until
     // round 17 (GND-2, owner 2026-11-23). Rows 16..23 are the page's third column: OpenForce's own
     // look rows (owner 2026-12-07; they stood on the Mods tab in round 31), all off by default,
@@ -711,9 +718,17 @@ pub const SPECS: [Spec; 67] = [
         crate::options_levels::LABEL_OBJECT_SNOW,
         0,
     ),
-    // The generated normal maps' relief (RENDER-01-R26-visnorm31-2; owner 2026-12-06): Off, Low,
+    // The generated normal maps' relief (RENDER-01-90; owner 2026-12-06): Off, Low,
     // Medium, High; read as a map's art is built, so a change lands on the next map.
     crate::options_normalmaps::SPEC,
+    // The cut birds (restored content, BIRDS-01-10; owner 2026-12-21: the Graphics page): the
+    // original's bird flies in flocks over the map, render-side only; a checkbox in the page's
+    // foot slot, off by default (the engine never flew them).
+    crate::options_birds::SPEC,
+    // The ground traces (ours, TRACES-01-9): the foot slot of the third column.
+    crate::options_traces::SPEC,
+    // More varied figures (ours, IMPROVE-C2): the foot slot of the first column, off by default.
+    crate::options_variety::SPEC,
     // Mode 2, Game: the engine's difficulty row first. The engine's GameMode row is a
     // stored-only control in v1.66 too (no code path reads the value; the campaign's difficulty is
     // forced 0, UI-01-26b). **Deviation
@@ -868,6 +883,29 @@ pub const SPECS: [Spec; 67] = [
         (LABEL_ALLIED_AURAS, 0),
         Kind::Check,
         0,
+        Now,
+    ),
+    // Formations fight on the way (ours, FORMATION-01-11): a checkbox, off by default (the
+    // original's walking formation does not fight, 0x0075AECF). Sim state: the save, the world
+    // hash and, in a network game, the host's value.
+    spec(
+        2,
+        15,
+        ("Game", "FormationFight"),
+        (LABEL_FORMATION_FIGHT, 0),
+        Kind::Check,
+        0,
+        Now,
+    ),
+    // Extra hints (ours, HINTS-01): information lines in tooltips, on by default. The two
+    // columns are full, so it takes the Game page's foot slot.
+    spec(
+        2,
+        16,
+        ("Game", "ExtraHints"),
+        (LABEL_EXTRA_HINTS, 0),
+        Kind::Check,
+        1,
         Now,
     ),
     // Mode 4, Mods (the former Enhancements tab): the rows that change the original's look, and the
@@ -1188,8 +1226,26 @@ fn slot_of(mode: usize, i: usize) -> usize {
     }
 }
 
+/// The Graphics page's first slot past its three full columns (owner 2026-12-21, BIRDS-01-10): a
+/// checkbox at the foot of the second column, under its last row, at [`GFX_FOOT_PITCH`]
+/// (a checkbox needs no label line above it), still clear of the tab buttons (y 521). The next
+/// slot is the third column's foot (TRACES-01-9), the one after it the first column's
+/// (RENDER-06-VAR).
+pub const GFX_FOOT_ROW: usize = 3 * ROWS_PER_COLUMN;
+/// The step from the second column's last checkbox to the foot slot's.
+const GFX_FOOT_PITCH: i32 = 36;
+
 /// The top left corner of slot `i` on the Graphics page.
 fn gfx_slot(i: usize) -> (i32, i32) {
+    if i >= GFX_FOOT_ROW {
+        let last = GFX_TOP + GFX_ROW_PITCH * (ROWS_PER_COLUMN as i32 - 1);
+        let col = match i - GFX_FOOT_ROW {
+            0 => 1,
+            1 => 2,
+            _ => 0,
+        };
+        return (GFX_X + GFX_COLUMN_PITCH * col, last + GFX_FOOT_PITCH);
+    }
     let col = i32::try_from(i / ROWS_PER_COLUMN).unwrap_or(0);
     let r = i32::try_from(i % ROWS_PER_COLUMN).unwrap_or(0);
     (GFX_X + GFX_COLUMN_PITCH * col, GFX_TOP + GFX_ROW_PITCH * r)
@@ -1200,6 +1256,11 @@ pub fn row_rect_in(mode: usize, i: usize) -> Area {
     if mode == 1 || mode == EXPERT_MODE {
         let (x, y) = gfx_slot(slot_of(mode, i));
         return (x, y + GFX_LABEL_H, 229, 29);
+    }
+    if i >= 2 * ROWS_PER_COLUMN {
+        // The foot slot under the second column (HINTS-01), clear of the tab buttons (y 521).
+        let last = 75 + 50 * (ROWS_PER_COLUMN as i32 - 1);
+        return (610, last + GFX_FOOT_PITCH, 229, 29);
     }
     let col = i32::from(i >= ROWS_PER_COLUMN);
     let r = i32::try_from(i % ROWS_PER_COLUMN).unwrap_or(0);
@@ -1443,12 +1504,18 @@ pub fn mode_rect(i: usize) -> Area {
     (84 + 136 * i32::try_from(i).unwrap_or(0), 521, 132, 32)
 }
 /// The place of "Reset", relative to the panel: the last row of the General tab (the owner's spec,
-/// r70), the second column's eighth control. It puts every setting of every tab back to its default.
+/// r70), at the foot under the second column (UI-01-SETTINGS). It puts every setting of every tab
+/// back to its default. Slot 15, its place before, holds Varied sounds, which covered it.
 pub fn reset_rect() -> Area {
-    row_rect(15)
+    row_rect(2 * ROWS_PER_COLUMN)
 }
 /// The Mods button (ours, MOD-OPT-01): above Reset, shown only when a loaded mod offers options.
 pub const MODS_RECT: Area = (644, 477, 122, 32);
+/// The "Get more mods" button (ours, MODREPO-01-124, -150): inside the panel's upper-right
+/// corner, beside the page title, its right end 50 px short of the corner's leaf ornament (at
+/// x 611 its end touched the top-right leaf, ui157's MODREPO polish); the height the engine's
+/// small buttons.
+pub const GETMORE_RECT: Area = (561, 32, 240, 30);
 /// The Expert page's two buttons (ours): back to the Graphics page, and reset to the defaults.
 pub const EXPERT_BACK: Area = (52, 470, 250, 32);
 pub const EXPERT_RESET: Area = (324, 470, 250, 32);
@@ -1468,8 +1535,9 @@ pub const ARROW_RECT: Area = (202, 3, 24, 23);
 /// Slider thumb size.
 pub const THUMB: i32 = 15;
 
-/// The title and the page name (relative to the dialog), the restart note.
-pub const TITLE_Y: i32 = 9;
+/// The main-menu page title `<>lbHeader_Main` (`0x00A0BBF0`): centred on x = 512, **baseline**
+/// 24.0 (slot `0x2C`, scale flag 1), font 6, palette colour 0x100, the text 0x1A91 upper-cased.
+pub const TITLE_BASELINE: i32 = 24;
 
 fn shift(a: Area, (ox, oy): (i32, i32)) -> Area {
     (a.0 + ox, a.1 + oy, a.2, a.3)
@@ -1514,6 +1582,9 @@ pub enum OptionsEvent {
     QuitProgram,
     /// The Mods button (ours, MOD-OPT-01): the app shows its Mods page.
     OpenMods,
+    /// "Get more mods" on the Mods tab (ours, MODREPO-01-150): the app starts the setup at the
+    /// browser (`--mods --browse`).
+    GetMoreMods,
 }
 
 /// A thing the pointer can be over.
@@ -1524,6 +1595,8 @@ enum Hit {
     Reset,
     /// The Mods button (ours).
     Mods,
+    /// The "Get more mods" button on the Mods tab (ours, MODREPO-01-150).
+    GetMoreMods,
     /// The Expert page's Back to Graphics and reset buttons (ours).
     PageBack,
     PageReset,
@@ -1599,10 +1672,15 @@ impl Art {
             slide_border: Skin::load(loader, "ui_oth_slidebar_border")?,
             slide_bar: Skin::load(loader, "ui_oth_slidebar_bar")?,
             confirm_box: Skin::load(loader, "ui_savegame_menu_dialogue")?,
-            scroll: ScrollBarArt::tall(loader),
+            // The Mods tab's bar: the engine picture nearest its height (scroll-mods-art).
+            scroll: ScrollBarArt::of_height(loader, MODS_BAR.3),
         })
     }
 }
+
+/// The extended tooltips of the Back and the OK button (0x00A0BBF0).
+const TIP_BACK: u16 = 0xC0;
+const TIP_ACCEPT: u16 = 0x179;
 
 /// The words the dialog shows, resolved once.
 #[derive(Clone, Debug, Default)]
@@ -1658,7 +1736,9 @@ impl Words {
             .collect::<BTreeMap<_, _>>();
         let tips = SPECS
             .iter()
-            .filter_map(|s| strings.ext_tip(s.tip).map(|t| (s.tip, t)))
+            .map(|s| s.tip)
+            .chain([TIP_BACK, TIP_ACCEPT])
+            .filter_map(|id| strings.ext_tip(id).map(|t| (id, t)))
             .collect();
         Words { map, tips }
     }
@@ -2144,6 +2224,9 @@ impl OptionsWindow {
         if self.mods_button {
             out.push((Hit::Mods, shift(MODS_RECT, o)));
         }
+        if self.mode == usize::from(crate::options_mods::MODE) {
+            out.push((Hit::GetMoreMods, shift(GETMORE_RECT, o)));
+        }
         if self.mode == EXPERT_MODE {
             out.push((Hit::PageBack, shift(EXPERT_BACK, o)));
             out.push((Hit::PageReset, shift(EXPERT_RESET, o)));
@@ -2248,6 +2331,7 @@ impl OptionsWindow {
             "reset" => Hit::Reset,
 
             "mods" => Hit::Mods,
+            "getmore" => Hit::GetMoreMods,
             "back" => Hit::Back,
             "accept" => Hit::Accept,
             "row" => Hit::Row(n),
@@ -2455,6 +2539,7 @@ impl OptionsWindow {
             }
 
             Hit::Mods => Some(OptionsEvent::OpenMods),
+            Hit::GetMoreMods => Some(OptionsEvent::GetMoreMods),
             Hit::PageBack => {
                 self.mode = 1;
                 self.open = None;
@@ -2625,6 +2710,12 @@ impl OptionsWindow {
                         .map(str::to_string)
                         .unwrap_or_else(|| self.caption(spec.label));
                     Tip::new("", crate::own_text::tr(&text))
+                } else if spec.label == crate::options_variety::LABEL_VARIETY {
+                    Tip::new("", crate::own_text::tr(crate::options_variety::TIP))
+                } else if spec.label == LABEL_EXTRA_HINTS {
+                    Tip::new("", crate::own_text::tr(crate::extra_hints::OPTION_TIP))
+                } else if spec.label == crate::options_sound::LABEL_VARIETY {
+                    Tip::new("", crate::own_text::tr(crate::options_sound::TIP))
                 } else if let Some(text) = crate::options_levels::effects_tip(spec.label) {
                     Tip::new("", crate::own_text::tr(text))
                 } else {
@@ -2632,6 +2723,8 @@ impl OptionsWindow {
                 }
             }
             Hit::MenuButton(i) => Tip::new("", self.words.get(*MENU_HINTS.get(i)?)),
+            Hit::Back => self.words.tips.get(&TIP_BACK)?.clone(),
+            Hit::Accept => self.words.tips.get(&TIP_ACCEPT)?.clone(),
             // Our tabs (Controls, Enhancements) have no hint: no tip, not the string table's
             // "no entry" text.
             Hit::Mode(i) => match *MODE_HINTS.get(i)? {
@@ -2682,7 +2775,7 @@ impl OptionsWindow {
                 paint.skin_veiled(&self.art.frame_shade, 11, 6, 128);
                 paint.skin(&self.art.frame, 11, 6);
                 let title = self.words.get(MENU_CAPTIONS[0]).to_uppercase();
-                paint.text(7, 512, TITLE_Y, &title, GOLD, TextAlign::Centre);
+                paint.text_baseline(6, 512, TITLE_BASELINE, &title, GOLD, TextAlign::Centre);
             }
             Context::InGame => {}
         }
@@ -2869,6 +2962,17 @@ impl OptionsWindow {
                 shift(MODS_RECT, o),
                 &caption,
                 9,
+            );
+        }
+        if self.mode == usize::from(crate::options_mods::MODE) {
+            let caption = crate::own_text::tr("Get more mods");
+            self.button(
+                paint,
+                &self.art.gold_small,
+                Hit::GetMoreMods,
+                shift(GETMORE_RECT, o),
+                &caption,
+                7,
             );
         }
 
@@ -3088,7 +3192,7 @@ impl OptionsWindow {
             }
             List::TextLanguage | List::AudioLanguage => crate::options_language::entry_name(n),
             // The window modes: the original's rows 48283-48285 (English in its German table),
-            // ours in German (UI-01-R26-lang28).
+            // ours in German (UI-01-324).
             List::WindowMode => WINDOW_MODE_NAMES
                 .get(n)
                 .map(|english| crate::own_text::tr(english))
@@ -3366,7 +3470,7 @@ fn builtin_label(id: u16) -> Option<&'static str> {
 }
 
 /// What the dialog draws for one of our labels: the text language's own text for a label of
-/// OpenForce's (UI-01-R26-lang28), or for a mod's option a text the mod itself corrects through
+/// OpenForce's (UI-01-324), or for a mod's option a text the mod itself corrects through
 /// `ui/text/own_text.json` (its short labels are translated that way; the mod's own text when it
 /// gives none).
 fn our_label_text(id: u16) -> Option<String> {
@@ -3481,17 +3585,30 @@ mod tests {
         SPECS.iter().find(|s| s.key == key).unwrap()
     }
 
+    /// Two rows with one label number would both show the first one's text and tooltip.
+    #[test]
+    fn every_label_of_ours_has_a_number_of_its_own() {
+        let mut seen = std::collections::BTreeMap::new();
+        for (id, text) in OUR_LABELS {
+            if let Some(other) = seen.insert(id, text) {
+                assert_eq!(other, text, "label {id:#06X}");
+            }
+        }
+    }
+
     #[test]
     fn the_pages_hold_the_engines_counts() {
-        // The dialog's pages (r70): General 15 (languages, input, volumes), Graphics 24 (the video
-        // rows, the levels and the checkboxes in rows 0..15, the eight look rows in 16..23),
-        // Game 15 (the engine's rows, then order-stagger), Controls none (its bindings are the
-        // keymap's) and Mods 1: the tab's own ragdoll row. A registered mod's options follow in
-        // `specs_of`, not here.
+        // The dialog's pages (r70): General 16 (languages, input, volumes, varied sounds), Graphics 27 (the video
+        // rows, the levels and the checkboxes in rows 0..15, the eight look rows in 16..23, the
+        // restored birds' checkbox in the foot slot 24, BIRDS-01-10, the ground traces' in 25,
+        // TRACES-01-9, the varied figures' in 26, RENDER-06-VAR), Game 17 (the engine's rows,
+        // then order-stagger, ..., formations fight on the way, and the extra hints in the foot
+        // slot, HINTS-01), Controls none (its bindings are the keymap's) and Mods 1: the tab's own ragdoll row. A
+        // registered mod's options follow in `specs_of`, not here.
         let counts: Vec<usize> = (0..MODE_CAPTIONS.len())
             .map(|m| specs_of(m).count())
             .collect();
-        assert_eq!(counts, vec![15, 24, 15, 0, 1]);
+        assert_eq!(counts, vec![16, 27, 17, 0, 1]);
         // The Expert page (no tab): twelve sliders, rows 0..11.
         let expert: Vec<u8> = specs_of(EXPERT_MODE).map(|s| s.row).collect();
         assert_eq!(expert, (0..12u8).collect::<Vec<_>>());
@@ -3509,7 +3626,7 @@ mod tests {
         use crate::options_levels::effects_tip;
         let rows: Vec<(u8, &str, Honour)> = SPECS
             .iter()
-            .filter(|s| s.mode == 1 && s.row >= 16)
+            .filter(|s| s.mode == 1 && (16..24).contains(&s.row))
             .map(|s| (s.row, s.key, s.honour))
             .collect();
         assert_eq!(
@@ -3526,7 +3643,10 @@ mod tests {
             ],
             "the column's rows, in reading order"
         );
-        for s in SPECS.iter().filter(|s| s.mode == 1 && s.row >= 16) {
+        for s in SPECS
+            .iter()
+            .filter(|s| s.mode == 1 && (16..24).contains(&s.row))
+        {
             assert_eq!(s.default, 0, "{} ships on", s.key);
             assert!(
                 effects_tip(s.label).is_some() || crate::options_expert::tip_of(s.label).is_some(),
@@ -3702,6 +3822,16 @@ mod tests {
         );
         assert!(!loaded.to_text().contains("AmbientParticles"));
         assert!(!SPECS.iter().any(|s| s.key == "AmbientParticles"));
+    }
+
+    #[test]
+    fn the_extra_hints_row_ships_on_clear_of_the_tabs() {
+        let spec = SPECS.iter().find(|s| s.label == LABEL_EXTRA_HINTS).unwrap();
+        assert_eq!((spec.mode, spec.default), (2, 1));
+        let area = row_rect_in(2, usize::from(spec.row));
+        let above = row_rect_in(2, 15);
+        assert!(area.1 >= above.1 + above.3 as i32, "clear of the row above");
+        assert!(area.1 + area.3 as i32 <= 521, "clear of the tab buttons");
     }
 
     #[test]
@@ -3980,13 +4110,17 @@ mod tests {
         for mode in 0..MODE_CAPTIONS.len() {
             let mut rects: Vec<(String, Area)> = Vec::new();
             if mode == KEYS_MODE {
-                for i in 0..crate::keymap::ACTIONS.len() {
+                // The page draws a row per listed action (the debug tail has none).
+                for i in 0..crate::keymap::listed_actions() {
                     rects.push((format!("key row {i}"), key_row_rect(i)));
                 }
             }
             for (i, s) in specs_of(mode).enumerate() {
                 rects.push((format!("row {i}"), row_rect_for(mode, i, s.kind)));
                 rects.push((format!("label {i}"), label_rect_for(mode, i, s.kind)));
+            }
+            if mode == GENERAL_MODE {
+                rects.push(("Reset".into(), reset_rect()));
             }
             for (name, a) in &rects {
                 assert!(
@@ -4185,8 +4319,9 @@ mod tests {
             let (a, b) = (mode_rect(i - 1), mode_rect(i));
             assert_eq!(b.0 - (a.0 + a.2 as i32), 4);
         }
-        // Every action has a row inside the panel, clear of the tab row and the two buttons.
-        for i in 0..crate::keymap::ACTIONS.len() {
+        // Every listed action has a row inside the panel, clear of the tab row and the two
+        // buttons (the debug tail is bound but has no row, S-011).
+        for i in 0..crate::keymap::listed_actions() {
             let a = key_row_rect(i);
             assert!(
                 a.0 >= 0 && a.0 + a.2 as i32 <= PANEL_SIZE.0 as i32,
@@ -4198,8 +4333,9 @@ mod tests {
             );
             assert!(a.1 + a.3 as i32 <= 521, "row {i} runs into the tabs");
         }
-        // The rows cover every action: three columns of KEY_ROWS.
-        assert!(crate::keymap::ACTIONS.len() <= 3 * KEY_ROWS);
+        // The rows cover every listed action: three columns of KEY_ROWS (the debug tail is
+        // bound but not listed, S-011).
+        assert!(crate::keymap::listed_actions() <= 3 * KEY_ROWS);
     }
 
     #[test]
@@ -4400,7 +4536,7 @@ mod tests {
             .map(|o| o["label"].as_str().unwrap_or_default().to_string())
             .filter(|l| !l.is_empty())
             .collect();
-        assert_eq!(labels.len(), 10, "the shipped mod offers ten options");
+        assert_eq!(labels.len(), 12, "the shipped mod offers twelve options");
         let overrides: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("ui/text/own_text.json")).expect("texts"),
         )

@@ -60,9 +60,28 @@ impl crate::world::World {
     /// owner word (the fall never writes it): the script table and a save's `0x0A` list the ruin
     /// until the teardown frees the record (0x006DAA30, RTS-01-105).
     pub(crate) fn crush_building(&mut self, building: u16) {
-        let Some(rec) = self.rts.records.get(&building) else {
+        let Some((kind, cell)) = self.rts.records.get(&building).map(|r| (r.kind, r.cell)) else {
             return;
         };
+        let Some(player) = self.fell_building(building) else {
+            return;
+        };
+        // Its owner's "buildings lost" (0x0074CAB0, in the damage path 0x006D6D80).
+        self.stat_building_fell(player);
+        self.rts.fallen_count = self.rts.fallen_count.saturating_add(1);
+        self.rts.events.push(RtsEvent::Fallen {
+            player,
+            building,
+            kind,
+            cell,
+        });
+    }
+
+    /// The fall itself, without the count of a loss: what an attack's fall (0x006D85E0) and the
+    /// fall of a leaving player's base (0x006D8260, CAMPAIGN-01-24) share. Returns the owner,
+    /// `None` when there is no such building.
+    pub(crate) fn fell_building(&mut self, building: u16) -> Option<u16> {
+        let rec = self.rts.records.get(&building)?;
         let (owner, kind, cell, race, complete) =
             (rec.owner, rec.kind, rec.cell, rec.race, rec.is_complete());
         // The fall takes the whole of the remaining life off first (0x006C6240 with the record's
@@ -112,6 +131,12 @@ impl crate::world::World {
                 self.civilian_idle(w);
             }
         }
+        // The carriers on their way to this building as their store are in the same list (the
+        // delivery walk attaches them, 0x006D6F00): each goes on to the next store or home, or
+        // ends its job (0x006F0EF0 with job 3, no teardown; FIG-JOB-58).
+        for w in self.carriers_to(building) {
+            self.store_gone(w);
+        }
         // An unfinished building gives back 90 % of the unpaid share (0x006D85E0's cost loop,
         // in tens as the engine's own add is).
         if !complete {
@@ -138,9 +163,6 @@ impl crate::world::World {
                 }
             }
         }
-        // The engine's stats (its owner's "buildings lost", the attacker's "destroyed" —
-        // 0x0074CAB0 / 0x0074CA70) and the script NPC release (0x006DCAA0) are not modelled.
-        self.stat_building_fell(owner);
         // The record keeps its owner and its table row until the teardown (0x006D85E0 never
         // writes the owner word; 0x006DAA30 frees the record). The WORKING flag goes with the
         // workers that just left.
@@ -150,7 +172,6 @@ impl crate::world::World {
         self.rts
             .falling
             .insert(building, self.tick + TEARDOWN_DELAY);
-        self.rts.fallen_count = self.rts.fallen_count.saturating_add(1);
         // A running upgrade on the fallen building loses its (pending) id (0x006d8260: the
         // fall removes it with 0x006a5080 and clears the countdown).
         if let Some(u) = self.rts.upgrading.remove(&building) {
@@ -158,12 +179,7 @@ impl crate::world::World {
                 list.remove(&u.upgrade);
             }
         }
-        self.rts.events.push(RtsEvent::Fallen {
-            player: owner,
-            building,
-            kind,
-            cell,
-        });
+        Some(owner)
     }
 
     /// The teardown of a fallen building (0x006DAA30): the footprint is cleared, the path bits
@@ -230,12 +246,13 @@ impl crate::world::World {
 
     /// Whether building `building` is a lawful attack target for the figure `figure`: it stands
     /// (health above 0), a **free attack entry** stands in the figure's sector (0x006D9EC0 over
-    /// the 7-byte entry vector, RTS-01-123) and another owner holds it (owner 0 counts as the
-    /// other side; the engine's diplomacy nuance for neutral buildings is not decoded). The
-    /// validator 0x006F85B2's kind-2 arm reads the same life and free-entry tests and then its own
-    /// relation test - the clan test `all || !own_building` - so a team-mate's building is no
-    /// plain target ([`World::building_attack_order_valid`]). An entry list the world does not know
-    /// (a record with no vector and no footprint table) puts no cap on the building.
+    /// the 7-byte entry vector, RTS-01-123) and the engine's figure-building test 0x006DA2C0
+    /// calls it hostile - the players' clan bytes differ, else the figure's relation race
+    /// against the building's is negative ([`World::building_sides`]). The r68 own-owner rule
+    /// still excludes the figure's own owner's building ([`World::own_building`]); a same-clan
+    /// team-mate's building is friendly or hostile by its race. Without battle rules (a headless
+    /// fixture) another owner holds it. An entry list the world does not know (a record with no
+    /// vector and no footprint table) puts no cap on the building.
     pub fn building_attackable(&self, figure: u16, building: u16) -> bool {
         let Some(me) = self.figure(figure) else {
             return false;
@@ -243,7 +260,19 @@ impl crate::world::World {
         let Some(record) = self.rts.records.get(&building) else {
             return false;
         };
-        record.health > 0 && record.owner != me.owner && self.entry_free_for(figure, building)
+        if record.health == 0 {
+            return false;
+        }
+        // With the battle rules the engine's figure-building test 0x006DA2C0 decides: the
+        // clans differ, or the same clan falls to the race relation; the r68 own-owner rule
+        // still keeps the figure's own owner's building no target. Without rules (headless
+        // fixtures) the owner word decides, as before.
+        let hostile = if self.battle.is_some() {
+            self.building_attack_hostile(figure, building)
+        } else {
+            record.owner != me.owner
+        };
+        hostile && self.entry_free_for(figure, building)
     }
 }
 

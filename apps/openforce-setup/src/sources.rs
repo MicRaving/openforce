@@ -120,6 +120,9 @@ pub struct Found {
     pub textures_part2: Option<PathBuf>,
     pub models: Option<PathBuf>,
     pub soundtrack: Option<PathBuf>,
+    /// The Steam Workshop items of the OpenForce packs and how far Steam is with each
+    /// (MOD-WS-6); a row that is not in here has no published item.
+    pub steam: BTreeMap<Asset, Vec<crate::steampacks::Item>>,
     /// The OpenForce packs (Nexus mod 100) recognised in the rows' files, by content.
     pub packs: BTreeMap<Asset, crate::packs::Pack>,
     /// Why a row's file was refused (an older pack, a pack that does not probe).
@@ -156,9 +159,26 @@ pub struct FigureBox {
 /// One Workshop item a row needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
-    pub name: &'static str,
-    pub id: &'static str,
+    pub name: String,
+    pub id: String,
     pub found: bool,
+    /// What the player is told while an OpenForce item is not ready.
+    pub note: Option<&'static str>,
+    /// Whether the item's page in Steam helps the player on.
+    pub page: bool,
+}
+
+impl Part {
+    /// An item of others, known by its folder alone.
+    fn item(name: &str, id: &str, found: bool) -> Part {
+        Part {
+            name: name.to_string(),
+            id: id.to_string(),
+            found,
+            note: None,
+            page: !found && !id.is_empty(),
+        }
+    }
 }
 
 /// What a choice shows under its row.
@@ -275,6 +295,7 @@ pub fn why_not(asset: Asset, source: Source, has_file: bool) -> Option<&'static 
         },
         Source::Workshop => match asset {
             Asset::Textures | Asset::Models | Asset::Audio => None,
+            _ if !crate::steampacks::items(asset).is_empty() => None,
             Asset::Faces => Some("no Steam Workshop item carries faces"),
             Asset::Videos => Some("no Steam Workshop item carries videos"),
         },
@@ -283,29 +304,36 @@ pub fn why_not(asset: Asset, source: Source, has_file: bool) -> Option<&'static 
 
 /// The Workshop items a row needs, found or not.
 pub fn workshop_parts(asset: Asset, found: &Found) -> Vec<Part> {
+    // The OpenForce pack's own items take the row once they are published.
+    if let Some(items) = found.steam.get(&asset) {
+        let single = items.len() == 1;
+        return items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| Part {
+                name: if single {
+                    "OpenForce pack".to_string()
+                } else {
+                    format!("Part {} of {}", at + 1, items.len())
+                },
+                id: item.id.clone(),
+                found: item.note().is_none(),
+                note: item.note(),
+                page: item.page_helps(),
+            })
+            .collect();
+    }
     match asset {
         Asset::Textures => vec![
-            Part {
-                name: "Part 1",
-                id: TEXTURES_PART1,
-                found: found.textures_part1.is_some(),
-            },
-            Part {
-                name: "Part 2",
-                id: TEXTURES_PART2,
-                found: found.textures_part2.is_some(),
-            },
+            Part::item("Part 1", TEXTURES_PART1, found.textures_part1.is_some()),
+            Part::item("Part 2", TEXTURES_PART2, found.textures_part2.is_some()),
         ],
-        Asset::Models => vec![Part {
-            name: "model pack",
-            id: "",
-            found: found.models.is_some(),
-        }],
-        Asset::Audio => vec![Part {
-            name: "soundtrack",
-            id: hdassets::WORKSHOP_ITEM,
-            found: found.soundtrack.is_some(),
-        }],
+        Asset::Models => vec![Part::item("model pack", "", found.models.is_some())],
+        Asset::Audio => vec![Part::item(
+            "soundtrack",
+            hdassets::WORKSHOP_ITEM,
+            found.soundtrack.is_some(),
+        )],
         Asset::Faces | Asset::Videos => Vec::new(),
     }
 }
@@ -408,8 +436,22 @@ impl Selection {
         let mut out = Vec::new();
         for asset in Asset::ALL {
             match self.source(asset) {
+                // The items are gone and the install holds the pack placed from them.
+                Source::Workshop if found.kept.contains_key(&asset) => {}
                 Source::Workshop => {
+                    if let Some(why) = found.refused.get(&asset) {
+                        out.push(format!("{}: {why}", asset.label()));
+                    }
                     for part in self.missing(asset, found) {
+                        if let Some(note) = part.note {
+                            out.push(format!(
+                                "{}: {} ({}): {note}",
+                                asset.label(),
+                                part.name,
+                                part.id
+                            ));
+                            continue;
+                        }
                         out.push(format!(
                             "{}: the Workshop {}{} is not in your Steam libraries",
                             asset.label(),
@@ -501,6 +543,13 @@ impl Selection {
                 plan.textures = false;
                 plan.upscale = None;
             }
+            Source::Workshop if found.steam.contains_key(&Asset::Textures) => {
+                // The OpenForce pack's items: placed as they are, or kept as placed.
+                let pack = found.packs.get(&Asset::Textures);
+                plan.textures = pack.is_some();
+                plan.upscale = None;
+                plan.placed.extend(pack.cloned());
+            }
             Source::Workshop => {
                 plan.textures = true;
                 plan.upscale = None;
@@ -536,6 +585,10 @@ impl Selection {
         match self.models {
             Source::Convert => plan.models = true,
             Source::Copy => plan.models = false,
+            Source::Workshop if found.steam.contains_key(&Asset::Models) => {
+                plan.models = false;
+                plan.placed.extend(found.packs.get(&Asset::Models).cloned());
+            }
             Source::Workshop => {
                 plan.models = true;
                 plan.model_pack = found.models.clone();
@@ -560,7 +613,7 @@ impl Selection {
             }
         }
         plan.faces = self.faces == Source::Convert;
-        if matches!(self.faces, Source::SevenZ | Source::Download) {
+        if self.on_pack(Asset::Faces) {
             if let Some(pack) = found.packs.get(&Asset::Faces) {
                 plan.placed.push(pack.clone());
             }
@@ -804,6 +857,69 @@ mod tests {
         // A file that is already there makes a Download choosable (a path from the command line).
         sel.archive.insert(Asset::Audio, "D:/music".to_string());
         assert!(sel.set(Asset::Audio, Source::Download).is_ok());
+    }
+
+    /// MOD-WS-6: a row on the OpenForce items waits for each of them in words, and then places the
+    /// pack; nothing is converted. A pack placed from items that are gone is kept.
+    #[test]
+    fn a_row_on_the_openforce_items_waits_for_steam_and_then_places_the_pack() {
+        use crate::steampacks::{Item, State};
+        let item = |id: &str, state: State| Item {
+            id: id.to_string(),
+            state,
+        };
+        let ready = |id: &str| {
+            let dir = PathBuf::from("w").join(id);
+            let version = "7".to_string();
+            item(id, State::Ready { dir, version })
+        };
+        for (asset, kind) in [
+            (Asset::Textures, crate::packs::Kind::TexturesHd),
+            (Asset::Models, crate::packs::Kind::ModelsHd),
+            (Asset::Faces, crate::packs::Kind::Faces),
+        ] {
+            let mut sel = Selection::build_default();
+            *sel.slot(asset) = Source::Workshop;
+            let mut found = Found::default();
+            let states = vec![ready("11"), item("12", State::Loading { seen: 0 })];
+            found.steam.insert(asset, states);
+            let missing = sel.missing(asset, &found);
+            assert_eq!(missing.len(), 1);
+            assert_eq!(missing[0].name, "Part 2 of 2");
+            assert!(!missing[0].page, "Steam is at it: nothing to press");
+            let blockers = sel.blockers(&found);
+            assert_eq!(blockers.len(), 1);
+            assert!(blockers[0].contains("Steam is loading it"), "{blockers:?}");
+
+            found.steam.insert(asset, vec![ready("11"), ready("12")]);
+            let pack = crate::packs::Pack {
+                kind,
+                origin: crate::packs::Origin::Parts {
+                    set: "1-00000000".to_string(),
+                    files: vec![PathBuf::from("w/11/a.ofpak")],
+                },
+                stamp: None,
+            };
+            found.packs.insert(asset, pack.clone());
+            assert!(sel.blockers(&found).is_empty());
+            let mut plan = Plan::default();
+            sel.apply_to(&mut plan, &found);
+            assert_eq!(plan.placed, vec![pack], "{asset:?}");
+            assert!(plan.texture_pack.is_none() && plan.model_pack.is_none());
+
+            // A pack that was refused stops the run with its reason.
+            found.packs.clear();
+            found.refused.insert(asset, "older".to_string());
+            assert!(sel.blockers(&found)[0].ends_with("older"));
+            // The items are gone, the pack is kept.
+            found.refused.clear();
+            let gone = vec![item("11", State::NotSubscribed)];
+            found.steam.insert(asset, gone);
+            found.kept.insert(asset, "kept as placed".to_string());
+            assert!(sel.blockers(&found).is_empty());
+            sel.apply_to(&mut plan, &found);
+            assert!(plan.placed.is_empty());
+        }
     }
 
     #[test]

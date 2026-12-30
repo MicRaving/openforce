@@ -20,6 +20,9 @@ key space
 wait 1s
 setup spawn 2013 188 294 1
 setup spawn 1002 188 286 0
+# The target takes the no-clan byte 100 (AI-01-03: no strategy), so it stands on its cell while
+# the spearman walks within reach.
+setup no_ai figure 14
 let u = nearest ally
 print figure.$u
 pan_to cell 188 290

@@ -1,5 +1,7 @@
 # collapse_prev_troll_r60.scn (owner review, borderless fullscreen, the fall is held 20 s) : the large headquarters of a race (with the two buildings it needs) is
 # driven to 1 life and falls to the squad; captures every 0.5 s of each fall (DESTRUCT-01).
+# owner-review: the troll large headquarters' collapse motion
+# no check: its wait_until on rts.fallen_count already fails when nothing falls; the debris motion itself has no probe.
 set covers rts,ui
 set windowmode borderless
 set window 1920 1080

@@ -4,6 +4,7 @@
 #      monument deselected so the fading flag shows alone; repeated three times;
 #   2. a selected figure's waypoint flags: three Shift marks, a flag on each, the reached mark
 #      keeps its flag, the flags go on the last leg.
+# owner-review: the RallyFade ground wave and fading flag; the waypoint flags' look
 set covers render,rts
 set windowmode borderless
 set wallclock on
@@ -32,26 +33,26 @@ wait 2s
 # ---- 1. RallyFade, three times ----
 click monument
 wait 2s
-click rts SetRallyPoint
-wait 1s
-click cell 184 284
+rclick cell 184 284
 wait 0.3s
+# expect: the rally click plays no RallyFade; source: header 1, RTS-01-43
+expect rts.rally_fade_count >= 1
 setup select_hero
 wait 8s
 click monument
 wait 1s
-click rts SetRallyPoint
-wait 1s
-click cell 186 283
+rclick cell 186 283
 wait 0.3s
+# expect: the second rally click plays no RallyFade; source: header 1, RTS-01-43
+expect rts.rally_fade_count >= 1
 setup select_hero
 wait 8s
 click monument
 wait 1s
-click rts SetRallyPoint
-wait 1s
-click cell 183 287
+rclick cell 183 287
 wait 0.3s
+# expect: the third rally click plays no RallyFade; source: header 1, RTS-01-43
+expect rts.rally_fade_count >= 1
 setup select_hero
 wait 8s
 

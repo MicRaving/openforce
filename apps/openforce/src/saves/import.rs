@@ -12,39 +12,87 @@
 //! - the four resistances and three speeds (block words 7..14);
 //! - the ten ability slots, experience, free stat and ability points ([`HeroProgress`]);
 //! - copper, silver and gold as one purse;
-//! - the worn items (item-list kind 2, the position is the equipment slot);
-//! - the carried items of every page the world keeps (kind 1 bag, 8/9 spell pages, the rune page
-//!   0x10), and the memorised spell bar (kind 10) and the spell book (kind 9).
+//! - the item list: the worn items of the avatar and of the companions, the item pages, the spell
+//!   bar, the rune board and the plan board, as [`ImportItem`] rows that the world's item import
+//!   ([`World::import_hero_items`], the engine's `0x1F9F` handler) checks and places.
+//!
+//! A **savegame** picked on the add-on's import panel gives less than the hero owned there: the
+//! engine's reader (0x0058A140, SAVE-01-81) takes the spell book, the worn sets and the rune
+//! board, leaves the bag, the scrolls and the carried runes behind, sets the purse to 500 gold,
+//! caps the experience, gives a fixed plan board and the start map's quest item.
 //!
 //! The head comes with the block (`+0x9F`, the word the figure record carries at `+180`); the
 //! sex does not - no block byte carries it, and only the avatar figure's creation flag 0x800 does
 //! (FIG-STAT-07), so an import from a character save alone starts as the male figure.
-//!
-//! What it does not carry (the format does not hold it, or holds it unread): the sex (see above),
-//! the companions' equipment (kinds 3..6), the rune board (kinds 0x11..0x18) and the plan board
-//! (kinds 0x19..0x26, [`KIND_LIMIT`]), which belong to the campaign progress of the old game.
 
 use std::path::{Path, PathBuf};
 
 use sf_game::avatar::{Archetype, AvatarChoice};
 use sf_game::experience::HeroProgress;
-use sf_game::loot::{Inventory, InventoryEntry};
+use sf_game::heroimport::{kind, ImportItem};
 use sf_game::stats::AttributeId;
 use sf_game::World;
 use sf_save::charsave::{Hero, RawRecord};
 
-/// The item-list kind of the avatar's worn items (the position is the equipment slot).
-const KIND_WORN: u8 = 2;
-/// The item-list kind of the memorised spell scrolls (the spell bar).
-const KIND_MEMORY: u8 = 10;
-/// The item-list kind of the spell book.
-const KIND_SPELLBOOK: u8 = 9;
-/// The highest item-list kind the import takes: the engine's import handler reads the record's
-/// `kind` byte in `1..=0x14` (SAVE-01-18, 0x00628A20). Above it lie the plan board's pages
-/// (`0x19` the scrolls, `0x1A..0x1F` the building plans, `0x20..0x26` the unit plans,
-/// `rts::plans`), which belong to the old game's campaign progress: an imported hero takes no
-/// board (PLAY-01-07/-10 - start mode 3 applies no "Presetting Inventory").
-const KIND_LIMIT: u8 = 0x14;
+/// The experience a hero of an imported savegame keeps at most (0x0058A140).
+const SAVEGAME_XP_CAP: u32 = 350_000;
+/// The purse of an imported savegame's hero, in copper: exactly 500 gold (0x0058A140).
+const SAVEGAME_COPPER: u32 = 500 * 10_000;
+/// The spell book's chunk in the player database (slot 0, page 9).
+const SPELLBOOK_CHUNK: u16 = 0x07D9;
+/// The Phoenix Stone and the Shadow Blade, the add-on's two quest items (PLAY-01-09).
+const PHOENIX_STONE: u16 = 2814;
+const SHADOW_BLADE: u16 = 3764;
+/// The plan board the savegame import gives, whatever the hero had (0x0058A140): the plan scrolls
+/// of each board page in slot order. The six building pages, then the six unit pages.
+const SAVEGAME_PLANS: [(u8, &[u16]); 12] = [
+    (
+        0x1A,
+        &[
+            279, 263, 166, 168, 271, 275, 261, 269, 265, 259, 277, 267, 255, 949, 2928, 257, 249,
+            273, 251, 253, 170, 247,
+        ],
+    ),
+    (
+        0x1B,
+        &[
+            966, 968, 974, 976, 984, 951, 956, 990, 962, 964, 980, 987, 989, 953, 959, 973, 971,
+            961, 955,
+        ],
+    ),
+    (
+        0x1C,
+        &[
+            999, 1007, 1009, 1015, 993, 1002, 1004, 1011, 1013, 2983, 994, 1001, 1017, 997,
+        ],
+    ),
+    (
+        0x1D,
+        &[
+            1027, 1033, 1035, 1039, 2934, 1041, 1047, 1021, 1031, 1029, 1043, 1045, 1019, 1023,
+            1049, 2932, 1025, 1037,
+        ],
+    ),
+    (
+        0x1E,
+        &[
+            1057, 1059, 1063, 1067, 1069, 1051, 1061, 1071, 1065, 1053, 2936, 2938, 1055,
+        ],
+    ),
+    (
+        0x1F,
+        &[
+            1080, 1090, 1094, 1096, 1108, 1074, 1084, 1086, 1082, 1092, 1104, 1106, 1113, 1076,
+            1103, 1101, 1073, 1078, 1088, 1110,
+        ],
+    ),
+    (0x20, &[1271, 1273, 1261, 1263, 1259, 1265, 1269, 1267]),
+    (0x21, &[1285, 1279, 1289, 1275, 1281, 1283, 1287, 1277]),
+    (0x22, &[1333, 1337, 1335, 1323, 1325, 1327, 1331, 1329]),
+    (0x23, &[1299, 1301, 1297, 1291, 1293, 1295, 1303, 1305]),
+    (0x24, &[1339, 1341, 1343, 1345, 1347, 1349, 1351, 1353]),
+    (0x25, &[1319, 1311, 1307, 1317, 1313, 1309, 1321, 1315]),
+];
 
 /// An avatar read from the original game's files.
 #[derive(Clone, Debug)]
@@ -59,31 +107,56 @@ pub struct ImportedAvatar {
     pub abilities: Vec<[u8; 3]>,
     /// The purse in copper.
     pub copper: u32,
-    /// Worn items as `(equipment slot, item id)`.
-    pub worn: Vec<(u8, u16)>,
-    /// The carried items, pages as the original keeps them.
-    pub bag: Inventory,
-    /// The spell scrolls of the memorised spell bar, in order.
-    pub memory: Vec<u16>,
-    /// The scrolls of the spell book.
-    pub spellbook: Vec<u16>,
+    /// The item list, in the file's order ([`ImportItem`]: the row's page, place, item, count).
+    pub items: Vec<ImportItem>,
     /// The file the avatar was read from.
     pub source: PathBuf,
 }
 
 impl ImportedAvatar {
+    #[cfg(test)]
+    /// The rows of one page.
+    pub fn page(&self, page: u8) -> impl Iterator<Item = &ImportItem> {
+        self.items.iter().filter(move |row| row.kind == page)
+    }
+
+    #[cfg(test)]
+    /// The avatar's worn items as `(equipment slot, item id)`.
+    pub fn worn(&self) -> Vec<(u8, u16)> {
+        self.page(kind::WORN)
+            .filter_map(|row| Some((u8::try_from(row.position).ok()?, row.item)))
+            .collect()
+    }
+
+    #[cfg(test)]
+    /// The rows of the item pages (the bag, the scrolls and spells, the runes, the plans).
+    pub fn carried(&self) -> impl Iterator<Item = &ImportItem> {
+        self.items
+            .iter()
+            .filter(|row| sf_game::loot::page_capacity(row.kind) > 0)
+    }
+
     /// A one-line account of what was imported, for the log.
     pub fn summary(&self) -> String {
+        let count = |pages: std::ops::RangeInclusive<u8>| {
+            self.items
+                .iter()
+                .filter(|row| pages.contains(&row.kind))
+                .count()
+        };
         format!(
-            "{} (level {}, xp {}, school {}, {} worn, {} carried, {} spells bar/{} book, {} copper) from {}",
+            "{} (level {}, xp {}, school {}, {} worn, {} in the bag, {} spells bar/{} book, {} on \
+             the rune board, {} plans, {} copper) from {}",
             self.choice.name,
             self.progress.level,
             self.progress.xp,
             self.choice.archetype.school(),
-            self.worn.len(),
-            self.bag.entries.len(),
-            self.memory.len(),
-            self.spellbook.len(),
+            count(kind::WORN..=kind::WORN),
+            count(kind::BAG..=kind::BAG),
+            count(kind::MEMORY..=kind::MEMORY),
+            count(9..=9),
+            count(kind::HEROES..=kind::WORKERS_LAST),
+            count(kind::PLANS..=kind::PLANS_LAST),
             self.copper,
             self.source.display()
         )
@@ -122,48 +195,17 @@ pub fn from_hero(hero: &Hero, items: &[RawRecord], source: &Path) -> ImportedAva
             choice.spec = spec;
         }
     }
-    let mut worn = Vec::new();
-    let mut bag = Inventory::default();
-    let mut memory = Vec::new();
-    let mut spellbook = Vec::new();
-    for record in items {
-        let Some(item) = record.item_id() else {
-            continue;
-        };
-        let kind = record.bytes.first().copied().unwrap_or(0);
-        if kind > KIND_LIMIT {
-            continue;
-        }
-        let position = record.lane(1).unwrap_or(0);
-        let count = record.lane(3).filter(|c| *c != 0).unwrap_or(1);
-        match kind {
-            KIND_WORN => {
-                if let Ok(slot) = u8::try_from(position) {
-                    worn.push((slot, item));
-                }
-            }
-            KIND_MEMORY => memory.push(item),
-            _ => {
-                if sf_gamesave::lootsave::PAGES.iter().any(|t| t.page == kind) {
-                    let taken = bag
-                        .entries
-                        .iter()
-                        .any(|e| e.page == kind && e.slot == position);
-                    if !taken && position < sf_game::loot::page_capacity(kind) {
-                        bag.entries.push(InventoryEntry {
-                            slot: position,
-                            item,
-                            count,
-                            page: kind,
-                        });
-                    }
-                    if kind == KIND_SPELLBOOK {
-                        spellbook.push(item);
-                    }
-                }
-            }
-        }
-    }
+    let items = items
+        .iter()
+        .filter_map(|record| {
+            Some(ImportItem {
+                kind: record.bytes.first().copied()?,
+                position: record.lane(1)?,
+                item: record.item_id().filter(|item| *item != 0)?,
+                count: record.lane(3)?,
+            })
+        })
+        .collect();
     ImportedAvatar {
         choice,
         base_words: hero.base_stats,
@@ -179,10 +221,7 @@ pub fn from_hero(hero: &Hero, items: &[RawRecord], source: &Path) -> ImportedAva
             .saturating_mul(10_000)
             .saturating_add(hero.silver.saturating_mul(100))
             .saturating_add(hero.copper),
-        worn,
-        bag,
-        memory,
-        spellbook,
+        items,
         source: source.to_path_buf(),
     }
 }
@@ -211,102 +250,113 @@ pub fn from_file(path: &Path) -> Option<ImportedAvatar> {
     from_bytes(&std::fs::read(path).ok()?, path)
 }
 
-/// The avatar one **savegame** carries: a character save's hero block, else the map save's player
-/// database (the block of that moment and its bag page).
+/// The avatar one **savegame** carries: a character save's hero block and list, else what the
+/// add-on's import takes of the map save's player database ([`from_database`]). `addon` is the
+/// list's second pass, the `campaign2` folder.
 ///
 /// The add-on's import panel lists the savegames (`0x00A09B70`) and its Accept starts the game
 /// from the picked row (`0x00A097B0` copies that row's save into the start record), so the picked
 /// file alone decides the hero - never a name looked up again among the folders.
-pub fn from_savegame(path: &Path) -> Option<ImportedAvatar> {
+pub fn from_savegame(path: &Path, addon: bool) -> Option<ImportedAvatar> {
     let bytes = std::fs::read(path).ok()?;
     let file = sf_save::SaveFile::parse(&bytes).ok()?;
     if let Some(char_save) = file.char_save() {
         return Some(from_hero(&char_save.hero, &char_save.items, path));
     }
     let db = file.player_db()?;
-    let hero = db.player_main.as_ref()?;
-    from_database(&file, hero, &db, path)
+    from_database(&file, db.player_main.as_ref()?, path, addon)
 }
 
-/// A map save's player database as an avatar: its hero block and the pages of the database the
-/// engine's import reads from the **picked savegame** (`0x0058A140`: the inner `DB.sav` of the
-/// save, then `0x7D9` the spell book, `0x7DA` slots 0..5 the worn items, `0x7DB` the spell
-/// memory and `0x7E3` 1..7 the rune board). `None` for the empty block a database without a
-/// player carries.
+/// Whether a save lies in the first add-on's folder (the import list's second pass).
+fn in_addon_folder(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("campaign2"))
+}
+
+/// What the add-on's import takes of a map save's player database (0x0058A140, SAVE-01-81): the
+/// hero block with the experience capped and a purse of 500 gold; the spell book `0x7D9` slot 0;
+/// the worn sets `0x7DA` 0..5; the avatar's spell bar `0x7DB` slot 0 (the item import has no
+/// place for the companions'); the rune board `0x7E3` 1..7; then the fixed plan board and the
+/// start map's quest item. The bag, the scrolls, the carried runes and the hero's own plans stay
+/// behind. `None` for the empty block a database without a player carries.
 fn from_database(
     save: &sf_save::SaveFile,
     hero: &Hero,
-    db: &sf_save::playerdb::PlayerDb,
     path: &Path,
+    addon: bool,
 ) -> Option<ImportedAvatar> {
+    use sf_gamesave::{herosave, lootsave};
     if hero.name.is_empty() || hero.level == 0 {
         return None;
     }
     let mut imported = from_hero(hero, &[], path);
-    // The pages of the save's player database. `0x7DA`/`0x7DB` slot 0 is the avatar (slot `k`
-    // is the hero of hero slot `k - 1`, HERO-01-10); a page row is `{player, slot, item, ...}`.
-    if let Some(name) = sf_gamesave::lootsave::db_dump_name(save) {
-        if let Ok(container) = save.dump(&name) {
-            let player = sf_gamesave::dbpages::HUMAN_PLAYER;
-            let rows = |chunk: u16, slot: u16| -> Vec<sf_gamesave::lootsave::PageRow> {
-                container
-                    .chunk(chunk, slot)
-                    .and_then(|c| sf_gamesave::lootsave::decode_rows(&c.payload).ok())
-                    .map(|rows| {
-                        rows.into_iter()
-                            .filter(|r| r.player == player && r.item != 0)
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            // The worn items of the avatar.
-            for row in rows(sf_gamesave::herosave::EQUIP_CHUNK, 0) {
-                if let Ok(slot) = u8::try_from(row.slot) {
-                    imported.worn.push((slot, row.item));
-                }
-            }
-            // The memorised spell bar, in slot order.
-            let mut memory: Vec<(u16, u16)> = rows(sf_gamesave::herosave::MEMORY_CHUNK, 0)
-                .into_iter()
-                .map(|r| (r.slot, r.item))
-                .collect();
-            memory.sort_unstable();
-            imported.memory = memory.into_iter().map(|(_, item)| item).collect();
-            // The item pages the character save takes (bag, spell pages, the rune page).
-            for t in sf_gamesave::lootsave::PAGES
-                .iter()
-                .filter(|t| t.page <= 0x10)
-            {
-                for row in rows(t.chunk, t.slot) {
-                    if row.slot < sf_game::loot::page_capacity(t.page) {
-                        imported.bag.entries.push(InventoryEntry {
-                            slot: row.slot,
-                            item: row.item,
-                            count: row.count.max(1),
-                            page: t.page,
-                        });
-                    }
-                    if t.page == KIND_SPELLBOOK {
-                        imported.spellbook.push(row.item);
-                    }
-                }
-            }
-        }
-    }
-    // A database whose container does not expose the pages: its equip-list records still give
-    // the bag (the 11-byte rows the world's own bag reader uses).
-    if imported.bag.entries.is_empty() {
-        for record in &db.records {
-            if let Some(item) = record.item_id() {
-                imported.bag.entries.push(InventoryEntry {
-                    slot: record.slot(),
-                    item,
-                    count: 1,
-                    page: 1,
-                });
-            }
-        }
-    }
+    imported.progress.xp = imported.progress.xp.min(SAVEGAME_XP_CAP);
+    imported.copper = SAVEGAME_COPPER;
+    let container = save.dump(&lootsave::db_dump_name(save)?).ok()?;
+    let page = |chunk: u16, slot: u16, kind: u8| -> Vec<ImportItem> {
+        container
+            .chunk(chunk, slot)
+            .and_then(|c| lootsave::decode_rows(&c.payload).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.player == sf_gamesave::dbpages::HUMAN_PLAYER && r.item != 0)
+            .map(|r| ImportItem {
+                kind,
+                position: r.slot,
+                item: r.item,
+                count: r.count,
+            })
+            .collect()
+    };
+    let book = page(SPELLBOOK_CHUNK, 0, 9);
+    let board = herosave::BOARD_PAGES
+        .iter()
+        .flat_map(|(slot, kind)| page(herosave::BOARD_CHUNK, *slot, *kind));
+    let worn: Vec<ImportItem> = (0u8..6)
+        .flat_map(|character| {
+            page(
+                herosave::EQUIP_CHUNK,
+                u16::from(character),
+                kind::WORN + character,
+            )
+        })
+        // Only a hero of the first add-on who wears the Shadow Blade himself keeps it.
+        .filter(|row| row.item != SHADOW_BLADE || (addon && row.kind == kind::WORN))
+        .collect();
+    // The quest item of the start map: the Phoenix Stone, on the quest item page, for a hero of the
+    // base campaign; the Shadow Blade, in the bag, for one of the first add-on who does not wear it.
+    let quest_item = if !addon {
+        Some((kind::LAST, PHOENIX_STONE))
+    } else {
+        let worn = worn.iter().any(|row| row.item == SHADOW_BLADE);
+        (!worn).then_some((kind::BAG, SHADOW_BLADE))
+    };
+    let plans = SAVEGAME_PLANS.iter().flat_map(|(kind, scrolls)| {
+        (0u16..).zip(*scrolls).map(|(position, item)| ImportItem {
+            kind: *kind,
+            position,
+            item: *item,
+            count: 1,
+        })
+    });
+    // The order the start sends the pages in (0x00589120): the bag, the book, the rune board, the
+    // worn sets (a companion's need his hero record), the spell bar, the plans, the quest items
+    // (these first here; no other row depends on them).
+    imported.items = quest_item
+        .map(|(kind, item)| ImportItem {
+            kind,
+            position: 0,
+            item,
+            count: 1,
+        })
+        .into_iter()
+        .chain(book)
+        .chain(board)
+        .chain(worn)
+        .chain(page(herosave::MEMORY_CHUNK, 0, kind::MEMORY))
+        .chain(plans)
+        .collect();
     Some(imported)
 }
 
@@ -366,7 +416,9 @@ pub fn find(dirs: &[PathBuf], name: &str) -> Option<ImportedAvatar> {
                         continue;
                     };
                     if fallback.as_ref().is_none_or(|(l, _)| hero.level > *l) {
-                        if let Some(imported) = from_database(&file, hero, &db, &path) {
+                        if let Some(imported) =
+                            from_database(&file, hero, &path, in_addon_folder(&path))
+                        {
                             fallback = Some((hero.level, imported));
                         }
                     }
@@ -377,8 +429,11 @@ pub fn find(dirs: &[PathBuf], name: &str) -> Option<ImportedAvatar> {
     best.map(|(_, _, a)| a).or_else(|| fallback.map(|(_, a)| a))
 }
 
-/// Put an imported avatar into a new world: the sheet, the worn items, the purse, the bag, the
-/// experience, the ability slots and the spell memory. `hero` is the figure `choose_hero` made.
+/// Put an imported avatar into a new world: the sheet, the purse, the experience and the ability
+/// slots, then the item list through the engine's item import ([`World::import_hero_items`]): the
+/// worn items, the item pages, the spell bar, the rune board with its companions and the plan
+/// board. `hero` is the figure `choose_hero` made. The world needs its item tables and, for the
+/// rune board, its hero tables.
 pub fn apply(
     world: &mut World,
     hero: u16,
@@ -388,7 +443,8 @@ pub fn apply(
     let owner = world
         .figure(hero)
         .map_or(sf_game::avatar::HERO_OWNER, |f| f.owner);
-    // The sheet: all 14 base words, then the worn items replace the starter kit's.
+    // The sheet: all 14 base words and the level. The item import's equip check reads the level
+    // and the abilities.
     if let Some(figure) = world.figure_mut(hero) {
         let blocks = [
             AttributeId::Agility,
@@ -410,40 +466,29 @@ pub fn apply(
             figure.stats.get_mut(id).base = word;
         }
         figure.level = carry.progress.level.max(1);
-        if let Some(units) = units {
-            let slots = u8::try_from(figure.equipment.len()).unwrap_or(16);
-            for slot in 0..slots {
-                let item = carry
-                    .worn
-                    .iter()
-                    .find(|(s, _)| *s == slot)
-                    .map_or(0, |(_, i)| *i);
-                units.equip(figure, slot, item);
-            }
-        }
     }
     world.loot.set_copper(owner, carry.copper);
     world.xp.set_hero(owner, carry.progress);
     if !carry.abilities.is_empty() {
         world.xp.set_abilities(owner, carry.abilities.clone());
     }
-    if !carry.bag.entries.is_empty() {
-        world.loot.set_inventory(owner, carry.bag.clone());
+    // An imported start applies no starter kit (start mode 3, PLAY-01-07/-10): the pages hold
+    // what the list brings and nothing else.
+    world
+        .loot
+        .set_inventory(owner, sf_game::loot::Inventory::default());
+    let taken = world.import_hero_items(owner, &carry.items);
+    if let (Some(units), Some(figure)) = (units, world.figure_mut(hero)) {
+        for (slot, item) in (0u8..).zip(taken.worn) {
+            units.equip(figure, slot, item);
+        }
     }
-    // The spell book and the bar: known scrolls, then the memorised ones in their places.
-    let none = sf_game::items::ItemCatalog::default();
-    let rules = units.map_or(&none, |u| u.item_rules());
-    for scroll in carry.spellbook.iter().chain(&carry.memory) {
-        world.give_spell_item(owner, *scroll, rules);
+    if let Some(worn) = world.figure(hero).map(|f| f.equipment) {
+        world.heroes.equipment.insert((owner, 0), worn);
     }
-    // The bar is the save's, empty included: an imported hero is start mode 3, whose start applies
-    // no "Presetting Inventory" and teaches no school kit (PLAY-01-07/-10), so the world must not
-    // fall back to the school's spells for a save the player carried no scrolls out of.
-    let mut memory = [0u16; sf_game::spellmemory::MEMORY_SLOTS];
-    for (cell, item) in memory.iter_mut().zip(&carry.memory) {
-        *cell = *item;
-    }
-    world.set_spell_memory(owner, 0, Some(hero), memory);
+    // The bar is the list's, empty included: the world must not fall back to the school's spells
+    // for a hero who carried no spells.
+    world.set_spell_memory(owner, 0, Some(hero), taken.memory);
 }
 
 #[cfg(test)]
@@ -492,10 +537,12 @@ mod tests {
             record(9, 0, 3207, 1),
             record(10, 0, 3207, 1),
             record(1, 1, 0, 0),
-            // The plan board's pages (`rts::plans`): kinds above the import handler's 0x14
-            // (SAVE-01-18) belong to the old game's campaign progress and are not carried.
+            // The plan board, the rune board and a companion's worn item are in the list too.
             record(0x1A, 3, 280, 1),
-            record(0x26, 8, 7239, 1),
+            record(0x12, 0, 796, 1),
+            record(3, 2, 4080, 1),
+            // The empty cursor record of the shipped files (kind 0x18).
+            record(0x18, 0, 0, 0),
         ];
         let got = from_hero(&hero, &items, Path::new("x.sav"));
         assert_eq!(got.choice.name, "Grargan");
@@ -506,23 +553,18 @@ mod tests {
         assert_eq!(got.choice.stats[0], 30);
         assert_eq!(got.progress.xp, 12_345);
         assert_eq!(got.copper, 2 * 10_000 + 3 * 100 + 50);
-        assert_eq!(got.worn, vec![(1, 684), (2, 578)]);
-        // The bag page keeps its two items at their positions; the empty record is dropped.
-        let bag: Vec<_> = got
-            .bag
-            .entries
-            .iter()
-            .filter(|e| e.page == 1)
-            .map(|e| (e.slot, e.item))
-            .collect();
-        assert_eq!(bag, vec![(0, 4432), (3, 3662)]);
-        assert_eq!(got.spellbook, vec![3207]);
-        assert_eq!(got.memory, vec![3207]);
-        assert!(
-            got.bag.entries.iter().all(|e| e.page <= 0x14),
-            "the plan board's pages are not carried: {:?}",
-            got.bag.entries
-        );
+        assert_eq!(got.worn(), vec![(1, 684), (2, 578)]);
+        // The bag page keeps its two items at their positions; the empty records are dropped.
+        let page = |kind| -> Vec<(u16, u16)> {
+            got.page(kind).map(|row| (row.position, row.item)).collect()
+        };
+        assert_eq!(page(1), [(0, 4432), (3, 3662)]);
+        assert_eq!(page(9), [(0, 3207)]);
+        assert_eq!(page(10), [(0, 3207)]);
+        assert_eq!(page(0x1A), [(3, 280)]);
+        assert_eq!(page(0x12), [(0, 796)]);
+        assert_eq!(page(3), [(2, 4080)]);
+        assert!(page(0x18).is_empty());
     }
 
     /// The shipped level-43 character save keeps its level, experience, worn items and bag.
@@ -545,9 +587,9 @@ mod tests {
             Some(&[7, 0, 18]),
             "every school is kept"
         );
-        assert!(got.worn.len() >= 5, "worn: {:?}", got.worn);
-        assert!(got.bag.entries.iter().filter(|e| e.page == 1).count() > 200);
-        assert!(!got.memory.is_empty() || !got.spellbook.is_empty());
+        assert!(got.worn().len() >= 5, "worn: {:?}", got.worn());
+        assert!(got.page(1).count() > 200);
+        assert!(got.page(9).next().is_some());
         assert_ne!(got.choice, AvatarChoice::default());
     }
 
@@ -576,6 +618,9 @@ mod tests {
         let mut world = crate::saves::load_save(&save, &catalogs, std::slice::from_ref(&install))
             .unwrap()
             .world;
+        // The item import checks every row against the tables; the shell gives a loaded world them.
+        world.loot.catalog = catalogs.loot.clone();
+        world.heroes.catalog = catalogs.heroes.clone();
         let figure = catalogs
             .new_avatar(&carry.choice, sf_game::Cell::new(10, 10))
             .unwrap();
@@ -584,7 +629,7 @@ mod tests {
         let figure = world.figure(hero).unwrap();
         assert_eq!(figure.level, 43);
         assert_eq!(world.xp.hero(figure.owner).map(|p| p.xp), Some(1_404_262));
-        for (slot, item) in &carry.worn {
+        for (slot, item) in &carry.worn() {
             assert_eq!(figure.equipment[usize::from(*slot)], *item, "slot {slot}");
         }
         assert_eq!(
@@ -593,7 +638,7 @@ mod tests {
             "the purse is the save's"
         );
         let bag = world.loot.inventory(figure.owner).unwrap();
-        assert_eq!(bag.entries.len(), carry.bag.entries.len());
+        assert_eq!(bag.entries.len(), carry.carried().count());
         assert!(world.has_spell_memory(figure.owner, 0));
     }
 

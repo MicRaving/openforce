@@ -33,6 +33,8 @@ serde_json = "1"
 sf-io = { path = "../sf-io" }
 # The grid test compares with the cell array a save holds (dev-only: sf-save is layer 3 too).
 sf-save = { path = "../sf-save" }
+# The midnight round trip over the players' chunk 0x15 (dev-only, same layer).
+sf-gamesave = { path = "../sf-gamesave" }
 
 [[test]]
 name = "all"

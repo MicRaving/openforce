@@ -118,6 +118,9 @@ impl AutoPlayer {
         if let Some(f) = world.figure(avatar) {
             if f.has_flag(sf_game::figure::figure_flags::DEAD) {
                 world.request_respawn(f.owner);
+            } else if f.has_flag(sf_game::figure::figure_flags::RESERVED_ONLY) {
+                // It waits inside its bindstone (CAMPAIGN-01-16c): nothing to decide yet.
+                return;
             }
         }
         if *quests != self.last_quests {

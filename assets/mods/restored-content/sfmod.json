@@ -1,10 +1,10 @@
 {
   "id": "restored-content",
   "name": "Restored original content",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "author": "OpenForce",
   "licence": "GPL-3.0-or-later",
-  "description": "Switches on parts of the original game that its own data and scripts leave unreachable: ten separate options, all off by default (fixed flags, story gaps, quests, dwarf traders, the versus maps for one player, and scrolls, unique items and hero runes at the merchants). With every option off the game is the original byte for byte. See docs/MODS.md 4a.",
+  "description": "Switches on parts of the original game that its own data and scripts leave unreachable: twelve separate options, all off by default (fixed flags, story gaps, quests, dwarf traders, the versus maps for one player, scrolls, unique items and hero runes at the merchants, lost quest rewards, and the last quests closed at the ending). With every option off the game is the original byte for byte. See docs/MODS.md 4a.",
   "options": [
     {
       "key": "fixed-flags",
@@ -75,6 +75,20 @@
       "description": "Scrolls of cut spells, unique items and hero runes at the merchants (new game; restart needed)",
       "kind": "bool",
       "default": 0
+    },
+    {
+      "key": "lost-rewards",
+      "label": "Lost quest rewards",
+      "description": "Pays the 19 quest rewards whose reward flags the shipped scripts misspell (a trailing space on Blazing Stones, one wrong letter on Whisper, Mulandir, Farlorn's Hope and Sharrowdale), once each, exactly as the game's own reward table defines them",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "quest-book",
+      "label": "Last quests closed at the ending",
+      "description": "Marks the campaign's last quests (The Final Battle, In the Shadow of the Phoenix and their open steps) as solved at the ending, which the shipped scripts leave open in the quest book",
+      "kind": "bool",
+      "default": 0
     }
   ],
   "overlays": [
@@ -133,6 +147,36 @@
       "option": "skerg-path",
       "platform": 207,
       "script": "script/p207/restore_skerg_path.lua"
+    },
+    {
+      "option": "lost-rewards",
+      "platform": 16,
+      "script": "script/p16/restore_rewards.lua"
+    },
+    {
+      "option": "lost-rewards",
+      "platform": 19,
+      "script": "script/p19/restore_rewards.lua"
+    },
+    {
+      "option": "lost-rewards",
+      "platform": 21,
+      "script": "script/p21/restore_rewards.lua"
+    },
+    {
+      "option": "lost-rewards",
+      "platform": 32,
+      "script": "script/p32/restore_rewards.lua"
+    },
+    {
+      "option": "lost-rewards",
+      "platform": 208,
+      "script": "script/p208/restore_rewards.lua"
+    },
+    {
+      "option": "quest-book",
+      "platform": 213,
+      "script": "script/p213/restore_finale.lua"
     }
   ]
 }

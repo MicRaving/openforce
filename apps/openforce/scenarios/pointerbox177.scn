@@ -1,0 +1,58 @@
+# pointerbox177: the state words of the pointer's box come from the install's text table in the
+# text language (UI-01-44): a German game says "Lebenspunkte", "Anzahl Arbeiter", "Im Aufbau" and
+# "Menge", never the English words.
+set covers ui,rts
+set config apps/openforce/scenarios/fixtures/german.cfg.txt
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+set daylight on
+set hour 12
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+
+# A finished sawmill (it takes workers).
+setup building 5 200 288 complete
+setup hero_at 205 294
+key space
+wait 1s
+pan_to building 5
+wait 1s
+move building_body 5
+wait 1s
+print ui.world_tip_body
+expect rts.hover_label != null
+expect ui.world_tip == ""
+expect ui.world_tip_body contains "Lebenspunkte: "
+expect ui.world_tip_body contains "Anzahl Arbeiter: "
+capture building_box
+
+# A site nobody has built on yet.
+setup building 1 218 288
+wait 5f
+pan_to cell 218 288
+wait 1s
+move cell 218 288
+wait 1s
+print ui.world_tip_body
+expect ui.world_tip_body contains "Im Aufbau: "
+capture site_box
+
+# A stone deposit.
+setup deposit 256 212 296 50
+pan_to cell 212 296
+wait 1s
+move cell 212 296
+wait 1s
+print ui.world_tip_body
+expect ui.world_tip_body contains "Menge: 50"
+capture deposit_box

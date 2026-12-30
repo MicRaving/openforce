@@ -27,6 +27,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod audio_extra;
 mod browser;
 mod cli;
 mod copy;
@@ -46,9 +47,11 @@ mod pack;
 mod packs;
 mod platform;
 mod queue;
+mod repo;
 mod resources_stage;
 mod sources;
 mod speech;
+mod steampacks;
 mod timing;
 mod tools;
 mod update;
@@ -166,6 +169,13 @@ fn main() -> ExitCode {
             .or_else(sf_install::exe_dir)
             .unwrap_or_default();
         let updates = options.updates.clone().unwrap_or_else(|| location.clone());
+        // A program update replaces the programs only: the extra recordings the new setup carries
+        // reach the game folder here, before the network is asked (heard from the next start).
+        match audio_extra::refresh(&updates) {
+            Ok(Some(line)) => eprintln!("{line}"),
+            Ok(None) => {}
+            Err(e) => eprintln!("extra recordings not written: {e}"),
+        }
         let installed = env!("CARGO_PKG_VERSION");
         let feed = update::feed(options.feed.as_deref());
         let now = sf_install::unix_now();
@@ -196,6 +206,59 @@ fn main() -> ExitCode {
         // The detached helper: wait for the game (and every program of the install), then apply.
         return apply_pending_and_exit(&options);
     }
+    if options.plan_only {
+        // The handover roundtrip test's headless path: the same plan code the page runs,
+        // printed and closed.
+        let location = options
+            .location
+            .clone()
+            .or_else(sf_install::exe_dir)
+            .unwrap_or_default();
+        let Some(path) = &options.mods_handover else {
+            eprintln!("openforce-setup: --plan-only needs --mods-handover PATH");
+            return ExitCode::from(2);
+        };
+        return match repo::handover::print_plan(&location, path) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("openforce-setup: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if options.apply_mods {
+        // The Restart now helper: wait for the game, recover, apply the stored plan and start
+        // the game again (into the join when a handover asked for one).
+        let location = options
+            .location
+            .clone()
+            .or_else(sf_install::exe_dir)
+            .unwrap_or_default();
+        let join = repo::handover::return_address(&location);
+        return match repo::apply::wait_then_apply(
+            &location,
+            options.wait_pid,
+            std::time::Duration::from_secs(24 * 60 * 60),
+        ) {
+            Ok(line) => {
+                println!("{line}");
+                match repo::apply::relaunch(&location, join.as_deref()) {
+                    Ok(started) => println!("{started}"),
+                    Err(e) => eprintln!("{e}"),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("mod changes not applied: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if options.list {
         app::list_installs();
         return ExitCode::SUCCESS;
@@ -212,6 +275,20 @@ fn main() -> ExitCode {
         return match app::write_pack_stamp(pack, &options) {
             Ok(path) => {
                 println!("wrote {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("openforce-setup: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(pack) = &options.pack_split {
+        return match app::split_pack(pack) {
+            Ok(parts) => {
+                for part in parts {
+                    println!("wrote {}", part.display());
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {

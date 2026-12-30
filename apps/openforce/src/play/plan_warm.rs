@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::Instant;
 
+use sf_render::buildup::plan::BuildPlan;
+use sf_render::buildup::CutJob;
 use sf_render::objects::{prepare_building, ObjectLibrary, PreparedBuilding};
 
 use super::Game;
@@ -25,11 +27,15 @@ const PACE_TICKS: u64 = 2;
 /// monument, a learned scroll, a first worker of another race).
 const LOOK_TICKS: u64 = 10;
 
+/// Threads that cut the kinds of a loaded map's sites.
+const CUTTERS: usize = 4;
+
 /// What the worker sends.
 enum Warmed {
     /// The object and building libraries, when the game had not read them yet.
     Library(Box<ObjectLibrary>),
-    Building(Box<PreparedBuilding>),
+    /// A kind's drawables and, with the parts look on (DESTRUCT-01-BUILDUP), its cut.
+    Building(Box<PreparedBuilding>, Option<Box<BuildPlan>>),
 }
 
 /// The warm-up's state.
@@ -45,6 +51,8 @@ pub(crate) struct PlanWarm {
     run: Option<(Instant, u64, usize)>,
     /// The longest merge of the run, ms.
     worst_merge: f64,
+    /// The cuts asked for by sites, while they run: kind, body mesh, plan.
+    cuts: Vec<Receiver<(u8, usize, Option<BuildPlan>)>>,
 }
 
 /// The order the plans are prepared in: board by board as given (the likeliest first), inside a
@@ -89,7 +97,7 @@ impl Game {
             .iter()
             .map(|(kind, def)| (*kind, def.requires))
             .collect();
-        let mut order = warm_order(&boards, |kind| {
+        let order = warm_order(&boards, |kind| {
             let cost = catalog
                 .buildings
                 .get(&kind)
@@ -97,8 +105,84 @@ impl Game {
             (sf_ui::buildmenu::tier_of(kind, &requires), cost)
         });
         let c = &self.rts.construction;
-        order.retain(|k| !c.warm.asked.contains(k) && !self.rts.preview.nodes.contains_key(k));
-        order
+        let known = |k: &u8| c.warm.asked.contains(k) || self.rts.preview.nodes.contains_key(k);
+        order.into_iter().filter(|k| !known(k)).collect()
+    }
+
+    /// Cut the kinds of the sites nobody prepared (another player's, a save's half built ones,
+    /// DESTRUCT-01-BUILDUP). In play a worker does it, some tenths of a second in which the site
+    /// rises as in the original; behind the loading screen (`now`) and on a scenario's fixed clock
+    /// the caller waits.
+    pub(super) fn cut_wanted_parts(&mut self, now: bool) {
+        let now = now || sf_render::frame_tick_budget() > 0;
+        let wanted = self.live.buildup.take_wanted();
+        if !wanted.is_empty() {
+            let c = &self.rts.construction;
+            let jobs: Vec<CutJob> = wanted
+                .into_iter()
+                .map(|j| {
+                    let model = c.cache.known_anim_model(j.kind());
+                    j.with_model(model)
+                })
+                .collect();
+            let (send, results) = std::sync::mpsc::channel();
+            let mut shares: [Vec<CutJob>; CUTTERS] = Default::default();
+            for (i, job) in jobs.into_iter().enumerate() {
+                if let Some(share) = shares.get_mut(i % CUTTERS) {
+                    share.push(job);
+                }
+            }
+            for share in shares.into_iter().filter(|s| !s.is_empty()) {
+                let send = send.clone();
+                let art = self.figure_art().map(|art| art.detached());
+                let work = move || {
+                    for job in share {
+                        let cut = job.run(art.as_ref());
+                        // Nobody listens any more: another map.
+                        if send.send((job.kind(), job.body(), cut)).is_err() {
+                            return;
+                        }
+                    }
+                };
+                // Without a thread the kinds rise as in the original.
+                let _ = std::thread::Builder::new()
+                    .name("parts-cut".into())
+                    .spawn(work);
+            }
+            self.rts.construction.warm.cuts.push(results);
+        }
+        let clock = sf_render::buildup::sim_seconds(self.world.tick, 0.0);
+        let mut waiting = Vec::new();
+        for results in std::mem::take(&mut self.rts.construction.warm.cuts) {
+            loop {
+                let got = if now {
+                    results.recv().map_err(|_| TryRecvError::Disconnected)
+                } else {
+                    results.try_recv()
+                };
+                match got {
+                    Ok((kind, body, cut)) => {
+                        let live = &mut self.live;
+                        if live.buildup.adopt(
+                            &mut live.scene,
+                            &mut live.base_transforms,
+                            kind,
+                            cut,
+                            Some(body),
+                            clock,
+                        ) {
+                            self.scene_changed = Some(self.sim_tick());
+                        }
+                    }
+                    Err(TryRecvError::Empty) => {
+                        waiting.push(results);
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        self.rts.construction.warm.cuts = waiting;
     }
 
     /// Start a worker for `kinds`.
@@ -131,7 +215,11 @@ impl Game {
                 for kind in kinds {
                     let prepared = prepare_building(&art, &library, kind);
                     // The game is gone (another map): stop.
-                    if send.send(Warmed::Building(Box::new(prepared))).is_err() {
+                    let cut = sf_render::buildup::parts()
+                        .then(|| sf_render::buildup::plan_of(&prepared, &art).map(Box::new))
+                        .flatten();
+                    let warmed = Warmed::Building(Box::new(prepared), cut);
+                    if send.send(warmed).is_err() {
                         return;
                     }
                 }
@@ -172,8 +260,8 @@ impl Game {
             Ok(Warmed::Library(library)) => {
                 self.rts.construction.library.get_or_insert(*library);
             }
-            Ok(Warmed::Building(prepared)) => {
-                self.merge_prepared_plan(*prepared);
+            Ok(Warmed::Building(prepared, cut)) => {
+                self.merge_prepared_plan(*prepared, cut.map(|c| *c));
                 self.rts.construction.warm.next = tick + PACE_TICKS;
             }
             Err(TryRecvError::Empty) => {}
@@ -196,7 +284,7 @@ impl Game {
 
     /// Take one prepared kind into the scene: its drawables, its preview mesh unless a click
     /// made the preview meanwhile, and the ask for its portrait.
-    fn merge_prepared_plan(&mut self, prepared: PreparedBuilding) {
+    fn merge_prepared_plan(&mut self, prepared: PreparedBuilding, cut: Option<BuildPlan>) {
         let began = Instant::now();
         let kind = prepared.kind();
         let preview = !self.rts.preview.nodes.contains_key(&kind);
@@ -204,6 +292,18 @@ impl Game {
         let c = &mut self.rts.construction;
         if let Some(mesh) = c.cache.adopt(&mut self.live.scene, prepared, preview) {
             c.previews.insert(kind, mesh);
+        }
+        let body = c.cache.body_mesh(kind);
+        let clock = sf_render::buildup::sim_seconds(self.world.tick, 0.0);
+        if cut.is_some() {
+            self.live.buildup.adopt(
+                &mut self.live.scene,
+                &mut self.live.base_transforms,
+                kind,
+                cut,
+                body,
+                clock,
+            );
         }
         // The renderer takes the new meshes with its next hand-over. A hand-over already
         // waiting keeps its tick, so the merges cannot hold it back.

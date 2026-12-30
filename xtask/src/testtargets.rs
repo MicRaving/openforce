@@ -60,6 +60,10 @@ pub const OWN_BINARY: &[(&str, &str)] = &[
         "sets the process-wide HD switch and face-head provider",
     ),
     (
+        "crates/sf-render/tests/face_head_rest.rs",
+        "sets the process-wide HD switch and face-head provider",
+    ),
+    (
         "crates/sf-render/tests/face_head_seam.rs",
         "sets the process-wide HD switch and face-head provider",
     ),

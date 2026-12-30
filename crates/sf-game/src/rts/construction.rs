@@ -634,22 +634,49 @@ impl World {
 
     /// Send workers to build (or finish) a building: job 17 to a cell beside it, one each
     /// [trace T-001: tick 9595, walk_to spread around the site, flags `0x420`].
+    ///
+    /// On a finished building the same order is a repair ([`World::order_repair`]).
     pub fn order_build(&mut self, workers: &[u16], building: u16) {
-        self.send_builders(workers, building);
+        if self
+            .rts
+            .records
+            .get(&building)
+            .is_some_and(|r| r.is_complete())
+        {
+            self.order_repair(workers, building);
+        } else {
+            self.send_builders(workers, building);
+        }
+    }
+
+    /// Whether a finished building has lost life and can be repaired (0x006C7500).
+    pub fn needs_repair(&self, building: u16) -> bool {
+        self.rts
+            .records
+            .get(&building)
+            .is_some_and(|r| r.is_complete() && r.health > 0 && r.health < r.life_current_max)
     }
 
     /// Send workers to repair a damaged building: the same walk and strokes as a build order
     /// (0x006F9CB3's validator takes a damaged own building without a free work place, and
     /// 0x006E4020 repairs with job 18; the manual's "Repair Buildings").
     pub fn order_repair(&mut self, workers: &[u16], building: u16) {
-        let damaged = self
-            .rts
-            .records
-            .get(&building)
-            .is_some_and(|r| r.is_complete() && r.health < r.life_current_max);
-        if damaged {
-            self.send_builders(workers, building);
+        if !self.needs_repair(building) {
+            return;
         }
+        // The validator (0x006F9CB3, RTS-01-35): the worker's own race and player.
+        let Some((owner, race)) = self.rts.records.get(&building).map(|r| (r.owner, r.race)) else {
+            return;
+        };
+        let crew: Vec<u16> = workers
+            .iter()
+            .copied()
+            .filter(|&w| {
+                self.figure(w)
+                    .is_some_and(|f| f.owner == owner && (race == 0 || f.race == race))
+            })
+            .collect();
+        self.send_builders(&crew, building);
     }
 
     /// The builders of a site now: the figures attached to it that walk to build or build
@@ -716,8 +743,15 @@ impl World {
             if !self.is_worker(w) {
                 continue;
             }
+            // A site with no free entry in the worker's sector takes no more builders
+            // (0x006E4240 gives up): the worker keeps what it does.
+            if self.has_entries(building)
+                && self.nearest_entry_cell(building, w, false) == Some(None)
+            {
+                continue;
+            }
             let dwell = self.leave_through_door(w);
-            let Some(spot) = self.free_spot_near(w, building, &taken) else {
+            let Some(spot) = self.builder_place(w, building, &taken) else {
                 continue;
             };
             taken.push(spot);
@@ -780,8 +814,36 @@ impl World {
             walk_to: (to.x, to.y),
         };
         f.route = None;
-        f.continuing_goto = None;
         f.path_code = crate::direction::PathCode::default();
+    }
+
+    /// Whether the building has a known, non-empty list of entry cells.
+    fn has_entries(&self, building: u16) -> bool {
+        self.building_entry_cells(building)
+            .is_some_and(|e| !e.is_empty())
+    }
+
+    /// The place a builder walks to (0x006E4240): the nearest free entry cell of the building,
+    /// claimed for it, so a crew spreads around the footprint and each one stands against it. An
+    /// entry the worker held there before is given back first. Without entry cells (a fixture
+    /// with no footprints, a mod's kind with no outline; `site_crew` falls back alike) any free cell
+    /// beside the anchor serves.
+    fn builder_place(&mut self, worker: u16, building: u16, taken: &[Cell]) -> Option<Cell> {
+        let held: Vec<(u16, u16, u16)> = self
+            .rts
+            .entry_claims
+            .iter()
+            .filter(|((b, _, _), f)| *b == building && **f == worker)
+            .map(|(k, _)| *k)
+            .collect();
+        for (b, x, y) in held {
+            self.rts.clear_entry_claim(b, x, y);
+        }
+        if self.has_entries(building) {
+            self.claim_entry(building, worker)
+        } else {
+            self.free_spot_near(worker, building, taken)
+        }
     }
 
     /// A free walkable cell by a building for one worker, skipping the ones others took.
@@ -839,6 +901,12 @@ impl World {
             0,
             1,
         );
+        // The arrival turns the builder to the building's cell (0x007693A0, job 17's arm).
+        if let Some(anchor) = self.buildings.get(building).map(|b| b.cell) {
+            if let Some(f) = self.figure_mut(index).filter(|_| anchor != at) {
+                crate::handlers::face(f, anchor);
+            }
+        }
         self.next_stroke(index);
     }
 
@@ -1020,7 +1088,7 @@ impl World {
         if room {
             self.employ(index, building);
         } else {
-            let body = self.figure(index).map_or(0, |f| self.engine_race(f.race));
+            let body = self.figure(index).and_then(|f| self.worker_body(f.race));
             if let Some(f) = self.figure_mut(index) {
                 f.building = 0;
                 crate::rts::workers::dress_worker(f, body, false);

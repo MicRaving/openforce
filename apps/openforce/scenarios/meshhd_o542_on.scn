@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# meshhd_o542_on: O5-42 review - six figure kinds close up (face camera), HD models on. Needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+# meshhd_o542_on: O5-42 review - six figure kinds close up (face camera), HD models on. Needs OPENFORCE_GAMEDATA with models_hd; active goldens: b_female, c_dwarf, d_orc; a_hero_male, e_troll, f_golem pending (camera defects).
 set hdmodels on
 set covers render
 set window 1600 900

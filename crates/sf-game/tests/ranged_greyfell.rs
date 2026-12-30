@@ -98,6 +98,16 @@ fn the_hero_with_a_bow_shoots_from_the_edge_of_its_reach() {
         assert!(h.shoots, "the hunters' bow gives the hero a shot");
         assert_eq!((h.ranged.min_range, h.ranged.max_range), (2, 10));
     }
+    // The wolf's other enemies about leave: it hates everyone it notices alike, and between two
+    // the score's random factor decides (0x0075C5C1), so it might run at one of them instead.
+    let rivals: Vec<u16> = world
+        .figures()
+        .filter(|(i, f)| *i != hero && *i != prey && world.enemies(world.figure(prey).unwrap(), f))
+        .map(|(i, _)| i)
+        .collect();
+    for rival in rivals {
+        world.vanish(rival);
+    }
     world.order_attack(hero, prey);
     let mut planner = GridPlanner;
     let mut shots = Vec::new();

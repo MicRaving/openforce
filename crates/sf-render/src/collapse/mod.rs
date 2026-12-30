@@ -122,6 +122,12 @@ struct Instance {
     current: Vec<Vertex>,
     /// Per piece: its sleeping pose is in current.
     piece_done: Vec<bool>,
+    template: std::sync::Arc<pieces::TemplatePieces>,
+    piece_verts: std::sync::Arc<Vec<Vec<u32>>>,
+    /// The pieces from this one on are not there: a site destroyed half built (DESTRUCT-01-BUILDUP).
+    standing: usize,
+    /// The mesh is [`crate::buildup`]'s and goes back there.
+    lent: bool,
 }
 
 /// The collapse pass of a live scene: templates per kind, the active instances, and which
@@ -131,6 +137,8 @@ pub struct CollapseFx {
     kinds: BTreeMap<u8, Option<KindPieces>>,
     active: Vec<Instance>,
     seen: BTreeSet<u16>,
+    /// Meshes of half built sites the collapse is done with: `(kind, mesh, node)`.
+    returned: Vec<(u8, usize, usize)>,
     bench: BenchStats,
 }
 
@@ -411,6 +419,14 @@ impl CollapseFx {
         true
     }
 
+    /// `(building, node, where it stood)` of every debris, for the fog of war.
+    pub fn nodes(&self) -> impl Iterator<Item = (u16, usize, Vec3)> + '_ {
+        self.active.iter().map(|i| {
+            let [x, y, z, _] = i.base.0[3];
+            (i.id, i.node, Vec3::new(x, y, z))
+        })
+    }
+
     /// Whether the debris of this building is on show: its body may hide (the app asks).
     pub fn drawn(&self, id: u16) -> bool {
         self.active.iter().any(|i| i.id == id && i.shown)
@@ -456,6 +472,7 @@ impl CollapseFx {
             return false;
         };
         let template = kind_pieces.template.clone();
+        let piece_verts = kind_pieces.piece_verts.clone();
         let bind = kind_pieces.bind.clone();
         let materials = kind_pieces.materials.clone();
         let textures = kind_pieces.textures.clone();
@@ -490,50 +507,7 @@ impl CollapseFx {
                 )
             }
         };
-        // The bodies: one per piece, at the piece's own place, with a seeded shove.
-        let centre = template
-            .piece_centroids
-            .iter()
-            .fold(Vec3::new(0.0, 0.0, 0.0), |s, c| {
-                s + base.transform_point(*c)
-            })
-            .scale(1.0 / template.piece_centroids.len().max(1) as f32);
-        let mut rng = Rng::new(fnv(0x9E37_79B9_7F4A_7C15, &[spawn.id as u8, spawn.kind]));
-        let mut solver = solver::Solver::default();
-        for (p, centroid) in template.piece_centroids.iter().enumerate() {
-            let centroid_w = base.transform_point(*centroid);
-            let corners_src = template.piece_corners[p];
-            let corners = corners_src.map(|c| base.transform_vector(c));
-            let bounds = Vec3::new(
-                2.0 * corners_src[1].x.abs(),
-                2.0 * corners_src[1].y.abs(),
-                2.0 * corners_src[1].z.abs(),
-            );
-            let mut body = solver::Body::new(p as u16, centroid_w, corners, bounds);
-            // The shove: outward from the building's heart, a little up, a tumble. Smaller
-            // pieces fly further; the seed is the building, so captures repeat.
-            let outward = centroid_w - centre;
-            let mut dir = Vec3::new(outward.x, 0.0, outward.z);
-            let len = dir.length();
-            dir = if len > 1e-4 {
-                dir.scale(1.0 / len)
-            } else {
-                let a = rng.unit() * std::f32::consts::TAU;
-                Vec3::new(a.cos(), 0.0, a.sin())
-            };
-            let size = bounds.x.max(bounds.y).max(bounds.z);
-            // A building bursts apart: the push is strong (a few units a second) and fades
-            // with the piece's size, so the walls lean out and the planks fly.
-            let push = (2.0 + 3.0 * rng.unit()) / (1.0 + 0.12 * size);
-            body.vel = Vec3::new(dir.x * push, 1.5 + rng.unit() * 3.0, dir.z * push);
-            let axis = Vec3::new(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5);
-            let axis_len = axis.length();
-            let spin = (2.0 + rng.unit() * 4.0) / (1.0 + 0.25 * size);
-            if axis_len > 1e-4 {
-                body.angvel = axis.scale(spin / axis_len);
-            }
-            solver.bodies.push(body);
-        }
+        let solver = launch(&template, &base, spawn.id, spawn.kind);
         self.active.push(Instance {
             id: spawn.id,
             shown: false,
@@ -558,8 +532,66 @@ impl CollapseFx {
             rest_posed: false,
             current,
             piece_done: Vec::new(),
+            standing: template.piece_centroids.len(),
+            template,
+            piece_verts,
+            lent: false,
         });
         grew
+    }
+
+    /// Let what stood of a half built site fall (DESTRUCT-01-BUILDUP): the site's own mesh, as it
+    /// is posed now, goes on as the debris. The parts that had not come stay away.
+    pub fn take_over<W: RenderWorld + ?Sized>(
+        &mut self,
+        scene: &Scene,
+        world: &W,
+        id: u16,
+        fallen: crate::buildup::Fallen,
+    ) {
+        let Some(teardown) = world.demolition_due(u32::from(id)) else {
+            self.returned.push((fallen.kind, fallen.mesh, fallen.node));
+            return;
+        };
+        self.seen.insert(id);
+        let template = fallen.template;
+        let mut solver = launch(&template, &fallen.base, id, fallen.kind);
+        for body in solver.bodies.iter_mut().skip(fallen.standing) {
+            body.freeze();
+        }
+        self.active.push(Instance {
+            id,
+            shown: true,
+            ready_at: 0.0,
+            kind: fallen.kind,
+            mesh: fallen.mesh,
+            node: fallen.node,
+            fall_time: f64::from(
+                u32::try_from(teardown.saturating_sub(TEARDOWN_DELAY)).unwrap_or(0),
+            ) / SIM_HZ,
+            base: fallen.base,
+            base_inv: fallen.base.inverse_rigid(),
+            solver,
+            last_sink: 0.0,
+            sink_rate: None,
+            posed_time: -1.0,
+            poses: 0,
+            rest_posed: false,
+            current: scene
+                .meshes
+                .get(fallen.mesh)
+                .map_or_else(Vec::new, |m| m.vertices.clone()),
+            piece_done: Vec::new(),
+            piece_verts: std::sync::Arc::new(piece_vertices(&template)),
+            template,
+            standing: fallen.standing,
+            lent: true,
+        });
+    }
+
+    /// The half built sites' meshes the collapse is done with: `(kind, mesh, node)`.
+    pub fn take_returned(&mut self) -> Vec<(u8, usize, usize)> {
+        std::mem::take(&mut self.returned)
     }
 
     /// The pieces of a kind from its source mesh, with the materials the source's submeshes
@@ -610,12 +642,7 @@ impl CollapseFx {
             sm.material = slot;
         }
         let bind = template.vertices.clone();
-        let mut piece_verts: Vec<Vec<u32>> = vec![Vec::new(); template.piece_centroids.len()];
-        for (vi, p) in template.vertex_piece.iter().enumerate() {
-            if let Some(list) = piece_verts.get_mut(usize::from(*p)) {
-                list.push(u32::try_from(vi).unwrap_or(0));
-            }
-        }
+        let piece_verts = piece_vertices(&template);
         Some(KindPieces {
             template: std::sync::Arc::new(template),
             piece_verts: std::sync::Arc::new(piece_verts),
@@ -676,13 +703,10 @@ impl CollapseFx {
                 }
             }
             if sinking && instance.sink_rate.is_none() {
-                if let Some(Some(kind)) = self.kinds.get(&instance.kind) {
-                    // The pile where it rests: the speed that takes its highest point under.
-                    let (template, piece_verts) = (kind.template.clone(), kind.piece_verts.clone());
-                    pose_instance(instance, &template, &piece_verts, 0.0, true);
-                    instance.sink_rate =
-                        Some(sink_speed(pile_height(instance, &template, heights)));
-                }
+                // The pile where it rests: the speed that takes its highest point under.
+                let template = instance.template.clone();
+                pose_instance(instance, 0.0, true);
+                instance.sink_rate = Some(sink_speed(pile_height(instance, &template, heights)));
             }
             let sink = if sinking {
                 (elapsed - SINK_START) * instance.sink_rate.unwrap_or(SINK_RATE)
@@ -698,17 +722,9 @@ impl CollapseFx {
             if !moving {
                 continue;
             }
-            let Some((template, piece_verts)) = self
-                .kinds
-                .get(&instance.kind)
-                .and_then(|k| k.as_ref())
-                .map(|k| (k.template.clone(), k.piece_verts.clone()))
-            else {
-                continue;
-            };
             instance.posed_time = instance.solver.time;
             instance.rest_posed = instance.solver.settled();
-            pose_instance(instance, &template, &piece_verts, sink, sinking);
+            pose_instance(instance, sink, sinking);
             let posed = instance.current.clone();
             // The scene's own copy (a rebuild uploads it) follows every eighth pose and the
             // last one of a settled pile; the renderer gets every pose through the update.
@@ -742,7 +758,10 @@ impl CollapseFx {
             if let Some(n) = scene.nodes.get_mut(instance.node) {
                 n.transform = crate::live::hidden_transform();
             }
-            if let Some(Some(kind)) = self.kinds.get_mut(&instance.kind) {
+            if instance.lent {
+                self.returned
+                    .push((instance.kind, instance.mesh, instance.node));
+            } else if let Some(Some(kind)) = self.kinds.get_mut(&instance.kind) {
                 if kind.pool.len() < MAX_POOL_PER_KIND {
                     kind.pool.push((instance.mesh, instance.node));
                 }
@@ -750,6 +769,66 @@ impl CollapseFx {
         }
         out
     }
+}
+
+/// The vertices of each piece.
+fn piece_vertices(template: &pieces::TemplatePieces) -> Vec<Vec<u32>> {
+    let mut piece_verts: Vec<Vec<u32>> = vec![Vec::new(); template.piece_centroids.len()];
+    for (vi, p) in template.vertex_piece.iter().enumerate() {
+        if let Some(list) = piece_verts.get_mut(usize::from(*p)) {
+            list.push(u32::try_from(vi).unwrap_or(0));
+        }
+    }
+    piece_verts
+}
+
+/// The falling pieces of building `id` standing at `base`.
+fn launch(template: &pieces::TemplatePieces, base: &Mat4, id: u16, kind: u8) -> solver::Solver {
+    // The bodies: one per piece, at the piece's own place, with a seeded shove.
+    let centre = template
+        .piece_centroids
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |s, c| {
+            s + base.transform_point(*c)
+        })
+        .scale(1.0 / template.piece_centroids.len().max(1) as f32);
+    let mut rng = Rng::new(fnv(0x9E37_79B9_7F4A_7C15, &[id as u8, kind]));
+    let mut solver = solver::Solver::default();
+    for (p, centroid) in template.piece_centroids.iter().enumerate() {
+        let centroid_w = base.transform_point(*centroid);
+        let corners_src = template.piece_corners[p];
+        let corners = corners_src.map(|c| base.transform_vector(c));
+        let bounds = Vec3::new(
+            2.0 * corners_src[1].x.abs(),
+            2.0 * corners_src[1].y.abs(),
+            2.0 * corners_src[1].z.abs(),
+        );
+        let mut body = solver::Body::new(p as u16, centroid_w, corners, bounds);
+        // The shove: outward from the building's heart, a little up, a tumble. Smaller
+        // pieces fly further; the seed is the building, so captures repeat.
+        let outward = centroid_w - centre;
+        let mut dir = Vec3::new(outward.x, 0.0, outward.z);
+        let len = dir.length();
+        dir = if len > 1e-4 {
+            dir.scale(1.0 / len)
+        } else {
+            let a = rng.unit() * std::f32::consts::TAU;
+            Vec3::new(a.cos(), 0.0, a.sin())
+        };
+        let size = bounds.x.max(bounds.y).max(bounds.z);
+        // A building bursts apart: the push is strong (a few units a second) and fades
+        // with the piece's size, so the walls lean out and the planks fly.
+        let push = (2.0 + 3.0 * rng.unit()) / (1.0 + 0.12 * size);
+        body.vel = Vec3::new(dir.x * push, 1.5 + rng.unit() * 3.0, dir.z * push);
+        let axis = Vec3::new(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5);
+        let axis_len = axis.length();
+        let spin = (2.0 + rng.unit() * 4.0) / (1.0 + 0.25 * size);
+        if axis_len > 1e-4 {
+            body.angvel = axis.scale(spin / axis_len);
+        }
+        solver.bodies.push(body);
+    }
+    solver
 }
 
 /// How far the posed pile's highest point stands over the terrain under it, world units.
@@ -781,17 +860,18 @@ fn sink_speed(height: f32) -> f32 {
 /// bind pose. Only the pieces that moved since the last pose are redone (`all` poses every
 /// piece: the sink moves them all). The vertices are always posed from the bind pose, never
 /// from the last frame's pose, which would compound the motion.
-fn pose_instance(
-    instance: &mut Instance,
-    template: &pieces::TemplatePieces,
-    piece_verts: &[Vec<u32>],
-    sink: f32,
-    all: bool,
-) {
+fn pose_instance(instance: &mut Instance, sink: f32, all: bool) {
+    let (template, piece_verts) = (instance.template.clone(), instance.piece_verts.clone());
     if instance.piece_done.len() != instance.solver.bodies.len() {
         instance.piece_done = vec![false; instance.solver.bodies.len()];
     }
-    for (p, body) in instance.solver.bodies.iter().enumerate() {
+    for (p, body) in instance
+        .solver
+        .bodies
+        .iter()
+        .enumerate()
+        .take(instance.standing)
+    {
         let (Some(centroid), Some(list)) = (template.piece_centroids.get(p), piece_verts.get(p))
         else {
             break;

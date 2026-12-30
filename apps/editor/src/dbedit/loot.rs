@@ -173,11 +173,7 @@ fn item_picker(
         .selected_text(label)
         .show_ui(ui, |ui| {
             let search = state.search.entry(row_key).or_default();
-            ui.add(
-                crate::ui::widgets::line_edit(search)
-                    .desired_width(200.0)
-                    .hint_text("search item"),
-            );
+            crate::ui::widgets::search_field(ui, search, "Search item");
             let needle = search.trim().to_lowercase();
             let mut shown = 0usize;
             egui::ScrollArea::vertical()
@@ -207,7 +203,8 @@ fn item_picker(
                         } else {
                             format!("{name} (#{key})")
                         };
-                        if !needle.is_empty() && !line.to_lowercase().contains(&needle) {
+                        if !needle.is_empty() && !crate::ui::widgets::search_matches(&needle, &line)
+                        {
                             continue;
                         }
                         shown += 1;
@@ -516,7 +513,11 @@ mod tests {
             text != "nothing",
             "the chest's first slot drops nothing: {text}"
         );
-        println!("chest 2091: {} slot(s): {text}", rows.len());
+        println!(
+            "chest 2091: {} slot{}: {text}",
+            rows.len(),
+            crate::ui::widgets::plural_suffix(rows.len())
+        );
         // A shipped unit with a coin drop says it in words.
         let coins = doc
             .keys(2024)

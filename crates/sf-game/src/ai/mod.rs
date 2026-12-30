@@ -17,7 +17,8 @@
 
 mod activities;
 pub(crate) mod attack_target;
-mod computers;
+pub mod computers;
+pub use computers::FREE_GAME_PLATFORM;
 mod engagement;
 mod goals;
 mod retreat;
@@ -30,9 +31,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use activities::{Activity, Lookout, Scout};
 pub use computers::{ComputerSeat, ComputerSeats, DEFAULT_LEVEL};
-pub use engagement::{CombatGroup, CombatMusic, CombatStatus, FightContact};
+pub use engagement::{CombatGroup, CombatMusic, CombatStatus};
 pub use goals::{Agressive, Defensive, GoalDetail, LookoutPost, ScriptGoal};
 pub use script::{AiScript, AiTable, AiValue, FreeGameRaid};
+pub(crate) use sightline::{sweep_grid, Sweep};
 pub use sightline::{SightField, EYE, TOWER_EYE};
 
 use crate::figure::{figure_flags, Cell, Figure};
@@ -67,7 +69,14 @@ pub(crate) const NOT_TARGETABLE: u32 = crate::figure::figure_flags::TOWER;
 /// What the sight pass keeps per figure between looks: the friends and the enemies it perceived.
 /// The engine's own per-figure battle lists (save chunk `0x39`) are a different pair (the vectors
 /// at `+0x4F04` and `+0xACD0` of `CGdAiBattleDevelopement`); their composition is not read
-/// (AI-01-20). A look makes these lists anew; a load leaves them empty.
+/// (AI-01-20). A look makes these lists anew; this crate's `OFAI` trailer carries them
+/// (`ai/save.rs`) so a reload continues the same lists, while a retail or older payload starts
+/// with empty lists until each figure's next look (at most one `sim.sight_stride` = 16 ticks).
+/// The engine saves its own per-figure vectors at `+0x4F04`/`+0xACD0` in chunk `0x39` (writer
+/// `0x006CAFB6`, reader `0x006CAE4B`) and restores them on load. **Order (SIM171-OPEN,
+/// FIG-JOB-59):** each list is in the look's visit order (the area iterator's 8x8-cell blocks,
+/// block row outermost, block column inside, figure id inside a block), which is the order the
+/// battle check walks them in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SightLists {
     /// The friends the figure perceived on its last look.
@@ -379,15 +388,16 @@ pub(crate) fn valid(f: &Figure) -> bool {
     !f.is_free() && f.flags & (figure_flags::DEAD | figure_flags::RESERVED_ONLY) == 0
 }
 
-/// The clan a figure counts in for the AI's enemy tests: an owned figure is in its player's clan
-/// (28 + the player's race byte, 0 for the campaign player; SetClan 0x006CCB20), whatever its
-/// record holds (draft: the RTS production path does not write the byte), else its clan byte.
-pub(crate) fn clan_byte(f: &Figure) -> u8 {
-    if f.owner != 0 {
-        PLAYER_CLAN
-    } else {
-        f.clan
-    }
+/// What the engine's clan rule (the auto clan 0x006CD2B0) does with a figure that has no clan
+/// of its own choosing: join a strategy clan, write only the clan byte, or leave it untouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClanAssign {
+    /// Join this clan's strategy (0x006CCAB0, which also writes the byte when it differs).
+    Join(u8),
+    /// Write this clan byte only (0x006F834F: the pet and the npc/unit-set arms write 0).
+    Byte(u8),
+    /// Nothing: no clan, the byte stands as it is.
+    Leave,
 }
 
 /// The jobs in which a figure counts as idle (0x006E3A90).
@@ -401,24 +411,86 @@ impl World {
         self.ai.enabled = true;
     }
 
-    /// Give a freshly spawned figure the clan the engine's `SetClan` would for it (0x006CCB20,
-    /// AI-01-03), so its strategy AI runs like a map placement's: an owned figure the campaign
-    /// player's clan ([`PLAYER_CLAN`]), an unowned one a clan already holding a figure of its
-    /// race, else the lowest AI clan 1..=27 with no strategy yet (its strategy is made on this
-    /// first member). Writes and returns the clan, or `None` for a figure the world does not
-    /// hold. The dev menu calls it after [`World::spawn_figure`]; a map's clan byte and a script
-    /// spawn's clan argument do the same there.
-    pub fn assign_ai_clan(&mut self, index: u16) -> Option<u8> {
-        let (owner, race) = self.figure(index).map(|f| (f.owner, f.race))?;
-        if owner != 0 {
-            self.figure_mut(index)?.clan = PLAYER_CLAN;
-            return Some(PLAYER_CLAN);
+    /// The clan a figure counts in for the AI's enemy tests: an owned figure is in its player's
+    /// clan (28 + the player's `+0x14E` byte, 0 for the campaign player; the auto clan
+    /// 0x006CD2B0 writes that byte on an owned figure), whatever its record holds (draft: the
+    /// RTS production path does not write the byte), else its clan byte.
+    pub(crate) fn clan_byte(&self, f: &Figure) -> u8 {
+        if f.owner != 0 {
+            PLAYER_CLAN.wrapping_add(self.player_clan_byte(f.owner))
+        } else {
+            f.clan
         }
-        let clan = (1..=MAX_AI_CLAN)
-            .find(|c| self.ai.clans.get(c).is_some_and(|clan| clan.race == race))
-            .or_else(|| (1..=MAX_AI_CLAN).find(|c| !self.ai.clans.contains_key(c)))
-            .unwrap_or(1);
-        self.figure_mut(index)?.clan = clan;
+    }
+
+    /// The engine's auto clan (0x006CD2B0) for a figure with no clan of its own choosing
+    /// (AI-01-03): an owned figure takes clan `28 + the player's +0x14E byte` (byte only); a
+    /// pet (kind 12), a figure with an npc id, or one whose unit is in GameData's `+0x48` set
+    /// (ours: flag bit 24) takes byte 0 and no strategy; with figure flag 0x10000 only factions
+    /// 4 and 0x12 join clan 0; faction 4 (animals) joins clan 0; every other figure joins the
+    /// clan of its race byte (`+0x1A`, searched downwards from the clan count, 0x006CCCA0) or
+    /// the lowest free clan 1..=27 made for it (0x006CDD70), and clan 0 when none is free.
+    fn auto_clan(
+        &self,
+        f: &Figure,
+        clan_race: impl Fn(u8) -> Option<u8>,
+        clan_taken: impl Fn(u8) -> bool,
+    ) -> ClanAssign {
+        if f.owner != 0 {
+            return ClanAssign::Byte(self.clan_byte(f));
+        }
+        if f.job.task == crate::figure::KIND_PET {
+            return ClanAssign::Byte(0);
+        }
+        if f.npc_id != 0 || f.flags & NO_AUTO_CLAN != 0 {
+            return ClanAssign::Byte(0);
+        }
+        let faction = self
+            .battle
+            .as_ref()
+            .and_then(|r| r.race(f.race))
+            .map_or(0, |r| r.faction);
+        if f.flags & CLAN_ZERO_ONLY != 0 {
+            return if faction == ANIMAL_FACTION || faction == CLAN_ZERO_FACTION_ALT {
+                ClanAssign::Join(0)
+            } else {
+                ClanAssign::Leave
+            };
+        }
+        if faction == ANIMAL_FACTION {
+            return ClanAssign::Join(0);
+        }
+        if let Some(clan) = (1..=MAX_AI_CLAN)
+            .rev()
+            .find(|c| clan_race(*c) == Some(f.race))
+        {
+            return ClanAssign::Join(clan);
+        }
+        match (1..=MAX_AI_CLAN).find(|c| !clan_taken(*c)) {
+            Some(clan) => ClanAssign::Join(clan),
+            None => ClanAssign::Join(0),
+        }
+    }
+
+    /// Give a freshly spawned figure the clan the engine's `SetClan` would for it (0x006CCB20,
+    /// AI-01-03), so its strategy AI runs like a map placement's: the auto clan's answer
+    /// ([`World::auto_clan`]) written to its clan byte. Writes and returns the clan, or `None`
+    /// for a figure the world does not hold. The dev menu calls it after
+    /// [`World::spawn_figure`]; a map's clan byte and a script spawn's clan argument do the
+    /// same there.
+    pub fn assign_ai_clan(&mut self, index: u16) -> Option<u8> {
+        let f = self.figure(index)?.clone();
+        let clan = match self.auto_clan(
+            &f,
+            |c| self.ai.clans.get(&c).map(|clan| clan.race),
+            |c| self.ai.clans.contains_key(&c) || self.ai.vacant.contains_key(&c),
+        ) {
+            ClanAssign::Join(c) | ClanAssign::Byte(c) => {
+                self.figure_mut(index)?.clan = c;
+                c
+            }
+            ClanAssign::Leave => f.clan,
+        };
         Some(clan)
     }
 
@@ -465,7 +537,10 @@ impl World {
     }
 
     /// The clan a figure belongs to under the engine's rule (AI-01-03), from its clan byte.
-    fn ai_clan_of(&self, f: &Figure) -> Option<u8> {
+    /// `pending` carries the clans this sync pass has already decided to make (id -> the race
+    /// of their first member), so a later figure's race arm sees them as the engine's
+    /// sequential creation does.
+    fn ai_clan_of(&self, f: &Figure, pending: &BTreeMap<u8, u8>) -> Option<u8> {
         // A tower's shooter is the building's: no clan takes it (the rebuild after a load skips
         // flag 0x20000, 0x00677AD0), so no goal, wave or retreat ever orders it.
         if !valid(f) || f.is_immobile() || f.owner != 0 || f.npc_id != 0 {
@@ -474,16 +549,29 @@ impl World {
         if (1..=MAX_AI_CLAN).contains(&f.clan) {
             return Some(f.clan);
         }
-        if f.clan != 0 || f.flags & NO_AUTO_CLAN != 0 {
+        // No clan byte of its own (0, or 0xFF which `SetClan` also sends to the auto clan):
+        // the auto clan decides (0x006CD2B0). A byte of 100 or above 27 stands for no clan, as
+        // before. The byte-only and leave arms join no strategy.
+        if f.clan != 0 && f.clan != 0xFF {
             return None;
         }
-        let faction = self.battle.as_ref()?.race(f.race)?.faction;
-        let joins = if f.flags & CLAN_ZERO_ONLY != 0 {
-            faction == ANIMAL_FACTION || faction == CLAN_ZERO_FACTION_ALT
-        } else {
-            faction == ANIMAL_FACTION
-        };
-        joins.then_some(0)
+        match self.auto_clan(
+            f,
+            |c| {
+                pending
+                    .get(&c)
+                    .copied()
+                    .or_else(|| self.ai.clans.get(&c).map(|clan| clan.race))
+            },
+            |c| {
+                pending.contains_key(&c)
+                    || self.ai.clans.contains_key(&c)
+                    || self.ai.vacant.contains_key(&c)
+            },
+        ) {
+            ClanAssign::Join(c) => Some(c),
+            ClanAssign::Byte(_) | ClanAssign::Leave => None,
+        }
     }
 
     /// Bring the clans' member sets up to the figure table: a figure joins when it first shows
@@ -502,9 +590,12 @@ impl World {
         for i in freed {
             self.ai.settled.remove(&i);
         }
+        // The clans this pass will have made, with their first member's race: the race arm
+        // reads them (and the lowest-free search skips them) in figure order.
+        let mut pending: BTreeMap<u8, u8> = BTreeMap::new();
         for (i, f) in self.figures() {
             let now = self
-                .ai_clan_of(f)
+                .ai_clan_of(f, &pending)
                 .filter(|_| !self.ai.settled.contains(&i) || self.ai.member_of.contains_key(&i));
             match (self.ai.member_of.get(&i).copied(), now) {
                 (Some(c), Some(n)) if c == n => {}
@@ -515,10 +606,14 @@ impl World {
                     }
                     leaves.push((i, c));
                     if let Some(n) = n.filter(|_| !self.ai.settled.contains(&i)) {
+                        pending.entry(n).or_insert(f.race);
                         joins.push((i, n, f.race));
                     }
                 }
-                (None, Some(n)) => joins.push((i, n, f.race)),
+                (None, Some(n)) => {
+                    pending.entry(n).or_insert(f.race);
+                    joins.push((i, n, f.race));
+                }
                 (None, None) => {}
             }
         }
@@ -528,6 +623,38 @@ impl World {
         for (i, c, race) in joins {
             self.ai_join(i, c, race);
         }
+    }
+
+    /// Every clan's strategy ends and its entry stays, vacant and without a race (0x006CCE60, run
+    /// when the last player leaves the map, CAMPAIGN-01-24). When the map is entered again the
+    /// figures go back into their clans by their clan byte and each clan starts over from
+    /// `Ai.lua` (0x006CD720 -> 0x006CCB20), so the byte is written here for a member that has none
+    /// of its own (the engine writes it as a figure joins, 0x006CCAB0).
+    ///
+    /// Clan 0 keeps its strategy (ours): the engine's dump holds no clan 0 at all, so its animals
+    /// stand still on every map that is loaded again, which this crate's saves avoid (SAVE-01-T7).
+    pub(crate) fn stop_strategies(&mut self) {
+        let members: Vec<(u16, u8)> = self
+            .ai
+            .member_of
+            .iter()
+            .filter(|(_, clan)| **clan != 0)
+            .map(|(index, clan)| (*index, *clan))
+            .collect();
+        for (index, clan) in members {
+            self.ai.member_of.remove(&index);
+            if let Some(f) = self.figure_mut(index) {
+                f.clan = clan;
+            }
+        }
+        let ids: Vec<u8> = self.ai.clans.keys().copied().filter(|c| *c != 0).collect();
+        for id in ids {
+            self.ai.clans.remove(&id);
+            self.ai.vacant.insert(id, 0);
+        }
+        self.ai.vacant.values_mut().for_each(|race| *race = 0);
+        self.ai.rebuild_pending = true;
+        self.ai.first_trigger = true;
     }
 
     fn ai_leave(&mut self, index: u16, clan: u8) {
@@ -743,7 +870,7 @@ impl World {
             0
         };
         // The clan the mask marks (slot 3) and whether slot 5 has a clan entry to read.
-        let mask_clan = clan_byte(&me) & 0x1f;
+        let mask_clan = self.clan_byte(&me) & 0x1f;
         let clanned = me.owner == 0 && (1..=MAX_AI_CLAN).contains(&me.clan) && enemy != 0;
         for &o in seen {
             // Slot 3: the seen figure is marked once per clan; the looker's target byte is
@@ -754,7 +881,7 @@ impl World {
             self.clear_action_target(index);
             // Slot 5: a figure of the clan's named enemy clan alarms the looker; the body ends
             // clearing the looker's target byte.
-            let their = self.figure(o).map_or(0, clan_byte);
+            let their = self.figure(o).map_or(0, |t| self.clan_byte(t));
             if clanned {
                 if their == enemy {
                     if let Some(f) = self.figure_mut(index) {

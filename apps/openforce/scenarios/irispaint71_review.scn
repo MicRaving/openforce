@@ -1,0 +1,56 @@
+# irispaint71_review: the eye colour to judge live (lane irispaint71), borderless at the
+# monitor's resolution, every state held 20 s. Female head 5
+# (figure_hero_female_head_whitelonghair, a blue-grey painted iris): off (the shipped head),
+# at rest (the modelled head), the jaw held open, speaking.
+# Run with the patched pack's folder as the game data (OPENFORCE_GAMEDATA) so the regenerated
+# head assets show; without it the game folder's own heads show.
+# owner-review: female head 5's eye colour: shipped, modelled at rest, jaw open, speaking
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set avatar_head female 5
+set daylight on
+set hour 12
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+wait 2s
+
+setup facial off
+setup face_view 0 0.75
+wait 3s
+capture 1a_head_off
+# expect: a modelled head is drawn with facial animation off; source: header (off = shipped head)
+expect settings_game.face.live.shown_count == 0
+wait 17s
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 3s
+capture 1b_head_rest
+wait 17s
+setup face_force jawOpen 0.7
+wait 3s
+capture 1c_head_jaw
+wait 17s
+setup face_force off
+setup face_say cutmainchargrf001
+wait 0.6s
+expect settings_game.face.speaking == true
+capture 1d_head_talk
+wait 9s
+setup face_say cutmainchargrf001
+wait 10s
+setup face_head 0 off
+setup face_view off

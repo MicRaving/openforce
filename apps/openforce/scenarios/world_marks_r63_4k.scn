@@ -1,7 +1,8 @@
 # world_marks_r63 (world-r63, 4K proof pass): the hovered lootable corpse takes the chest's ring (r63 item 2,
 # UNIMPLEMENTED "corpse looting must look and behave exactly like chests: the circle"): green
 # when the hero may open it now, red when not, sized from the body; the glow is the draw-time
-# Loot effect. Fight, kill, hover, capture.
+# Loot effect. Fight, kill, hover, capture. 01_corpse_hover is pending with a recorded defect
+# (no corpse or ring visible at the pointer); 02_corpse_clear is the active golden.
 set covers render
 set window 3840 2160
 set autostart on

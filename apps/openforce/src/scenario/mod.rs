@@ -7,6 +7,7 @@
 //! wrapper around the shell ([`driver::Driver`]) and changes nothing in how the game runs.
 
 mod driver;
+mod measure;
 pub(crate) mod observe;
 mod osinput;
 pub(crate) mod probe;
@@ -19,6 +20,7 @@ use crate::args::Args;
 use crate::rundir;
 use crate::shell::{Shell, ShellOptions};
 pub use driver::InputMode;
+pub use measure::SceneSize;
 pub use script::Scenario;
 /// The click targets a step names (`click rts Place(4)`): the shell's tests resolve one through
 /// `probe::resolve` to prove the plan row's paging (pt-free6 F6-13).
@@ -131,15 +133,35 @@ pub fn save_read() -> Option<(String, Vec<String>)> {
 
 /// The weather kind a scenario's `weather` step forced (RENDER-03, the review lane); `8` is
 /// unset, so the run's own rule stands (a pinned run holds the clear default, a live run
-/// carries the map's machine). The hold's seconds ride beside it (`0` = hold for the run).
+/// carries the map's machine). The hold's seconds ride beside it (`0` = hold for the run), and
+/// the transition (`0x00879330`'s third argument; below 1 snaps, unset blends).
 static WEATHER: AtomicU8 = AtomicU8::new(8);
 static WEATHER_HOLD: AtomicU32 = AtomicU32::new(0);
+static WEATHER_TRANSITION: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 /// The kinds' codes, in [`sf_render::weather::WeatherKind::ALL`]'s order; `8` unset.
 const WEATHER_UNSET: u8 = 8;
 
+/// `weather sim`: a pinned run draws the weather the world's own scheduler names, instead of clear.
+static WEATHER_SIM: AtomicBool = AtomicBool::new(false);
+
+/// Let a pinned run follow the world's weather scheduler (`weather sim`), or not.
+pub fn set_weather_sim(on: bool) {
+    WEATHER_SIM.store(on, Ordering::Relaxed);
+}
+
+/// Whether the pinned run follows the world's weather scheduler.
+pub fn weather_sim() -> bool {
+    WEATHER_SIM.load(Ordering::Relaxed)
+}
+
 /// Force the weather kind (a scenario's `weather` step) for `hold` sim seconds (`None`: hold
-/// for the run). `None` clears the force.
-pub fn set_weather(kind: Option<sf_render::weather::WeatherKind>, hold: Option<f32>) {
+/// for the run), with an optional transition (`None`: blend; below 1: snap). `None` kind
+/// clears the force.
+pub fn set_weather(
+    kind: Option<sf_render::weather::WeatherKind>,
+    hold: Option<f32>,
+    transition: Option<f32>,
+) {
     let code = kind.map_or(WEATHER_UNSET, |kind| {
         sf_render::weather::WeatherKind::ALL
             .iter()
@@ -148,6 +170,7 @@ pub fn set_weather(kind: Option<sf_render::weather::WeatherKind>, hold: Option<f
     });
     WEATHER.store(code, Ordering::Relaxed);
     WEATHER_HOLD.store(hold.unwrap_or(0.0).to_bits(), Ordering::Relaxed);
+    WEATHER_TRANSITION.store(transition.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
 }
 
 /// The weather kind a scenario forced, if any.
@@ -161,6 +184,13 @@ pub fn weather() -> Option<sf_render::weather::WeatherKind> {
 /// The hold the `weather` step gave, sim seconds (`0` = hold for the run).
 pub fn weather_hold() -> f32 {
     f32::from_bits(WEATHER_HOLD.load(Ordering::Relaxed))
+}
+
+/// The transition the `weather` step gave (`0x00879330`'s third argument; `NaN` when unset, so
+/// the switch blends). Below 1 the switch snaps to the new kind.
+pub fn weather_transition() -> Option<f32> {
+    let transition = f32::from_bits(WEATHER_TRANSITION.load(Ordering::Relaxed));
+    transition.is_finite().then_some(transition)
 }
 
 /// Pin the capture camera (`None` lets the game's own camera through).
@@ -232,7 +262,7 @@ pub fn is_pinned() -> bool {
 /// The start of a pinned run's save clock, Unix seconds: 2026-01-01 12:00:00 UTC.
 pub const SAVE_CLOCK_START: u32 = 1_767_268_800;
 
-/// The Unix time a save records and the save/load lists show (SAVE-01-R26-det52-1). A pinned
+/// The Unix time a save records and the save/load lists show (SAVE-01-79). A pinned
 /// scenario run draws every clock from the sim, so the stamp is [`SAVE_CLOCK_START`] plus the
 /// sim's elapsed time at `tick` (the fixed 10 Hz clock) - two runs of one script stamp and show
 /// the same date, where the system clock made `--twice` fail on every save list. A played game
@@ -255,14 +285,30 @@ fn save_time_at(pinned: bool, tick: u64) -> u32 {
 
 /// The seconds an animation has run for: in a scenario run the sim clock (`tick` at the fixed
 /// 10 Hz), so the same steps give the same pose; otherwise the wall time since `started`.
-pub fn animation_seconds(started: std::time::Instant, tick: u64) -> f32 {
+pub fn animation_seconds(started: std::time::Instant, tick: u64, pace_offset: f64) -> f32 {
     // A scenario's fixed clock (one frame, a fixed count of ticks) also drives the animation of a
     // `daylight`/`wallclock` scenario: its wall time made two runs pose a figure differently
     // (nondet28). After the hand-over the frame budget is 0 and the wall time returns.
     if is_pinned() || sf_render::frame_tick_budget() > 0 {
         tick as f32 * 0.1
     } else {
-        started.elapsed().as_secs_f32()
+        (started.elapsed().as_secs_f64() + pace_offset) as f32
+    }
+}
+
+/// [`animation_seconds`] between ticks: the fixed clock goes on by `alpha` of a tick (0..1), so a
+/// motion drawn on it (the birds' flight, BIRDS-01) is smooth at speed 1 and still a pure function
+/// of the steps; the wall time is smooth already.
+pub fn animation_seconds_at(
+    started: std::time::Instant,
+    tick: u64,
+    alpha: f32,
+    pace_offset: f64,
+) -> f32 {
+    if is_pinned() || sf_render::frame_tick_budget() > 0 {
+        (tick as f32 + alpha.clamp(0.0, 1.0)) * 0.1
+    } else {
+        (started.elapsed().as_secs_f64() + pace_offset) as f32
     }
 }
 
@@ -337,7 +383,7 @@ pub(crate) fn release_to_player() {
     set_clock(None);
     // A pinned run held clear weather by default; keep what is on screen.
     if is_pinned() && weather().is_none() {
-        set_weather(Some(sf_render::weather::WeatherKind::Clear), None);
+        set_weather(Some(sf_render::weather::WeatherKind::Clear), None, None);
     }
     PINNED.store(false, Ordering::Relaxed);
     RUNNING_DAYLIGHT.store(false, Ordering::Relaxed);
@@ -378,25 +424,35 @@ fn scenarios_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OPENFORCE_SCENARIOS").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Some(exe) = std::env::current_exe()
+    let exe = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-    {
+        .and_then(|e| e.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    scenario_roots(exe.as_deref(), cwd.as_deref())
+        .into_iter()
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from("scenarios"))
+}
+
+/// The folders a bare scenario name is looked up in, nearest first: `scenarios` beside the exe,
+/// then `apps/openforce/scenarios` of the exe's folder and of **every** ancestor tree, then the
+/// working directory's. Every ancestor is tried, not a fixed depth: a review exe copied straight
+/// into `<worktree>/target/` sits one level shallower than `target/<profile>/openforce.exe`, and
+/// skipping a fixed two ancestors found the checkout *above* the worktree (SCN-DIR: a review run
+/// played the main checkout's scripts, not its own worktree's).
+fn scenario_roots(exe: Option<&Path>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(exe) = exe {
         roots.push(exe.join("scenarios"));
-        // `target/<profile>/openforce.exe` -> the tree's root.
-        for ancestor in exe.ancestors().skip(2) {
+        for ancestor in exe.ancestors() {
             roots.push(ancestor.join("apps").join("openforce").join("scenarios"));
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Some(cwd) = cwd {
         roots.push(cwd.join("apps").join("openforce").join("scenarios"));
         roots.push(cwd.join("scenarios"));
     }
     roots
-        .into_iter()
-        .find(|p| p.is_dir())
-        .unwrap_or_else(|| PathBuf::from("scenarios"))
 }
 
 /// Everything a run pins before its window opens, from the scenario's own `set` lines: the clock
@@ -442,6 +498,7 @@ pub(crate) fn apply_run_pins(scenario: &Scenario, realtime: bool, inject: bool) 
     // weather pin (RENDER-03-18).
     sf_render::wind::reset();
     sf_render::devtweak::set_weather(None);
+    set_weather_sim(false);
     sf_render::cutout::set_smooth(None);
     sf_render::cutout::set_smooth_sheets(true);
     let hour = scenario
@@ -890,6 +947,9 @@ pub fn apply(scenario: &Scenario, options: &mut ShellOptions) {
         options.save_sources = Some(fixture_readonly(&dir).into_iter().collect());
     }
     options.autostart = s.autostart;
+    if let Some(join_lan) = &s.join_lan {
+        options.join_lan = Some(join_lan.clone());
+    }
     options.mp = s.mp.clone();
     options.tutorial = s.tutorial;
     options.art = s.art;
@@ -930,26 +990,39 @@ pub fn apply(scenario: &Scenario, options: &mut ShellOptions) {
     // `sfsf/screens.json` (`sf_mod::mods_root`). Left alone when the scenario names none, so a
     // caller's `OPENFORCE_MODS_ROOT` (the suite's `# env` header) still stands.
     if let Some(root) = &s.mods {
+        // MODREPO-01-76: `sf_mod::Inventory::to_list(root)` writes each path relative to the
+        // root and `sf_mod::mods_root` makes a relative root absolute once, so a relative
+        // `set mods` keeps its manifest, name, options and `sfsf/screens.json` without the
+        // old `std::path::absolute` workaround (which hid a double join in sf-mod).
         std::env::set_var("OPENFORCE_MODS_ROOT", root);
     }
-    if let Some(map) = &s.map {
-        // A relative map path is the corpus's (`map/campaign/001_liannon.map`).
+    // A relative map path is the corpus's (`map/campaign/001_liannon.map`).
+    let resolve_map = |map: &std::path::Path| -> PathBuf {
+        if map.is_absolute() || map.exists() {
+            return map.to_path_buf();
+        }
         let root = options
             .corpus
             .clone()
             .unwrap_or_else(|| options.install.clone());
-        options.map = Some(if map.is_absolute() || map.exists() {
-            map.clone()
-        } else {
-            // Loose under the corpus or the install, else in a root's `map.ofpak`.
-            let mut roots = vec![root.clone(), options.install.clone()];
-            if let Some(gamedata) = sf_assets::GamedataDir::resolve() {
-                roots.push(gamedata.root().to_path_buf());
-            }
-            sf_mod::MapSources::new(&roots)
-                .find(&map.to_string_lossy())
-                .unwrap_or_else(|| root.join(map))
-        });
+        // Loose under the corpus or the install, else in a root's `map.ofpak`.
+        let mut roots = vec![root.clone(), options.install.clone()];
+        if let Some(gamedata) = sf_assets::GamedataDir::resolve() {
+            roots.push(gamedata.root().to_path_buf());
+        }
+        sf_mod::MapSources::new(&roots)
+            .find(&map.to_string_lossy())
+            .unwrap_or_else(|| root.join(map))
+    };
+    // Resolved before either field is written: the closure borrows `options` while it runs.
+    let map = s.map.as_deref().map(resolve_map);
+    let start_map = s.start_map.as_deref().map(resolve_map);
+    if let Some(map) = map {
+        options.map = Some(map);
+    }
+    // `set start_map PATH`: the full game on that map at once, the same start `--start-map` runs.
+    if let Some(map) = start_map {
+        options.start_map = Some(map);
     }
 }
 
@@ -1328,7 +1401,7 @@ mod tests {
         assert!(pins_water_clock(false));
     }
 
-    /// SAVE-01-R26-det52-1: a pinned run stamps a save from the scenario clock (a fixed start
+    /// SAVE-01-79: a pinned run stamps a save from the scenario clock (a fixed start
     /// plus the sim's seconds at 10 Hz), so two runs of one script write the same date; a played
     /// game keeps the system clock.
     #[test]
@@ -1396,6 +1469,45 @@ mod tests {
         assert_eq!(scenario.name, "warmfolderprobe");
         assert_eq!(scenario.steps.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SCN-DIR: a review exe copied straight into `<worktree>/target/` (one level shallower than
+    /// `target/<profile>/openforce.exe`) reads **its own** worktree's scenarios, not the checkout
+    /// above it: every ancestor is tried, nearest first.
+    #[test]
+    fn a_review_exe_in_target_reads_its_own_worktrees_scenarios() {
+        let base = std::env::temp_dir().join(format!("openforce-scn-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let checkout = base.join("checkout");
+        let tree = checkout.join(".claude").join("worktrees").join("lane");
+        let own = tree.join("apps").join("openforce").join("scenarios");
+        let above = checkout.join("apps").join("openforce").join("scenarios");
+        for dir in [&own, &above] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // The exe sits directly in the worktree's target folder.
+        let target = tree.join("target");
+        let roots = scenario_roots(Some(&target), None);
+        let beside = target.join("scenarios");
+        assert_eq!(
+            roots.first(),
+            Some(&beside),
+            "scenarios beside the exe is tried first"
+        );
+        assert_eq!(
+            roots.iter().find(|p| p.is_dir()),
+            Some(&own),
+            "the exe's own tree comes before the checkout above it"
+        );
+        // `target/<profile>/openforce.exe` finds the same tree.
+        let profile = target.join("debug");
+        assert_eq!(
+            scenario_roots(Some(&profile), None)
+                .iter()
+                .find(|p| p.is_dir()),
+            Some(&own)
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// harness-r68, WP-11: a scenario run reads the install's shipped saves and its own save root

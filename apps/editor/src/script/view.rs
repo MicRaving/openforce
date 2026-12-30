@@ -26,7 +26,7 @@ use super::buffer::Buffer;
 use super::check::{check as check_text, Problem};
 use super::highlight::{layout_job, Palette};
 use super::keys::{self, Shortcut};
-use super::sources::{self, Origin, ScriptFile, Sources, TreeSection};
+use super::sources::{self, Origin, ScriptFile, Sources, TreeRow, TreeSection};
 use crate::ui::history::{Hook, Owner};
 use crate::ui::icons::Icon;
 use crate::ui::style::{self, EMBER_FORGE};
@@ -102,6 +102,9 @@ pub struct ScriptEditState {
     pub files: Vec<ScriptFile>,
     /// The list as the tree draws it (the mod's section first), rebuilt with [`Self::files`].
     tree: Vec<TreeSection>,
+    /// The folders the user opened or closed against the tree's default (EDAUD-43: the tree
+    /// draws only its visible rows, so its open state is the view's own).
+    folder_toggles: Vec<(Origin, String, bool)>,
     /// The tree's filter text.
     pub filter: String,
     pub buffer: Buffer,
@@ -114,6 +117,8 @@ pub struct ScriptEditState {
     pub completions: Vec<ApiEntry>,
     pub status: String,
     pub find_open: bool,
+    /// A Find command asked the Find field to take the keyboard (EDAUD-29).
+    focus_find: bool,
     pub find_text: String,
     pub replace_text: String,
     pub case_sensitive: bool,
@@ -123,6 +128,17 @@ pub struct ScriptEditState {
     pub readonly: bool,
     /// The project History's hook: one step per undo entry (a typed run is one step).
     pub steps: Hook,
+    /// The running background scan of the mod's own scripts (EDAUD-32): its results arrive on
+    /// a channel the shell polls; `None` when no scan was asked for.
+    scan: Option<std::sync::mpsc::Receiver<Vec<super::scan::FileCheck>>>,
+    /// The last finished scan's findings.
+    scan_rows: Vec<super::scan::FileCheck>,
+    /// Bumped when the scanned content can have changed (a rescan, a save): the shell starts a
+    /// new scan when it differs.
+    scan_serial: u64,
+    /// A second script the user asked to open while the buffer has unsaved changes (EDAUD-05):
+    /// the shell raises the save-first question and answers it, then opens this one.
+    pending_open: Option<PathBuf>,
     /// The buffer's commit count the hook has already noted.
     commits_seen: u64,
     /// A counter that changes whenever a different script is opened: the shell forgets the
@@ -195,6 +211,7 @@ impl ScriptEditState {
             install_root: None,
             files: Vec::new(),
             tree: Vec::new(),
+            folder_toggles: Vec::new(),
             filter: String::new(),
             buffer: Buffer::new(),
             mode: Mode::Code,
@@ -204,6 +221,7 @@ impl ScriptEditState {
             completions: Vec::new(),
             status: String::new(),
             find_open: false,
+            focus_find: false,
             find_text: String::new(),
             replace_text: String::new(),
             case_sensitive: false,
@@ -213,6 +231,10 @@ impl ScriptEditState {
             commits_seen: 0,
             load_serial: 0,
             edited_at: None,
+            scan: None,
+            scan_rows: Vec::new(),
+            scan_serial: 0,
+            pending_open: None,
             cursor: 0,
             place_cursor: None,
             select: None,
@@ -255,11 +277,56 @@ impl ScriptEditState {
     pub fn rescan(&mut self) {
         self.files = self.sources().list();
         self.tree = sources::tree_of(&self.files);
+        // The file list changed: the background scan's set is stale (EDAUD-32).
+        self.scan_serial = self.scan_serial.wrapping_add(1);
+    }
+
+    /// Bumped whenever the scanned content can have changed: a rescan, or a save that wrote a
+    /// file (EDAUD-32). The shell starts a new background scan when it differs from the last
+    /// one it started.
+    pub fn scan_serial(&self) -> u64 {
+        self.scan_serial
+    }
+
+    /// Start the background scan over the mod's own scripts (EDAUD-32). Called by the shell when
+    /// the scan serial changes; the results arrive on the channel this stores.
+    pub fn start_scan(&mut self) {
+        let files = self
+            .files
+            .iter()
+            .filter(|file| file.origin == sources::Origin::Mod)
+            .map(|file| (file.label.clone(), file.path.clone()))
+            .collect::<Vec<_>>();
+        self.scan = Some(super::scan::spawn(files));
+    }
+
+    /// Take a finished scan's results, when the worker sent them this frame.
+    pub fn poll_scan(&mut self) {
+        let Some(scan) = &self.scan else {
+            return;
+        };
+        if let Ok(rows) = scan.try_recv() {
+            self.scan_rows = rows;
+            self.scan = None;
+        }
+    }
+
+    /// The scanned files' findings, except the open buffer's file: its rows are the live idle
+    /// check's (EDAUD-32).
+    pub fn scan_rows(&self) -> &[super::scan::FileCheck] {
+        &self.scan_rows
     }
 
     /// The tree: the mod's scripts first, the game's below, each grouped by folder.
     pub fn tree(&self) -> &[TreeSection] {
         &self.tree
+    }
+
+    /// Open or close a folder of the tree against its default (a click on its row).
+    pub fn set_folder_open(&mut self, origin: Origin, name: &str, open: bool) {
+        self.folder_toggles
+            .retain(|(at, folder, _)| !(*at == origin && folder == name));
+        self.folder_toggles.push((origin, name.to_string(), open));
     }
 
     /// Changes whenever a different script is opened. The shell forgets the project History's
@@ -273,13 +340,43 @@ impl ScriptEditState {
         self.steps.take()
     }
 
-    /// Open `path` in the editor. Refused while the current script has unsaved changes. An install
-    /// script opens read-only.
+    /// The user asked to open `path` (a click in the tree). With unsaved changes this does not
+    /// refuse any more: the save-first question (Save, Discard or Cancel) takes the answer and
+    /// `open_now` then opens the file (EDAUD-05).
+    pub fn open_requested(&mut self, path: &Path) {
+        if self.buffer.is_dirty() {
+            self.pending_open = Some(path.to_path_buf());
+            self.status =
+                "Unsaved changes in this script: Save, Discard or Cancel first".to_string();
+            return;
+        }
+        self.open(path);
+    }
+
+    /// The asked-for open the guard is about; taken once.
+    pub fn take_pending_open(&mut self) -> Option<PathBuf> {
+        self.pending_open.take()
+    }
+
+    /// Open the script the guard let through: the buffer was saved or discarded, so the dirty
+    /// check has had its answer (EDAUD-05).
+    pub fn open_now(&mut self, path: &Path) {
+        self.pending_open = None;
+        self.open_inner(path);
+    }
+
+    /// Open `path` in the editor. Refused while the current script has unsaved changes (the
+    /// programmatic callers keep that contract; the user's click goes through
+    /// [`Self::open_requested`]). An install script opens read-only.
     pub fn open(&mut self, path: &Path) -> bool {
         if self.buffer.is_dirty() {
             self.status = "Save the current script before opening another".to_string();
             return false;
         }
+        self.open_inner(path)
+    }
+
+    fn open_inner(&mut self, path: &Path) -> bool {
         match Buffer::open(path) {
             Ok(buffer) => {
                 self.readonly = self.sources().origin_of(path) == Origin::Base;
@@ -371,6 +468,9 @@ impl ScriptEditState {
         match self.buffer.save() {
             Ok(()) => {
                 self.edited_at = None;
+                // The file's content changed on disk: the background scan re-checks it
+                // (EDAUD-32).
+                self.scan_serial = self.scan_serial.wrapping_add(1);
                 let held = self.buffer.path().is_some_and(crate::staged::holds);
                 self.status = if held {
                     format!(
@@ -440,6 +540,12 @@ impl ScriptEditState {
 
     /// Carry out a keyboard shortcut: the editor's own fields are focused here, and undo, redo and
     /// save are reported to the shell, which routes them (the project History owns the first two).
+    /// EDAUD-29: the Find command opens the Find bar and focuses its field.
+    pub fn request_find(&mut self) {
+        self.find_open = true;
+        self.focus_find = true;
+    }
+
     pub fn run_shortcut(&mut self, shortcut: Shortcut) -> (Actions, Option<Focus>) {
         let mut actions = Actions::default();
         let focus = match shortcut {
@@ -629,7 +735,10 @@ impl ScriptEditState {
         let n = self
             .buffer
             .replace_all(&self.find_text, &self.replace_text, self.case_sensitive);
-        self.status = format!("Replaced {n} occurrence(s)");
+        self.status = format!(
+            "Replaced {n} occurrence{}",
+            crate::ui::widgets::plural_suffix(n)
+        );
         self.mark_edited();
         self.note_edit("replaced");
     }
@@ -742,8 +851,9 @@ impl ScriptEditState {
                     "Syntax OK".to_string()
                 } else {
                     format!(
-                        "{} problem(s): the Problems dock lists them",
-                        self.problems.len()
+                        "{} problem{}: the Problems dock lists them",
+                        self.problems.len(),
+                        crate::ui::widgets::plural_suffix(self.problems.len())
                     )
                 };
                 Ok(())
@@ -856,24 +966,12 @@ fn toolbar(ui: &mut Ui, state: &mut ScriptEditState, actions: &mut Actions) {
         }
         ui.strong(title);
         let pending = state.waits_for_save();
-        let save_why = if pending {
-            "Save the project (Ctrl+S): this script and every other change"
-        } else if state.readonly {
-            "This is the game's script: type in it to make your mod's copy, then save that"
-        } else {
-            "Nothing has changed since the last save"
-        };
-        if widgets::button(
-            ui,
-            ButtonKind::Default,
-            Some(Icon::Save),
-            "Save",
-            pending,
-            save_why,
-        )
-        .clicked()
-        {
-            actions.save = true;
+        // One Save button per screen (EDAUD-07): the title bar's Save (Ctrl+S) writes this
+        // script with every other change; here it is only named.
+        if pending {
+            widgets::badge(ui, BadgeTone::Warn, "waits for Save (Ctrl+S)").on_hover_text(
+                "The title bar's one Save (Ctrl+S) writes this script with every other change",
+            );
         }
         ui.separator();
         widgets::segmented(
@@ -918,7 +1016,11 @@ fn toolbar(ui: &mut Ui, state: &mut ScriptEditState, actions: &mut Actions) {
                 widgets::badge(
                     ui,
                     BadgeTone::Error,
-                    &format!("{} syntax problem(s)", state.problems.len()),
+                    &format!(
+                        "{} syntax problem{}",
+                        state.problems.len(),
+                        crate::ui::widgets::plural_suffix(state.problems.len())
+                    ),
                 )
                 .on_hover_text(
                     "The Problems dock lists them with their lines; Go opens one in this editor",
@@ -950,6 +1052,10 @@ fn find_bar(ui: &mut Ui, state: &mut ScriptEditState) {
                 .id(Focus::Find.id())
                 .desired_width(160.0),
         );
+        if state.focus_find {
+            find.request_focus();
+            state.focus_find = false;
+        }
         ui.label(RichText::new("Replace").color(theme.dim));
         ui.add(crate::ui::widgets::line_edit(&mut state.replace_text).desired_width(160.0));
         if widgets::chip(ui, "Case", state.case_sensitive)
@@ -1042,7 +1148,6 @@ fn workspace(ui: &mut Ui, state: &mut ScriptEditState, catalog: &crate::catalog:
 
 /// The left pane: the search, then the mod's scripts and the game's, by folder.
 fn list_pane(ui: &mut Ui, state: &mut ScriptEditState) {
-    let theme = style::theme(ui.ctx());
     let mod_count = state
         .tree()
         .first()
@@ -1062,12 +1167,8 @@ fn list_pane(ui: &mut Ui, state: &mut ScriptEditState) {
         Some(&caption),
         |ui| {
             ui.horizontal(|ui| {
-                ui.label(Icon::Search.rich(style::ICON_SMALL, theme.mute));
-                let filter = ui.add(
-                    crate::ui::widgets::line_edit(&mut state.filter)
-                        .desired_width((ui.available_width() - 4.0).max(40.0))
-                        .hint_text("Filter scripts"),
-                );
+                let filter =
+                    crate::ui::widgets::search_field(ui, &mut state.filter, "Filter scripts");
                 // A filter longer than the field is read whole on hover.
                 if !state.filter.is_empty() {
                     filter.on_hover_text(&state.filter);
@@ -1087,146 +1188,160 @@ fn list_pane(ui: &mut Ui, state: &mut ScriptEditState) {
             }
             ui.add_space(style::SPACE_1);
             ui.separator();
-            let tree = state.tree().to_vec();
             let selected = state.buffer.path().map(Path::to_path_buf);
-            let filter = state.filter.trim().to_ascii_lowercase();
             let mut open = None;
-            ScrollArea::vertical()
-                .id_salt("script_tree")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for section in &tree {
-                        let heading = match section.origin {
-                            Origin::Mod => "This mod",
-                            Origin::Base => "The game",
-                        };
-                        ui.add_space(style::SPACE_2);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(heading).small().strong().color(theme.dim));
-                            ui.label(
-                                RichText::new(section.len().to_string())
-                                    .small()
-                                    .color(theme.mute),
-                            );
-                        });
-                        if section.is_empty() {
-                            let hint = match section.origin {
-                                Origin::Mod => {
-                                    "No scripts of your own yet. Open a game script and type in \
-                                     it: the first change makes your mod's copy."
+            let mut toggle = None;
+            {
+                // Only the rows on screen are made (EDAUD-43): the tree is borrowed, never
+                // cloned, and the game's ten thousand scripts cost the folders' counts.
+                let rows =
+                    sources::TreeRows::new(state.tree(), &state.filter, &state.folder_toggles);
+                let total = rows.total();
+                ScrollArea::vertical()
+                    .id_salt("script_tree")
+                    .auto_shrink([false, false])
+                    .show_rows(ui, style::ROW, total, |ui, range| {
+                        for index in range {
+                            match rows.row(index) {
+                                Some(TreeRow::Heading { origin, count }) => {
+                                    heading_row(ui, origin, count);
                                 }
-                                Origin::Base => {
-                                    "The game's script folder is not readable here. A packed \
-                                     install keeps its scripts in an archive; the setup's \
-                                     modding kit holds the readable tree."
+                                Some(TreeRow::Empty { origin }) => empty_row(ui, origin),
+                                Some(TreeRow::Folder {
+                                    origin,
+                                    name,
+                                    matching,
+                                    open: is_open,
+                                }) => {
+                                    if folder_row(ui, origin, name, matching, is_open) {
+                                        toggle = Some((origin, name.to_string(), !is_open));
+                                    }
                                 }
-                            };
-                            ui.label(RichText::new(hint).small().color(theme.mute));
-                            continue;
-                        }
-                        for folder in &section.folders {
-                            let matching: Vec<&ScriptFile> = folder
-                                .files
-                                .iter()
-                                .filter(|file| {
-                                    filter.is_empty()
-                                        || file.label.to_ascii_lowercase().contains(&filter)
-                                })
-                                .collect();
-                            if matching.is_empty() {
-                                continue;
-                            }
-                            // The mod's tree is open (it is small); the game's stays folded until
-                            // asked for, except a folder whose scripts the mod overrides — that is
-                            // where the "overridden" rows are, and it is fast with ~2,000 shipped
-                            // scripts because only a few folders qualify.
-                            let open_first = match section.origin {
-                                Origin::Mod => true,
-                                Origin::Base => {
-                                    !filter.is_empty()
-                                        || folder.files.iter().any(|file| file.shadowed)
+                                Some(TreeRow::File { origin, file }) => {
+                                    let clicked = file_row(ui, origin, file, &selected);
+                                    if clicked {
+                                        open = Some(file.path.clone());
+                                    }
                                 }
-                            };
-                            if folder.name.is_empty() {
-                                files(ui, section.origin, &matching, &selected, &mut open);
-                            } else {
-                                let header = RichText::new(format!(
-                                    "{}  {}",
-                                    Icon::Folder.glyph(),
-                                    folder.name
-                                ))
-                                .small()
-                                .color(theme.dim);
-                                egui::CollapsingHeader::new(header)
-                                    .id_salt(("script_folder", section.origin, &folder.name))
-                                    .default_open(open_first)
-                                    .show(ui, |ui| {
-                                        files(ui, section.origin, &matching, &selected, &mut open);
-                                    });
+                                None => {}
                             }
                         }
-                    }
-                });
+                    });
+            }
+            if let Some((origin, name, open)) = toggle {
+                state.set_folder_open(origin, &name, open);
+            }
             if let Some(path) = open {
-                state.open(&path);
+                state.open_requested(&path);
             }
         },
     );
 }
 
-/// Draw one folder's rows (the tree's leaves).
-fn files(
-    ui: &mut Ui,
-    origin: Origin,
-    rows: &[&ScriptFile],
-    selected: &Option<PathBuf>,
-    open: &mut Option<PathBuf>,
-) {
-    for file in rows {
-        let name = match file.label.rsplit_once(['\\', '/']) {
-            Some((_, name)) => name.to_string(),
-            None => file.label.clone(),
-        };
-        let (badge, tooltip) = match (origin, file.overrides, file.shadowed) {
-            (Origin::Mod, true, _) => (
-                Some(("override", BadgeTone::Accent)),
-                format!(
-                    "{}\nYour copy: the game runs this script in place of its own",
-                    file.label
-                ),
-            ),
-            (Origin::Base, _, true) => (
-                Some(("overridden", BadgeTone::Blue)),
-                format!(
-                    "{}\nGame script, read-only here: your mod's copy runs instead",
-                    file.label
-                ),
-            ),
-            (Origin::Base, _, false) => (
-                None,
-                format!(
-                    "{}\nGame script, read-only: type in it to make your own copy",
-                    file.label
-                ),
-            ),
-            (Origin::Mod, false, _) => (None, format!("{}\nYour script", file.label)),
-        };
-        let row = ListRow {
-            icon: Some(match origin {
-                Origin::Mod => Icon::Scripts,
-                Origin::Base => Icon::Lock,
-            }),
-            selected: selected.as_deref() == Some(file.path.as_path()),
-            badge,
-            tooltip: Some(tooltip.as_str()),
-            ..ListRow::new(&name)
-        };
-        let response =
-            widgets::list_row(ui, egui::Id::unique(("script_row", file.path.clone())), row);
-        if response.clicked() {
-            *open = Some(file.path.clone());
+/// A section's heading: its word and how many scripts it holds.
+fn heading_row(ui: &mut Ui, origin: Origin, count: usize) {
+    let heading = match origin {
+        Origin::Mod => "This mod",
+        Origin::Base => "The game",
+    };
+    let count = count.to_string();
+    widgets::list_row(
+        ui,
+        egui::Id::unique(("script_heading", origin)),
+        ListRow {
+            badge: Some((&count, BadgeTone::Neutral)),
+            ..ListRow::new(heading)
+        },
+    );
+}
+
+/// The hint an empty section shows.
+fn empty_row(ui: &mut Ui, origin: Origin) {
+    let hint = match origin {
+        Origin::Mod => {
+            "No scripts of your own yet. Open a game script and type in it: the first change \
+             makes your mod's copy."
         }
-    }
+        Origin::Base => {
+            "The game's script folder is not readable here. A packed install keeps its scripts \
+             in an archive; the setup's modding kit holds the readable tree."
+        }
+    };
+    widgets::list_row(
+        ui,
+        egui::Id::unique(("script_empty", origin)),
+        ListRow {
+            tooltip: Some(hint),
+            ..ListRow::new(hint)
+        },
+    );
+}
+
+/// A folder's row: the arrow of its state, its name and the scripts inside. `true` on a click.
+fn folder_row(ui: &mut Ui, origin: Origin, name: &str, matching: usize, open: bool) -> bool {
+    let count = matching.to_string();
+    widgets::list_row(
+        ui,
+        egui::Id::unique(("script_folder", origin, name)),
+        ListRow {
+            icon: Some(if open {
+                Icon::ChevronDown
+            } else {
+                Icon::ChevronRight
+            }),
+            badge: Some((&count, BadgeTone::Neutral)),
+            tooltip: Some(if open {
+                "Close this folder"
+            } else {
+                "Open this folder"
+            }),
+            ..ListRow::new(name)
+        },
+    )
+    .clicked()
+}
+
+/// One script's row (the tree's leaf). `true` on a click.
+fn file_row(ui: &mut Ui, origin: Origin, file: &ScriptFile, selected: &Option<PathBuf>) -> bool {
+    let name = match file.label.rsplit_once(['\\', '/']) {
+        Some((_, name)) => name.to_string(),
+        None => file.label.clone(),
+    };
+    let (badge, tooltip) = match (origin, file.overrides, file.shadowed) {
+        (Origin::Mod, true, _) => (
+            Some(("override", BadgeTone::Accent)),
+            format!(
+                "{}\nYour copy: the game runs this script in place of its own",
+                file.label
+            ),
+        ),
+        (Origin::Base, _, true) => (
+            Some(("overridden", BadgeTone::Blue)),
+            format!(
+                "{}\nGame script, read-only here: your mod's copy runs instead",
+                file.label
+            ),
+        ),
+        (Origin::Base, _, false) => (
+            None,
+            format!(
+                "{}\nGame script, read-only: type in it to make your own copy",
+                file.label
+            ),
+        ),
+        (Origin::Mod, false, _) => (None, format!("{}\nYour script", file.label)),
+    };
+    let row = ListRow {
+        icon: Some(match origin {
+            Origin::Mod => Icon::Scripts,
+            Origin::Base => Icon::Lock,
+        }),
+        selected: selected.as_deref() == Some(file.path.as_path()),
+        badge,
+        tooltip: Some(tooltip.as_str()),
+        ..ListRow::new(&name)
+    };
+    widgets::list_row(ui, egui::Id::unique(("script_row", file.path.clone())), row).clicked()
 }
 
 /// The centre pane: the open script as code or blocks, or the empty state.
@@ -1241,7 +1356,11 @@ fn centre_pane(ui: &mut Ui, state: &mut ScriptEditState, catalog: &crate::catalo
         });
         caption.push_str(" · ");
         caption.push_str(state.buffer.encoding().label());
-        caption.push_str(&format!(" · {} line(s)", state.buffer.line_count()));
+        caption.push_str(&format!(
+            " · {} line{}",
+            state.buffer.line_count(),
+            crate::ui::widgets::plural_suffix(state.buffer.line_count())
+        ));
     }
     widgets::pane(
         ui,
@@ -1497,8 +1616,9 @@ fn inspector_pane(ui: &mut Ui, state: &mut ScriptEditState) {
             } else {
                 ui.label(
                     RichText::new(format!(
-                        "{} syntax problem(s) are in the Problems dock, with their lines.",
-                        state.problems.len()
+                        "{} syntax problem{} are in the Problems dock, with their lines.",
+                        state.problems.len(),
+                        crate::ui::widgets::plural_suffix(state.problems.len())
                     ))
                     .small()
                     .color(EMBER_FORGE.error),
@@ -1690,6 +1810,40 @@ mod tests {
         s.buffer.set_text("changed".to_string());
         assert!(!s.open(Path::new("does-not-matter.lua")));
         assert!(s.buffer.is_dirty());
+    }
+
+    /// EDAUD-05: a second script asked for while the buffer has unsaved changes does not refuse
+    /// any more - the request waits for the shell's save-first question, and `open_now` (the
+    /// answer's carry-out) opens it. The programmatic `open` keeps its refusal.
+    #[test]
+    fn a_second_script_asked_for_while_dirty_waits_for_the_guard() {
+        let dir =
+            std::env::temp_dir().join(format!("editor-script-open-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.lua");
+        let b = dir.join("b.lua");
+        std::fs::write(&a, "x = 1\n").unwrap();
+        std::fs::write(&b, "y = 2\n").unwrap();
+        let mut s = ScriptEditState::new(Vec::new());
+        assert!(s.open(&a));
+        s.apply_change(s.buffer.text().replace("x = 1", "x = 2"), "typed");
+        assert!(s.buffer.is_dirty(), "the edit is unsaved");
+        s.open_requested(&b);
+        assert_eq!(s.take_pending_open().as_deref(), Some(b.as_path()));
+        assert!(
+            s.buffer.path() == Some(a.as_path()),
+            "the open script is unchanged until the guard answers"
+        );
+        assert!(s.take_pending_open().is_none(), "the request is taken once");
+        // The same request through the programmatic `open` is still refused.
+        assert!(!s.open(&b));
+        assert!(s.buffer.path() == Some(a.as_path()));
+        // The guard's discard answers: open_now switches, and the new buffer is clean.
+        s.open_now(&b);
+        assert_eq!(s.buffer.path(), Some(b.as_path()));
+        assert!(!s.buffer.is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

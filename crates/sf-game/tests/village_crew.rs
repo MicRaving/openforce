@@ -177,11 +177,11 @@ fn the_skerg_village_changes_hands_and_its_orks_keep_their_owner_and_their_frien
         .collect();
     for ork in &before {
         assert!(
-            !rules.hostile(&player, ork, |_| None),
+            !rules.hostile(&player, ork, |_| None, |o| world.clan_of(o)),
             "the villagers are not the player's enemies"
         );
         assert!(
-            !rules.hostile(ork, &player, |_| None),
+            !rules.hostile(ork, &player, |_| None, |o| world.clan_of(o)),
             "and the player is not theirs"
         );
     }
@@ -213,10 +213,10 @@ fn the_skerg_village_changes_hands_and_its_orks_keep_their_owner_and_their_frien
             "the hand-over changes nothing about the ork: {after:?}"
         );
         assert!(
-            !rules.hostile(&player, after, |_| None),
+            !rules.hostile(&player, after, |_| None, |o| world.clan_of(o)),
             "and its fights stay the race's"
         );
-        assert!(!rules.hostile(after, &player, |_| None));
+        assert!(!rules.hostile(after, &player, |_| None, |o| world.clan_of(o)));
     }
     // The village's scripted speaker (npc 5533) keeps its owner too.
     assert!(world
@@ -280,7 +280,7 @@ fn a_handed_over_fire_tower_takes_its_orc_archer_and_no_other_figure() {
     assert_eq!(world.figure(other).unwrap().owner, 0);
     let before = world.figure(archer).unwrap().clone();
     let player = player_figure();
-    let fight_before = rules.hostile(&player, &before, |_| None);
+    let fight_before = rules.hostile(&player, &before, |_| None, |o| world.clan_of(o));
     assert!(
         fight_before,
         "the orc archer is the human player's enemy by its race"
@@ -306,7 +306,7 @@ fn a_handed_over_fire_tower_takes_its_orc_archer_and_no_other_figure() {
         "only the owner word moved: race, clan, job and hate stay"
     );
     assert_eq!(
-        rules.hostile(&player, after, |_| None),
+        rules.hostile(&player, after, |_| None, |o| world.clan_of(o)),
         fight_before,
         "the hand-over does not change the archer's faction (GdsActions.lua:199)"
     );

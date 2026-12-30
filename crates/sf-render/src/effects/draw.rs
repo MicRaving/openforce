@@ -7,9 +7,10 @@
 //!   shipped quads, which span -1..1) become the screen's right and up, scaled by the particle
 //!   frame's x and z axis lengths. Billboards are self-lit (the scripts set
 //!   `kDrwIlluminationNone`).
-//! * A **mesh** is its triangles in the particle frame; a **decal** its quad laid flat (the
-//!   quad's x and z become the ground's x and y) a little above the frame. Both are drawn unlit
-//!   here (draft).
+//! * A **mesh** is its triangles in the particle frame, unlit here (draft).
+//! * A **decal** is its quad (whose x and z become the ground's x and y) laid over the terrain's
+//!   own triangles under it, unlit; one that spans fewer than [`DECAL_GRID`] height samples
+//!   shows twice its colour (EFFECT-02-17).
 //! * Colours multiply the texture. The blend is the mesh material's, unless the scripts gave the
 //!   mesh a render mode (`DrwMeshChangeRenderMode`); an opaque material takes the script's fade
 //!   as alpha but writes depth (OBJECT-01-13).
@@ -28,8 +29,9 @@ use crate::art::Art;
 use crate::camera::Camera;
 use crate::error::R;
 use crate::math::{Mat4, Vec3};
+use crate::objects::{ground_pieces, DECAL_LIFT};
 use crate::scene::{Blend, Material, Mesh};
-use crate::std_camera::to_render;
+use crate::std_camera::{to_render, CELL_SIZE};
 use sf_assets::MsbDocument;
 use std::collections::BTreeMap;
 
@@ -49,8 +51,11 @@ fn tier_of(width: u32, height: u32) -> usize {
         .position(|&side| edge <= side)
         .unwrap_or(TIER_SIDES.len() - 1)
 }
-/// How far a decal floats above the ground.
-const DECAL_LIFT: f32 = 0.03;
+/// The height samples a side of the ground a decal covers, below which the engine draws it through
+/// the small decal grid (0x007B5F50 -> 0x0094B7C0): texture times colour, doubled. From here on it
+/// takes the terrain-patch draw (0x008A9440 -> 0x0094A880), which shows the colour as the script
+/// gives it (EFFECT-02-17).
+const DECAL_GRID: f32 = 7.0;
 /// How far past a piece's sphere the view test still keeps it, world units: the decal lift, the
 /// rounding of a script's own extents, and the billboard's roll inside its plane.
 const CULL_SLACK: f32 = 1.0;
@@ -498,9 +503,40 @@ pub struct FxVertex {
     pub uv: [f32; 2],
     pub colour: [f32; 4],
     pub layer: f32,
-    /// 1 for a part the frame's fog fades (a solid effect mesh, RENDER-01-80),
-    /// else 0.
+    /// How the frame's fog fades the part ([`FOG_NONE`], [`FOG_COLOUR`], [`FOG_BLACK`],
+    /// [`FOG_WHITE`], [`FOG_GREY`]): a solid effect mesh and a normal or alpha-blended billboard
+    /// fade to the fog colour (RENDER-01-80), an adding billboard to nothing, a multiplying one
+    /// to white and a doubling one to grey (the sprite draw's colour by blend mode, 0x0093D860).
     pub fog: f32,
+}
+
+/// The part takes no fog.
+pub const FOG_NONE: f32 = 0.0;
+/// The part takes no fog and its texture-times-colour clips at white before the blend, as the
+/// 8-bit texture stage of the decal draw does (a decal's doubled colour, EFFECT-02-17).
+pub const FOG_NONE_CLIPPED: f32 = -1.0;
+/// The part fades to the frame's fog colour.
+pub const FOG_COLOUR: f32 = 1.0;
+/// The part fades to black: added light fades to nothing.
+pub const FOG_BLACK: f32 = 2.0;
+/// The part fades to white: a multiply fades to no change.
+pub const FOG_WHITE: f32 = 3.0;
+/// The part fades to grey: a doubling multiply fades to no change.
+pub const FOG_GREY: f32 = 4.0;
+
+/// The fog a billboard of `blend` takes (RENDER-01-80, render158): the sprite draw 0x0093EC00
+/// uploads the frame's fog lines whenever the fog is on (0x0093E590) and 0x0093D860 picks the
+/// fog colour by the blend mode - modes 0 and 2 the frame's colour; 1, 3, 4, 6 and 7 black;
+/// 5 and 9 white; 8 grey [decomp].
+pub fn billboard_fog(blend: Blend) -> f32 {
+    match blend {
+        Blend::Opaque | Blend::Alpha => FOG_COLOUR,
+        Blend::Additive | Blend::DestAdd | Blend::Invert | Blend::Premultiplied | Blend::AddOne => {
+            FOG_BLACK
+        }
+        Blend::DestInvAlpha | Blend::Multiply => FOG_WHITE,
+        Blend::Modulate2x => FOG_GREY,
+    }
 }
 
 const FX_VERTEX_BYTES: u64 = std::mem::size_of::<FxVertex>() as u64;
@@ -522,6 +558,11 @@ pub struct EffectBatch {
     /// How many of the first `runs` are drawn under the water ([`Emitted::under_water`]),
     /// before the water surface ([`EffectRenderer::draw_under_water`]).
     pub under_water_runs: usize,
+    /// Beside each run, whether it is a picture laid over the scene by its alpha - an
+    /// alpha-blended billboard or decal: its colours are screen values and blend on the screen
+    /// value (EFFECT-02-18). An alpha-blended mesh (a door leaf, a wall) is a lit body and
+    /// blends in linear light. A run past the list's end is not one.
+    pub over_screen: Vec<bool>,
     /// The effect lights this frame, in renderer space (the nearest few; EFFECT-01-01).
     pub lights: Vec<EffectLight>,
     /// Lighting Extreme's own lists (ours, RENDER-01-R34-xlight34-2); `None` at every other
@@ -653,12 +694,25 @@ impl EffectBatch {
     }
 
     /// Build the batch of everything `emitted` holds, seen by `camera` with the viewport's
-    /// `aspect` (width / height).
+    /// `aspect` (width / height). Every decal lies on a flat ground at its own frame's height;
+    /// over a terrain use [`Self::build_on`].
     pub fn build(
         art: &EffectArt,
         emitted: &[Emitted<'_>],
         camera: &Camera,
         aspect: f32,
+    ) -> EffectBatch {
+        Self::build_on(art, emitted, camera, aspect, None)
+    }
+
+    /// [`Self::build`] with the decals laid over the drawn ground `ground` gives at a
+    /// renderer-space `(x, z)` (EFFECT-02-17).
+    pub fn build_on(
+        art: &EffectArt,
+        emitted: &[Emitted<'_>],
+        camera: &Camera,
+        aspect: f32,
+        ground: Option<&dyn Fn(f32, f32) -> f32>,
     ) -> EffectBatch {
         let forward = (camera.target - camera.eye).normalize_or(Vec3::new(0.0, 0.0, 1.0));
         let right = camera
@@ -678,7 +732,7 @@ impl EffectBatch {
         // was hundreds of small allocations per frame, and the sort moved them all.
         let mut arena = PIECE_ARENA.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
         arena.clear();
-        let mut pieces: Vec<(Blend, f32, u32, u32, bool)> = Vec::new();
+        let mut pieces: Vec<(Blend, f32, u32, u32, bool, bool)> = Vec::new();
         let mut casters: Vec<FxVertex> = Vec::new();
         // The solid faces, by their place in the arena (pushed in arena order).
         let mut faces: Vec<SolidFace> = Vec::new();
@@ -695,7 +749,7 @@ impl EffectBatch {
                         if let Some(m) = art.meshes.get(*mesh) {
                             for part in m.parts.iter().filter(|p| is_solid(p.blend)) {
                                 let colour = part_colour(part, *colour);
-                                mesh_part_unlit(part, frame, false, colour, &mut casters);
+                                mesh_part_unlit(part, frame, colour, &mut casters);
                             }
                         }
                     }
@@ -741,7 +795,8 @@ impl EffectBatch {
                         for part in &m.parts {
                             let (start, count) =
                                 billboard_part(part, (a, b), c, across, along, *colour, &mut arena);
-                            pieces.push((part.blend, depth, start, count, under));
+                            let over = part.blend == Blend::Alpha;
+                            pieces.push((part.blend, depth, start, count, under, over));
                         }
                     }
                     Draw::Mesh {
@@ -782,9 +837,11 @@ impl EffectBatch {
                                 Some(beam) if part.blend != Blend::Opaque => {
                                     beam_part(part, frame, beam, *colour, &mut arena, &mut faces)
                                 }
-                                _ => mesh_part(part, frame, decal, *colour, &mut arena, &mut faces),
+                                _ if decal => decal_part(part, frame, *colour, ground, &mut arena),
+                                _ => mesh_part(part, frame, *colour, &mut arena, &mut faces),
                             };
-                            pieces.push((part.blend, depth, start, count, under));
+                            let over = decal && part.blend == Blend::Alpha;
+                            pieces.push((part.blend, depth, start, count, under, over));
                         }
                     }
                 }
@@ -810,7 +867,7 @@ impl EffectBatch {
             casters,
             ..EffectBatch::default()
         };
-        for (blend, _, start, count, under) in pieces {
+        for (blend, _, start, count, under, over) in pieces {
             let first = out.vertices.len() as u32;
             if count == 0 {
                 continue;
@@ -832,10 +889,14 @@ impl EffectBatch {
                 });
             }
             // A run never spans the under-water / over-water boundary.
-            let joins = under || out.runs.len() > out.under_water_runs;
+            let joins = (under || out.runs.len() > out.under_water_runs)
+                && out.over_screen.last() == Some(&over);
             match out.runs.last_mut() {
                 Some(run) if joins && run.0 == blend && run.1 + run.2 == first => run.2 += count,
-                _ => out.runs.push((blend, first, count)),
+                _ => {
+                    out.runs.push((blend, first, count));
+                    out.over_screen.push(over);
+                }
             }
             if under {
                 out.under_water_runs = out.runs.len();
@@ -1115,17 +1176,42 @@ pub fn is_gamma_add(blend: Blend) -> bool {
 /// ([`is_gamma_add`]) keeps it as a screen value (the shader adds it in gamma space); every
 /// other part is made linear for the linear target.
 fn part_colour(part: &Part, colour: [f32; 4]) -> [f32; 4] {
-    let tinted = [
-        colour[0] * part.tint[0],
-        colour[1] * part.tint[1],
-        colour[2] * part.tint[2],
-        colour[3],
-    ];
     if is_gamma_add(part.blend) {
-        let a = (tinted[3] * part.opacity).clamp(0.0, 1.0);
-        return [tinted[0], tinted[1], tinted[2], a];
+        return screen_colour(part, colour);
     }
-    linear(tinted, part.opacity)
+    let [r, g, b, a] = colour;
+    let [tr, tg, tb] = part.tint;
+    linear([r * tr, g * tg, b * tb, a], part.opacity)
+}
+
+/// A part's colour kept as a screen value: the script's, times the look's tint.
+fn screen_colour(part: &Part, colour: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = colour;
+    let [tr, tg, tb] = part.tint;
+    let a = (a * part.opacity).clamp(0.0, 1.0);
+    [r * tr, g * tg, b * tb, a]
+}
+
+/// The colour of a billboard or decal part: a screen value for the adding and the alpha-blended
+/// ones, which blend on the screen value (EFFECT-02-06, -18), else as [`part_colour`].
+fn picture_colour(part: &Part, colour: [f32; 4]) -> [f32; 4] {
+    if part.blend == Blend::Alpha {
+        return screen_colour(part, colour);
+    }
+    part_colour(part, colour)
+}
+
+/// What the original's alpha blend leaves of the linear picture `dst` under a part of screen
+/// colour `over` and coverage `alpha` (EFFECT-02-18): the blend works on the 8-bit target's
+/// screen values. The light above white keeps the share the part lets through.
+pub fn gamma_over(dst: [f32; 3], over: [f32; 3], alpha: f32) -> [f32; 3] {
+    let a = alpha.clamp(0.0, 1.0);
+    let mut out = [0.0; 3];
+    for ((o, d), c) in out.iter_mut().zip(dst).zip(over) {
+        let screen = linear_to_screen(d) * (1.0 - a) + c.clamp(0.0, 1.0) * a;
+        *o = screen_to_linear(screen) + (d - 1.0).max(0.0) * (1.0 - a);
+    }
+    out
 }
 
 /// The sRGB transfer of an 8-bit screen value `g` (0..1) to linear light: what our sRGB
@@ -1172,7 +1258,7 @@ fn billboard_part(
     out: &mut Vec<FxVertex>,
 ) -> (u32, u32) {
     let start = out.len() as u32;
-    let colour = part_colour(part, colour);
+    let colour = picture_colour(part, colour);
     for i in &part.indices {
         let p = part.positions.get(*i as usize).copied();
         let uv = part.uvs.get(*i as usize).copied();
@@ -1188,14 +1274,12 @@ fn billboard_part(
             uv,
             colour,
             layer: part.layer as f32,
-            fog: 0.0,
+            fog: billboard_fog(part.blend),
         });
     }
     (start, out.len() as u32 - start)
 }
 
-/// A mesh's triangles in `frame`. A decal's quad (drawn upright in x and z like a billboard) is
-/// laid flat first: its x and z become the ground's x and y.
 /// The scene's light on an effect mesh that is a solid world object (RENDER-02-11, ours): the
 /// stone gates' door leaves, walls, palisades and portal frames are effect meshes, and the
 /// effect pass draws them with their script colour only, flat grey beside the lit pylon. A
@@ -1256,24 +1340,24 @@ fn face_light(light: &SolidLight, n: Vec3) -> [f32; 3] {
     out
 }
 
+/// A mesh's triangles in `frame`.
 fn mesh_part(
     part: &Part,
     frame: &Frame,
-    decal: bool,
     colour: [f32; 4],
     out: &mut Vec<FxVertex>,
     faces: &mut Vec<SolidFace>,
 ) -> (u32, u32) {
     let start = out.len();
     let colour = part_colour(part, colour);
-    mesh_part_unlit(part, frame, decal, colour, out);
-    if decal || !is_solid(part.blend) {
+    mesh_part_unlit(part, frame, colour, out);
+    if !is_solid(part.blend) {
         return part_range(start, out.len());
     }
     // A solid mesh is drawn by the same element class as every other object's mesh, so it
     // takes the frame's fog (RENDER-01-80).
     for v in out.iter_mut().skip(start) {
-        v.fog = 1.0;
+        v.fog = FOG_COLOUR;
     }
     // Each triangle takes the scene's light by its own face when its frame is drawn.
     let Some(slice) = out.get(start..) else {
@@ -1347,7 +1431,7 @@ fn beam_part(
                 uv,
                 colour,
                 layer: part.layer as f32,
-                fog: if solid { 1.0 } else { 0.0 },
+                fog: if solid { FOG_COLOUR } else { FOG_NONE },
             });
         });
         if solid && out.len() > first {
@@ -1362,32 +1446,118 @@ fn beam_part(
     part_range(start, out.len())
 }
 
-fn mesh_part_unlit(
-    part: &Part,
-    frame: &Frame,
-    decal: bool,
-    colour: [f32; 4],
-    out: &mut Vec<FxVertex>,
-) {
+fn mesh_part_unlit(part: &Part, frame: &Frame, colour: [f32; 4], out: &mut Vec<FxVertex>) {
     for i in &part.indices {
         let p = part.positions.get(*i as usize).copied();
         let uv = part.uvs.get(*i as usize).copied();
         let (Some(p), Some(uv)) = (p, uv) else {
             continue;
         };
-        let local = if decal { [p[0], p[2], p[1]] } else { p };
-        let mut w = frame.point(local);
-        if decal {
-            w[2] += DECAL_LIFT;
-        }
         out.push(FxVertex {
-            position: to_render(Vec3::from_array(w)).to_array(),
+            position: to_render(Vec3::from_array(frame.point(p))).to_array(),
             uv,
             colour,
             layer: part.layer as f32,
-            fog: 0.0,
+            fog: FOG_NONE,
         });
     }
+}
+
+/// Where a decal frame puts a quad's corner `(x, z)`, game space: the engine takes the size from
+/// the length of the frame's y axis alone and the turn from that axis' heading, so a tilt or an
+/// uneven scale never lifts or squeezes the decal (0x008B2D00).
+fn decal_corner(frame: &Frame, (x, z): (f32, f32)) -> (f32, f32) {
+    let size = frame.axis_length(1);
+    let y = Vec3::from_array(frame.axis(1)).normalize_or(Vec3::Y);
+    let cos = y.y.clamp(-1.0, 1.0);
+    let sin = (1.0 - cos * cos).sqrt() * if y.x > 0.0 { 1.0 } else { -1.0 };
+    (
+        frame.pos[0] + (x * cos + z * sin) * size,
+        frame.pos[1] + (z * cos - x * sin) * size,
+    )
+}
+
+/// The most height samples a side the ground rectangle `lo..hi` covers (0x0094B650).
+fn decal_samples(lo: (f32, f32), hi: (f32, f32)) -> f32 {
+    let cells = |lo: f32, hi: f32| (hi / CELL_SIZE).ceil() - (lo / CELL_SIZE).floor();
+    cells(lo.0, hi.0).max(cells(lo.1, hi.1)) + 1.0
+}
+
+/// A decal's quad on the ground (EFFECT-02-17): cut along the terrain's own triangles and laid on
+/// them, or flat at the frame's height without a `ground`. A small one's colour is doubled.
+fn decal_part(
+    part: &Part,
+    frame: &Frame,
+    colour: [f32; 4],
+    ground: Option<&dyn Fn(f32, f32) -> f32>,
+    out: &mut Vec<FxVertex>,
+) -> (u32, u32) {
+    let start = out.len();
+    let corner = |i: &u32| {
+        let p = part.positions.get(*i as usize)?;
+        let uv = part.uvs.get(*i as usize).copied()?;
+        Some((decal_corner(frame, (p[0], p[2])), uv))
+    };
+    let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    for ((x, y), _) in part.indices.iter().filter_map(corner) {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    let gain = if decal_samples(lo, hi) < DECAL_GRID {
+        2.0
+    } else {
+        1.0
+    };
+    let colour = picture_colour(
+        part,
+        [
+            colour[0] * gain,
+            colour[1] * gain,
+            colour[2] * gain,
+            colour[3],
+        ],
+    );
+    for [a, b, c] in part.indices.as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
+            continue;
+        };
+        let mut push = |(x, z): (f32, f32), uv: [f32; 2]| {
+            let height = ground.map_or(frame.pos[2], |g| g(x, z));
+            out.push(FxVertex {
+                position: [x, height + DECAL_LIFT, z],
+                uv,
+                colour,
+                layer: part.layer as f32,
+                fog: FOG_NONE_CLIPPED,
+            });
+        };
+        if ground.is_none() {
+            for (at, uv) in [a, b, c] {
+                push(at, uv);
+            }
+            continue;
+        }
+        ground_pieces([a.0, b.0, c.0], |piece| {
+            let mut fan = |&(at, w): &((f32, f32), [f32; 3])| {
+                let mix = |k: usize| {
+                    [a.1, b.1, c.1]
+                        .iter()
+                        .zip(w)
+                        .map(|(uv, w)| uv.get(k).copied().unwrap_or(0.0) * w)
+                        .sum::<f32>()
+                };
+                push(at, [mix(0), mix(1)]);
+            };
+            let Some((first, rest)) = piece.split_first() else {
+                return;
+            };
+            for pair in rest.windows(2) {
+                fan(first);
+                pair.iter().for_each(&mut fan);
+            }
+        });
+    }
+    part_range(start, out.len())
 }
 
 // ---- the GPU side -----------------------------------------------------------------------
@@ -1458,11 +1628,21 @@ fn texel(in: VsOut) -> vec4<f32> {
     return t;
 }
 
-// The world shaders' fog (`COMMON_WGSL`'s `fog_visibility` and `apply_fog` in the fog-colour
-// mode): the curve through (a, 1), (b, c), (d, e), mixed in the encoded space.
-fn fogged(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+// The world shaders' fog (`COMMON_WGSL`'s `fog_visibility` and `apply_fog`): the curve through
+// (a, 1), (b, c), (d, e), mixed in the encoded space towards the part's fog target - the
+// frame's colour (mode 1), black (2), white (3) or grey (4), by the part's blend.
+fn fogged(colour: vec3<f32>, world: vec3<f32>, mode: f32) -> vec3<f32> {
     if (u.fog_colour.w < 0.5) {
         return colour;
+    }
+    let encoded = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return pow(fogged_screen(encoded, world, mode), vec3<f32>(2.2));
+}
+
+// The same on a screen value.
+fn fogged_screen(encoded: vec3<f32>, world: vec3<f32>, mode: f32) -> vec3<f32> {
+    if (u.fog_colour.w < 0.5) {
+        return encoded;
     }
     let dist = distance(world, u.eye.xyz);
     let a = u.fog_a.x;
@@ -1478,10 +1658,17 @@ fn fogged(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     }
     v = clamp(v, 0.0, 1.0);
     if (v >= 1.0) {
-        return colour;
+        return encoded;
     }
-    let encoded = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-    return pow(mix(u.fog_colour.rgb, encoded, v), vec3<f32>(2.2));
+    var toward = u.fog_colour.rgb;
+    if (mode > 3.5) {
+        toward = vec3<f32>(0.5);
+    } else if (mode > 2.5) {
+        toward = vec3<f32>(1.0);
+    } else if (mode > 1.5) {
+        toward = vec3<f32>(0.0);
+    }
+    return mix(toward, encoded, v);
 }
 
 @fragment
@@ -1491,7 +1678,7 @@ fn fs_fx(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     if (in.fog > 0.5) {
-        return vec4<f32>(fogged(c.rgb, in.world), c.a);
+        return vec4<f32>(fogged(c.rgb, in.world, in.fog), c.a);
     }
     return c;
 }
@@ -1518,6 +1705,9 @@ fn screen_add(in: VsOut, by_alpha: bool) -> vec3<f32> {
         discard;
     }
     var s = t.rgb * in.colour.rgb;
+    if (in.fog < -0.5) {
+        s = min(s, vec3<f32>(1.0));
+    }
     if (by_alpha) {
         s = s * a;
     }
@@ -1536,17 +1726,49 @@ fn fs_screen_one(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(screen_to_linear(screen_add(in, false)), 0.0);
 }
 
+// An alpha-blended billboard's or decal's screen value and coverage (EFFECT-02-18).
+fn screen_over(in: VsOut) -> vec4<f32> {
+    let t = texel(in);
+    let a = t.a * in.colour.a;
+    if (a <= 0.002) {
+        discard;
+    }
+    let s = min(t.rgb * in.colour.rgb, vec3<f32>(1.0));
+    if (in.fog > 0.5) {
+        return vec4<f32>(fogged_screen(s, in.world, in.fog), a);
+    }
+    return vec4<f32>(s, a);
+}
+
+// Drawn inside the scene pass (under the water, or single-sampled): blended in linear light.
+@fragment
+fn fs_screen_over(in: VsOut) -> @location(0) vec4<f32> {
+    let o = screen_over(in);
+    return vec4<f32>(screen_to_linear(o.rgb), o.a);
+}
+
 // The gamma-space accumulation (EFFECT-02-06): the screen values summed into the add target,
 // weighted by the share of the pixel's depth samples the piece lies in front of (the scene
 // pass's depth test, done here because the add target has one sample).
 @group(1) @binding(0) var scene_depth: texture_depth_multisampled_2d;
 
+// The depth is the piece's own at each sample's place (the standard pattern of four), as the
+// scene pass's rasteriser takes it: a decal a centimetre over a slanting ground would lose the
+// samples whose ground stands higher than its middle.
 fn coverage(p: vec4<f32>) -> f32 {
     let xy = vec2<i32>(p.xy);
     let n = textureNumSamples(scene_depth);
+    let slope = vec2<f32>(dpdx(p.z), dpdy(p.z));
+    var at = array<vec2<f32>, 4>(
+        vec2<f32>(-0.125, -0.375), vec2<f32>(0.375, -0.125),
+        vec2<f32>(-0.375, 0.125), vec2<f32>(0.125, 0.375));
     var inside = 0.0;
     for (var i = 0u; i < n; i = i + 1u) {
-        if (p.z <= textureLoad(scene_depth, xy, i32(i))) {
+        var z = p.z;
+        if (n == 4u) {
+            z = z + dot(slope, at[i]);
+        }
+        if (z <= textureLoad(scene_depth, xy, i32(i))) {
             inside = inside + 1.0;
         }
     }
@@ -1563,6 +1785,18 @@ fn fs_glow_add(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(s * k, 0.0);
 }
 
+// An alpha-blended piece over the target: its share of the screen value goes in, what lay there
+// and the target's alpha - how much of the scene still shows - are thinned by its coverage.
+@fragment
+fn fs_glow_over(in: VsOut) -> @location(0) vec4<f32> {
+    let o = screen_over(in);
+    let a = o.a * coverage(in.clip);
+    if (a <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(o.rgb * a, a);
+}
+
 @fragment
 fn fs_glow_one(in: VsOut) -> @location(0) vec4<f32> {
     let s = screen_add(in, false);
@@ -1574,9 +1808,11 @@ fn fs_glow_one(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The composite of the gamma-space add (EFFECT-02-06): per sample of the scene,
-/// `max(D, linear(min(screen(D) + A, 1))) - D`, added to the resolved picture. The same as
-/// [`gamma_add`].
+/// The composite of the gamma-space blends (EFFECT-02-06, -18): the target holds the screen value
+/// `A` the parts put down and, in its alpha, the share `T` of the scene they let through. Each
+/// sample `D` of the scene becomes `linear(min(screen(D) * T + A, 1))`, the light above white
+/// keeping its share, and their mean replaces the resolved picture. With one kind of part alone
+/// the same as [`gamma_add`] and [`gamma_over`].
 const COMPOSE_WGSL: &str = r#"
 @group(0) @binding(0) var scene: texture_multisampled_2d<f32>;
 @group(0) @binding(1) var added: texture_2d<f32>;
@@ -1601,15 +1837,18 @@ fn linear_to_screen(l: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_compose(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let xy = vec2<i32>(p.xy);
-    let a = textureLoad(added, xy, 0).rgb;
+    let put = textureLoad(added, xy, 0);
+    if (all(put == vec4<f32>(0.0, 0.0, 0.0, 1.0))) {
+        discard;
+    }
     let n = textureNumSamples(scene);
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < n; i = i + 1u) {
         let d = max(textureLoad(scene, xy, i32(i)).rgb, vec3<f32>(0.0));
-        let o = screen_to_linear(min(linear_to_screen(d) + a, vec3<f32>(1.0)));
-        sum = sum + max(o, d) - d;
+        let s = min(linear_to_screen(d) * put.a + put.rgb, vec3<f32>(1.0));
+        sum = sum + screen_to_linear(s) + max(d - vec3<f32>(1.0), vec3<f32>(0.0)) * put.a;
     }
-    return vec4<f32>(sum / f32(max(n, 1u)), 0.0);
+    return vec4<f32>(sum / f32(max(n, 1u)), 1.0);
 }
 "#;
 
@@ -1631,6 +1870,19 @@ fn add_blend() -> wgpu::BlendState {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         },
+    }
+}
+
+/// The accumulation's blend of an alpha-blended part (`fs_glow_over`, already weighted).
+fn over_blend() -> wgpu::BlendState {
+    let part = |src_factor| wgpu::BlendComponent {
+        src_factor,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: part(wgpu::BlendFactor::One),
+        alpha: part(wgpu::BlendFactor::Zero),
     }
 }
 
@@ -1676,6 +1928,8 @@ fn screen_bounds(
 /// The effect pass's GPU state: the pipelines by blend, the layers, the stream.
 pub struct EffectRenderer {
     pipelines: BTreeMap<u8, wgpu::RenderPipeline>,
+    /// The alpha-blended pictures drawn inside the pass ([`EffectBatch::over_screen`]).
+    over_pipeline: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     /// The same layers bound unconverted (`Rgba8Unorm` views): the adding parts take the
     /// texels as screen values (EFFECT-02-06).
@@ -1693,6 +1947,9 @@ pub struct EffectRenderer {
     /// The same for the near sun cascade of Lighting Extreme (its own matrix).
     near_uniform: wgpu::Buffer,
     near_group: wgpu::BindGroup,
+    /// The same for Extreme's own wide cascade (lane shadowflicker82 follow-up).
+    far_uniform: wgpu::Buffer,
+    far_group: wgpu::BindGroup,
     casters: std::sync::Mutex<(wgpu::Buffer, u64, u32)>,
     /// The frame's fog as [`EffectRenderer::prepare`] writes it: eye, colour, curve a, curve b.
     fog: std::sync::Mutex<[[f32; 4]; 4]>,
@@ -1703,7 +1960,7 @@ pub struct EffectRenderer {
 
 /// The gamma-space add's GPU state (EFFECT-02-06).
 struct AddPass {
-    /// `Additive` and `ONE_ONE` accumulation pipelines by blend mode.
+    /// The accumulation pipelines by blend mode: `Alpha`, `Additive` and `ONE_ONE`.
     pipelines: BTreeMap<u8, wgpu::RenderPipeline>,
     depth_layout: wgpu::BindGroupLayout,
     compose: wgpu::RenderPipeline,
@@ -1806,6 +2063,12 @@ impl EffectRenderer {
         });
         let near_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sf-render effect near shadow uniform"),
+            size: FX_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let far_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect wide shadow uniform"),
             size: FX_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1918,6 +2181,11 @@ impl EffectRenderer {
             [&v0.0, &v1.0, &v2.0, &v3.0],
             "sf-render effect near shadow bind group",
         );
+        let far_group = group(
+            &far_uniform,
+            [&v0.0, &v1.0, &v2.0, &v3.0],
+            "sf-render effect wide shadow bind group",
+        );
         let raw_bind_group = group(
             &uniform,
             [&v0.1, &v1.1, &v2.1, &v3.1],
@@ -1942,9 +2210,9 @@ impl EffectRenderer {
         })];
         // One pipeline per blend; the adding blends draw their screen value (`fs_screen_*`,
         // `One, One`) - in this pass they are the under-water pieces and, single-sampled, all.
-        let mut pipelines = BTreeMap::new();
-        for blend in Blend::ALL {
+        let in_pass = |blend: Blend, over: bool| {
             let (entry, blend_state) = match blend {
+                _ if over => ("fs_screen_over", crate::gpu::blend_state(Blend::Alpha)),
                 Blend::Additive => ("fs_screen_add", add_blend()),
                 Blend::AddOne => ("fs_screen_one", add_blend()),
                 // A solid part still takes the script's fade as alpha, so it blends like an
@@ -1952,7 +2220,7 @@ impl EffectRenderer {
                 Blend::Opaque => ("fs_fx", crate::gpu::blend_state(Blend::Alpha)),
                 other => ("fs_fx", crate::gpu::blend_state(other)),
             };
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("sf-render effect pipeline"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -1990,9 +2258,13 @@ impl EffectRenderer {
                 },
                 multiview_mask: None,
                 cache: None,
-            });
-            pipelines.insert(blend.mode(), pipeline);
+            })
+        };
+        let mut pipelines = BTreeMap::new();
+        for blend in Blend::ALL {
+            pipelines.insert(blend.mode(), in_pass(blend, false));
         }
+        let over_pipeline = in_pass(Blend::Alpha, true);
         let add =
             (samples > 1).then(|| AddPass::new(device, &shader, &layout, &vertex_buffers, format));
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -2045,6 +2317,7 @@ impl EffectRenderer {
         });
         Ok(EffectRenderer {
             pipelines,
+            over_pipeline,
             bind_group,
             raw_bind_group,
             add,
@@ -2055,6 +2328,8 @@ impl EffectRenderer {
             shadow_group,
             near_uniform,
             near_group,
+            far_uniform,
+            far_group,
             casters: std::sync::Mutex::new((casters, 256, 0)),
             fog: std::sync::Mutex::new([[0.0; 4]; 4]),
             stream: std::sync::Mutex::new((buffer, capacity)),
@@ -2151,6 +2426,30 @@ impl EffectRenderer {
         );
     }
 
+    /// Write Extreme's wide cascade's box (lane shadowflicker82 follow-up).
+    pub fn prepare_far_shadow(&self, queue: &wgpu::Queue, light_vp: &Mat4) {
+        queue.write_buffer(
+            &self.far_uniform,
+            0,
+            bytemuck::cast_slice(&light_vp.to_arrays()),
+        );
+    }
+
+    /// Draw the casting meshes into the bound wide cascade. Returns the draw count.
+    pub fn draw_far_shadow(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        let Ok(held) = self.casters.lock() else {
+            return 0;
+        };
+        if held.2 == 0 {
+            return 0;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(0, &self.far_group, &[]);
+        pass.set_vertex_buffer(0, held.0.slice(..));
+        pass.draw(0..held.2, 0..1);
+        1
+    }
+
     /// Draw the casting meshes into the bound near cascade. Returns the draw count.
     pub fn draw_near_shadow(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
         let Ok(held) = self.casters.lock() else {
@@ -2225,50 +2524,58 @@ impl EffectRenderer {
         self.draw_runs(pass, false)
     }
 
-    /// Whether this frame's adding parts over the water are drawn by
+    /// Whether this frame's adding and alpha-blended pictures over the water are drawn by
     /// [`EffectRenderer::encode_add`] after the scene pass (a multisampled frame with any):
     /// the scene pass then keeps its multisampled colour and depth for it.
     pub fn adds_after_pass(&self) -> bool {
         self.add.is_some()
-            && self
-                .batch
-                .lock()
-                .is_ok_and(|b| b.over_water_runs().iter().any(|r| is_gamma_add(r.0)))
+            && self.batch.lock().is_ok_and(|b| {
+                b.over_water_runs()
+                    .any(|(r, over)| over || is_gamma_add(r.0))
+            })
     }
 
     fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, under_water: bool) -> u32 {
         let (Ok(batch), Ok(stream)) = (self.batch.lock(), self.stream.lock()) else {
             return 0;
         };
-        let runs = if under_water {
-            batch.under_water()
-        } else {
-            batch.over_water_runs()
-        };
-        if batch.vertices.is_empty() || runs.is_empty() {
+        if batch.vertices.is_empty() {
             return 0;
         }
-        // Over the water, a multisampled frame adds the adding parts after the pass.
+        let runs: Vec<_> = if under_water {
+            batch.under_water().collect()
+        } else {
+            batch.over_water_runs().collect()
+        };
+        if runs.is_empty() {
+            return 0;
+        }
+        // Over the water, a multisampled frame blends these on the screen value after the pass.
         let deferred = !under_water && self.add.is_some();
         pass.set_vertex_buffer(0, stream.0.slice(..));
         let mut draws = 0;
         let mut raw: Option<bool> = None;
-        for &(blend, first, count) in runs {
-            let adds = is_gamma_add(blend);
-            if adds && deferred {
+        for ((blend, first, count), over) in runs {
+            let screen = over || is_gamma_add(blend);
+            if screen && deferred {
                 continue;
             }
-            let Some(p) = self.pipelines.get(&blend.mode()) else {
+            let p = if over {
+                Some(&self.over_pipeline)
+            } else {
+                self.pipelines.get(&blend.mode())
+            };
+            let Some(p) = p else {
                 continue;
             };
-            if raw != Some(adds) {
-                let group = if adds {
+            if raw != Some(screen) {
+                let group = if screen {
                     &self.raw_bind_group
                 } else {
                     &self.bind_group
                 };
                 pass.set_bind_group(0, group, &[]);
-                raw = Some(adds);
+                raw = Some(screen);
             }
             pass.set_pipeline(p);
             pass.draw(first..first + count, 0..1);
@@ -2277,12 +2584,12 @@ impl EffectRenderer {
         draws
     }
 
-    /// The gamma-space add (EFFECT-02-06), after the scene pass of a multisampled frame: the
-    /// adding parts over the water sum their screen values into the add target (depth-tested
-    /// against `depth`, the pass's multisampled depth), then the composite adds them to the
-    /// screen value of `colour` (the pass's multisampled colour) and writes the difference into
-    /// `resolved` (the picture the pass resolved into), inside the parts' screen bounds.
-    /// Returns the draw count; 0 when nothing adds.
+    /// The gamma-space blends (EFFECT-02-06, -18), after the scene pass of a multisampled frame:
+    /// the alpha-blended pictures over the water, back to front, and then the adding parts
+    /// gather their screen values in the add target (depth-tested against `depth`, the pass's
+    /// multisampled depth). The composite puts them over the screen value of `colour` (the pass's
+    /// multisampled colour) and writes the mean into `resolved` (the picture the pass resolved
+    /// into) where a part drew. Returns the draw count; 0 when there is no such part.
     pub fn encode_add(
         &self,
         device: &wgpu::Device,
@@ -2297,18 +2604,18 @@ impl EffectRenderer {
         let (Ok(batch), Ok(stream)) = (self.batch.lock(), self.stream.lock()) else {
             return 0;
         };
-        let runs: Vec<(Blend, u32, u32)> = batch
+        let mut runs: Vec<((Blend, u32, u32), bool)> = batch
             .over_water_runs()
-            .iter()
-            .copied()
-            .filter(|r| is_gamma_add(r.0))
+            .filter(|(r, over)| *over || is_gamma_add(r.0))
             .collect();
+        // The adding parts lie over the alpha-blended ones; each kind keeps its order.
+        runs.sort_by_key(|(_, over)| !*over);
         if runs.is_empty() || batch.vertices.is_empty() {
             return 0;
         }
         let view_proj = self.view_proj.lock().map(|v| *v).unwrap_or_default();
         let mut bounds: Option<(u32, u32, u32, u32)> = None;
-        for &(_, first, count) in &runs {
+        for &((_, first, count), _) in &runs {
             let range = first as usize..first as usize + count as usize;
             let Some(b) = screen_bounds(
                 batch.vertices.get(range).unwrap_or_default(),
@@ -2346,7 +2653,7 @@ impl EffectRenderer {
                     view: &target,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -2357,7 +2664,7 @@ impl EffectRenderer {
             pass.set_bind_group(0, &self.raw_bind_group, &[]);
             pass.set_bind_group(1, &depth_group, &[]);
             pass.set_vertex_buffer(0, stream.0.slice(..));
-            for &(blend, first, count) in &runs {
+            for &((blend, first, count), _) in &runs {
                 let Some(p) = add.pipelines.get(&blend.mode()) else {
                     continue;
                 };
@@ -2403,15 +2710,22 @@ impl EffectRenderer {
 
 impl EffectBatch {
     /// The runs drawn before the water surface.
-    fn under_water(&self) -> &[(Blend, u32, u32)] {
-        let split = self.under_water_runs.min(self.runs.len());
-        self.runs.get(..split).unwrap_or_default()
+    fn under_water(&self) -> impl Iterator<Item = ((Blend, u32, u32), bool)> + '_ {
+        self.marked_runs().take(self.under_water_runs)
+    }
+
+    /// Every run beside whether it is an alpha-blended picture ([`Self::over_screen`]).
+    fn marked_runs(&self) -> impl Iterator<Item = ((Blend, u32, u32), bool)> + '_ {
+        let over = self.over_screen.iter().copied();
+        self.runs
+            .iter()
+            .copied()
+            .zip(over.chain(std::iter::repeat(false)))
     }
 
     /// The runs drawn after the water surface.
-    fn over_water_runs(&self) -> &[(Blend, u32, u32)] {
-        let split = self.under_water_runs.min(self.runs.len());
-        self.runs.get(split..).unwrap_or_default()
+    fn over_water_runs(&self) -> impl Iterator<Item = ((Blend, u32, u32), bool)> + '_ {
+        self.marked_runs().skip(self.under_water_runs)
     }
 }
 
@@ -2442,9 +2756,10 @@ impl AddPass {
             immediate_size: 0,
         });
         let mut pipelines = BTreeMap::new();
-        for (blend, entry) in [
-            (Blend::Additive, "fs_glow_add"),
-            (Blend::AddOne, "fs_glow_one"),
+        for (blend, entry, state) in [
+            (Blend::Alpha, "fs_glow_over", over_blend()),
+            (Blend::Additive, "fs_glow_add", add_blend()),
+            (Blend::AddOne, "fs_glow_one", add_blend()),
         ] {
             let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("sf-render effect add pipeline"),
@@ -2461,8 +2776,8 @@ impl AddPass {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: ADD_FORMAT,
-                        blend: Some(add_blend()),
-                        write_mask: wgpu::ColorWrites::COLOR,
+                        blend: Some(state),
+                        write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -2526,7 +2841,7 @@ impl AddPass {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(add_blend()),
+                    blend: None,
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
@@ -2712,6 +3027,43 @@ mod tests {
         let glow = build(one("glow", [0.0, 5.0, 0.0], true));
         assert!(glow.casters.is_empty());
         assert!(glow.vertices.iter().all(|v| v.fog == 0.0), "{glow:?}");
+    }
+
+    /// RENDER-01-80 (render158): a billboard takes the frame's fog, towards the colour its blend
+    /// mode picks in the sprite draw (0x0093D860): the fog colour for modes 0 and 2, black for
+    /// the adding modes 1, 3, 4, 6, 7, white for 5 and 9, grey for 8.
+    #[test]
+    fn a_billboard_fades_to_the_fog_colour_its_blend_mode_picks() {
+        let want = [
+            (Blend::Opaque, FOG_COLOUR),
+            (Blend::Additive, FOG_BLACK),
+            (Blend::Alpha, FOG_COLOUR),
+            (Blend::DestAdd, FOG_BLACK),
+            (Blend::Invert, FOG_BLACK),
+            (Blend::DestInvAlpha, FOG_WHITE),
+            (Blend::Premultiplied, FOG_BLACK),
+            (Blend::AddOne, FOG_BLACK),
+            (Blend::Modulate2x, FOG_GREY),
+            (Blend::Multiply, FOG_WHITE),
+        ];
+        for ((blend, fog), mode) in want.into_iter().zip(Blend::ALL) {
+            assert_eq!(blend, mode, "the table is in mode order");
+            assert_eq!(billboard_fog(blend), fog, "{blend:?}");
+        }
+        let mut part = quad_mesh().parts.remove(0);
+        part.blend = Blend::AddOne;
+        let mut out = Vec::new();
+        let _ = billboard_part(
+            &part,
+            (0, 1),
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::Y,
+            [1.0; 4],
+            &mut out,
+        );
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|v| v.fog == FOG_BLACK), "{out:?}");
     }
 
     /// RENDER-01-R45-det45-1: the batch leaves a solid face unlit and names it; the frame that
@@ -3028,6 +3380,67 @@ mod tests {
         }
     }
 
+    /// EFFECT-02-18: an alpha-blended billboard blends on the screen value, as the original's 8-bit
+    /// target does. A dark half-covering part over a lit ground halves its screen value; the base
+    /// blended in linear light and left it about three quarters as bright.
+    #[test]
+    fn the_gpu_blends_an_alpha_part_on_the_screen_value() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = crate::gpu::GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        if render_samples(&context, format) <= 1 {
+            return;
+        }
+        let scene = crate::scene::Scene::empty();
+        let mut art = EffectArt::default();
+        art.tiers[0] = vec![vec![255u8; (TIER_SIDES[0] * TIER_SIDES[0] * 4) as usize]];
+        let mut sheet = quad_mesh();
+        sheet.parts[0].blend = Blend::Alpha;
+        art.meshes.insert("sheet".into(), sheet);
+        let camera =
+            Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y).with_clip(0.1, 100.0);
+        let render = |parts: &[[f32; 4]]| {
+            let mut renderer = crate::gpu::GpuRenderer::new(&context, &scene, format).unwrap();
+            renderer.attach_effects(&context, &art).unwrap();
+            let draws = parts
+                .iter()
+                .enumerate()
+                .map(|(k, colour)| Draw::Billboard {
+                    centre: [0.0, -0.1 * k as f32, 0.0],
+                    width: 8.0,
+                    height: 8.0,
+                    colour: *colour,
+                    mesh: "sheet",
+                    heading: 0.0,
+                })
+                .collect();
+            let emitted = vec![Emitted {
+                draws,
+                ..Emitted::default()
+            }];
+            renderer.set_effect_batch(EffectBatch::build(&art, &emitted, &camera, 1.0));
+            renderer.set_camera(camera);
+            let frame = renderer
+                .render_offscreen(&context.device, &context.queue, &scene, 64, 64, format)
+                .unwrap();
+            let at = (32 * 64 + 32) * 4;
+            [0, 1, 2].map(|k| f32::from(frame.rgba8[at + k]) / 255.0)
+        };
+        let ground = render(&[]);
+        assert!(ground[1] > 0.2, "a lit ground: {ground:?}");
+        let (disc, dust) = ([0.5, 0.3, 0.0], [0.6, 0.52, 0.44]);
+        let got = render(&[[0.5, 0.3, 0.0, 0.5], [0.6, 0.52, 0.44, 0.25]]);
+        let laid = gamma_over(ground.map(screen_to_linear), disc, 0.5);
+        let want = screen3(gamma_over(laid, dust, 0.25));
+        for (k, (got, want)) in got.iter().zip(want).enumerate() {
+            let plain = (ground[k] * 0.5 + disc[k] * 0.5) * 0.75 + dust[k] * 0.25;
+            assert!((want - plain).abs() < 1e-3, "the rule: {want} {plain}");
+            assert!((got - want).abs() <= 2.5 / 255.0, "{got} want {want}");
+        }
+    }
+
     /// OBJECT-01-13 (owner's stone gate seen from above): a solid effect mesh hides its own far
     /// faces by depth. The door leaf's top face is the first triangle pair of its file and its
     /// back face one of the last; with the pass not writing depth the back face's inside was
@@ -3234,6 +3647,68 @@ mod tests {
         assert!(xs.iter().all(|x| (x - 2.0).abs() < 1e-4), "{xs:?}");
         assert!(ys.iter().all(|y| (y - 1.0).abs() < 1e-4), "{ys:?}");
         assert!(batch.vertices.iter().all(|v| v.position[2].abs() < 1e-4));
+    }
+
+    /// EFFECT-02-17: a decal lies on the terrain's own triangles (a hump under it is followed, not
+    /// drawn over it) and a small one shows twice its script colour. The base drew one flat quad
+    /// at the frame's height, which the hump hid, at the plain colour.
+    #[test]
+    fn a_decal_lies_on_the_ground_and_a_small_one_shows_twice_its_colour() {
+        let mut art = EffectArt::default();
+        let mut quad = quad_mesh();
+        quad.parts[0].blend = Blend::Alpha;
+        art.meshes.insert("q".into(), quad);
+        let camera = Camera::look_at(
+            Vec3::new(14.0, 30.0, -10.0),
+            Vec3::new(14.0, 0.0, 14.0),
+            Vec3::Y,
+        );
+        // A ridge along the grid line x = 10 cells, half a unit high.
+        let ridge = |x: f32, _: f32| (0.5 - (x / CELL_SIZE - 10.0).abs() * 0.5).max(0.0);
+        let built = |scale: f32, tilt: bool| {
+            let rows = if tilt {
+                [[scale, 0.0, 0.0], [0.0, 0.0, scale], [0.0, -scale, 0.0]]
+            } else {
+                [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]]
+            };
+            let emitted = Emitted {
+                draws: vec![Draw::Decal {
+                    frame: Frame {
+                        pos: [14.0, 14.0, 0.0],
+                        rows,
+                    },
+                    colour: [0.25, 0.15, 0.0, 0.8],
+                    mesh: "q",
+                }],
+                ..Emitted::default()
+            };
+            EffectBatch::build_on(&art, &[emitted], &camera, 1.0, Some(&ridge))
+        };
+        let small = built(1.7, false);
+        let mut area = 0.0;
+        for tri in small.vertices.chunks(3) {
+            for v in tri {
+                let [x, y, z] = v.position;
+                assert!(
+                    (y - ridge(x, z) - DECAL_LIFT).abs() < 1e-4,
+                    "{:?}",
+                    v.position
+                );
+            }
+            // Laid, not only touching at its corners: the middle is on the ground too.
+            let mid = |k: usize| tri.iter().map(|v| v.position[k]).sum::<f32>() / 3.0;
+            assert!((mid(1) - ridge(mid(0), mid(2)) - DECAL_LIFT).abs() < 1e-4);
+            let [a, b, c] = [tri[0].position, tri[1].position, tri[2].position];
+            area += ((b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0])).abs() / 2.0;
+        }
+        assert!((area - 3.4 * 3.4).abs() < 1e-2, "the whole quad: {area}");
+        // A screen value (EFFECT-02-18), not made linear.
+        assert_eq!(small.vertices[0].colour, [0.5, 0.3, 0.0, 0.8]);
+        // Its size and turn come from the frame's y axis: a tilted frame still lies flat.
+        assert!(!built(1.7, true).vertices.is_empty());
+        // 14 units across is over the engine's small grid: the plain colour.
+        let large = built(7.0, false);
+        assert_eq!(large.vertices[0].colour, [0.25, 0.15, 0.0, 0.8]);
     }
 
     /// The view test (round 33): a light behind the camera used to take its slot by eye

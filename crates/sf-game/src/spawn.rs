@@ -287,8 +287,11 @@ impl World {
     ///    cutscene companions);
     /// 4. a pet/summon (kind 12) may not follow, and neither may a figure itself.
     ///
-    /// A campaign never sets the recall bit (mask 4 of `+0x131`; 0x00756E80/0x00756DB0 are
-    /// free-game player commands), so the avatar's own follow is not refused in a campaign.
+    /// Our follow validity does not read the recall bit (mask 4 of `+0x131`). Every claimed player
+    /// slot has mask 4 set (`0x006A17B0`); the third-person steering clears it while in the close-up
+    /// (`0x00A34E50(1)` -> `0x006A09B0` -> message `0xFA7` -> `0x00756DB0`) and sets it again when
+    /// steering goes off (`0xFA8` -> `0x00756E80`, CAM-01-17), so the engine refuses an avatar
+    /// follow outside the close-up.
     pub fn follow_order_valid(&self, index: u16, target: u16) -> bool {
         let (Some(me), Some(t)) = (self.figure(index), self.figure(target)) else {
             return false;

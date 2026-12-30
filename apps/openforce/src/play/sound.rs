@@ -14,8 +14,12 @@ use sf_game::rts::workers;
 pub enum WorldSfx {
     /// A working stroke, at the worker.
     Work(sf_sound::WorkCue),
-    /// A walking figure's footstep (the avatar's own steps use `walk`).
-    Step { avatar: bool },
+    /// A walking figure's footstep (the avatar's own steps use `walk`) and the ground it falls on,
+    /// `None` in water or with the varied sounds off (SOUND-01-47).
+    Step {
+        avatar: bool,
+        ground: Option<sf_sound::variety::Ground>,
+    },
     /// A figure's special-idle voice, the cue its library attaches to the playing clip
     /// (`idle_npc_*`, SOUND-01-13).
     FigureIdle { cue: String },
@@ -32,8 +36,36 @@ pub enum WorldSfx {
 /// How far from the hero (world units) an effect's looping cue is still started: 25 cells, the
 /// `FallOffMax` of the long loops.
 const EFFECT_LOOP_REACH: f32 = 25.0 * sf_render::std_camera::CELL_SIZE;
+/// How near the camera (world units) a bird flock must be to be heard: inside the 10..70 fall-off
+/// the standard camera gives every sound.
+pub(crate) const FLOCK_REACH: f32 = 65.0;
 /// The most effect loops sounding at once.
 const EFFECT_LOOPS_MAX: usize = 6;
+
+/// The day fraction the world is drawn and heard at: the hour pin a scenario's `hour` step or
+/// a developer override sets (`sf_render::live_window::day_override`, which the lanterns read
+/// too), else the game clock's day fraction at `tick` (SOUND-01-53: the engine's one day
+/// fraction `0x006ACBD0` drives the light and the music's `MusicPlatformTime` alike).
+pub(super) fn sound_day(tick: u64) -> f32 {
+    sf_render::live_window::day_override()
+        .unwrap_or_else(|| f32::from(crate::scenario::day_fraction(tick)) / 65_536.0)
+}
+/// The terrain detail reach around the focus, in world units: `(2*14 + 4) * 1.4` (`0x008A6C10`
+/// of the detail radius, 14 cells, as `0x007AB350` uses it). The overlay draws its 2x2 blocks
+/// only inside it (`0x007AC1C0`).
+pub(super) const AMBIENCE_REACH: f32 = 44.8;
+/// How far ahead of the ground point under the screen's bottom edge the focus lies (`0x007AB350`:
+/// the reach over 1.4, 32 world units, along the horizontal view direction).
+const AMBIENCE_AHEAD: f32 = 32.0;
+/// The radius of one 2x2 overlay block, in world units (`0x008A6490`'s leaf test passes
+/// `(2/2) * 1.4`).
+const AMBIENCE_BLOCK_RADIUS: f32 = 1.4;
+/// The triangles a 2x2 overlay block draws into every one of its texture slots (`0x007ABBC0`
+/// adds `part[0xBC] / 3`).
+const AMBIENCE_BLOCK_TRIANGLES: u32 = 8;
+// The body divides the reach by the cell size and adds that number of world units: 44.8 / 1.4 = 32.
+const _: () =
+    assert!((AMBIENCE_REACH / sf_render::std_camera::CELL_SIZE - AMBIENCE_AHEAD).abs() < 1e-4);
 
 /// A one-shot sound with its place and the figure it belongs to.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,11 +88,51 @@ pub struct VoiceCue {
 /// A looping ambience the map asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AmbientLoop {
-    /// The cue: a `DrwSound.lua` name (`water`, `lava`) or a `SndEnvSounds.lua` loop
-    /// (`atmo_grass_loop_wind`).
+    /// The cue: a `DrwSound.lua` name (`water`, `lava`).
     pub cue: String,
-    /// The place of a 3-D loop; `None` for the 2-D map loop.
+    /// The place of the loop; `None` for a 2-D one.
     pub at: Option<[f32; 3]>,
+}
+
+/// What the music hears about the game (SOUND-01-53): the moments the original's sound
+/// application is told of (`0x005BE770`) and what its trigger notices itself (`0x005BF530`).
+#[derive(Clone, Debug, Default)]
+pub struct MusicFacts {
+    /// The moments since the shell last took them, in order.
+    pub events: Vec<sf_audio::MusicEvent>,
+    /// Whether the avatar was seen alive; a game loaded with a dead avatar raises no death.
+    seen_alive: bool,
+    /// The avatar died and has not been put back yet.
+    pub dead: bool,
+    /// A cutscene ran at the last look.
+    cutscene: bool,
+}
+
+impl MusicFacts {
+    /// One tick's look: `alive` is `None` while the avatar has no figure.
+    pub fn look(&mut self, alive: Option<bool>, cutscene: bool) {
+        match alive {
+            Some(true) => {
+                self.seen_alive = true;
+                self.dead = false;
+            }
+            Some(false) if self.seen_alive && !self.dead => {
+                self.dead = true;
+                self.events.push(sf_audio::MusicEvent::AvatarDied);
+            }
+            _ => {}
+        }
+        if self.cutscene && !cutscene {
+            self.events.push(sf_audio::MusicEvent::CutsceneEnded);
+        }
+        self.cutscene = cutscene;
+    }
+
+    /// The avatar was moved inside its map by a bind point (event 0x33). Its return to life is
+    /// no such move: event 2 clears the dead flag and nothing more ([`MusicFacts::look`]).
+    pub fn moved(&mut self) {
+        self.events.push(sf_audio::MusicEvent::Portal);
+    }
 }
 
 /// The drawing side's view of the figures, as the sound pass reads it.
@@ -83,6 +155,10 @@ pub struct SoundEvents<'a> {
 /// step from repeating every tick.
 #[derive(Clone, Debug, Default)]
 pub struct SoundFx {
+    /// Every UI sample the window's own code asked for ([`Game::ui_sound`]); a test's game has no
+    /// UI to hold them.
+    #[cfg(test)]
+    pub(super) asked: Vec<sf_sound::UiCue>,
     /// One-shots recorded since the shell last took them.
     pub cues: Vec<WorldCue>,
     /// The UI samples the world's notices ask for (deliveries, level-ups).
@@ -104,8 +180,6 @@ pub struct SoundFx {
     /// shell from the sound system's mount. `None` until then (or without a sound system): a cue
     /// is then taken as it stands.
     pub voice_bank: Option<BTreeSet<String>>,
-    /// The map's wind loop (`atmo_<category>_loop_wind`), set when the map loads.
-    pub map_ambience: Option<String>,
     /// The `SndEnvSounds.lua` category the map's terrain carries most (the world-ambience
     /// one-shots' placement, `SOUND-01-9`). OURS: the engine's zones are per region.
     pub map_category: Option<String>,
@@ -116,6 +190,8 @@ pub struct SoundFx {
     /// The engine's one-shot nodes: one per landscape sound block, each over its category's
     /// `AttachSound` rows (SOUND-01-26, SOUND-01-42).
     one_shots: Option<sf_sound::ambience::AmbienceNodes>,
+    /// The terrain table of the visible frame's sound counts (SOUND-01-59).
+    terrain_slots: sf_sound::ambience::TerrainSlots,
     /// The one-shots fired so far, `(world tick, cue)`: the onset log the scenario reads.
     ambience_onsets: Vec<(u64, String)>,
     /// The gather phase last seen per worker (a stroke is phase 0 -> 1).
@@ -147,6 +223,23 @@ pub struct SoundFx {
     fx_loops: Vec<AmbientLoop>,
     /// The effect cues started so far, `(world tick, cue)`: the log the scenario reads.
     fx_onsets: Vec<(u64, String)>,
+    /// What the music is told of (SOUND-01-53).
+    pub music: MusicFacts,
+    /// Varied sounds (ours, SOUND-01-47..-52), the player's switch.
+    pub varied: bool,
+    /// The ground under each tile type, set when the map loads (SOUND-01-47).
+    pub tile_grounds: Vec<Option<sf_sound::variety::Ground>>,
+    /// The generator of the varied sounds' choices (never the sim's).
+    vary: u64,
+    /// The falling houses whose layers are queued, by effect key (SOUND-01-49).
+    collapsing: std::collections::BTreeSet<u32>,
+    /// Real seconds the game ran, a pause left out: what crackles and flock calls are timed by, so
+    /// that a faster game does not crowd them.
+    running: f64,
+    /// When the next crackle over a burning house is due, on `running` (SOUND-01-49).
+    next_crackle: f64,
+    /// When the next flock call is due, on `running` (SOUND-01-51).
+    next_flock_call: f64,
 }
 
 impl SoundFx {
@@ -175,6 +268,10 @@ impl SoundFx {
     ) {
         let live: std::collections::BTreeSet<u32> = sounds.iter().map(|s| s.key).collect();
         self.fx_seen.retain(|k| live.contains(k));
+        if self.varied {
+            self.house_layers(sounds, tick, hero_at);
+        }
+        self.collapsing.retain(|k| live.contains(k));
         let dist = |at: &[f32; 3]| {
             hero_at.map_or(0.0, |h| {
                 let (dx, dy) = (at[0] - h[0], at[1] - h[1]);
@@ -223,6 +320,117 @@ impl SoundFx {
             }
         }
         self.fx_loops = out;
+    }
+
+    /// The game ran for `seconds` of real time.
+    pub fn ran(&mut self, seconds: f32) {
+        self.running += f64::from(seconds);
+    }
+
+    /// The moment `least` to `most` real seconds from now, on `running`.
+    fn some_time_from_now(&mut self, least: u32, most: u32) -> f64 {
+        let tenths = self.vary((most.saturating_sub(least) * 10 + 1) as usize);
+        self.running + f64::from(least) + tenths as f64 / 10.0
+    }
+
+    /// One of `len` choices of the varied sounds, from their own generator.
+    fn vary(&mut self, len: usize) -> usize {
+        use sf_audio::stream::Pick;
+        let mut stream = sf_sound::SplitMix(self.vary);
+        let picked = stream.pick(len);
+        self.vary = stream.0;
+        picked
+    }
+
+    /// Queue a cue of ours at `at`, `offset` seconds from `tick`, and log it with the effects'.
+    fn push_layer(&mut self, tick: u64, offset: f32, cue: &str, at: [f32; 3]) {
+        if self.fx_onsets.len() < 512 {
+            self.fx_onsets.push((tick, cue.to_string()));
+        }
+        self.push_after(
+            tick,
+            offset,
+            WorldCue {
+                sfx: WorldSfx::Effect {
+                    cue: cue.to_string(),
+                },
+                at,
+                slot: 0,
+                model: String::new(),
+            },
+        );
+    }
+
+    /// The layers over the script's house sounds (ours, SOUND-01-49): a crush, timber and rubble
+    /// once per falling house, and a crackle now and then at one of the two nearest fires.
+    fn house_layers(
+        &mut self,
+        sounds: &[crate::effects_view::FrameSound],
+        tick: u64,
+        hero_at: Option<[f32; 3]>,
+    ) {
+        for s in sounds
+            .iter()
+            .filter(|s| s.cue == sf_sound::variety::HOUSE_FALLS)
+        {
+            if self.collapsing.insert(s.key) {
+                for (offset, cue) in sf_sound::variety::COLLAPSE_LAYERS {
+                    self.push_layer(tick, offset, cue, s.at);
+                }
+            }
+        }
+        if self.running < self.next_crackle {
+            return;
+        }
+        let far = |at: &[f32; 3]| hero_at.map_or(0.0, |h| (at[0] - h[0]).hypot(at[1] - h[1]));
+        let mut fires: Vec<(f32, [f32; 3])> = sounds
+            .iter()
+            .filter(|s| s.cue == sf_sound::variety::HOUSE_BURNS)
+            .map(|s| (far(&s.at), s.at))
+            .filter(|(d, _)| *d <= EFFECT_LOOP_REACH)
+            .collect();
+        fires.sort_by(|a, b| a.0.total_cmp(&b.0));
+        fires.truncate(2);
+        if fires.is_empty() {
+            return;
+        }
+        self.next_crackle = self.some_time_from_now(3, 7);
+        let at = self.vary(fires.len());
+        if let Some((_, at)) = fires.get(at).copied() {
+            self.push_layer(tick, 0.0, sf_sound::variety::FIRE_LAYER, at);
+        }
+    }
+
+    /// Whether a bird flock may call now (ours, SOUND-01-51): by day, over a landscape the data
+    /// has birds for, 9 to 20 real seconds after the last call.
+    pub fn flock_call_due(&self, tick: u64) -> bool {
+        self.varied
+            && self.running >= self.next_flock_call
+            && self.flock_cue().is_some()
+            && !sf_render::lighting::is_night(sound_day(tick))
+    }
+
+    fn flock_cue(&self) -> Option<&'static str> {
+        sf_sound::variety::bird_call_cue(self.map_category.as_deref()?)
+    }
+
+    /// The due call, at the flock near the camera; without one the next look is a second later.
+    pub fn flock_call(&mut self, tick: u64, at: Option<[f32; 3]>) {
+        let (Some(at), Some(cue)) = (at, self.flock_cue()) else {
+            self.next_flock_call = self.running + 1.0;
+            return;
+        };
+        self.next_flock_call = self.some_time_from_now(9, 20);
+        self.push_layer(tick, 0.0, cue, at);
+    }
+
+    /// The ground a figure on `cell` treads on, for the varied steps.
+    fn ground_at(&self, world: &World, cell: Cell) -> Option<sf_sound::variety::Ground> {
+        if !self.varied || world.grid.flags(cell) & sf_game::map::cell_flags::WATER != 0 {
+            return None;
+        }
+        let tile = world.grid.cell(cell)?.tile;
+        self.tile_grounds.get(usize::from(tile)).copied().flatten()
     }
 
     /// The effect cues started so far, `(world tick, cue)`.
@@ -401,13 +609,14 @@ impl SoundFx {
                         self.say_alert(hero, message::BUILDING_HIT, source, tick);
                     }
                 }
-                // A miss or glance (the swing function's own post, 0x19) and every damage the
-                // engine's deal_damage posts (5 / 0x1F): a blade, a shot or a spell. A swing that
-                // did damage arrives as its FigureHurt and is not counted twice.
-                GameEvent::Swing {
-                    target, damage: 0, ..
-                }
-                | GameEvent::FigureHurt { figure: target } => {
+                // A miss (0x19) and every damage the engine's deal_damage posts (5 / 0x1F): a
+                // blade, a shot or a spell. A hit the armour took whole posts nothing. A tick of a
+                // lasting spell speaks no line (the record's word `+0x13`, RTS-01-73).
+                GameEvent::FigureHurt {
+                    figure: target,
+                    lasting: false,
+                    ..
+                } => {
                     let Some(victim) = world.figure(*target) else {
                         continue;
                     };
@@ -467,15 +676,35 @@ impl SoundFx {
         self.flush_pending(tick);
 
         // The RTS notices (a delivery, a finished building, a claim) are the UI's.
+        // Only the listener's own player: another side's finished building is not heard.
+        let player = world.figure(hero).map(|f| f.owner);
         for event in events.rts {
             self.rts_voice(world, hero, event, tick);
             let cue = match event {
                 // A delivery is silent (SOUND-01-6): the Collect* UI cues belong to the player's
                 // gather click (the mouse behaviours), not to the drop at the store.
                 sf_game::rts::RtsEvent::Delivered { .. } => None,
-                sf_game::rts::RtsEvent::Completed { .. } => Some(sf_sound::UiCue::BuildingDone),
-                sf_game::rts::RtsEvent::Placed { .. } => Some(sf_sound::UiCue::BuildHouseSuccess),
-                sf_game::rts::RtsEvent::Claimed { .. } => Some(sf_sound::UiCue::MonumentActivate),
+                sf_game::rts::RtsEvent::Completed { player: owner, .. } => {
+                    (player == Some(*owner)).then_some(sf_sound::UiCue::BuildingDone)
+                }
+                // The click that placed it is answered in the clicking window (SOUND-01-55).
+                sf_game::rts::RtsEvent::Placed { .. } => None,
+                sf_game::rts::RtsEvent::Claimed {
+                    object,
+                    player: owner,
+                } => {
+                    // Only a monument's claim plays the claim cue; a bindstone binds through its
+                    // Bind button, which plays PlayerBind at the click (0x00A4E9D0, SOUND-01-56).
+                    let monument = world
+                        .rts
+                        .monuments
+                        .get(object)
+                        .is_some_and(|m| !m.is_bindstone());
+                    (monument && player == Some(*owner))
+                        .then_some(sf_sound::UiCue::MonumentActivate)
+                }
+                // The Bind click plays its own cue (0x00A4E9D0); the restore burst is silent.
+                sf_game::rts::RtsEvent::BindstoneBound { .. } => None,
                 // A produced unit's own click is the recruit cue; the spawn is silent. A
                 // fallen building's crash family is not decoded yet (SOUND-01).
                 sf_game::rts::RtsEvent::Produced { .. } => None,
@@ -498,7 +727,9 @@ impl SoundFx {
         }
         // A level-up is audio feedback the UI cannot infer from the bar alone.
         for event in events.xp {
-            if matches!(event, sf_game::experience::XpEvent::LevelUp { .. }) && self.ui.len() < 32 {
+            if matches!(event, sf_game::experience::XpEvent::LevelUp { owner, .. } if player == Some(*owner))
+                && self.ui.len() < 32
+            {
                 self.ui.push(sf_sound::UiCue::LevelUp);
             }
         }
@@ -692,9 +923,11 @@ impl SoundFx {
             let last = self.last_travel.entry(*slot).or_insert(0.0);
             if walked - *last >= sf_sound::stride() {
                 *last = walked;
+                let ground = self.ground_at(world, f.cell);
                 self.push(WorldCue {
                     sfx: WorldSfx::Step {
                         avatar: *slot == hero,
+                        ground,
                     },
                     at: at(*slot),
                     slot: *slot,
@@ -767,10 +1000,10 @@ impl SoundFx {
         }
         // The environment collection's one-shots: the engine's tick (one node over the map's
         // category, 0.1 s steps, the LCG row pick and the roll against the category's terrain
-        // share; SOUND-01-26). Night-only rows wait for the renderer's own night test.
+        // share; SOUND-01-26). Night rows play only at night and the others only by day, by the
+        // renderer's own night test (SOUND-01-54).
         if let Some(schedule) = self.one_shots.as_mut() {
-            let day = f32::from(crate::scenario::day_fraction(world.tick)) / 65_536.0;
-            let night = sf_render::lighting::is_night(day);
+            let night = sf_render::lighting::is_night(sound_day(world.tick));
             for shot in schedule.tick(super::TICK.as_secs_f32(), night) {
                 if self.ambience_onsets.len() < 512 {
                     self.ambience_onsets.push((world.tick, shot.cue.clone()));
@@ -789,16 +1022,10 @@ impl SoundFx {
         }
     }
 
-    /// The ambience loops the map asks for now: its wind loop and the water near the hero.
+    /// The ambience loops the map asks for now: the effects' own and the water near the hero.
     pub fn ambient(&self, world: &World, hero: u16) -> Vec<AmbientLoop> {
         let mut out = Vec::new();
         out.extend(self.fx_loops.iter().cloned());
-        if let Some(cue) = &self.map_ambience {
-            out.push(AmbientLoop {
-                cue: cue.clone(),
-                at: None,
-            });
-        }
         if let Some(cell) = nearest_water(world, hero, WATER_NEAR) {
             out.push(AmbientLoop {
                 cue: "water".to_string(),
@@ -891,14 +1118,15 @@ fn nearest_water(world: &World, hero: u16, radius: u16) -> Option<Cell> {
 
 impl Game {
     /// The RTS events of the tick, turned into the window's own presentation state: a bindstone's
-    /// `MonumentBind` burst on its claim and the blows each stone took (RTS-01-66). Read by
+    /// `MonumentBind` burst on its bind and the blows each stone took (RTS-01-66). Read by
     /// [`Game::sound_tick`] each tick; split out so a test drives it without a sound system.
     pub(super) fn note_rts_events(&mut self) -> Vec<sf_game::rts::RtsEvent> {
         let rts = self.world.rts.take_events();
-        // A bindstone the player took plays its `MonumentBind` burst (worldfx-r47): the
-        // claim event names the object; the burst rides the effects frame for its seconds.
+        // A bind plays the `MonumentBind` burst on the player's bindstones of the map
+        // (0x006BAFB0 with flag 0); the burst rides the effects frame for its seconds. A
+        // bindstone's claim plays no bind burst: the claim cue stays the monuments' own.
         for event in &rts {
-            if let sf_game::rts::RtsEvent::Claimed { object, .. } = event {
+            if let sf_game::rts::RtsEvent::BindstoneBound { object, .. } = event {
                 if self
                     .world
                     .rts
@@ -936,8 +1164,19 @@ impl Game {
 
     /// Read this tick's work, footsteps and notices into the sound queue.
     pub(super) fn sound_tick(&mut self) {
+        let alive = self
+            .figure(self.hero)
+            .map(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD));
+        // The cutscene screen, not [`Game::in_cutscene`]: 0x005BF530 looks at the element
+        // `<cont>CutScene`, which a camera program outside a cutscene does not open.
+        let cutscene = self
+            .ui
+            .as_ref()
+            .is_some_and(crate::ingame::GameUi::in_cutscene);
+        self.sound_fx.music.look(alive, cutscene);
         // Drain the events first: the world is read immutably below.
         let rts = self.note_rts_events();
+        self.note_deliveries(&rts);
         let xp = self.world.xp.take_events();
         let mut places = BTreeMap::new();
         let mut models = BTreeMap::new();
@@ -955,6 +1194,20 @@ impl Game {
             .iter()
             .filter_map(|(slot, state)| state.clip.map(|clip| (*slot, clip)))
             .collect();
+        // SOUND-01-59: the terrain counts of the frame (`0x007ABBC0`: cleared by `0x007AAC60`, added
+        // by `0x007AACC0`) are taken when the ambience tick will use them, from the cells in view.
+        if self
+            .sound_fx
+            .one_shots
+            .as_ref()
+            .is_some_and(|schedule| schedule.due(super::TICK.as_secs_f32()))
+        {
+            if let Some(counts) = self.ambience_view_counts() {
+                if let Some(schedule) = self.sound_fx.one_shots.as_mut() {
+                    schedule.set_frame_counts(&counts);
+                }
+            }
+        }
         self.sound_fx.tick(
             &self.world,
             self.hero,
@@ -983,6 +1236,19 @@ impl Game {
         std::mem::take(&mut self.sound_fx.voices)
     }
 
+    /// The time of day in `0..1` (tick 0 is 07:00), as the light and the music read it.
+    pub fn time_of_day(&self) -> f32 {
+        sound_day(self.sim_tick())
+    }
+
+    /// What the music needs to know: the time of day (`0..1`), whether the avatar is dead, and
+    /// the moments since the last call (SOUND-01-53).
+    pub fn take_music_facts(&mut self) -> (f32, bool, Vec<sf_audio::MusicEvent>) {
+        let time = self.time_of_day();
+        let music = &mut self.sound_fx.music;
+        (time, music.dead, std::mem::take(&mut music.events))
+    }
+
     /// The mod voice lines spoken so far, `(world tick, figure, cue)` (SOUND-01-MODS).
     pub fn voice_lines(&self) -> &[(u64, u16, String)] {
         &self.sound_fx.voice_log
@@ -1005,9 +1271,52 @@ impl Game {
         self.sound_fx.ambient(&self.world, self.hero)
     }
 
-    /// Set the map's wind loop (`atmo_grass_loop_wind` ...), chosen when the map loads.
-    pub fn set_map_ambience_cue(&mut self, cue: Option<String>) {
-        self.sound_fx.map_ambience = cue;
+    /// The terrain focus the detail overlay counts its 2x2 blocks around (`0x007AB350`): the
+    /// ground point under the middle of the screen's bottom edge (`y = -1`), moved 32 world units
+    /// along the horizontal view direction; on a miss, the eye moved the reach (44.8) along it.
+    pub(super) fn ambience_focus(&self) -> (f32, f32) {
+        let eye = self.view.eye;
+        let len = self.view.forward.x.hypot(self.view.forward.y);
+        let (dx, dy) = if len > 1.0e-6 {
+            (self.view.forward.x / len, self.view.forward.y / len)
+        } else {
+            (0.0, 0.0)
+        };
+        let (w, h) = self.viewport;
+        let bottom = (w as f32 * 0.5, h as f32);
+        if let Some(hit) = self.ground_point_at(bottom, self.viewport) {
+            (hit.x + dx * AMBIENCE_AHEAD, hit.y + dy * AMBIENCE_AHEAD)
+        } else {
+            (eye.x + dx * AMBIENCE_REACH, eye.y + dy * AMBIENCE_REACH)
+        }
+    }
+
+    /// The visible frame's terrain counts per landscape number (`SOUND-01-59`), or `None` when
+    /// the map carries no terrain table or has no cells to count.
+    pub(super) fn ambience_view_counts(&self) -> Option<Vec<(u16, u32)>> {
+        let side = self.world.grid.size();
+        let slots = &self.sound_fx.terrain_slots;
+        if slots.is_empty() || side < 2 {
+            return None;
+        }
+        let heights = &self.live.heights;
+        let (w, h) = self.viewport;
+        let focus = self.ambience_focus();
+        Some(visible_ambience_counts(
+            side,
+            slots,
+            &self.view,
+            w,
+            h,
+            focus,
+            |x, y| heights.world_height(x, y),
+            |x, y| {
+                self.world
+                    .grid
+                    .cell(sf_game::Cell::new(x, y))
+                    .map_or(0, |c| c.tile)
+            },
+        ))
     }
 
     /// Set the map's terrain category, its one-shot rows (the world-ambience placement) and the
@@ -1021,10 +1330,12 @@ impl Game {
         weights: Vec<(String, u32)>,
         nodes: Vec<(u16, String, u32)>,
         sounds: Vec<sf_sound::ambience::EnvSound>,
+        slots: sf_sound::ambience::TerrainSlots,
     ) {
         self.sound_fx.map_category = category;
         self.sound_fx.map_rows = rows;
         self.sound_fx.map_weights = weights.clone();
+        self.sound_fx.terrain_slots = slots;
         // Seeded from the category, so a map's ambience is reproducible (the generator is the
         // audio crate's, never the sim's).
         let seed = self
@@ -1043,6 +1354,11 @@ impl Game {
         self.sound_fx.ambience_onsets.clear();
     }
 
+    /// Set the ground under each of the map's tile types, for the varied steps (SOUND-01-47).
+    pub fn set_tile_grounds(&mut self, grounds: Vec<Option<sf_sound::variety::Ground>>) {
+        self.sound_fx.tile_grounds = grounds;
+    }
+
     /// The map's terrain category (the placement the world-ambience one-shots would use).
     pub fn map_ambience_category(&self) -> Option<&str> {
         self.sound_fx.map_category.as_deref()
@@ -1053,7 +1369,7 @@ impl Game {
         self.sound_fx.map_rows
     }
 
-    /// The one-shot sources the map's nodes schedule (rows whose stem loops excluded).
+    /// The one-shot sources the map's nodes schedule (every row of their categories).
     pub fn map_ambience_sources(&self) -> usize {
         self.sound_fx
             .one_shots
@@ -1094,6 +1410,87 @@ impl Game {
     pub fn map_ambience_weights(&self) -> &[(String, u32)] {
         &self.sound_fx.map_weights
     }
+}
+
+/// The visible frame's terrain counts per landscape number (`0x007ABBC0`: `0x007AAC60` clears
+/// every block's count, `0x007AACC0` adds a block's triangles to its texture's block), counted
+/// cheaply from the cells in view (`SOUND-01-59`): every 2x2-cell overlay block (`0x008A6490`'s
+/// nine-vertex leaf; centres at even grid vertices, the nine tiles wrapping by the map mask as
+/// `0x008A4AA0` does) inside the reach square around `focus` and inside the view frustum with the
+/// leaf's 1.4 radius (`0x008A74F0`) adds [`AMBIENCE_BLOCK_TRIANGLES`] to every texture slot any
+/// of its nine tiles names in its entry's bytes 0..2 (`0x008A4AA0`, once per slot per block;
+/// slot -> landscape number through `slots`), so a block naming two slots counts in both. The
+/// result is in landscape order; landscapes not drawn are absent.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn visible_ambience_counts(
+    side: u16,
+    slots: &sf_sound::ambience::TerrainSlots,
+    view: &sf_render::std_camera::View,
+    width: u32,
+    height: u32,
+    focus: (f32, f32),
+    height_at: impl Fn(f32, f32) -> f32,
+    tile_at: impl Fn(u16, u16) -> u8,
+) -> Vec<(u16, u32)> {
+    use sf_render::math::Vec3;
+    let mut counts: BTreeMap<u16, u32> = BTreeMap::new();
+    if side < 2 || slots.is_empty() {
+        return Vec::new();
+    }
+    let cell = sf_render::std_camera::CELL_SIZE;
+    let reach = AMBIENCE_REACH;
+    let radius = AMBIENCE_BLOCK_RADIUS;
+    let (tan_h, tan_v) = view.half_tangents(width, height);
+    let eye = view.eye;
+    let last = i32::from(side) - 1;
+    // The even block centres inside `focus +/- reach` on one axis, clamped to the map.
+    let first = |f: f32| -> i32 {
+        let v = (((f - reach) / cell).floor() as i32).clamp(0, last);
+        v + (v & 1)
+    };
+    let end = |f: f32| -> i32 { (((f + reach) / cell).ceil() as i32).clamp(0, last) & !1 };
+    let mut i = first(focus.0);
+    while i <= end(focus.0) {
+        let mut j = first(focus.1);
+        while j <= end(focus.1) {
+            let cx = i as f32 * cell;
+            let cy = j as f32 * cell;
+            let cz = height_at(cx, cy);
+            // `0x008A74F0`: the block's centre against the view's planes, grown by its radius.
+            let d = Vec3::new(cx - eye.x, cy - eye.y, cz - eye.z);
+            let depth = d.dot(view.forward);
+            let in_view = depth >= -radius
+                && d.dot(view.right).abs() <= depth * tan_h + radius
+                && d.dot(view.up).abs() <= depth * tan_v + radius;
+            if in_view {
+                // The block's slot mask: the union over its nine tiles of entry bytes 0..2.
+                let mut named = [0u8; 27];
+                let mut n = 0usize;
+                for dy in -1..=1i32 {
+                    for dx in -1..=1i32 {
+                        let x = (i + dx).rem_euclid(i32::from(side)) as u16;
+                        let y = (j + dy).rem_euclid(i32::from(side)) as u16;
+                        for &slot in slots.slots_of(tile_at(x, y)) {
+                            if !named.iter().take(n).any(|&s| s == slot) {
+                                if let Some(at) = named.get_mut(n) {
+                                    *at = slot;
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                for &slot in named.iter().take(n) {
+                    if let Some(landscape) = slots.landscape_of(slot) {
+                        *counts.entry(landscape).or_insert(0) += AMBIENCE_BLOCK_TRIANGLES;
+                    }
+                }
+            }
+            j += 2;
+        }
+        i += 2;
+    }
+    counts.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -1260,6 +1657,117 @@ mod tests {
         assert!(fx.ambient(&world(), 0).is_empty());
         fx.effect_sounds(&[hit], 8, hero);
         assert_eq!(fx.cues.len(), 2);
+    }
+
+    /// The varied sounds' house layers (SOUND-01-49): three once per falling house, a crackle
+    /// every 3 to 7 seconds while one burns, and none with the switch off.
+    #[test]
+    fn a_falling_and_a_burning_house_get_their_layers_only_with_varied_sounds() {
+        use crate::effects_view::FrameSound;
+        let sound = |key, cue: &str| FrameSound {
+            key,
+            cue: cue.into(),
+            looped: true,
+            at: [10.0, 10.0, 0.0],
+        };
+        let all = [
+            sound(1, "object_house_destroy"),
+            sound(2, "object_house_burn"),
+        ];
+        let hero = Some([0.0, 10.0, 0.0]);
+        let mut plain = SoundFx::default();
+        plain.effect_sounds(&all, 5, hero);
+        assert!(plain.cues.is_empty() && plain.pending.is_empty());
+
+        let mut fx = SoundFx {
+            varied: true,
+            ..SoundFx::default()
+        };
+        let mut heard: Vec<(u64, String)> = Vec::new();
+        for tick in 5..305 {
+            fx.ran(0.1);
+            fx.effect_sounds(&all, tick, hero);
+            fx.flush_pending(tick);
+            heard.extend(fx.cues.drain(..).filter_map(|c| match c.sfx {
+                WorldSfx::Effect { cue } => Some((tick, cue)),
+                _ => None,
+            }));
+        }
+        let of = |cue: &str| -> Vec<u64> {
+            let named = heard.iter().filter(|(_, c)| c == cue);
+            named.map(|(t, _)| *t).collect()
+        };
+        assert_eq!(of("of_collapse_crush"), [5]);
+        assert_eq!(of("of_collapse_wood"), [6]);
+        assert_eq!(of("of_collapse_stone"), [11]);
+        let crackles = of(sf_sound::variety::FIRE_LAYER);
+        assert!((4..=10).contains(&crackles.len()), "{crackles:?}");
+        assert!(crackles
+            .windows(2)
+            .all(|w| (30..=71).contains(&(w[1] - w[0]))));
+        // Ticks alone (a faster game) bring no more crackles.
+        let quiet = fx.fx_onsets.len();
+        for tick in 305..2305 {
+            fx.effect_sounds(&all, tick, hero);
+        }
+        assert!(
+            fx.fx_onsets.len() <= quiet + 1,
+            "at most the one already due"
+        );
+    }
+
+    /// A flock near the camera calls every 9 to 20 seconds by day, over a landscape with birds.
+    #[test]
+    fn a_flock_calls_now_and_then_by_day() {
+        // `sound_day` reads the process-wide dev hour, which the dev-menu tests write; their
+        // lock keeps this test from looking at the clock while one of them has a row in hand.
+        let _settings = crate::test_locks::render_settings();
+        // Noon of the first day: the clock starts in the morning, so look for the first day tick.
+        let mut fx = SoundFx {
+            varied: true,
+            map_category: Some("grass".into()),
+            ..SoundFx::default()
+        };
+        let day = (0..200_000u64)
+            .step_by(100)
+            .find(|t| fx.flock_call_due(*t) && fx.flock_call_due(*t + 400))
+            .unwrap();
+        fx.flock_call(day, None);
+        fx.ran(0.5);
+        assert!(fx.cues.is_empty() && !fx.flock_call_due(day));
+        fx.ran(0.5);
+        assert!(fx.flock_call_due(day), "looked for again after a second");
+        fx.flock_call(day, Some([1.0, 2.0, 15.0]));
+        assert_eq!(fx.cues.len(), 1);
+        assert_eq!(fx.cues[0].at, [1.0, 2.0, 15.0]);
+        fx.ran(8.75);
+        assert!(!fx.flock_call_due(day + 210), "the ticks do not count");
+        fx.ran(12.0);
+        assert!(fx.flock_call_due(day + 210));
+        fx.map_category = Some("lava".into());
+        assert!(!fx.flock_call_due(day + 210), "no birds over lava");
+        fx.map_category = Some("grass".into());
+        fx.varied = false;
+        assert!(!fx.flock_call_due(day + 210), "the switch");
+    }
+
+    /// The ground of a step is its tile's; water and the switch off give none (SOUND-01-47).
+    #[test]
+    fn a_step_knows_the_ground_of_its_tile() {
+        use sf_sound::variety::Ground;
+        let w = world();
+        let cell = Cell::new(5, 5);
+        let tile = usize::from(w.grid.cell(cell).unwrap().tile);
+        let mut tile_grounds = vec![None; 256];
+        tile_grounds[tile] = Some(Ground::Snow);
+        let mut fx = SoundFx {
+            varied: true,
+            tile_grounds,
+            ..SoundFx::default()
+        };
+        assert_eq!(fx.ground_at(&w, cell), Some(Ground::Snow));
+        fx.varied = false;
+        assert_eq!(fx.ground_at(&w, cell), None);
     }
 
     fn blow_run(fx: &mut SoundFx, w: &World, rts: &[sf_game::rts::RtsEvent]) {
@@ -1448,7 +1956,12 @@ mod tests {
         fx.voices.clear();
         // The damage deal_damage posts (a blade, a shot or a spell alike) is the line; the
         // swing event that did damage is not counted a second time.
-        let swing = GameEvent::FigureHurt { figure: 1 };
+        let swing = GameEvent::FigureHurt {
+            attacker: 5,
+            figure: 1,
+            damage: 4,
+            lasting: false,
+        };
         let blow = GameEvent::Swing {
             attacker: 5,
             target: 1,
@@ -1490,7 +2003,12 @@ mod tests {
             },
         );
         fx.voices.clear();
-        let at_enemy = GameEvent::FigureHurt { figure: 5 };
+        let at_enemy = GameEvent::FigureHurt {
+            attacker: 1,
+            figure: 5,
+            damage: 4,
+            lasting: false,
+        };
         fx.game_voices(&w, 1, &[at_enemy], 20000);
         assert_eq!(
             fx.voice_log.len(),
@@ -1536,7 +2054,12 @@ mod tests {
         use sf_game::handlers::GameEvent;
         let w = world();
         let mut fx = SoundFx::default();
-        let hurt = GameEvent::FigureHurt { figure: 1 };
+        let hurt = GameEvent::FigureHurt {
+            attacker: 5,
+            figure: 1,
+            damage: 4,
+            lasting: false,
+        };
         let mut last: Option<u64> = None;
         for tick in (1000u64..1600).step_by(10) {
             let before = fx.voice_log.len();
@@ -1766,6 +2289,7 @@ mod tests {
     fn a_delivery_is_silent_and_a_level_up_is_a_ui_notice() {
         let w = world();
         let rts = [sf_game::rts::RtsEvent::Delivered {
+            figure: 1,
             player: 1,
             good: sf_game::rts::good::LOG,
             amount: 10,
@@ -1784,6 +2308,82 @@ mod tests {
             &xp,
         );
         assert_eq!(fx.ui, [sf_sound::UiCue::LevelUp]);
+    }
+
+    /// SOUND-01-56: a finished building, a claimed stone and a level are heard by their own
+    /// player only, and a placed building is answered by its click, not by the world.
+    #[test]
+    fn only_the_listeners_own_player_hears_the_notices() {
+        use sf_game::rts::{Monument, RtsEvent, SpecialObject};
+        let mut w = world();
+        // A claimed race monument (not a bindstone): only a monument's claim plays the cue.
+        w.rts.monuments.insert(
+            9,
+            Monument::placed(&SpecialObject {
+                id: 9,
+                kind: 0x303,
+                cell: Cell::new(6, 5),
+                angle: 0,
+                capacity: 1,
+            }),
+        );
+        let heard = |player: u16| {
+            let rts = [
+                RtsEvent::Completed {
+                    building: 3,
+                    player,
+                },
+                RtsEvent::Claimed { object: 9, player },
+            ];
+            let xp = [sf_game::experience::XpEvent::LevelUp {
+                owner: player,
+                level: 2,
+            }];
+            let mut fx = SoundFx::default();
+            let (none, places, models, clips) = Default::default();
+            run(&mut fx, &w, 1, &none, &places, &models, &clips, &rts, &xp);
+            fx.ui
+        };
+        assert_eq!(
+            heard(1),
+            [
+                sf_sound::UiCue::BuildingDone,
+                sf_sound::UiCue::MonumentActivate,
+                sf_sound::UiCue::LevelUp
+            ]
+        );
+        assert!(heard(2).is_empty(), "another player's are not heard");
+    }
+
+    /// SOUND-01-53: the music hears one death per death, none for a game loaded with a dead
+    /// avatar, the end of a cutscene however it ends, and a move inside the map.
+    #[test]
+    fn the_music_hears_deaths_cutscene_ends_and_moves_once() {
+        use sf_audio::MusicEvent;
+        let mut facts = MusicFacts::default();
+        facts.look(Some(false), false);
+        assert!(!facts.dead && facts.events.is_empty(), "loaded dead");
+        facts.look(Some(true), false);
+        facts.look(Some(false), false);
+        facts.look(Some(false), false);
+        assert!(facts.dead);
+        assert_eq!(std::mem::take(&mut facts.events), [MusicEvent::AvatarDied]);
+        facts.look(None, false);
+        assert!(facts.dead, "a missing figure changes nothing");
+        facts.look(Some(true), false);
+        assert!(!facts.dead, "back to life");
+        assert!(facts.events.is_empty(), "which starts no opener");
+        facts.moved();
+        assert_eq!(std::mem::take(&mut facts.events), [MusicEvent::Portal]);
+        facts.look(Some(true), true);
+        facts.look(Some(true), true);
+        assert!(facts.events.is_empty(), "it still runs");
+        facts.look(Some(true), false);
+        facts.look(Some(true), false);
+        assert_eq!(
+            std::mem::take(&mut facts.events),
+            [MusicEvent::CutsceneEnded]
+        );
     }
 
     /// A script one-shot (`ScriptOut::UiSound`) queues a UI sample and the queue is bounded
@@ -1890,7 +2490,7 @@ mod tests {
         let steps = fx
             .cues
             .iter()
-            .filter(|c| matches!(c.sfx, WorldSfx::Step { avatar: true }))
+            .filter(|c| matches!(c.sfx, WorldSfx::Step { avatar: true, .. }))
             .count();
         assert!(steps >= 1, "the avatar's steps played: {steps}");
     }
@@ -2015,5 +2615,131 @@ mod tests {
             &[],
         );
         assert_eq!(fx.cues.len(), 0);
+    }
+    fn test_view(
+        eye: [f32; 3],
+        forward: [f32; 3],
+        right: [f32; 3],
+        up: [f32; 3],
+    ) -> sf_render::std_camera::View {
+        sf_render::std_camera::View {
+            eye: sf_render::math::Vec3::from_array(eye),
+            forward: sf_render::math::Vec3::from_array(forward),
+            right: sf_render::math::Vec3::from_array(right),
+            up: sf_render::math::Vec3::from_array(up),
+            view_angles: Some((std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2)),
+        }
+    }
+
+    /// SOUND-01-59: the frame's counts are the 2x2 blocks in reach and in view, 8 triangles each
+    /// per slot the nine tiles name; a block outside the reach, behind the eye or outside the
+    /// frustum does not count.
+    #[test]
+    fn the_frame_counts_are_the_blocks_in_reach_and_in_view() {
+        let numbers = [0u8, 1, 2, 19];
+        let mut entries = [[0u8; 14]; 256];
+        entries[1][0] = 2; // landscape 2
+        entries[2][0] = 3; // landscape 19
+        let slots = sf_sound::ambience::TerrainSlots::new(&numbers, |t| entries[usize::from(t)]);
+        let side = 64u16;
+        // Looking straight down from far above the focus (44.8, 44.8): only the reach square
+        // limits: even centres i, j with |i*1.4 - 44.8| <= 44.8, i.e. 0..=62 in twos, 32 x 32
+        // blocks of 8 grass triangles.
+        let down = test_view(
+            [44.8, 44.8, 5000.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+        let all = visible_ambience_counts(
+            side,
+            &slots,
+            &down,
+            1280,
+            720,
+            (44.8, 44.8),
+            |_, _| 0.0,
+            |_, _| 1,
+        );
+        assert_eq!(all, vec![(2, 32 * 32 * 8)]);
+        // Cells with x >= 32 are snow: blocks whose nine tiles include any of them name both
+        // slots (i = 32: cells 31, 32, 33). Columns 2..=30 (15) are grass only, columns 32..=62
+        // (16) snow only, and column 0 names both: the wrap puts its missing column -1 on cell 63
+        // (`0x008A4AA0`'s grid mask). So each slot has 17 columns of 32 blocks.
+        let half = visible_ambience_counts(
+            side,
+            &slots,
+            &down,
+            1280,
+            720,
+            (44.8, 44.8),
+            |_, _| 0.0,
+            |x, _| {
+                if x >= 32 {
+                    2
+                } else {
+                    1
+                }
+            },
+        );
+        assert_eq!(half, vec![(2, 17 * 32 * 8), (19, 17 * 32 * 8)]);
+        // The horizontal view (eye at z 50, flat ground at 50, frustum tan 1 wide): grass only
+        // behind the eye (columns 0..=6) is not counted. Grass from column 30 on is: 17 block
+        // columns (centres 42..=86.8). The half width grows with depth (i*1.4 - 18.6): the rows
+        // (even j, 0..=62) are 17, 19, ..., 31 for the first 8 columns, then all 32 for the last
+        // 9: 192 + 288 = 480 blocks.
+        let ahead = test_view(
+            [20.0, 44.8, 50.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        );
+        let behind = visible_ambience_counts(
+            side,
+            &slots,
+            &ahead,
+            1280,
+            720,
+            (44.8, 44.8),
+            |_, _| 50.0,
+            |x, _| {
+                if x <= 6 {
+                    1
+                } else {
+                    0
+                }
+            },
+        );
+        assert!(behind.is_empty(), "{behind:?}");
+        let front = visible_ambience_counts(
+            side,
+            &slots,
+            &ahead,
+            1280,
+            720,
+            (44.8, 44.8),
+            |_, _| 50.0,
+            |x, _| {
+                if x >= 30 {
+                    1
+                } else {
+                    0
+                }
+            },
+        );
+        assert_eq!(front, vec![(2, 480 * 8)]);
+        // Reach: the same grass with the focus moved so the far blocks leave the square.
+        let short = visible_ambience_counts(
+            side,
+            &slots,
+            &down,
+            1280,
+            720,
+            (0.0, 0.0),
+            |_, _| 0.0,
+            |_, _| 1,
+        );
+        // Centres 0..=32 even (17 each way), 17 x 17 blocks.
+        assert_eq!(short, vec![(2, 17 * 17 * 8)]);
     }
 }

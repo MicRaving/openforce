@@ -148,8 +148,26 @@ pub struct Figure {
     pub npc_id: u32,
     /// Unit-data id (0 for the avatar, which is not built from the unit table).
     pub unit_id: u16,
+    /// The CREATURE row (chunk 2005) the figure's body was made from (runtime `+0x208`, the save
+    /// layout's +518): the creation stores the row's first word there (0x006F6082 ->
+    /// 0x006B68D0) and 0x006B25A0 reads it back. A monument production's body carries the rune
+    /// creature it was made from - not its unit row's own `CreoID`, which is 0 for the re-dressed
+    /// units - and a re-kind (`ChangeUnit`, 0x00700C45) keeps the body's row while the unit id
+    /// changes. The upgraded units' death effects (WORLD-01-5) read it: the midnight record's
+    /// second word and the spider's body row. 0 for a figure without a creature row (the avatar,
+    /// a bare script spawn) and for a record whose +518 was written before the field existed
+    /// (an old save of ours; the death path falls back to the player's rune creature).
+    pub creature: u16,
     pub stats: Stats,
     pub equipment: [u16; 16],
+    /// The engine's fifteen action slots (record `+182`, 12 bytes each; SPELL-01-07, SPELL-01-50):
+    /// the unit figures' spell bar with its recast stamps, the weapon actions (the blow, the
+    /// second one-handed blow, the shot) and a worker's build actions. Empty slots are all `0xFF`.
+    pub actions: [crate::spells::actions::FigureAction; 15],
+    /// Raised by Raise Dead (record byte `505` bit 2, `0x006B6950(figure, 2)`; the spell table's
+    /// `raised`): set on the corpse a Raise Dead used and the undead it rose; cleared when the
+    /// slot is reused (the figure reset `0x006AE4B0`).
+    pub raised: bool,
     /// The set effect the worn items give (record +690, the record's last byte; ITEM-01-6): 0
     /// for none, else a value of [`crate::items::set_effect`].
     pub set_bonus: u8,
@@ -230,16 +248,16 @@ pub struct Figure {
     pub good: u8,
     pub job: JobRecord,
     pub next_job: JobRecord,
+    /// The goto to take up again after an interruption (record +625, runtime `+0x273`): the
+    /// switch 0x006E2A50 empties it with every order it applies and stores the applied record in
+    /// it for a goto in walking mode 2 (`GotoContinuous`). A fight on the way leaves it alone;
+    /// the idle handlers and the arrival of job 6 copy it back ([`Figure::resume_previous_goto`]),
+    /// and the goto's own arrival empties it (FIG-JOB-04).
     pub previous_job: JobRecord,
     /// Orders a Shift click put behind the current one, oldest first (INPUT-01-21). The engine
     /// keeps a Shift move order's remaining cells in the walk job's waypoint vector; OpenForce
     /// generalises that list to every order type. Not part of the engine record and not saved.
     pub order_queue: VecDeque<JobRecord>,
-    /// The script goto in force when its mode is `GotoContinuous` (2): the walk is called off by a
-    /// fight on the way and starts again when the figure falls idle, until it arrives (the idle
-    /// handler's mode-2 branch, 0x006EEEB0 -> 0x006ECD60: no idle wait, the dispatcher runs at
-    /// once). Not part of the engine record and not saved.
-    pub continuing_goto: Option<JobRecord>,
     /// The player's attack or cast order in force ([`ManualOrder`]): what the battle check
     /// resumes from idle. Cleared when the order's target dies, when a different order is
     /// given, and with a stop. Not part of the engine record and not saved.
@@ -388,6 +406,10 @@ impl Figure {
         if record.len() != ENGINE_RECORD_SIZE {
             return false;
         }
+        // The raise mark (runtime +0x1FB, save layout +0x1F9 = 505; 0x006B6950): bit 2 only,
+        // the other bits of the byte stay as the record carried them.
+        let mark = record.get(505).copied().unwrap_or(0);
+        let new_mark = if self.raised { mark | 2 } else { mark & !2 };
         let mut w = Writer(record);
         w.cell(0, self.cell);
         w.cell(4, self.destination);
@@ -424,6 +446,23 @@ impl Figure {
         // The head word sits right after the equipment (save layout +180; the runtime +182 of
         // 0x006B6B30 is the same word, two bytes on).
         w.u16(180, self.head);
+        // A figure whose action slots were never filled (all `FigureAction::empty`, the default of
+        // a freshly built world figure) keeps the carried record's slots: the engine's creation
+        // list from `EngineDefaults` or the original's own list (SAVE-01-T6, SPELL-01-07).
+        if !self
+            .actions
+            .iter()
+            .all(|a| *a == crate::spells::actions::FigureAction::empty())
+        {
+            for (slot, action) in self.actions.iter().enumerate() {
+                let at = ACTION_LIST + ACTION_SIZE * slot;
+                w.u16(at, action.kind);
+                w.u16(at + 2, action.id);
+                w.u32(at + 4, action.self_until);
+                w.u32(at + 8, action.other_until);
+            }
+        }
+        w.u8(505, new_mark);
         for (slot, entry) in self.hate.iter().enumerate() {
             let at = 445 + 6 * slot;
             w.u16(at, entry.figure);
@@ -443,6 +482,9 @@ impl Figure {
         w.u16(507, self.formation);
         w.u8(509, self.clan);
         w.u16(515, self.scale);
+        // The creature row word (runtime +0x208, save layout +518): the creation's
+        // 0x006B68D0 wrote it, 0x006B25A0 reads it back.
+        w.u16(518, self.creature);
         w.u8(510, self.ai_flags);
         // The action-target byte (runtime +0x1A6) and the seen-by-clan mask (runtime +0x201,
         // AI-01-16): the engine's record carries both; the reader is the trace rig's record.
@@ -515,6 +557,8 @@ impl Figure {
             target_byte: r.u8(420),
             seen_by_clans: r.u32(511),
             hate,
+            actions: crate::spells::actions::actions_of(bytes),
+            raised: r.u8(505) & 2 != 0,
             melee: r.weapon(MELEE_WEAPON),
             ranged: r.weapon(RANGED_WEAPON),
             shoots: (0..ACTION_SLOTS)
@@ -532,12 +576,12 @@ impl Figure {
             clan: r.u8(509),
             board_place: r.u8(506),
             scale: r.u16(515),
+            creature: r.u16(518),
             good: r.u8(421),
             job: r.job(JOB_CURRENT),
             next_job: r.job(JOB_NEXT),
             previous_job: r.job(JOB_PREVIOUS),
             order_queue: VecDeque::new(),
-            continuing_goto: None,
             manual: None,
             hold: false,
             role: crate::stance::FollowerRole::Auto,
@@ -585,6 +629,34 @@ impl Figure {
 )]
 mod tests {
     use super::*;
+
+    /// SPELL-01-50 / SPELL-01-07: the action slots and the raise mark (record byte 505 bit 2)
+    /// round-trip through the record; the mark's other bits stay as carried.
+    #[test]
+    fn the_action_slots_and_raise_mark_round_trip_in_the_record() {
+        let mut raw = vec![0u8; ENGINE_RECORD_SIZE];
+        raw[505] = 0xFD;
+        let mut f = Figure::from_engine_record(&raw).unwrap();
+        assert!(!f.raised);
+        assert!(f.actions.iter().all(|a| a.kind == 0));
+        f.raised = true;
+        f.actions[1] = crate::spells::actions::FigureAction {
+            kind: 9,
+            id: 2461,
+            self_until: 900,
+            other_until: 950,
+        };
+        assert!(f.write_engine_record(&mut raw));
+        assert_eq!(raw[505], 0xFF, "bit 2 set, the other bits kept");
+        assert_eq!(raw[182 + 12], 9);
+        let back = Figure::from_engine_record(&raw).unwrap();
+        assert!(back.raised);
+        assert_eq!(back.actions[1], f.actions[1]);
+        assert_eq!(back.actions[1].self_until, 900);
+        f.raised = false;
+        assert!(f.write_engine_record(&mut raw));
+        assert_eq!(raw[505], 0xFD, "bit 2 cleared, the other bits kept");
+    }
 
     #[test]
     fn a_record_is_read_at_the_engine_offsets() {
@@ -637,6 +709,32 @@ mod tests {
         f.scale = 0;
         assert!(f.write_engine_record(&mut raw));
         assert_eq!(Figure::from_engine_record(&raw).unwrap().scale, 0);
+    }
+
+    /// The creature row word (save layout +518, the engine's runtime `+0x208`) survives a
+    /// write/read round trip at its own word (WORLD-01-5): the creation's 0x006B68D0 wrote it,
+    /// 0x006B25A0 reads it back, and the midnight record and the spider's body are built from it.
+    #[test]
+    fn the_creature_row_word_round_trips_at_518() {
+        let mut raw = vec![0u8; ENGINE_RECORD_SIZE];
+        let mut f = Figure {
+            unit_id: 0x50F,
+            creature: 0x1F4,
+            ..Figure::default()
+        };
+        assert!(f.write_engine_record(&mut raw));
+        assert_eq!(
+            u16::from_le_bytes([raw[518], raw[519]]),
+            0x1F4,
+            "the creature row id sits at save layout +518"
+        );
+        let back = Figure::from_engine_record(&raw).unwrap();
+        assert_eq!(back.creature, 0x1F4);
+        // A figure without one (the avatar, a bare spawn, an old record's zero word) stays 0.
+        assert_eq!(Figure::default().creature, 0);
+        f.creature = 0;
+        assert!(f.write_engine_record(&mut raw));
+        assert_eq!(Figure::from_engine_record(&raw).unwrap().creature, 0);
     }
 
     #[test]

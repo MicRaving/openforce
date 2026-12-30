@@ -19,9 +19,11 @@
 //!
 //! * The row height (16 px) and the text position inside a row; the original's list box rows are
 //!   not measured.
-//! * A row with no named place in reach shows the platform's map name from table 2052's file and
-//!   the cell. The engine labels a bind point with the text of the map's own named place within 3
-//!   cells (chunk `0x37`, `0x009E70D0`, UI-01-72); the app supplies that text as the row's label.
+//! * The labels (0x00A54950, UI-01-377): the text of the map's own named place within 3 cells
+//!   (chunk `0x37`, `0x009E70D0`, UI-01-72); a point with no named place, or whose place's text id
+//!   is 0, reads `<unknown>`; a text id without a text reads `#<id> <has no entry> Res`
+//!   (0x00975740). Every row whose cell equals the clicked bindstone's cell is dropped from the
+//!   list.
 //! * A click on a row travels at once. The original stores the row on OK and sends the command
 //!   from the monument's travel button (`0x00A4F1E0` -> 0x006A0D60, command 0x1FBA); OpenForce's
 //!   window is the one place a player travels from, so the row click is the command and OK/Cancel
@@ -51,6 +53,29 @@ pub const OK_BUTTON: Area = (61, 283, 122, 32);
 pub const CANCEL_BUTTON: Area = (229, 283, 122, 32);
 /// One row's height (ours).
 pub const ROW_HEIGHT: i32 = 16;
+/// The label of a bind point with no named place (0x00A54950, the literal `<unknown>`).
+pub const UNKNOWN_LABEL: &str = "<unknown>";
+
+/// A bind-point row's label (0x00A54950): the place's text id from the map's named places
+/// (0x009E70D0) and its text through the string fetch (0x00975740). Text id 0 or no place at
+/// all reads `<unknown>`; a text id without a text reads the fetch's literal
+/// `#<id> <has no entry> Res`.
+pub fn bind_row_label(text_id: Option<u16>, text: Option<&str>) -> String {
+    match text_id {
+        None | Some(0) => UNKNOWN_LABEL.to_string(),
+        Some(id) => match text {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => format!("#{id} <has no entry> Res"),
+        },
+    }
+}
+
+/// Whether the travel window lists a bind point at `cell` (0x00A54950): the original drops every
+/// row whose two coordinates equal the clicked bindstone's cell (the 19-byte special-object
+/// record's +2/+4, compared with the row's +4/+6).
+pub fn row_shown(cell: (u16, u16), here: Option<(u16, u16)>) -> bool {
+    here != Some(cell)
+}
 /// Rows the list shows at once (`LIST.3 / ROW_HEIGHT`).
 pub const VISIBLE_ROWS: usize = 12;
 
@@ -63,6 +88,9 @@ pub struct TravelRow {
     pub label: String,
     /// Whether this is the active bind point (the last entry, CAMPAIGN-01-13).
     pub active: bool,
+    /// Whether the next step of the quest chosen in the quest book is on this map (ours,
+    /// HINTS-01-04): the row carries the book's open-step circle.
+    pub quest: bool,
 }
 
 /// What a click in the window asks for.
@@ -132,6 +160,19 @@ impl TravelWindow {
         self.selected = None;
         self.scroll = 0;
         self.drag = None;
+    }
+
+    /// Set the quest mark of every row from the maps of the chosen quest's next step
+    /// (HINTS-01-04); `true` when a row changed. The maps arrive after the window may already
+    /// be up.
+    pub fn mark(&mut self, maps: &std::collections::BTreeSet<u32>) -> bool {
+        let mut changed = false;
+        for row in &mut self.rows {
+            let quest = maps.contains(&row.platform);
+            changed |= row.quest != quest;
+            row.quest = quest;
+        }
+        changed
     }
 
     pub fn close(&mut self) {
@@ -289,7 +330,7 @@ impl TravelWindow {
         self.ok_text.hash(&mut h);
         self.cancel_text.hash(&mut h);
         for row in &self.rows {
-            (row.label.as_str(), row.active).hash(&mut h);
+            (row.label.as_str(), row.active, row.quest).hash(&mut h);
         }
         h.finish()
     }
@@ -354,6 +395,8 @@ impl TravelWindow {
                 [222, 190, 110]
             } else if selected {
                 [255, 255, 255]
+            } else if row.quest {
+                crate::questbook::UNSOLVED
             } else {
                 [210, 200, 180]
             };
@@ -361,7 +404,11 @@ impl TravelWindow {
                 6,
                 list.0 + 4,
                 y + (ROW_HEIGHT - line) / 2,
-                &row.label,
+                &if row.quest {
+                    format!("\u{8b}{}", row.label)
+                } else {
+                    row.label.clone()
+                },
                 colour,
                 TextAlign::Left,
             );
@@ -515,6 +562,24 @@ mod tests {
             w.click(FRAME.0 + LIST.0 + 3, FRAME.1 + LIST.1 + 11 * ROW_HEIGHT + 2),
             Some(TravelClick::Travel(11))
         );
+    }
+
+    /// UI-01-377 / 0x00A54950: the label of a bind point is its named place's text, `<unknown>`
+    /// when the place has no text id (or the lookup found none), and the fetch's literal when a
+    /// text id has no text (0x00975740).
+    #[test]
+    fn a_bind_row_label_is_the_places_text_or_unknown() {
+        assert_eq!(
+            bind_row_label(Some(27237), Some("Greyfell - Shadowpass")),
+            "Greyfell - Shadowpass"
+        );
+        assert_eq!(bind_row_label(None, None), "<unknown>");
+        assert_eq!(bind_row_label(Some(0), Some("ignored")), "<unknown>");
+        assert_eq!(bind_row_label(Some(7), None), "#7 <has no entry> Res");
+        // The clicked bindstone's own cell is dropped; every other cell stays.
+        assert!(!row_shown((47, 66), Some((47, 66))));
+        assert!(row_shown((61, 248), Some((47, 66))));
+        assert!(row_shown((47, 66), None));
     }
 
     #[test]

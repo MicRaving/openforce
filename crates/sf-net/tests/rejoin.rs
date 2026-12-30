@@ -184,6 +184,88 @@ impl Peer {
     }
 }
 
+/// A player leaves on purpose and the others play on (MP-01-34): over a lossy link, wherever each
+/// peer stands in the leaver's stream, all run the same last tick with it and the same first tick
+/// without it. Many seeds and leave ticks, so the peers are caught at different distances.
+#[test]
+fn after_a_goodbye_the_others_agree_on_the_last_tick_and_play_on() {
+    for case in 0..40u64 {
+        let bus = FakeBus::new(11 + case, 60, 30, 60, 3);
+        let players = [1u16, 2, 3];
+        let mut peers: Vec<Peer> = players
+            .iter()
+            .map(|p| Peer::new(*p, &players, bus.endpoint(PeerId(*p))))
+            .collect();
+        let mut step = 0u64;
+        let mut parted: BTreeMap<u16, (u64, Vec<PeerId>)> = BTreeMap::new();
+        let until = 20 + case * 3;
+        while peers[2].toy.tick < until {
+            step += 1;
+            bus.set_step(step);
+            for p in &mut peers {
+                p.round(step, true);
+            }
+            assert!(step < 200_000, "case {case}: the first stretch stalled");
+        }
+        peers.pop();
+        peers[0].session.close(PeerId(3));
+        let goal = until + 100;
+        while peers.iter().map(|p| p.toy.tick).min().unwrap_or(0) < goal {
+            step += 1;
+            bus.set_step(step);
+            for p in &mut peers {
+                p.round(step, true);
+                let gone = p.session.take_departed();
+                if !gone.is_empty() {
+                    let was = parted.insert(p.me, (p.toy.tick, gone));
+                    assert!(was.is_none(), "case {case}: told twice");
+                }
+            }
+            assert!(step < 200_000, "case {case}: the game stands still");
+        }
+        assert_eq!(parted.len(), 2, "case {case}");
+        assert_eq!(parted[&1], parted[&2], "case {case}: the same tick");
+        assert_eq!(parted[&1].1, [PeerId(3)]);
+        for p in &peers {
+            assert!(p.session.desync().is_none(), "case {case}, peer {}", p.me);
+            assert_eq!(p.session.players(), [PeerId(1), PeerId(2)]);
+        }
+        for (tick, hash) in &peers[0].hashes {
+            if let Some(other) = peers[1].hashes.get(tick) {
+                assert_eq!(hash, other, "case {case}, tick {tick}");
+            }
+        }
+    }
+}
+
+/// The host whose last companion leaves plays on alone.
+#[test]
+fn the_host_plays_on_alone_after_the_last_goodbye() {
+    let bus = FakeBus::new(3, 0, 0, 0, 1);
+    let mut peers: Vec<Peer> = [1u16, 2]
+        .iter()
+        .map(|p| Peer::new(*p, &[1, 2], bus.endpoint(PeerId(*p))))
+        .collect();
+    let mut step = 0u64;
+    while peers[1].toy.tick < 30 {
+        step += 1;
+        bus.set_step(step);
+        for p in &mut peers {
+            p.round(step, true);
+        }
+        assert!(step < 10_000);
+    }
+    peers.pop();
+    peers[0].session.close(PeerId(2));
+    for _ in 0..200 {
+        step += 1;
+        bus.set_step(step);
+        peers[0].round(step, true);
+    }
+    assert!(peers[0].toy.tick > 150, "at tick {}", peers[0].toy.tick);
+    assert_eq!(peers[0].session.players(), [PeerId(1)]);
+}
+
 fn drain(link: &mut BusLink) {
     while link.recv().is_some() {}
 }

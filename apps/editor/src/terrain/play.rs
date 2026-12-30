@@ -5,16 +5,22 @@
 //! # What it launches
 //!
 //! The game binary the editor was built beside (`openforce.exe`/`spellforce.exe` in the same
-//! directory as the editor, or `target/<profile>/` above it), with the game's own play command:
+//! directory as the editor, or `target/<profile>/` above it), with the game's own start-map
+//! command, which runs the full game on a map without its menus:
 //!
 //! ```text
-//! openforce play --map <saved map> [--install <install>]
+//! openforce --start-map <saved map> [--install <install>]
 //! ```
 //!
-//! `play` is the game's live view of a map (`apps/openforce/src/play.rs`): it loads the map by
-//! path, so the map the editor saved is the map the game loads — no override, no copy into the
-//! install. The install is passed when the editor knows one (`SPELLFORCE_INSTALL`), because the
-//! saved map lives in the project folder, not beside the install's `gamefiles_shard`.
+//! `--start-map` is the game's own map start (`apps/openforce/src/shell/loading.rs`,
+//! `Shell::start_full_game`): the loading screen, the world, the map's Lua scripts bound to the
+//! script API, the HUD and the in-game menu - the same start a campaign or free-game start runs,
+//! with the default avatar. The map is loaded by path, so the map the editor saved is the map the
+//! game loads - no override, no copy into the install. The install is passed when the editor knows
+//! one (`SPELLFORCE_INSTALL`), because the saved map lives in the project folder, not beside the
+//! install's `gamefiles_shard`.
+//!
+//! (`openforce play --map` remains the developer's minimal live view: no script host, no HUD.)
 //!
 //! # The mod the project is
 //!
@@ -39,8 +45,9 @@ pub const GAME_STEMS: [&str; 2] = ["openforce", "spellforce"];
 /// scripted run can show that the game loaded the map (`play.report`); unset, they are dropped.
 pub const PLAY_LOG_ENV: &str = "OPENFORCE_EDITOR_PLAY_LOG";
 /// The line of the game's messages that says a map loaded: how many figures stood on it and where
-/// the hero starts (`openforce play`).
-pub const LOADED_MARK: &str = "figures placed from the map";
+/// the hero starts (the full game's `loaded <map>: N figures placed, hero is figure H`; the
+/// developer's `play --map` prints `N figures placed from the map` too).
+pub const LOADED_MARK: &str = "figures placed";
 /// The folder under the temp directory that holds a launch's scratch mount root.
 pub const MOUNT_ROOT_DIR: &str = "openforce-play-mounts";
 /// The file the game reads its enabled mods from (`docs/MODS.md` §3a).
@@ -239,8 +246,7 @@ impl Play {
         self.kill();
         let mut command = Command::new(&exe);
         command
-            .arg("play")
-            .arg("--map")
+            .arg("--start-map")
             .arg(map)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -395,7 +401,7 @@ impl Play {
         if let Some(root) = mount_root {
             line.push_str(&format!("OPENFORCE_MODS_ROOT={} ", root.display()));
         }
-        line.push_str(&format!("play --map {}", map.display()));
+        line.push_str(&format!("--start-map {}", map.display()));
         if let Some(install) = install {
             line.push_str(&format!(" --install {}", install.display()));
         }
@@ -441,9 +447,9 @@ mod tests {
     #[test]
     fn the_command_line_names_the_map_and_the_install() {
         let line = Play::command_line(Path::new("out/my.map"), Some(Path::new("inst")), None);
-        assert_eq!(line, "play --map out/my.map --install inst");
+        assert_eq!(line, "--start-map out/my.map --install inst");
         let line = Play::command_line(Path::new("out/my.map"), None, None);
-        assert_eq!(line, "play --map out/my.map");
+        assert_eq!(line, "--start-map out/my.map");
         let line = Play::command_line(
             Path::new("out/my.map"),
             None,
@@ -451,7 +457,12 @@ mod tests {
         );
         assert_eq!(
             line,
-            "OPENFORCE_MODS_ROOT=C:/tmp/openforce-play-mounts/demo play --map out/my.map"
+            "OPENFORCE_MODS_ROOT=C:/tmp/openforce-play-mounts/demo --start-map out/my.map"
+        );
+        // The mark a launch reports is the full game's loaded line (and the developer's view's).
+        assert!("spellforce: loaded map: 3 figures placed, hero is figure 7".contains(LOADED_MARK));
+        assert!(
+            "spellforce: 3 figures placed from the map; hero is figure 7".contains(LOADED_MARK)
         );
         // UX-22: the campaign/free-game launch names no map, only the install and the mount.
         assert_eq!(

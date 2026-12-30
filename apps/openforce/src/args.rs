@@ -65,6 +65,11 @@ pub const VALUE_OPTIONS: &[&str] = &[
     // Start the free game on this map stem at once (the editor's "Try on a skirmish map", EDT-04):
     // the free-game screen needs no click and the window is in the game.
     "freegame",
+    // Start the full game on this map file at once (the editor's Play), skipping the menus: the
+    // game's own load with the map's Lua scripts, the HUD and the in-game menu.
+    "start-map",
+    // Join a LAN host at start (MODREPO-01-149): boots, opens the LAN join screen, connects.
+    "join-lan",
 ];
 
 /// The options that are a bare flag.
@@ -335,5 +340,28 @@ mod tests {
     fn a_value_option_without_a_value_is_refused() {
         let e = parse(&["--map"]).unwrap_err().to_string();
         assert!(e.contains("needs a value"), "{e}");
+    }
+
+    /// `--start-map FILE` starts the full game on a map (the editor's Play): a value option,
+    /// distinct from `--map` (the developer's live view).
+    #[test]
+    fn start_map_takes_the_map_file() {
+        let args = parse(&["run", "--start-map", "out/my.map"]).unwrap();
+        assert_eq!(args.command.as_deref(), Some("run"));
+        assert_eq!(args.value("start-map"), Some("out/my.map"));
+        assert_eq!(args.value("map"), None);
+        // Both may be given: `--start-map` is what starts the game, `--map` alone stays the
+        // live view.
+        let both = parse(&["--map", "view.map", "--start-map", "play.map"]).unwrap();
+        assert_eq!(both.value("map"), Some("view.map"));
+        assert_eq!(both.value("start-map"), Some("play.map"));
+    }
+
+    /// MODREPO-01-149: `--join-lan <addr:port>` is a value option the parser accepts.
+    #[test]
+    fn modrepo_01_149_join_lan_takes_the_address() {
+        let args = parse(&["--join-lan", "192.168.1.20:4711"]).unwrap();
+        assert_eq!(args.value("join-lan"), Some("192.168.1.20:4711"));
+        assert!(parse(&["--join-lan"]).is_err(), "it needs an address");
     }
 }

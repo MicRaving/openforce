@@ -1,0 +1,44 @@
+# heroface81_review: the default male avatar's modelled face to judge live (lane heroface81),
+# borderless at the monitor's resolution, every state held 20 s: shipped face, modelled head at
+# rest (the hairline and fringe as the shipped face's, no painted eye fragments beside the
+# modelled eyes), speaking. The default female avatar plays in heroface81_review_female (the
+# avatar's head is chosen at creation, once per run).
+# owner-review: male avatar's modelled face: hairline and fringe as shipped, no stray eye fragments, speech
+set covers render
+set gamedata needed
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+
+setup facial off
+setup face_view 0 0.75
+wait 20s
+capture 1a_male_off
+# expect: a modelled head is drawn with facial animation off; source: header (shipped face)
+expect settings_game.face.live.shown_count == 0
+setup facial full
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count >= 1 within 40s
+wait 20s
+capture 1b_male_rest
+setup face_say cutmainchargrf001
+wait 0.6s
+expect settings_game.face.speaking == true
+capture 1c_male_talk
+wait 19s
+setup face_head 0 off
+setup face_view off

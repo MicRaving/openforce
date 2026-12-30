@@ -3,7 +3,8 @@
 //! scripts' cutscene actions publish.
 //!
 //! * [`CutsceneScreen`]: the letterbox (`CUiCutScene`, 0x00A24B10: a top bar and a bottom bar that
-//!   slide in over 1000 ms, the HUD hidden) and the subtitle line of the bottom bar;
+//!   slide in over 1000 ms, the HUD hidden), the subtitle line of the bottom bar and the
+//!   speaker's portrait in its detail view (CUTSCENE-01-05b);
 //! * [`CameraDirector`]: which camera owns the view - a cutscene's scripted flights
 //!   (`sf_render::cutscene_camera`), the dialog shot, or the standard camera.
 //!
@@ -13,6 +14,7 @@ use sf_render::cutscene_camera::CutsceneCamera;
 use sf_render::hud::{Rect, Surface};
 use sf_render::math::Vec3;
 use sf_scriptapi::cutscene::CutsceneEvent;
+use sf_ui::hud::{self, Area};
 use sf_ui::{DialogCmd, FontSet, Speaker, TagTexts};
 
 /// The letterbox bars' heights on the 1024 x 768 canvas (0x00A24FE0: 33 and 123 units).
@@ -27,6 +29,15 @@ const SUBTITLE_WIDTH: u32 = 848;
 const SUBTITLE_TOP: i32 = 12;
 /// How many wrapped lines the label shows at most (the original's box holds five).
 const SUBTITLE_LINES: usize = 5;
+/// The cutscene speaker's portrait: the screen's detail view `<>dvDetailView` at
+/// (10, 655, 141 x 113) on the 1024 x 768 canvas (`0x00A24FE0`, `FUN_00a31f30(10, 0x28f, 0x8d,
+/// 0x71)`), left of the subtitle inside the bottom bar (645..768).
+pub const PORTRAIT: Area = (10, 655, 141, 113);
+/// The headroom a cutscene speaker's posed head keeps below the portrait's top edge, in canvas
+/// pixels (a lift of the camera up, measured over the whole talk clip and the idle: [`sf_ui::Bust::with_cutscene_headroom`]).
+pub const PORTRAIT_HEAD_MARGIN: f32 = 2.0;
+/// The portrait's top inside the bottom bar: 655 - (768 - 123) = 10.
+const PORTRAIT_TOP_IN_BAR: i32 = 10;
 
 /// The subtitle drawn under the bars: the pen it starts at, the first line's top, the pitch and
 /// the lines (the speaker's name first, then the wrapped text). [`CutsceneScreen::draw_scaled`]
@@ -50,14 +61,35 @@ pub struct Subtitle {
     pub width: i32,
 }
 
+/// One line the cutscene screen shows: its localised text, when its speech ends, and who speaks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CutsceneLine {
+    /// The localised text.
+    pub text: String,
+    /// The tick the speaker's speech stops (`IS_TALKING` clears); the line itself stays until the
+    /// next line replaces it or the cutscene ends (the shipped Init leaves the line duration
+    /// callback at +0x354 zero, so the cleanup callback 0x00A25540 is never timed in from
+    /// 0x00A256B0).
+    pub until: u64,
+    /// The speaker's script id (0 = the avatar).
+    pub npc: u32,
+    /// The speaker's figure slot when it stands on the map (`None`: the lookup `0x006AC960`
+    /// answers no record, whose zeroed kind 0 clears the detail view `0x00A33A10`).
+    pub slot: Option<u16>,
+    /// The line's spoken-line serial (`spoken_line_started`), keying the talk movie's clock.
+    pub talk_key: u64,
+    /// The hash of the text that picks the talk variant (the dialog portraits' rule).
+    pub text_hash: u64,
+}
+
 /// The cutscene screen while a cutscene runs.
 #[derive(Clone, Debug, Default)]
 pub struct CutsceneScreen {
     since: u64,
     /// The tick the end began (the bars slide out).
     closing: Option<u64>,
-    /// The subtitle: localised text, and the tick it is over.
-    line: Option<(String, u64)>,
+    /// The line shown now; `None` before the first line and from the end's slide-out on.
+    line: Option<CutsceneLine>,
     /// The name of the line's speaker (empty: unknown).
     speaker: String,
 }
@@ -81,12 +113,24 @@ pub fn apply_event(
             if let Some(s) = screen.as_mut() {
                 s.closing = Some(*tick);
                 s.line = None;
+                s.speaker.clear();
             }
             vec![DialogCmd::StopSpeech]
         }
         CutsceneEvent::Line(line) => {
             if let Some(s) = screen.as_mut() {
-                s.line = Some((texts.resolve(&line.tag, &line.text), line.until));
+                let text = texts.resolve(&line.tag, &line.text);
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                use std::hash::{Hash, Hasher};
+                text.hash(&mut hasher);
+                s.line = Some(CutsceneLine {
+                    text,
+                    until: line.until,
+                    npc: line.npc,
+                    slot: line.slot,
+                    talk_key: crate::ingame::bustanim::spoken_line_started(),
+                    text_hash: hasher.finish(),
+                });
                 s.speaker = speaker_name.to_string();
             }
             let speaker = if line.npc == 0 {
@@ -125,14 +169,51 @@ impl CutsceneScreen {
         .clamp(0.0, 1.0)
     }
 
-    /// What the drawing depends on (the HUD cache key).
+    /// What the drawing depends on (the HUD cache key): the bars' slide and the line shown.
+    /// A line stays until the next line replaces it or the cutscene ends (the original's line
+    /// timer is never started in the shipped screen, see [`CutsceneLine::until`]).
     pub fn key(&self, now: u64) -> (u32, Option<(&str, &str)>) {
         let line = self
             .line
             .as_ref()
-            .filter(|(_, until)| now < *until)
-            .map(|(t, _)| (t.as_str(), self.speaker.as_str()));
+            .map(|l| (l.text.as_str(), self.speaker.as_str()));
         ((self.shown(now) * 100.0) as u32, line)
+    }
+
+    /// The line shown now, if any.
+    pub fn line(&self) -> Option<&CutsceneLine> {
+        self.line.as_ref()
+    }
+
+    /// Whether a subtitle line shows now.
+    pub fn has_line(&self) -> bool {
+        self.line.is_some()
+    }
+
+    /// The speaker's name of the line shown now (empty: unknown).
+    pub fn speaker(&self) -> &str {
+        self.speaker.as_str()
+    }
+
+    /// The portrait's figure slot: the line's speaker when it has a map figure, else `None`
+    /// (before the first line, on a line without a record, and from the end's slide-out on).
+    pub fn portrait_slot(&self) -> Option<u16> {
+        self.line.as_ref().and_then(|l| l.slot)
+    }
+
+    /// The portrait's rectangle on a surface `height` pixels high at `now`: the detail view
+    /// inside the bottom bar, which slides with the bar (its relative place inside the bar is
+    /// [`PORTRAIT_TOP_IN_BAR`]; at full bar this is (10, 655, 141, 113) on the 1024 x 768 canvas).
+    fn portrait_rect(
+        &self,
+        scale: sf_ui::UiScale,
+        height: u32,
+        bottom: u32,
+    ) -> (i32, i32, u32, u32) {
+        let (pw, ph) = hud::portrait_pixels(PORTRAIT, scale);
+        let x = scale.x(PORTRAIT.0);
+        let y = height.saturating_sub(bottom) as i32 + scale.y(PORTRAIT_TOP_IN_BAR);
+        (x, y, pw, ph)
     }
 
     /// The bars' rows at `now` on a picture `height` pixels high: the top bar's and the bottom
@@ -192,11 +273,11 @@ impl CutsceneScreen {
     }
 
     /// Every rectangle the screen paints at `now` in a picture of `size`: the top bar, the
-    /// bottom bar and the subtitle's box (surface pixels). A repaint clipped to these, and to
-    /// the boxes of the state before, leaves exactly the pixels a whole draw does. The three
-    /// slots are fixed - the subtitle's is an empty rectangle while no line shows - so the HUD's
-    /// cutscene layer compares slot with slot and cannot mistake a hidden bar for a line (C:
-    /// dropping empty boxes shifted the indices).
+    /// bottom bar, the subtitle's box and the portrait's box (surface pixels). A repaint clipped
+    /// to these, and to the boxes of the state before, leaves exactly the pixels a whole draw
+    /// does. The four slots are fixed - the subtitle's and the portrait's are empty rectangles
+    /// while no line shows - so the HUD's cutscene layer compares slot with slot and cannot
+    /// mistake a hidden bar for a line (C: dropping empty boxes shifted the indices).
     pub fn boxes(
         &self,
         fonts: &FontSet,
@@ -230,30 +311,45 @@ impl CutsceneScreen {
             }
             None => Rect::new(0, 0, 0, 0),
         };
+        let portrait = if self.line.is_some() {
+            let (x, y, pw, ph) = self.portrait_rect(scale, h, bottom);
+            Rect::new(x, y, pw, ph).intersection(picture)
+        } else {
+            Rect::new(0, 0, 0, 0)
+        };
         vec![
             Rect::new(0, 0, w, top).intersection(picture),
             Rect::new(0, h.saturating_sub(bottom) as i32, w, bottom).intersection(picture),
             subtitle,
+            portrait,
         ]
     }
 
-    /// The bars and the subtitle on the canvas.
-    pub fn draw(&self, canvas: &mut Surface, fonts: &FontSet, now: u64) {
+    /// The bars, the portrait and the subtitle on the canvas.
+    pub fn draw(
+        &self,
+        canvas: &mut Surface,
+        fonts: &FontSet,
+        now: u64,
+        portrait: Option<&Surface>,
+    ) {
         let scale = sf_ui::UiScale::IDENTITY;
-        self.draw_with_scale(canvas, fonts, scale, now);
+        self.draw_with_scale(canvas, fonts, scale, now, portrait);
     }
 
-    /// The bars and the subtitle drawn straight at a window's resolution (J10): the canvas is
-    /// stretched per axis and the text is the **window's** face at its native size, snapped to
-    /// whole pixels, so a low window shows crisp text instead of a bilinearly downscaled canvas.
+    /// The bars, the portrait and the subtitle drawn straight at a window's resolution (J10):
+    /// the canvas is stretched per axis and the text is the **window's** face at its native
+    /// size, snapped to whole pixels, so a low window shows crisp text instead of a bilinearly
+    /// downscaled canvas.
     pub fn draw_scaled(
         &self,
         surface: &mut Surface,
         fonts: &FontSet,
         scale: sf_ui::UiScale,
         now: u64,
+        portrait: Option<&Surface>,
     ) {
-        self.draw_with_scale(surface, fonts, scale, now);
+        self.draw_with_scale(surface, fonts, scale, now, portrait);
     }
 
     fn draw_with_scale(
@@ -262,6 +358,7 @@ impl CutsceneScreen {
         fonts: &FontSet,
         scale: sf_ui::UiScale,
         now: u64,
+        portrait: Option<&Surface>,
     ) {
         let (width, height) = (canvas.width(), canvas.height());
         let (top, bottom) = self.bars(scale, height, now);
@@ -269,6 +366,12 @@ impl CutsceneScreen {
         canvas.fill_rect(Rect::new(0, 0, width, top), black);
         let bottom_y = height.saturating_sub(bottom);
         canvas.fill_rect(Rect::new(0, bottom_y as i32, width, bottom), black);
+        // The portrait is drawn by the HUD's own portrait renderer (the dialog squares' path) at
+        // the detail view's cut-out; it slides with the bottom bar and lies left of the subtitle.
+        if let (Some(pic), true) = (portrait, self.line.is_some()) {
+            let (x, y, _, _) = self.portrait_rect(scale, height, bottom);
+            hud::blit(canvas, pic, x, y);
+        }
         let (Some(face), Some(sub)) = (
             fonts.get(sf_ui::dialog::DIALOG_FONT),
             self.subtitle(fonts, scale, height, now),
@@ -366,6 +469,12 @@ impl CameraDirector {
         self.camera.active()
     }
 
+    /// The scripted program's `SetViewAngles(fx, fy)` lens, radians, when it set one
+    /// (0x007E9CC0, CAM-01-08).
+    pub fn view_angles(&self) -> Option<(f32, f32)> {
+        self.camera.view_angles()
+    }
+
     /// The scripted camera at sim time `tick + alpha`; `anchors` gives a figure's ground
     /// position by script id (0 = the avatar).
     pub fn scripted_view(
@@ -392,7 +501,7 @@ impl CameraDirector {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -447,5 +556,88 @@ mod tests {
         assert_eq!(screen.as_ref().unwrap().key(205).0, 50);
         tick(&mut screen, 210);
         assert!(screen.is_none());
+    }
+
+    #[test]
+    fn the_cutscene_portrait_is_the_engines_detail_view_and_never_covers_the_subtitle() {
+        assert_eq!(PORTRAIT, (10, 655, 141, 113));
+        let mut screen = None;
+        let texts = TagTexts::default();
+        apply_event(
+            &mut screen,
+            &CutsceneEvent::Begin { tick: 100 },
+            &texts,
+            "Rohen",
+        );
+        let fonts = FontSet::new();
+        let s = screen.as_ref().unwrap();
+        // Before the first line the portrait's box is empty.
+        let boxes = s.boxes(&fonts, sf_ui::UiScale::IDENTITY, (1024, 768), 110);
+        assert_eq!(boxes.len(), 4);
+        assert_eq!(boxes[3], Rect::new(0, 0, 0, 0));
+        apply_event(
+            &mut screen,
+            &CutsceneEvent::Line(sf_scriptapi::cutscene::CutLine {
+                tick: 110,
+                npc: 3107,
+                slot: Some(7),
+                tag: "t".into(),
+                text: "A line.".into(),
+                colour: 0,
+                until: 200,
+            }),
+            &texts,
+            "Rohen",
+        );
+        let s = screen.as_ref().unwrap();
+        let boxes1024 = s.boxes(&fonts, sf_ui::UiScale::IDENTITY, (1024, 768), 120);
+        assert_eq!(boxes1024[3], Rect::new(10, 655, 141, 113));
+        // At every window size the portrait's right edge stays left of the subtitle's left
+        // edge (162 canvas), whichever language wraps the text.
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (3840, 2160)] {
+            let scale = sf_ui::UiScale::filling(w, h);
+            let (px, py, pw, ph) = s.portrait_rect(
+                scale,
+                h,
+                scale.y(i32::try_from(BOTTOM_BAR).unwrap_or(0)) as u32,
+            );
+            assert!(
+                px + i32::try_from(pw).unwrap_or(0) <= scale.x(SUBTITLE_X),
+                "{w}x{h}: portrait ends {} before subtitle x {}",
+                px + i32::try_from(pw).unwrap_or(0),
+                scale.x(SUBTITLE_X)
+            );
+            assert!(py >= 0 && ph > 0 && py + i32::try_from(ph).unwrap_or(0) <= h as i32 + 1);
+        }
+        // The line stays after its speech ends until the next line or the end (timer never
+        // started in the shipped screen: callback +0x354 stays zero).
+        assert!(s.has_line());
+        assert!(s.key(300).1.is_some(), "the line stays past its speech end");
+        assert!(s.has_line());
+        assert_eq!(s.portrait_slot(), Some(7));
+        // A line without a figure clears the portrait's slot while the subtitle stays.
+        apply_event(
+            &mut screen,
+            &CutsceneEvent::Line(sf_scriptapi::cutscene::CutLine {
+                tick: 300,
+                npc: 9999,
+                slot: None,
+                tag: "t2".into(),
+                text: "Narrator.".into(),
+                colour: 0,
+                until: 400,
+            }),
+            &texts,
+            "",
+        );
+        let s = screen.as_ref().unwrap();
+        assert!(s.has_line());
+        assert_eq!(s.portrait_slot(), None);
+        // The end clears both the line and the portrait at once (0x00A24E60).
+        apply_event(&mut screen, &CutsceneEvent::End { tick: 500 }, &texts, "");
+        let s = screen.as_ref().unwrap();
+        assert!(!s.has_line());
+        let boxes = s.boxes(&fonts, sf_ui::UiScale::IDENTITY, (1024, 768), 500);
+        assert_eq!(boxes[3], Rect::new(0, 0, 0, 0));
     }
 }

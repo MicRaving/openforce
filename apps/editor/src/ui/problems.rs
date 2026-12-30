@@ -16,6 +16,8 @@
 //! | [`Source::Quest`] | [`crate::campaign::quest::problems`], [`crate::campaign::progress::problems`] | live: the campaign editor's book and map flow |
 //! | [`Source::Script`] | [`crate::script::check::problems`] | live: the open script's idle syntax check |
 //! | [`Source::Faction`] | [`crate::faction::rules::Facts::problems`] | live: the faction checklist over the table document |
+//! | [`Source::Effect`] | [`crate::particles::ParticlesState::problems`] | live: the mod's effect scripts and the effect being edited |
+//! | [`Source::Asset`] | [`crate::assets::problems`], [`crate::import::view::ImportState::problems`] | live: the mod's files, the import queue and the last imports |
 //! | [`Source::Original`] | [`crate::original::problems`] | on `Check mod`, while "Works in the original?" is on |
 //!
 //! A feeder converts **only** its own report into rows: the rule stays where it is checked, and
@@ -25,7 +27,8 @@
 //! # Order and caps
 //!
 //! Rows read errors first, then warnings, then notes; within one severity the order is the
-//! source's own (Map, Package, Quest, Script, Faction), then the feed's order. One source lists at
+//! source's own (Map, Package, Quest, Script, Faction, Effect, Asset, Original), then the feed's
+//! order. One source lists at
 //! most [`MAX_ROWS`] findings and then one summary row that counts the rest, so a map with
 //! hundreds of small defects cannot bury the one that blocks an export.
 
@@ -74,18 +77,22 @@ pub enum Source {
     Quest,
     Script,
     Faction,
+    Effect,
+    Asset,
     /// "Works in the original?" (`crate::original`), while its switch is on.
     Original,
 }
 
 impl Source {
     /// Every source, in list order.
-    pub const ALL: [Source; 6] = [
+    pub const ALL: [Source; 8] = [
         Source::Map,
         Source::Package,
         Source::Quest,
         Source::Script,
         Source::Faction,
+        Source::Effect,
+        Source::Asset,
         Source::Original,
     ];
 
@@ -97,6 +104,8 @@ impl Source {
             Source::Quest => "quest",
             Source::Script => "script",
             Source::Faction => "faction",
+            Source::Effect => "effect",
+            Source::Asset => "asset",
             Source::Original => "original",
         }
     }
@@ -124,6 +133,10 @@ pub enum Jump {
     Line { path: PathBuf, line: usize },
     /// A map file the package check names (the Map tab).
     MapFile(PathBuf),
+    /// The Effects editor, on the named effect when one is given.
+    Effect { name: Option<String> },
+    /// The Assets hub, on the Import page or on the named asset.
+    Asset { name: Option<String>, import: bool },
 }
 
 impl Jump {
@@ -146,6 +159,19 @@ impl Jump {
                 )
             ),
             Jump::MapFile(path) => format!("Open the map {}", path.display()),
+            Jump::Effect { name: Some(name) } => {
+                format!("Open the effect '{name}' in the Effects editor")
+            }
+            Jump::Effect { name: None } => "Open the Effects editor".to_string(),
+            Jump::Asset { import: true, .. } => {
+                "Open the Import page of the Assets hub".to_string()
+            }
+            Jump::Asset {
+                name: Some(name), ..
+            } => {
+                format!("Show the asset '{name}' in the Assets hub")
+            }
+            Jump::Asset { name: None, .. } => "Open the Assets hub".to_string(),
         }
     }
 }
@@ -157,6 +183,14 @@ pub enum Fix {
     /// Write `sfmod.json` from the project file (`Project::save` writes its id, name and version),
     /// then check again.
     SyncManifest,
+    /// Move a mod race's monument off the shipped object-library row it stands on (FACTION-01-6):
+    /// the object row, its outlines and the race's `MonumentObject` take a free `0x1000..` kind,
+    /// the mod's own `sql_object.lua` moves the monument's model row with it, and the mod's
+    /// maps' placed monuments move to the new kind — all written together, as one operation.
+    RepairMonument {
+        /// The race (chunk 2022 `Race` / 2037 row) whose monument moves.
+        race: u8,
+    },
 }
 
 impl Fix {
@@ -165,6 +199,11 @@ impl Fix {
         match self {
             Fix::SyncManifest => {
                 "Write sfmod.json from the project: its id, name and version, then check again"
+            }
+            Fix::RepairMonument { .. } => {
+                "Move the monument to a free mod object kind: the object row, its outlines, the \
+                 race row, the mod's own sql_object.lua and the mod's maps' placed monuments, \
+                 then check again"
             }
         }
     }
@@ -231,9 +270,11 @@ pub struct Problems {
     quest: Vec<Problem>,
     script: Vec<Problem>,
     faction: Vec<Problem>,
+    effect: Vec<Problem>,
+    asset: Vec<Problem>,
     original: Vec<Problem>,
     /// Whether each source has been fed since the editor started (or since its content closed).
-    checked: [bool; 6],
+    checked: [bool; 8],
 }
 
 impl Problems {
@@ -252,7 +293,10 @@ impl Problems {
                 Severity::Info,
                 source,
                 source.id(),
-                format!("{dropped} more finding(s) of this check are not listed"),
+                format!(
+                    "{dropped} more finding{} of this check are not listed",
+                    crate::ui::widgets::plural_suffix(dropped)
+                ),
             ));
         }
         if let Some(slot) = self.slot_mut(source) {
@@ -294,6 +338,8 @@ impl Problems {
             Source::Quest => &self.quest,
             Source::Script => &self.script,
             Source::Faction => &self.faction,
+            Source::Effect => &self.effect,
+            Source::Asset => &self.asset,
             Source::Original => &self.original,
         }
     }
@@ -345,6 +391,8 @@ impl Problems {
             Source::Quest => Some(&mut self.quest),
             Source::Script => Some(&mut self.script),
             Source::Faction => Some(&mut self.faction),
+            Source::Effect => Some(&mut self.effect),
+            Source::Asset => Some(&mut self.asset),
             Source::Original => Some(&mut self.original),
         }
     }
@@ -357,7 +405,9 @@ fn slot_index(source: Source) -> usize {
         Source::Quest => 2,
         Source::Script => 3,
         Source::Faction => 4,
-        Source::Original => 5,
+        Source::Effect => 5,
+        Source::Asset => 6,
+        Source::Original => 7,
     }
 }
 
@@ -368,8 +418,8 @@ pub struct PanelResponse {
     pub jump: Option<Jump>,
     /// A row's **Fix** button.
     pub fix: Option<Fix>,
-    /// The empty state's Check mod button.
-    pub check: bool,
+    /// The Fix button a row laid out this frame, its centre in window points.
+    pub fix_at: Option<egui::Pos2>,
 }
 
 /// Draw the Problems tab: one row per finding, or the empty state.
@@ -384,7 +434,7 @@ pub fn panel(
 ) -> PanelResponse {
     let mut response = PanelResponse::default();
     if problems.is_empty() {
-        empty_state(ui, problems, check, coverage, &mut response);
+        empty_state(ui, problems, check, coverage);
         return response;
     }
     egui::ScrollArea::vertical()
@@ -406,18 +456,19 @@ pub fn panel(
 pub const FACTION_COVERAGE: &str = "Faction checks list only factions your project changes; the \
      Completeness column also judges the game's own.";
 
-/// The empty list: one line naming what was checked, and the check's own button.
+/// The empty list: one line naming what was checked, and where the check lives.
 fn empty_state(
     ui: &mut egui::Ui,
     problems: &Problems,
     check: Option<&str>,
     coverage: Option<&str>,
-    response: &mut PanelResponse,
 ) {
     ui.horizontal(|ui| {
         let (text, tone) = if problems.any_checked() {
             (
-                "No problems: every check that ran found nothing to fix.",
+                // The dock's checks mostly read the project's changed records; the sentence
+                // names that scope so it cannot contradict a column that judges more (EDAUD-35).
+                "No problems in your mod's changes: every check that ran found nothing to fix.",
                 EMBER_FORGE.ok,
             )
         } else {
@@ -434,26 +485,14 @@ fn empty_state(
     }
     if let Some(why) = check {
         ui.horizontal(|ui| {
-            if widgets::button(
-                ui,
-                ButtonKind::Default,
-                Some(Icon::Check),
-                "Check mod",
-                true,
-                why,
-            )
-            .clicked()
-            {
-                response.check = true;
-            }
+            // No second Check mod button (EDAUD-35): the title bar has the one; the dock names
+            // it, with the same hover sentence.
             ui.label(
-                egui::RichText::new(
-                    "checks the saved project: content files, links, scripts, imports and mod \
-                     conflicts",
-                )
-                .small()
-                .color(EMBER_FORGE.mute),
-            );
+                egui::RichText::new("Check mod (in the title bar) re-runs every check.")
+                    .small()
+                    .color(EMBER_FORGE.mute),
+            )
+            .on_hover_text(why);
         });
     }
 }
@@ -522,16 +561,17 @@ fn row(ui: &mut egui::Ui, problem: &Problem, response: &mut PanelResponse) -> bo
             }
         }
         if let Some(fix) = &problem.fix {
-            if widgets::button(
+            let fix_button = widgets::button(
                 ui,
                 ButtonKind::Default,
                 Some(Icon::Hammer),
                 "Fix",
                 true,
                 fix.hint(),
-            )
-            .clicked()
-            {
+            );
+            // The click step's probe: the button's centre, the last frame it was drawn.
+            response.fix_at = Some(fix_button.rect.center());
+            if fix_button.clicked() {
                 response.fix = Some(fix.clone());
                 acted = true;
             }
@@ -618,11 +658,26 @@ mod tests {
             .collect();
         // Errors first; then warnings in source order; then notes.
         assert_eq!(order, ["e1", "w2", "w1", "i1"]);
+        // The two newer sources hold their own slots too (EDAUD-33).
+        problems.set(
+            Source::Effect,
+            vec![row_of(Severity::Error, Source::Effect, "fx")],
+        );
+        problems.set(
+            Source::Asset,
+            vec![row_of(Severity::Warning, Source::Asset, "asset")],
+        );
+        let order: Vec<&str> = problems
+            .rows()
+            .into_iter()
+            .map(|problem| problem.message.as_str())
+            .collect();
+        assert_eq!(order, ["e1", "fx", "w2", "w1", "asset", "i1"]);
         assert_eq!(
             problems.counts(),
             Counts {
-                errors: 1,
-                warnings: 2,
+                errors: 2,
+                warnings: 3,
                 infos: 1
             }
         );
@@ -666,6 +721,24 @@ mod tests {
             assert_eq!(Source::from_id(source.id()), Some(source));
         }
         assert_eq!(Source::from_id("nowhere"), None);
+        // The Effects and Assets sources each name their jump into their editor (EDAUD-33).
+        assert_eq!(Source::from_id("effect"), Some(Source::Effect));
+        assert_eq!(Source::from_id("asset"), Some(Source::Asset));
+        assert!(Jump::Effect { name: None }
+            .hint()
+            .contains("Effects editor"));
+        assert!(Jump::Asset {
+            name: None,
+            import: true
+        }
+        .hint()
+        .contains("Import"));
+        assert!(Jump::Asset {
+            name: Some("texture/a.dds".to_string()),
+            import: false
+        }
+        .hint()
+        .contains("texture/a.dds"));
     }
 
     #[test]
@@ -688,7 +761,11 @@ mod tests {
         );
         let (output, answer) = frame(&ctx, |ui| panel(ui, &problems, None, None));
         assert!(!output.shapes.is_empty(), "the list draws");
-        assert_eq!(answer, Some(PanelResponse::default()));
+        // The Fix row's click probe fills `fix_at` whenever the button draws; without a click
+        // no action is taken.
+        let answer = answer.expect("the panel ran");
+        assert_eq!(answer.jump, None);
+        assert_eq!(answer.fix, None, "no click, no action");
     }
 
     #[test]
@@ -733,7 +810,10 @@ mod tests {
                     .rect
                     .width()
             });
-            assert_eq!(response, PanelResponse::default(), "no click, no action");
+            // The Fix row's click probe fills `fix_at` whenever the button draws; without a
+            // click no action is taken.
+            assert_eq!(response.jump, None);
+            assert_eq!(response.fix, None, "no click, no action");
             answer.expect("the row was drawn")
         };
         let short = width_of(&problem);

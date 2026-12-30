@@ -1,0 +1,109 @@
+# uimock136_game_1440: the same fresh captures of today's HUD and windows at ultrawide
+# 21:9 (3440x1440) for the UI redesign mockups (lane uimock136, design only).
+set covers ui,rts
+set retired suite243, viewing only, its pictures cannot be compared: design-only old-UI mockups; no active goldens; only expect options.open L88 held by settings_r70:20; redesign built
+set window 3440 1440
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 184 294
+wheel 1
+wheel 1
+wait 1s
+setup select_nearby 8
+wait 1s
+capture hud_explore
+
+click hud Inventory
+wait_until ui.inventory == true within 30s
+wait 1s
+capture panel_equipment
+click charwin page charinfo
+wait 1s
+capture panel_charinfo
+click charwin page spellbook
+wait 1s
+capture panel_spellbook
+click charwin page questbook
+wait 1s
+capture panel_questbook
+click hud Inventory
+wait 1s
+
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+setup building 4 214 281 complete
+wait 10f
+pan_to building 3
+wheel 1
+wait 10f
+click building 3
+wait 1s
+capture hud_base
+click building 4
+wait 1s
+capture hud_hut
+
+setup hero_at 190 297
+setup spawn 1402 190 292 1 1
+setup spawn 783 191 292 1 1
+setup spawn 948 192 292 1 1
+setup spawn 777 188 293 1 1
+setup spawn 777 189 294 1 1
+setup spawn 777 188 295 1 1
+setup spawn 783 187 296 1 1
+setup spawn 948 189 298 1 1
+setup spawn 777 187 299 1 1
+setup spawn 777 188 300 1 1
+setup spawn 783 190 301 1 1
+setup spawn 948 192 300 1 1
+setup spawn 777 193 299 1 1
+setup spawn 777 194 297 1 1
+setup spawn 783 193 295 1 1
+setup spawn 948 191 294 1 1
+setup spawn 1002 188 291 0 1
+setup spawn 1002 193 292 0 1
+setup spawn 1002 186 297 0 1
+setup spawn 1002 195 298 0 1
+wait 10f
+setup select_own
+wait 10f
+pan_to cell 190 297
+wait 1s
+capture hud_battle
+
+key escape
+wait 1s
+expect options.open == true
+capture escape_overlay
+click options menu 0
+wait 3f
+capture settings_page
+click options mode 1
+wait 3f
+capture settings_graphics
+click options accept
+wait 3f
+key f10
+wait_until phase == SaveLoad within 30s
+wait 5f
+capture load_screen
+key escape
+wait 1s
+key f12
+wait 1s
+capture save_screen
+key escape
+wait 1s

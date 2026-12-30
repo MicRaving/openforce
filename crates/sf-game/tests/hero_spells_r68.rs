@@ -176,10 +176,9 @@ fn cross(start: Cell, goal: Cell, flag: u32) {
             !f.is_free()
                 && f.owner == 0
                 && f.job.id.0 == 42
-                && !probe
-                    .battle
-                    .as_ref()
-                    .is_some_and(|r| r.hostile(f, &me, |m| probe.master_race(m)))
+                && !probe.battle.as_ref().is_some_and(|r| {
+                    r.hostile(f, &me, |m| probe.master_race(m), |o| probe.clan_of(o))
+                })
         })
         .map(|(_, f)| f.unit_id)
         .expect("a civilian");

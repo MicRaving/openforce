@@ -369,5 +369,96 @@ fn a_draped_decal_wins_over_its_ground_from_every_camera() {
     );
 }
 
+/// A ground trace (TRACES-01-5) wins over its ground as a decal does: scorch marks laid over the
+/// creased slope darken every ground pixel in their middle, from every eye they are drawn from.
+#[test]
+fn a_ground_trace_wins_over_its_ground_from_every_camera() {
+    use sf_render::ground_marks::{Mark, MarkFrame, Shape, MAX_SCORCH_HALF};
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skipped: no wgpu adapter on this machine");
+        return;
+    };
+    let (mut scene, target) = scene(false, 1.0);
+    scene.nodes[1].transform = Mat4::from_scale(0.0);
+    let cell = TerrainScale::ENGINE.cell_size;
+    let corner = |x: u16, y: u16| sf_render::terrain::drawn_height(raw_height(x, y));
+    let ground = |x: f32, z: f32| sf_render::objects::plane_height_at(SIDE, &corner, x, z);
+    let marks = MarkFrame {
+        now: 10.0,
+        reset: true,
+        fresh: (0..25)
+            .map(|k| {
+                Mark {
+                    shape: Shape::Scorch,
+                    at: [
+                        target.x + (k % 5 - 2) as f32 * 1.6,
+                        target.z + (k / 5 - 2) as f32 * 1.6,
+                    ],
+                    heading: k as f32,
+                    half: [MAX_SCORCH_HALF; 2],
+                    soil: None,
+                    red: false,
+                    seed: k as u8,
+                    strength: 1.0,
+                    born: 0.0,
+                    life: 150.0,
+                    stamp: 0,
+                }
+                .lay(ground)
+                .expect("it fits its slot")
+            })
+            .collect(),
+        cleared: Vec::new(),
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut failures = Vec::new();
+    for (k, eye) in eyes(target).into_iter().enumerate() {
+        // Past 100 units the shader fades the marks out.
+        if (eye - target).length() > 90.0 {
+            continue;
+        }
+        let bare = frame_at(&context, &mut scene, eye, target);
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_ground_marks(&context.device, &context.queue, Some(&marks));
+        let shot = || {
+            let (device, queue) = (&context.device, &context.queue);
+            renderer
+                .render_offscreen(device, queue, &scene, WIDTH, HEIGHT, format)
+                .unwrap()
+        };
+        let _ = shot();
+        let marked = shot();
+        let view = Camera::look_at(eye, target, Vec3::Y)
+            .with_clip(sf_render::std_camera::near(), sf_render::std_camera::far())
+            .view_projection(WIDTH as f32 / HEIGHT as f32);
+        let (mut looked, mut lost) = (0, 0);
+        for (i, j) in (-12..=12).flat_map(|i| (-12..=12).map(move |j| (i, j))) {
+            let (x, z) = (
+                target.x + i as f32 * 0.12 * cell,
+                target.z + j as f32 * 0.12 * cell,
+            );
+            let [cx, cy, _, w] = view.transform_point4(Vec3::new(x, ground(x, z), z));
+            let px = ((cx / w * 0.5 + 0.5) * WIDTH as f32) as usize;
+            let py = ((0.5 - cy / w * 0.5) * HEIGHT as f32) as usize;
+            if w <= 0.0 || px >= WIDTH as usize || py >= HEIGHT as usize {
+                continue;
+            }
+            let red = |f: &Frame| f32::from(f.rgba8[(py * WIDTH as usize + px) * 4]);
+            looked += 1;
+            lost += usize::from(red(&marked) > red(&bare) * 0.8);
+        }
+        assert!(looked > 100, "the marks are in view from eye {k}");
+        if lost * 200 > looked {
+            dump(&marked, &format!("trace_{}_{}", k / 8, k % 8));
+            failures.push((k / 8, k % 8, lost, looked));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the ground showed through its marks (eye group, step, points, of): {failures:?}"
+    );
+}
+
 /// How far an object's base plate sinks under the ground (`objects::OBJECT_SINK`).
 const SINK: f32 = 0.02;

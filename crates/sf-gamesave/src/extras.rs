@@ -23,7 +23,7 @@ use sf_game::campaign::PendingRespawn;
 use sf_game::effects::{EffectAt, VisualEffect};
 use sf_game::formation::{Formation, Formations, Member};
 use sf_game::rts::WorkerData;
-use sf_game::spells::{Delivery, Payload, RecastStamps, SpellSlot, SpellTarget};
+use sf_game::spells::{BuildingHit, Delivery, Payload, RecastStamps, SpellSlot, SpellTarget};
 use sf_game::{Cell, JobId, JobRecord, JobTarget, PathCode, World};
 
 use crate::SaveGameError;
@@ -59,8 +59,39 @@ pub const DUMP_CHUNK: u16 = 0xF042;
 /// spell's records are stopped at its end after a save and a load; 23 a map object as an effect
 /// record's anchor (SPELL-01-51); 24 the coarse node graph when it was updated in place
 /// (PATH-01-14: the figures' stored routes name its nodes); 25 the hunters' prey map (RTS-01-19),
-/// so a hunter that had chosen its prey walks back to it after a load.
-pub const VERSION: u16 = 25;
+/// so a hunter that had chosen its prey walks back to it after a load; 26 the chests' loot mark
+/// repair on load (LOOT-01-10, rules174): a save from before 26 kept the source row's mark on a
+/// looted chest, so `LootState::repair_loot_marks_before_26` clears the mark of a chest whose
+/// store entry is empty; the image layout is unchanged; 27 "Formations fight on the way" and the
+/// marches that fight (ours, FORMATION-01-11); 28 the info text's state, colours and flags
+/// (UI-01-361) behind the version 9 section, which keeps its layout; 29 the spell table's
+/// pending building hits (`SpellTable::building_hits`, SPELL-01-33), after the effect records
+/// inside the spell state, so a siege hit in flight at a save lands after the load (SAVE-01-R9);
+/// 30 the active bind point when a duplicate bind re-activated an earlier list entry
+/// (`World::active_bind_points`, CAMPAIGN-01-13), written only when it differs from the list's
+/// last entry; 31 ([`BIND_AND_FALL`]) the tick each player's dead avatar fell at
+/// (CAMPAIGN-01-16c); from it on the hero block's `+0x5D` holds the human's active bind point as
+/// the engine's does (CAMPAIGN-01-13). The reader gates each section by its number (version >= 28
+/// for the info text, >= 30 for the active bind points, >= 31 for the falls), so version 27, 28,
+/// 29 and 30 saves still load.
+pub const VERSION: u16 = BIND_AND_FALL;
+
+/// The version the falls came with: the last section of the image (31). The active bind points
+/// are version 30 and the info text state is version 28; version 29 is the building hits inside
+/// the spell state.
+pub const BIND_AND_FALL: u16 = 31;
+
+/// The script colours a save from before version 28 stands for (`kMnu_csWhite`, `kMnu_csYellow`).
+const INFO_WHITE: u8 = 1;
+const INFO_YELLOW: u8 = 30;
+/// The bytes of the info text's version 28 state while no text waits.
+#[cfg(test)]
+const INFO_STATE_BYTES: usize = 1 + 1 + 8 + 4;
+
+/// The version word of an image, `None` for a save without one (a retail save).
+pub fn image_version(bytes: &[u8]) -> Option<u16> {
+    Some(u16::from_le_bytes([*bytes.first()?, *bytes.get(1)?]))
+}
 
 /// A bound on every count in the image (a corrupt count must not allocate).
 const MAX_ITEMS: usize = 1 << 20;
@@ -337,6 +368,9 @@ struct SpellState {
     recasts: Vec<(u16, RecastStamps)>,
     effects: Vec<(u32, VisualEffect)>,
     last_effect: u32,
+    /// Version 29: the physical damage a spell's effect record carries onto a building
+    /// (`SpellTable::building_hits`, SPELL-01-33), due at or after the save's tick.
+    building_hits: Vec<BuildingHit>,
 }
 
 impl SpellState {
@@ -349,6 +383,7 @@ impl SpellState {
             && self.chains.is_empty()
             && self.recasts.is_empty()
             && self.effects.is_empty()
+            && self.building_hits.is_empty()
             && self.max_used == 0
             && self.last_effect == 0
     }
@@ -430,6 +465,18 @@ fn spell_state(world: &World, gone: &dyn Fn(u16) -> bool) -> SpellState {
         .filter(|(_, e)| !touches_gone(e.source) && !touches_gone(e.target))
         .map(|(k, e)| (k, *e))
         .collect();
+    // A hit whose caster is gone lands on its building without one, as a delivery does.
+    let building_hits = table
+        .building_hits
+        .iter()
+        .map(|h| {
+            let mut h = *h;
+            if h.caster != 0 && gone(h.caster) {
+                h.caster = 0;
+            }
+            h
+        })
+        .collect();
     SpellState {
         max_used: table.max_used(),
         slots,
@@ -440,6 +487,7 @@ fn spell_state(world: &World, gone: &dyn Fn(u16) -> bool) -> SpellState {
         recasts,
         effects,
         last_effect: world.visual_effects.last_number(),
+        building_hits,
     }
 }
 
@@ -504,7 +552,7 @@ fn get_u16_list(r: &mut Reader<'_>) -> Result<Vec<u16>, SaveGameError> {
     Ok(out)
 }
 
-fn put_spell_state(w: &mut Writer, s: &SpellState) {
+fn put_spell_state(w: &mut Writer, s: &SpellState, version: u16) {
     w.u16(s.max_used);
     w.count(s.slots.len());
     for (index, slot) in &s.slots {
@@ -591,6 +639,15 @@ fn put_spell_state(w: &mut Writer, s: &SpellState) {
                 w.u64(at);
             }
             None => w.u8(0),
+        }
+    }
+    if version >= 29 {
+        w.count(s.building_hits.len());
+        for h in &s.building_hits {
+            w.u64(h.due);
+            w.u16(h.caster);
+            w.u16(h.building);
+            w.u16(h.damage);
         }
     }
 }
@@ -686,6 +743,16 @@ fn get_spell_state(r: &mut Reader<'_>, version: u16) -> Result<SpellState, SaveG
             },
         ));
     }
+    if version >= 29 {
+        for _ in 0..r.count()? {
+            s.building_hits.push(BuildingHit {
+                due: r.u64()?,
+                caster: r.u16()?,
+                building: r.u16()?,
+                damage: r.u16()?,
+            });
+        }
+    }
     Ok(s)
 }
 
@@ -697,6 +764,7 @@ fn restore_spell_state(world: &mut World, s: SpellState) {
     table.deliveries = s.deliveries;
     table.raised = s.raised.into_iter().collect();
     table.chains = s.chains.into_iter().collect();
+    table.building_hits = s.building_hits;
     world.handlers.recasts = s.recasts.into_iter().collect();
     world.visual_effects.restore(s.effects, s.last_effect);
 }
@@ -713,7 +781,7 @@ pub fn capture(world: &World) -> Vec<u8> {
 /// bytes are the application's own record of its `AvatarChoice` (versioned there); the image only
 /// carries them, and a load hands them back ([`prologue_of_image`]). An empty record writes none.
 pub fn capture_with(world: &World, prologue: &[u8]) -> Vec<u8> {
-    image(world, false, &[], prologue, &[], &[], false)
+    image(world, false, &[], prologue, &[], &[], Skip::default())
 }
 
 /// [`capture_with`] for a save that also carries a running match's computer seats (SAVE-01-T19):
@@ -721,38 +789,58 @@ pub fn capture_with(world: &World, prologue: &[u8]) -> Vec<u8> {
 /// carries; a load hands them back ([`seats_of_image`]). An empty record writes none, so a
 /// campaign save and a save of a game with no computer seat stay byte-identical to their source.
 pub fn capture_with_seats(world: &World, prologue: &[u8], seats: &[u8]) -> Vec<u8> {
-    image(world, false, &[], prologue, seats, &[], false)
+    image(world, false, &[], prologue, seats, &[], Skip::default())
 }
 
 /// [`capture_with_seats`] for a save that also carries the player's control groups
 /// (SAVE-01-T50): the application's own record, which this image only carries; a load hands it
 /// back ([`groups_of_image`]). An empty record writes none.
-/// `skip_tree`: the world's graph is the one its source save's chunk `0x34` carried (a retail
-/// save read by PATH-01-14), so the image leaves it out and the next load reads the very table
-/// the source wrote - an unchanged world then writes the source file byte for byte.
-pub fn capture_full(
+/// `skip`: what the image leaves out because the source save's own chunks carry it ([`Skip`]).
+pub(crate) fn capture_full(
     world: &World,
     prologue: &[u8],
     seats: &[u8],
     groups: &[u8],
-    skip_tree: bool,
+    skip: Skip,
 ) -> Vec<u8> {
-    image(world, false, &[], prologue, seats, groups, skip_tree)
+    image(world, false, &[], prologue, seats, groups, skip)
+}
+
+/// What an image leaves out because the chunks of the **retail** save the world came from say it
+/// already: the next load reads the very bytes the original wrote, and an unchanged world then
+/// writes its source file byte for byte.
+///
+/// What is left out is decided by the caller's explicit state (whether the running state was taken
+/// over by `apply_rts` and still equals the source's), never inferred from the world being empty:
+/// a world played on until every spell and effect ended is empty too.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Skip {
+    /// The world's graph is the one the source's chunk `0x34` carries (PATH-01-14).
+    pub tree: bool,
+    /// Leave the falling buildings to the source's chunk `0x30` (SAVE-01-T60).
+    pub leave_falling: bool,
+    /// Leave the spells and effects to the source's chunks `0x17` and `0x0F` (SAVE-01-T60).
+    pub leave_spells: bool,
+    /// The source's engine chunks carry running state that an emitted image must override. When
+    /// set, the world's spell state is written even when it is empty (its presence flag set, the
+    /// empty table restoring over the source), so a save with no running state left cannot fall
+    /// back to the source's spells, deliveries, building hits, effects or falling buildings.
+    pub explicit_running: bool,
 }
 
 /// [`capture`] with the workers' x-data (`WorkerData`): the platform dump's image, because a map's
 /// dump is built from the map and carries no per-figure x-data packet for the workers' chain.
 pub fn capture_dump(world: &World) -> Vec<u8> {
-    image(world, true, &[], &[], &[], &[], false)
+    image(world, true, &[], &[], &[], &[], Skip::default())
 }
 
 /// [capture_dump] for a dump that leaves the figures in left out (the avatar, which goes to
 /// the player database, and the figures that do not stay on the map, SAVE-01-R10). A dump also
 /// leaves out whatever refers to a figure that is no longer in the world: a queue, a worker's
 /// data, a rally flag, a spell on it, its cooldowns and effect records (SAVE-01-R9). The
-/// formations' members are filtered by the dump's own writer (`platform::capture_leaving`).
+/// formations' members are filtered by the dump's own writer (`platform::capture`).
 pub fn capture_dump_without(world: &World, left: &[u16]) -> Vec<u8> {
-    image(world, true, left, &[], &[], &[], false)
+    image(world, true, left, &[], &[], &[], Skip::default())
 }
 
 fn image(
@@ -762,13 +850,22 @@ fn image(
     prologue: &[u8],
     seats: &[u8],
     groups: &[u8],
-    skip_tree: bool,
+    skip: Skip,
 ) -> Vec<u8> {
     let with_workers = dump;
     let gone = |h: u16| {
         dump && (left.contains(&h) || world.figure(h).is_none_or(sf_game::Figure::is_free))
     };
-    let spells = spell_state(world, &gone);
+    // The spell state is left out only when the caller says the source's engine chunks are still
+    // the state (not taken over, or taken over and unchanged). When the world is authoritative
+    // and the source carries running state, an empty state is written explicitly: the presence
+    // flag with an empty table overrides the source chunks on the next load.
+    let spells = if skip.leave_spells {
+        None
+    } else {
+        let state = spell_state(world, &gone);
+        (skip.explicit_running || !state.is_empty()).then_some(state)
+    };
     let respawns = world.pending_respawns();
     let queues: Vec<(u16, &std::collections::VecDeque<JobRecord>)> = world
         .figures()
@@ -806,11 +903,18 @@ fn image(
         .iter()
         .map(|(p, list)| (*p, list.clone()))
         .collect();
-    let continuing: Vec<(u16, JobRecord)> = world
-        .figures()
-        .filter(|(i, f)| f.continuing_goto.is_some() && !gone(*i))
-        .filter_map(|(i, f)| f.continuing_goto.map(|j| (i, j)))
+    // The active bind points that differ from the list's last entry (version 30, CAMPAIGN-01-13):
+    // a re-bind of an earlier stone makes it active without moving it in the list; retail saves
+    // keep the last entry active and write nothing here.
+    let active_bind: Vec<(u16, sf_game::BindPoint)> = world
+        .active_bind_points
+        .iter()
+        .filter(|(p, active)| world.bind_points_of(**p).last() != Some(*active))
+        .map(|(p, active)| (*p, *active))
         .collect();
+    // The goto to take up again is the figure record's own previous job (+625, FIG-JOB-04), so
+    // the trailer carries no second copy; `apply` still reads one from an older image.
+    let continuing: Vec<(u16, JobRecord)> = Vec::new();
     let entry_claims: Vec<(u16, u16, u16, u16)> = world
         .rts
         .entry_claims
@@ -825,12 +929,16 @@ fn image(
         .filter(|(worker, _)| !gone(**worker))
         .map(|(worker, list)| (*worker, list.iter().copied().collect()))
         .collect();
-    let falling: Vec<(u16, u64)> = world
-        .rts
-        .falling
-        .iter()
-        .map(|(building, due)| (*building, *due))
-        .collect();
+    let falling: Vec<(u16, u64)> = if skip.leave_falling {
+        Vec::new()
+    } else {
+        world
+            .rts
+            .falling
+            .iter()
+            .map(|(building, due)| (*building, *due))
+            .collect()
+    };
     // The corpses' poses (ours, the falling and settling body): the figure record keeps no bit of
     // them, and a reloaded corpse that stood up again would differ from the one that never left.
     let corpse_poses: Vec<(u16, sf_game::CorpsePose)> = world
@@ -848,6 +956,8 @@ fn image(
     // The order-stagger switch (version 19, PERF-01-STAGGER-18, owner 11-24): whether this world
     // spreads a group order's start-of-walk plans over ticks.
     let order_stagger = world.order_stagger();
+    // "Formations fight on the way" (version 27, FORMATION-01-11).
+    let formation_fight = world.formation_fight();
     let dev_empty = world.rts.dev_fast_build.is_empty()
         && world.rts.dev_ignore_requirements.is_empty()
         && rally.is_empty();
@@ -868,7 +978,7 @@ fn image(
     // so after a change of blocking its node numbers are not a load's fresh build's, and the
     // stored routes name them. A table a build would make again is not written.
     let built = sf_game::quad::QuadTree::build(&world.grid);
-    let region_tree = (!skip_tree && world.quads != built).then_some((&world.quads, &built));
+    let region_tree = (!skip.tree && world.quads != built).then_some((&world.quads, &built));
     // The hunters' prey map (version 25, RTS-01-19): a hunter that chose its prey before the save
     // walks back to it after the load, which its job target alone does not give (a hunter waiting
     // in its search has no job target). A dump leaves out an entry naming a figure it does not
@@ -896,10 +1006,13 @@ fn image(
         && queues.is_empty()
         && workers.is_empty()
         && tuning.is_none()
-        && spells.is_empty()
+        && spells.is_none()
         && info_text.is_none()
         && regen_food.is_empty()
         && foreign_bind.is_empty()
+        // The active bind points (version 30) and the falls (version 31, [`BIND_AND_FALL`]).
+        && active_bind.is_empty()
+        && world.avatar_fell().is_empty()
         && continuing.is_empty()
         && entry_claims.is_empty()
         && backlog.is_empty()
@@ -930,6 +1043,8 @@ fn image(
         && waiting.is_empty()
         // The order-stagger switch (version 19, PERF-01-STAGGER-18).
         && !order_stagger
+        // "Formations fight on the way" (version 27, FORMATION-01-11).
+        && !formation_fight
         // The worker-row sites (version 20, RTS-01-103).
         && selection_sites.is_empty()
         // A faction's production counters (version 21, FACTION-01).
@@ -1011,26 +1126,33 @@ fn image(
         w.u16(*monument);
         w.u16(*figure);
     }
-    // The spell state (version 8): the table, the cooldowns, the effect records.
-    if spells.is_empty() {
-        w.u8(0);
-    } else {
-        w.u8(1);
-        put_spell_state(&mut w, &spells);
+    // The spell state (version 8): the table, the cooldowns, the effect records. A present but
+    // empty state overrides the source's chunks; absent (0) leaves them alone.
+    match &spells {
+        None => w.u8(0),
+        Some(state) => {
+            w.u8(1);
+            put_spell_state(&mut w, state, VERSION);
+        }
     }
     // The info text (version 9): what is up, its end, the queue.
     match &info_text {
         None => w.u8(0),
         Some(info) => {
             w.u8(1);
-            w.u64(info.until);
+            // Its end as version 9 knew it: never for a text that stays.
+            w.u64(if info.timed {
+                info.shown_until
+            } else {
+                u64::MAX
+            });
             w.u64(info.shown_until);
-            put_str(&mut w, &info.shown_tag);
-            put_str(&mut w, &info.shown);
+            put_str(&mut w, &info.shown.tag);
+            put_str(&mut w, &info.shown.text);
             w.count(info.queue.len());
-            for (tag, text) in &info.queue {
-                put_str(&mut w, tag);
-                put_str(&mut w, text);
+            for line in &info.queue {
+                put_str(&mut w, &line.tag);
+                put_str(&mut w, &line.text);
             }
         }
     }
@@ -1193,6 +1315,42 @@ fn image(
         w.u16(*hunter);
         w.u16(*prey);
     }
+    // "Formations fight on the way" (version 27, FORMATION-01-11), with the marches, by id.
+    w.u8(u8::from(formation_fight));
+    w.count(world.formation_assaults.len());
+    for (id, a) in &world.formation_assaults {
+        w.u16(*id);
+        w.u16(a.stall);
+        w.u16(a.deaf);
+        w.u16(a.regroup);
+        w.u8(u8::from(a.fought));
+    }
+    // The info text's state (version 28, UI-01-361): INFO_STATE_BYTES, then two per waiting text.
+    let info = info_text.unwrap_or_default();
+    w.u8(u8::from(info.timed));
+    w.u8(info.shown.colour);
+    w.u64(info.next_from);
+    w.count(info.queue.len());
+    for line in &info.queue {
+        w.u8(line.colour);
+        w.u8(u8::from(line.timed));
+    }
+    // The active bind points that are not the list's last entry (version 30, CAMPAIGN-01-13):
+    // written after the version-27 formation and version-28 info text sections; version 29 is
+    // inside the spell state. Version 31's falls follow them.
+    w.count(active_bind.len());
+    for (player, point) in &active_bind {
+        w.u16(*player);
+        w.u32(point.platform);
+        w.u16(point.x);
+        w.u16(point.y);
+    }
+    // The tick each player's dead avatar fell at (version 31, [`BIND_AND_FALL`]), by player.
+    w.count(world.avatar_fell().len());
+    for (player, tick) in world.avatar_fell() {
+        w.u16(*player);
+        w.u64(*tick);
+    }
     w.0
 }
 
@@ -1272,8 +1430,9 @@ fn worker_xdata(world: &World) -> Vec<(u16, WorkerData)> {
         .collect()
 }
 
-/// Whether a load re-derives this worker's data from the figure (then it needs no image entry).
-fn derived_by_load(world: &World, index: u16, d: &WorkerData) -> bool {
+/// Whether a load re-derives this worker's data from the figure (then it needs no image entry
+/// and no x-data packet key).
+pub(crate) fn derived_by_load(world: &World, index: u16, d: &WorkerData) -> bool {
     if d.work != 0
         || d.phase != 0
         || d.deliver_to != 0
@@ -1485,6 +1644,8 @@ fn apply_seat_heroes(world: &mut World, seats: Vec<SeatHeroes>) {
 /// What one image holds, as [`parse_image`] reads it.
 #[derive(Default)]
 struct Image {
+    /// The image's version word (1..=VERSION): the load's version steps read it.
+    version: u16,
     respawns: Vec<PendingRespawn>,
     counters: (u16, u8, u8),
     /// The formations of an image written before the move to chunk `0x0E`; empty in every image
@@ -1502,6 +1663,7 @@ struct Image {
     has_late: bool,
     regen_food: Vec<(u16, [u32; 2])>,
     foreign_bind_points: Vec<(u16, Vec<sf_game::BindPoint>)>,
+    active_bind_points: Vec<(u16, sf_game::BindPoint)>,
     continuing_goto: Vec<(u16, JobRecord)>,
     entry_claims: Vec<(u16, u16, u16, u16)>,
     build_backlog: Vec<(u16, Vec<u16>)>,
@@ -1542,6 +1704,31 @@ struct Image {
     region_tree: Option<regiontree::StoredTree>,
     /// The hunters' prey map (version 25, RTS-01-19): `(hunter, prey)` in hunter order.
     hunts: Vec<(u16, u16)>,
+    /// "Formations fight on the way" and its marches (version 27, FORMATION-01-11).
+    formation_fight: bool,
+    assaults: Vec<(u16, sf_game::formation::assault::Assault)>,
+    /// The tick each player's dead avatar fell at ([`BIND_AND_FALL`], CAMPAIGN-01-16c).
+    avatar_fell: Vec<(u16, u64)>,
+}
+
+/// Keep the stored active map in step with the fallback (the last list entry) for every player:
+/// the map is the one hashed field (`World::active_bind_points`), so a world loaded from a save
+/// and the world that wrote it must store the same effective point (CAMPAIGN-01-13).
+fn fill_active_bind_fallbacks(world: &mut World) {
+    if let Some(last) = world.bind_points.last().copied() {
+        world
+            .active_bind_points
+            .entry(sf_game::avatar::HERO_OWNER)
+            .or_insert(last);
+    }
+    let foreign: Vec<(u16, sf_game::BindPoint)> = world
+        .foreign_bind_points
+        .iter()
+        .filter_map(|(player, list)| list.last().copied().map(|last| (*player, last)))
+        .collect();
+    for (player, last) in foreign {
+        world.active_bind_points.entry(player).or_insert(last);
+    }
 }
 
 /// Put an image back into a world whose figures are loaded. An empty image changes nothing. The
@@ -1552,7 +1739,12 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
     }
     let image = parse_image(bytes)?;
     restore_region_tree(world, image.region_tree.as_ref())?;
+    // The entries give a tick of the fall for an older image; the image's own ticks replace it.
     world.set_pending_respawns(image.respawns);
+    if image.version >= BIND_AND_FALL {
+        world.set_avatar_fell(image.avatar_fell.into_iter().collect());
+    }
+    world.active_bind_points.extend(image.active_bind_points);
     world.rts.dev_fast_build = image.dev_fast_build.into_iter().collect();
     world.rts.dev_ignore_requirements = image.dev_ignore_requirements.into_iter().collect();
     world.rts.rally_follow = image.rally_follow.into_iter().collect();
@@ -1607,9 +1799,13 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
             world.set_regen_food(image.regen_food.into_iter().collect());
         }
         world.foreign_bind_points = image.foreign_bind_points.into_iter().collect();
+        fill_active_bind_fallbacks(world);
         for (figure, job) in image.continuing_goto {
             if let Some(f) = world.figure_mut(figure) {
-                f.continuing_goto = Some(job);
+                f.previous_job = JobRecord {
+                    flags: job.flags & !sf_game::job::job_flags::MANUAL_JOB_CHANGE,
+                    ..job
+                };
             }
         }
         for (building, x, y, figure) in image.entry_claims {
@@ -1670,6 +1866,9 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
     // back with them, so a save made while the option was on resumes it and its queue drains.
     world.set_plan_queue(image.plan_queue);
     world.set_order_stagger(image.order_stagger);
+    // "Formations fight on the way" (version 27): an older image has none, and it is off.
+    world.set_formation_fight(image.formation_fight);
+    world.formation_assaults = image.assaults.into_iter().collect();
     // The worker-row sites (version 20): an older image has none.
     world.rts.selection_sites = image.selection_sites.into_iter().collect();
     // A faction's production counters (version 21, FACTION-01).
@@ -1683,6 +1882,13 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
     // `adopt_loaded_hunters` read from the job targets, and an older image has none.
     for (hunter, prey) in image.hunts {
         world.rts.hunts.insert(hunter, prey);
+    }
+    // The chests' loot marks (version 26, LOOT-01-10): an image from before 26 kept the source
+    // row's mark on a looted chest, so only chests that still hold items or have no store entry
+    // keep their mark; an empty store entry is treated as looted (the old data cannot tell it
+    // from a chest whose roll gave nothing).
+    if image.version < 26 {
+        world.loot.repair_loot_marks_before_26();
     }
     Ok(image.tuning)
 }
@@ -1703,6 +1909,10 @@ pub fn apply_rts_parts(world: &mut World, bytes: &[u8]) -> Result<(), SaveGameEr
     }
     world.set_regen_food(image.regen_food.into_iter().collect());
     world.foreign_bind_points = image.foreign_bind_points.into_iter().collect();
+    for (player, point) in image.active_bind_points {
+        world.active_bind_points.insert(player, point);
+    }
+    fill_active_bind_fallbacks(world);
     world.adopt_entry_claims(
         image
             .entry_claims
@@ -1863,18 +2073,34 @@ fn parse_image(bytes: &[u8]) -> Result<Image, SaveGameError> {
     let info_text = if version >= 9 && r.u8()? != 0 {
         let until = r.u64()?;
         let shown_until = r.u64()?;
-        let shown_tag = get_str(&mut r)?;
-        let shown = get_str(&mut r)?;
+        // Before version 28 only the newest text's end was kept, no colour: the texts that stay
+        // are the tutorial's yellow ones (`GdsActions.lua`), the others are white.
+        let line = |tag, text, timed| sf_game::InfoLine {
+            tag,
+            text,
+            colour: if timed { INFO_WHITE } else { INFO_YELLOW },
+            timed,
+        };
+        let (tag, text) = (get_str(&mut r)?, get_str(&mut r)?);
         let mut queue = Vec::new();
         for _ in 0..r.count()? {
-            queue.push((get_str(&mut r)?, get_str(&mut r)?));
+            queue.push(line(get_str(&mut r)?, get_str(&mut r)?, true));
         }
+        let stays = until == u64::MAX;
+        if let Some(last) = queue.last_mut().filter(|_| stays) {
+            *last = line(
+                std::mem::take(&mut last.tag),
+                std::mem::take(&mut last.text),
+                false,
+            );
+        }
+        let timed = !(stays && queue.is_empty());
         Some(sf_game::InfoText {
-            until,
-            shown,
-            shown_tag,
-            queue,
+            shown: line(tag, text, timed),
+            timed,
             shown_until,
+            next_from: 0,
+            queue,
         })
     } else {
         None
@@ -2109,11 +2335,70 @@ fn parse_image(bytes: &[u8]) -> Result<Image, SaveGameError> {
             hunts.push((r.u16()?, r.u16()?));
         }
     }
+    // "Formations fight on the way" (version 27, FORMATION-01-11).
+    let mut formation_fight = false;
+    let mut assaults = Vec::new();
+    if version >= 27 {
+        formation_fight = r.u8()? != 0;
+        for _ in 0..r.count()? {
+            let id = r.u16()?;
+            assaults.push((
+                id,
+                sf_game::formation::assault::Assault {
+                    stall: r.u16()?,
+                    deaf: r.u16()?,
+                    regroup: r.u16()?,
+                    fought: r.u8()? != 0,
+                },
+            ));
+        }
+    }
+    let mut info_text = info_text;
+    if version >= 28 {
+        let (timed, colour, next_from) = (r.u8()? != 0, r.u8()?, r.u64()?);
+        let mut looks = Vec::new();
+        for _ in 0..r.count()? {
+            looks.push((r.u8()?, r.u8()? != 0));
+        }
+        if let Some(info) = info_text.as_mut() {
+            info.timed = timed;
+            info.shown.colour = colour;
+            info.shown.timed = timed;
+            info.next_from = next_from;
+            for (line, (colour, timed)) in info.queue.iter_mut().zip(looks) {
+                line.colour = colour;
+                line.timed = timed;
+            }
+        }
+    }
+    // The active bind points that differ from the list's last entry (version 30): written after
+    // the version-27 formation and version-28 info text sections; version 29 is inside the spell
+    // state read earlier.
+    let mut active_bind_points = Vec::new();
+    if version >= 30 {
+        for _ in 0..r.count()? {
+            let player = r.u16()?;
+            let point = sf_game::BindPoint {
+                platform: r.u32()?,
+                x: r.u16()?,
+                y: r.u16()?,
+            };
+            active_bind_points.push((player, point));
+        }
+    }
+    // The tick each dead avatar fell at (version 31, [`BIND_AND_FALL`]).
+    let mut avatar_fell = Vec::new();
+    if version >= BIND_AND_FALL {
+        for _ in 0..r.count()? {
+            avatar_fell.push((r.u16()?, r.u64()?));
+        }
+    }
     if r.at != bytes.len() {
         return Err(bad("bytes follow the image"));
     }
     let [dev_fast_build, dev_ignore_requirements] = dev;
     Ok(Image {
+        version,
         respawns,
         counters,
         formations,
@@ -2138,6 +2423,10 @@ fn parse_image(bytes: &[u8]) -> Result<Image, SaveGameError> {
         faction_counters,
         region_tree,
         hunts,
+        formation_fight,
+        assaults,
+        avatar_fell,
+        active_bind_points,
         ..late
     })
 }
@@ -2275,6 +2564,166 @@ mod tests {
         assert!(world.rts.workers.is_empty());
     }
 
+    /// LOOT-01-10 (rules174): an extras image written before version 26 leaves the old mark of a
+    /// looted chest on the heap; the load clears it for an empty store entry only, keeping the
+    /// marks of a chest with items and of one with no store entry.
+    #[test]
+    fn an_image_before_26_clears_the_mark_of_an_empty_chest_only() {
+        let mut world = world_with(1);
+        world.info_text.shown.text = "x".into();
+        let mut image = capture(&world);
+        assert!(!image.is_empty());
+        assert_eq!(
+            u16::from_le_bytes([image[0], image[1]]),
+            VERSION,
+            "this build writes the current image version"
+        );
+        // The same layout at the old version word (26 adds no section), without version 27's flag
+        // and march count, neither version 28's info text state (no text waits) nor the
+        // version 30/31 tails (the active bind points and the falls).
+        image.truncate(image.len() - FALL_TAIL - 1 - 4 - INFO_STATE_BYTES);
+        image[0] = 25;
+        image[1] = 0;
+        let mut loaded = world_with(1);
+        loaded.loot.set_chest_items(1, vec![5]);
+        loaded.loot.empty_chest(2);
+        loaded.loot.set_chest_items(3, Vec::new());
+        for chest in [1u16, 2, 3, 4] {
+            loaded.loot.restore_chest_mark(chest, true);
+        }
+        apply(&mut loaded, &image).unwrap();
+        assert!(loaded.loot.chest_marked(1), "it holds items");
+        assert!(!loaded.loot.chest_marked(2), "emptied by a take");
+        assert!(
+            !loaded.loot.chest_marked(3),
+            "empty entry treated as looted"
+        );
+        assert!(loaded.loot.chest_marked(4), "never opened, no store entry");
+    }
+
+    /// The two empty counts versions 30 and 31 put at an image's end: the active bind points and
+    /// the falls.
+    const FALL_TAIL: usize = 4 + 4;
+
+    /// CAMPAIGN-01-16c: the tick a dead avatar fell at rides in the image, so the wait in the
+    /// bindstone counts from the death after a load too; an older image keeps the tick taken from the
+    /// respawn entry.
+    #[test]
+    fn the_tick_of_the_fall_survives_the_image_and_an_older_one_guesses_it() {
+        let mut world = world_with(1);
+        world.tick = 700;
+        world.set_pending_respawns(vec![PendingRespawn {
+            player: 1,
+            due: 700,
+            requested: true,
+        }]);
+        world.set_avatar_fell([(1, 130)].into());
+        let image = capture(&world);
+        let mut loaded = world_with(1);
+        loaded.tick = 700;
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(loaded.avatar_fell(), &[(1, 130)].into());
+        assert_eq!(capture(&loaded), image, "the image is stable");
+        // Version 27 ended before the section: a count, the entry of ten bytes, a count.
+        let mut old = image;
+        old.truncate(old.len() - INFO_STATE_BYTES - FALL_TAIL - 10);
+        old[..2].copy_from_slice(&27u16.to_le_bytes());
+        let mut earlier = world_with(1);
+        earlier.tick = 700;
+        apply(&mut earlier, &old).unwrap();
+        assert_eq!(earlier.avatar_fell(), &[(1, 700)].into());
+        // The avatar that lies dead with no entry yet makes an image too.
+        world.set_pending_respawns(Vec::new());
+        world.set_avatar_fell([(1, 130)].into());
+        assert!(!capture(&world).is_empty());
+    }
+
+    /// An avatar that fell at tick 130 and whose death screen was closed at 300, by its stone.
+    fn fallen_by_a_stone() -> World {
+        let mut world = World::new(
+            sf_game::MapGrid::flat(64),
+            sf_game::JobTable::from_millis(&[]),
+        );
+        world.platform = 63;
+        let stone = sf_game::rts::Monument::placed(&sf_game::rts::objects::SpecialObject {
+            id: 8,
+            kind: 0x301,
+            cell: Cell::new(20, 20),
+            angle: 0,
+            capacity: 0,
+        });
+        world.rts.monuments.insert(8, stone);
+        let avatar = world.spawn_figure(0, Cell::new(18, 20), 1).unwrap();
+        world.figure_mut(avatar).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+        world.bind_at_start(1, Cell::new(20, 20));
+        while world.tick < 130 {
+            world.step(&mut sf_game::GridPlanner);
+        }
+        world.deal_damage(0, avatar, 0x7FFF);
+        while world.tick < 300 {
+            world.step(&mut sf_game::GridPlanner);
+        }
+        assert!(world.request_respawn(1));
+        world
+    }
+
+    /// The tick the avatar of player 1 stands again.
+    fn stands_at(mut world: World) -> u64 {
+        for _ in 0..3_000 {
+            world.step(&mut sf_game::GridPlanner);
+            if !world.take_respawned().is_empty() {
+                return world.tick;
+            }
+        }
+        panic!("the avatar never came out");
+    }
+
+    /// CAMPAIGN-01-16c: a save and a load between the death and the rebirth change nothing about
+    /// when the bindstone lets the avatar out. An image from before the section counts from the
+    /// closed screen, as such a save always did.
+    #[test]
+    fn a_load_while_the_avatar_is_dead_keeps_the_tick_of_the_rebirth() {
+        let image = capture(&fallen_by_a_stone());
+        let loaded = |image: &[u8]| {
+            let mut world = fallen_by_a_stone();
+            world.set_pending_respawns(Vec::new());
+            world.set_avatar_fell(Default::default());
+            apply(&mut world, image).unwrap();
+            world
+        };
+        let straight = stands_at(fallen_by_a_stone());
+        assert_eq!(stands_at(loaded(&image)), straight);
+        // An image from before the falls tail (version 30) counts from the closed screen, as such a
+        // save always did: drop the version-31 falls block (count + one entry) and set version 30.
+        let mut old = image;
+        old.truncate(old.len() - 4 - 10);
+        old[..2].copy_from_slice(&30u16.to_le_bytes());
+        assert!(stands_at(loaded(&old)) > straight);
+    }
+
+    /// CAMPAIGN-01-13: the other players' active bind points ride in the image; the human's is
+    /// the hero block's.
+    #[test]
+    fn the_other_players_active_bind_points_survive_the_image() {
+        let (a, b) = (Cell::new(5, 6), Cell::new(20, 21));
+        let mut world = world_with(1);
+        world.activate_bind_point_for(1, sf_game::BindPoint::at(63, a));
+        assert!(capture(&world).is_empty(), "the human's alone adds no byte");
+        world.activate_bind_point_for(2, sf_game::BindPoint::at(63, a));
+        world.activate_bind_point_for(2, sf_game::BindPoint::at(63, b));
+        world.activate_bind_point_for(2, sf_game::BindPoint::at(63, a));
+        let image = capture(&world);
+        let mut loaded = world_with(1);
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(
+            loaded.active_bind_point_for(2),
+            Some(sf_game::BindPoint::at(63, a)),
+            "not the list's last entry"
+        );
+        assert_eq!(loaded.bind_points_of(2).len(), 2);
+        assert_eq!(loaded.active_bind_point_for(1), None);
+    }
+
     #[test]
     fn a_cut_image_is_refused() {
         let mut w = Writer::default();
@@ -2297,15 +2746,30 @@ mod tests {
     fn the_control_groups_survive_the_image_and_older_images_have_none() {
         let world = world_with(2);
         let groups = vec![1u8, 2, 0, 5, 0, 6, 0];
-        let image = capture_full(&world, &[], &[], &groups, false);
+        let image = capture_full(&world, &[], &[], &groups, Skip::default());
         assert!(!image.is_empty(), "groups alone make an image");
         assert_eq!(groups_of_image(&image).unwrap(), groups);
-        assert!(capture_full(&world, &[], &[], &[], false).is_empty());
+        assert!(capture_full(&world, &[], &[], &[], Skip::default()).is_empty());
         // The same image as version 15 wrote it: no groups record at the end, and none of the
         // records the later versions put after it (the hunt posts' and the plan queue's counts,
         // then the order-stagger switch, the worker-row sites' count and the faction counters').
         let mut old = image.clone();
-        old.truncate(old.len() - 4 - groups.len() - 4 - 4 - 1 - 4 - 4 - 1 - 4);
+        old.truncate(
+            old.len()
+                - INFO_STATE_BYTES
+                - FALL_TAIL
+                - 1
+                - 4
+                - 4
+                - groups.len()
+                - 4
+                - 4
+                - 1
+                - 4
+                - 4
+                - 1
+                - 4,
+        );
         old[..2].copy_from_slice(&15u16.to_le_bytes());
         assert!(groups_of_image(&old).unwrap().is_empty());
         let mut cut = image;
@@ -2319,7 +2783,7 @@ mod tests {
     fn the_hunt_posts_survive_the_image_and_older_images_have_none() {
         let mut world = world_with(2);
         world.hunt_origin.insert(2, sf_game::Cell::new(20, 21));
-        let image = capture_full(&world, &[], &[], &[], false);
+        let image = capture_full(&world, &[], &[], &[], Skip::default());
         assert!(!image.is_empty(), "a post alone makes an image");
         let mut loaded = world_with(2);
         apply(&mut loaded, &image).unwrap();
@@ -2327,7 +2791,9 @@ mod tests {
         // A version-16 image: the same bytes without the trailing record (the hunt post) and
         // without the versions after it (the plan queue's count, the order-stagger switch, the\n        // worker-row sites and the faction counters).
         let mut old = image.clone();
-        old.truncate(old.len() - 4 - 6 - 4 - 1 - 4 - 4 - 1 - 4);
+        old.truncate(
+            old.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 4 - 6 - 4 - 1 - 4 - 4 - 1 - 4,
+        );
         old[..2].copy_from_slice(&16u16.to_le_bytes());
         let mut other = world_with(2);
         other.hunt_origin.insert(1, sf_game::Cell::new(1, 1));
@@ -2354,7 +2820,7 @@ mod tests {
         // Version 24 stopped after the coarse node graph: the same bytes without the prey count
         // and its one entry.
         let mut old = image.clone();
-        old.truncate(old.len() - 4 - 4);
+        old.truncate(old.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 4 - 4);
         old[..2].copy_from_slice(&24u16.to_le_bytes());
         let mut other = world_with(3);
         other.rts.hunts.insert(1, 2);
@@ -2537,6 +3003,27 @@ mod tests {
         assert!(!record.allied_auras, "an older save runs the engine's rule");
     }
 
+    #[test]
+    fn a_fighting_march_rides_in_the_image() {
+        let mut world = world_with(1);
+        assert!(capture(&world).is_empty(), "off adds no byte");
+        world.set_formation_fight(true);
+        let march = sf_game::formation::assault::Assault {
+            stall: 7,
+            deaf: 3,
+            regroup: 9,
+            fought: true,
+        };
+        world.formation_assaults.insert(4, march);
+        let image = capture(&world);
+        let mut loaded = world_with(1);
+        apply(&mut loaded, &image).unwrap();
+        assert!(loaded.formation_fight());
+        assert_eq!(loaded.formation_assaults, world.formation_assaults);
+        world.set_formation_fight(false);
+        assert!(capture(&world).is_empty());
+    }
+
     /// The order-stagger switch rides in the image (version 19, PERF-01-STAGGER-18, owner 11-24):
     /// a save made with the option on says so (its queue drains under it), a world with the
     /// option off writes no image from the switch alone, and a version-18 image reads off - the
@@ -2553,7 +3040,7 @@ mod tests {
         assert!(loaded.order_stagger());
         // An image from before version 19 has no switch and reads off.
         let mut old = image;
-        old.truncate(old.len() - 1 - 4 - 4 - 1 - 4);
+        old.truncate(old.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 1 - 4 - 4 - 1 - 4);
         old[..2].copy_from_slice(&18u16.to_le_bytes());
         let mut earlier = world_with(1);
         apply(&mut earlier, &old).unwrap();
@@ -2581,7 +3068,7 @@ mod tests {
         }
         // The version-19 image of the same world: without the count and the one index, and\n        // without the faction counters' count after it.
         let mut old = image;
-        old.truncate(old.len() - 4 - 2 - 4 - 1 - 4);
+        old.truncate(old.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 4 - 2 - 4 - 1 - 4);
         old[..2].copy_from_slice(&19u16.to_le_bytes());
         let mut earlier = world_with(1);
         apply(&mut earlier, &old).unwrap();
@@ -2610,7 +3097,9 @@ mod tests {
         );
         // Version 20 wrote no faction block: drop it (a 4-byte count and two 5-byte entries)
         // and set the version back.
-        let mut old = image[..image.len() - 4 - 2 * 5 - 1 - 4].to_vec();
+        let mut old = image
+            [..image.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 4 - 2 * 5 - 1 - 4]
+            .to_vec();
         old[0..2].copy_from_slice(&20u16.to_le_bytes());
         let mut earlier = world_with(2);
         apply(&mut earlier, &old).unwrap();
@@ -2680,7 +3169,7 @@ mod tests {
         world23.rts.rally_follow.insert(7, 2);
         let mut old = capture(&world23);
         // The flag, and the prey map's count of version 25.
-        old.truncate(old.len() - 1 - 4);
+        old.truncate(old.len() - INFO_STATE_BYTES - FALL_TAIL - 1 - 4 - 1 - 4);
         old[..2].copy_from_slice(&23u16.to_le_bytes());
         let mut earlier = flat();
         let before = earlier.quads.clone();
@@ -2750,6 +3239,20 @@ mod tests {
         world.handlers.spell_table.raised.insert(2);
         world.handlers.spell_table.raised.insert(11);
         world.handlers.spell_table.chains.insert(2, vec![1, 2]);
+        // Pending building hits (version 29, SPELL-01-33): one with a live caster and one whose
+        // caster is gone (the hit lands without a caster, as a delivery does).
+        world.handlers.spell_table.building_hits.push(BuildingHit {
+            due: 530,
+            caster: 1,
+            building: 4,
+            damage: 25,
+        });
+        world.handlers.spell_table.building_hits.push(BuildingHit {
+            due: 540,
+            caster: 11,
+            building: 4,
+            damage: 10,
+        });
         let mut stamps = RecastStamps::default();
         stamps.spells.insert(7, 900);
         stamps.spells.insert(8, 100); // run out at tick 500: left out
@@ -2781,6 +3284,23 @@ mod tests {
         assert!(table.raised.contains(&2));
         assert!(!table.raised.contains(&11), "no figure holds slot 11");
         assert_eq!(table.chains.get(&2), Some(&vec![1, 2]));
+        assert_eq!(
+            table.building_hits,
+            vec![
+                BuildingHit {
+                    due: 530,
+                    caster: 1,
+                    building: 4,
+                    damage: 25
+                },
+                BuildingHit {
+                    due: 540,
+                    caster: 0,
+                    building: 4,
+                    damage: 10
+                }
+            ]
+        );
         let kept = back.handlers.recasts.get(&1).unwrap();
         // Both stamps are kept, the expired one (100) too: nothing in the world prunes a stamp,
         // every reader compares its tick, and a save that dropped it made the reloaded world
@@ -2802,6 +3322,7 @@ mod tests {
         let mut full = world_with(3);
         apply(&mut full, &save).unwrap();
         assert_eq!(full.handlers.spell_table.len(), 2);
+        assert_eq!(full.handlers.spell_table.building_hits.len(), 2);
         assert_eq!(capture(&full), save, "the image is stable");
         // A world with no spell state adds nothing: no image at all.
         assert!(capture(&world_with(3)).is_empty());
@@ -2831,6 +3352,61 @@ mod tests {
     #[test]
     fn a_world_without_any_writes_no_image() {
         assert!(capture(&world_with(2)).is_empty());
+    }
+
+    /// SAVE-01-T60: a present-but-empty spell state overrides the source's engine chunks. An
+    /// empty world still writes no image by itself, but when the source carries running state
+    /// (`explicit_running`) the presence flag (1) with an empty table is written and clears what
+    /// a load had taken over before.
+    #[test]
+    fn a_present_but_empty_spell_state_overrides_the_source_chunks() {
+        let mut loaded = world_with(2);
+        loaded.handlers.spell_table.restore_slots(
+            1,
+            vec![(
+                1,
+                SpellSlot {
+                    spell: 7,
+                    line: 18,
+                    job: 5,
+                    target: SpellTarget::figure(1),
+                    ..SpellSlot::default()
+                },
+            )],
+            vec![(1, vec![1])],
+        );
+        loaded.add_visual_effect(
+            sf_game::effects::kind::SPELL_CAST,
+            7,
+            EffectAt::Figure(1),
+            EffectAt::Figure(2),
+            100,
+        );
+        let empty = world_with(2);
+        assert!(
+            capture(&empty).is_empty(),
+            "no running state writes no image"
+        );
+        let explicit = capture_full(
+            &empty,
+            &[],
+            &[],
+            &[],
+            Skip {
+                explicit_running: true,
+                ..Skip::default()
+            },
+        );
+        assert!(
+            !explicit.is_empty(),
+            "an explicit empty spell state is an image"
+        );
+        apply(&mut loaded, &explicit).unwrap();
+        assert!(loaded.handlers.spell_table.is_empty());
+        assert!(loaded.handlers.spell_table.deliveries.is_empty());
+        assert!(loaded.handlers.spell_table.building_hits.is_empty());
+        assert!(loaded.visual_effects.is_empty());
+        assert!(loaded.handlers.recasts.is_empty());
     }
 
     /// SPELL-01-46: an effect record's **slot tag** (the engine's field 0x11) rides the image
@@ -2958,5 +3534,107 @@ mod tests {
         assert_eq!(relaid.rts.falling, world.rts.falling);
         assert_eq!(relaid.rts.entry_claims, world.rts.entry_claims);
         assert_eq!(relaid.rts.build_backlog, world.rts.build_backlog);
+    }
+
+    /// CAMPAIGN-01-13 (spells219 point 4, round 2 version 30): the active bind point is written
+    /// in the image (version 30) only when it differs from the list's last entry; both load entry
+    /// points restore it, and a world whose active point is the last entry writes no image.
+    #[test]
+    fn the_active_bind_point_follows_the_list_through_the_image() {
+        use sf_game::BindPoint;
+        let mut world = world_with(1);
+        let first = BindPoint::at(63, Cell::new(62, 249));
+        let second = BindPoint::at(63, Cell::new(187, 293));
+        world.bind_points = vec![first, second];
+        world
+            .active_bind_points
+            .insert(sf_game::avatar::HERO_OWNER, first);
+        let image = capture(&world);
+        assert!(
+            !image.is_empty(),
+            "a reactivated earlier point makes an image"
+        );
+        let mut loaded = world_with(1);
+        loaded.bind_points = vec![first, second];
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(loaded.bind_points, vec![first, second]);
+        assert_eq!(loaded.active_bind_point(), Some(first));
+        let mut relaid = world_with(1);
+        relaid.bind_points = vec![first, second];
+        apply_rts_parts(&mut relaid, &image).unwrap();
+        assert_eq!(relaid.active_bind_point(), Some(first));
+        world
+            .active_bind_points
+            .insert(sf_game::avatar::HERO_OWNER, second);
+        assert!(
+            capture(&world).is_empty(),
+            "the last entry active needs no image field"
+        );
+    }
+
+    /// SAVE-01-82 / CAMPAIGN-01-13: the active-bind tail block is version 30's, the falls tail
+    /// is version 31's and version 28 is the info text state (29 is inside the spell state).
+    /// The writer stamps 31; a 27, 28, 29 or 30 save still loads, and versions before 30 fall
+    /// back to the list's last entry.
+    #[test]
+    fn the_active_bind_block_is_version_30_and_older_version_words_ignore_it() {
+        use sf_game::BindPoint;
+        let mut world = world_with(1);
+        let first = BindPoint::at(63, Cell::new(62, 249));
+        let second = BindPoint::at(63, Cell::new(187, 293));
+        world.bind_points = vec![first, second];
+        world
+            .active_bind_points
+            .insert(sf_game::avatar::HERO_OWNER, first);
+        world.set_avatar_fell([(1, 130)].into());
+        let image = capture(&world);
+        assert_eq!(
+            u16::from_le_bytes([image[0], image[1]]),
+            VERSION,
+            "the writer stamps the current version"
+        );
+        assert_eq!(VERSION, 31);
+        // Tail sizes: a counted entry block is u32 count plus one entry; the info text state is
+        // INFO_STATE_BYTES. Active-bind entry: {u16 player, u32 platform, u16 x, u16 y};
+        // fall entry: {u16 player, u64 tick}.
+        let active_block = 4 + 2 + 4 + 2 + 2;
+        let fall_block = 4 + 2 + 8;
+        let mut loaded = world_with(1);
+        loaded.bind_points = vec![first, second];
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(loaded.active_bind_point(), Some(first));
+        assert_eq!(loaded.avatar_fell(), &[(1, 130)].into());
+        // Version 30: drops the version-31 falls block, keeps active-bind and the info state.
+        let mut v30 = image.clone();
+        v30.truncate(v30.len() - fall_block);
+        v30[..2].copy_from_slice(&30u16.to_le_bytes());
+        let mut loaded = world_with(1);
+        loaded.bind_points = vec![first, second];
+        apply(&mut loaded, &v30).unwrap();
+        assert_eq!(loaded.active_bind_point(), Some(first));
+        assert!(loaded.avatar_fell().is_empty());
+        // Version 29 (spell-state building hits inside the spell state) and version 28 (info text
+        // state) have neither tail: drop the active-bind block too and keep the same layout.
+        for older in [28u16, 29] {
+            let mut old = v30.clone();
+            old.truncate(old.len() - active_block);
+            old[..2].copy_from_slice(&older.to_le_bytes());
+            let mut loaded = world_with(1);
+            loaded.bind_points = vec![first, second];
+            apply(&mut loaded, &old).unwrap();
+            assert_eq!(
+                loaded.active_bind_point(),
+                Some(second),
+                "version {older} has no version-30 tail block and falls back to the last entry"
+            );
+        }
+        // Version 27: no info text state either.
+        let mut v27 = v30;
+        v27.truncate(v27.len() - active_block - INFO_STATE_BYTES);
+        v27[..2].copy_from_slice(&27u16.to_le_bytes());
+        let mut loaded = world_with(1);
+        loaded.bind_points = vec![first, second];
+        apply(&mut loaded, &v27).unwrap();
+        assert_eq!(loaded.active_bind_point(), Some(second));
     }
 }

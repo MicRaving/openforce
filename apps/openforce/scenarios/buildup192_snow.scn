@@ -1,0 +1,120 @@
+# buildup192_snow: a hut and a tower assembled in parts on a snow map with HD models, while it snows,
+# by day and at night (DESTRUCT-01-BUILDUP): the parts take the snow, the light and the shadow like
+# the scaffold and the finished body. The camp's monsters are cleared away first.
+set covers rts,render
+set hdmodels on
+set window 1280 720
+set autostart on
+set map map/campaign/006_icegate_marsh.map
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+setup vip
+setup reveal all
+setup peace
+buildparts on
+key space
+wait 1s
+weather snow
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+setup worker 1 1 47 92
+setup worker 1 1 48 92
+setup worker 1 1 49 92
+setup worker 1 1 50 92
+setup worker 1 1 51 92
+wait 2s
+# The cover settles first.
+wait 26s
+setup building 4 48 96
+wait 5f
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+print rts.construction
+setup select_own
+pan_to building 4
+wait 5f
+rclick building 4
+move px 60 330
+view 59.2,37.7,127.9,67.2,30.2,137.9
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+speed 4
+wait_until rts.construction.0.risen >= 60 within 300s
+speed 1
+wait 5f
+capture hut_60
+hour 22
+wait 5f
+capture hut_night
+hour off
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+speed 4
+wait_until rts.complete.4 >= 1 within 300s
+speed 1
+wait 15f
+capture hut_100
+view off
+setup building 13 48 106
+wait 5f
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+print rts.construction
+setup select_own
+pan_to building 13
+wait 5f
+rclick building 13
+move px 60 330
+view 57.2,38.1,140.0,67.2,31.1,151.0
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+speed 4
+wait_until rts.construction.1.risen >= 60 within 300s
+speed 1
+wait 5f
+capture tower_60
+hour 22
+wait 5f
+capture tower_night
+hour off
+setup clear cell 48 96
+setup clear cell 48 80
+setup clear cell 48 112
+setup clear cell 62 96
+setup clear cell 34 96
+setup clear cell 62 112
+speed 4
+wait_until rts.complete.13 >= 1 within 300s
+speed 1
+wait 15f
+capture tower_100
+view off

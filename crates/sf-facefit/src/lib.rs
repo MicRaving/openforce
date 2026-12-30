@@ -22,6 +22,7 @@
 //! - [`transfer`]: the expression shapes carried through the fit's local linear maps,
 //! - [`bake`]: the host texture into the template's UV layout,
 //! - [`stitch`]: removing the host face under the insert and zipping the rims,
+//! - [`cut`]: the head as the game draws it, cut out of its own model (FACE-02-72),
 //! - [`insert`]: the assembled insert and its numbers ([`check`]); [`render`]: its picture.
 //!
 //! This is an offline tool: it may index its own fixed-topology arrays, and it may be slow.
@@ -30,7 +31,9 @@
 #![allow(clippy::needless_range_loop)] // dense 3x3/4x4 and spectral loops read better with indices
 
 pub mod bake;
+pub mod census;
 pub mod check;
+pub mod cut;
 pub mod decimate;
 pub mod export;
 pub mod eyepaint;
@@ -43,6 +46,7 @@ pub mod insert;
 pub mod lidblend;
 pub mod lidpaint;
 pub mod lids;
+pub mod lipline;
 pub mod mouth;
 pub mod mouthpaint;
 pub mod orc;
@@ -50,6 +54,7 @@ pub mod pack;
 pub mod pipeline;
 pub mod render;
 pub mod rigcheck;
+pub mod slant;
 pub mod solve;
 pub mod stitch;
 pub mod surface;

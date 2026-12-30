@@ -1,0 +1,87 @@
+# tips170_commands (UI-01-135 round 9): the command buttons' tooltips in the original's lines: a
+# building in the build menu (0x009CF5F0), a unit (0x009D93D0), a worker (0x009CFDC0) and a
+# building's upgrade (0x009CFAF0), with what the player lacks red.
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+wait 1s
+expect rts.monument != null
+print rts.commands
+move rts QueueWorker
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Human Worker Level: 1
+expect ui.tip_lines contains Number of Workers: 20
+expect ui.tip_lines contains Produced: 0
+capture worker
+move rts QueueUnit(543)
+wait 1s
+print ui.tip_lines
+capture unit
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click group 5
+wait 1s
+move rts Place(4)
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Resources: [red Wood 40]
+capture place_woodcutter
+setup hero_at 205 285
+setup building 3 205 266 complete
+wait 10f
+pan_to building 3
+click building 3
+wait 1s
+print rts.commands
+move rts Upgrade(1)
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Human Titan
+expect ui.tip_lines contains Resources: [red Iron 500,] [red Aria 300]
+capture upgrade_nothing
+setup stock wood 2000
+setup stock stone 2000
+setup stock iron 2000
+setup stock food 2000
+setup stock moonsilver 2000
+setup stock aria 2000
+setup stock lenya 2000
+wait 1s
+click rts Upgrade(1)
+wait 1s
+move px 640 300
+wait 10f
+move rts Upgrade(1)
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Human Titan (Upgrade in process)
+expect ui.tip_lines contains Resources: Iron 500, Aria 300
+capture upgrade_running
+move hud Avatar
+wait 1s
+print ui.tip_lines
+expect ui.tip_lines contains Hero (Level 1)
+expect ui.tip_lines contains Life: 25/25
+expect ui.tip_lines contains Mana: 40/40
+capture figure_tip
+expect errors.total == 0

@@ -396,18 +396,6 @@ impl Shell {
                 }
                 self.import_avatar(entry);
             }
-            PregameAction::PredefinedCharacter if self.game_type == GameType::FreeGame => {
-                // The free game's own predefined avatars (r60): the multiplayer heroes
-                // `PDM_01..10`, not the campaign's `pds_`/`pdc3_`. The lobby opens on their
-                // choice page, then goes on to the map list.
-                self.note("pre-game: predefined free-game avatar");
-                self.avatar = None;
-                self.free_predefined_first = true;
-                if let Err(e) = self.open_free_game() {
-                    self.free_predefined_first = false;
-                    self.note(format!("cannot open the free-game screen: {e}"));
-                }
-            }
             PregameAction::PredefinedCharacter => {
                 // The engine's predefined-hero panel (`cntPredefinedChar`, built round 47 item
                 // 12): the shipped heroes of `figure_template(s)\predefined\pds_01..03.des`.
@@ -506,6 +494,12 @@ impl Shell {
             .is_some_and(|ui| ui.screen.import_open())
     }
 
+    /// The import panel's picked row and whether its Accept answers (`pregame.import_row`).
+    pub(crate) fn pregame_import_row(&self) -> Option<(usize, bool)> {
+        let screen = &self.pregame.as_ref()?.screen;
+        Some((screen.import_selected()?, screen.import_choice().is_some()))
+    }
+
     /// The avatars the SotP import panel can offer (the engine's import list
     /// `<>m_pSGImportChar`, `CUiMenuPreLoad` Init `0x009FAE50`): the base campaign's saved
     /// characters. Ours: the players named by the Order of Dawn save folders (the install's own
@@ -524,7 +518,7 @@ impl Shell {
                 crate::saves::import_rows(&dirs)
             }
         };
-        importable(rows)
+        importable(rows, self.my_tuning().as_ref())
     }
 
     /// Ask the warm worker to parse the import list's saves (the same job as the save list's
@@ -596,14 +590,17 @@ impl Shell {
     }
 
     /// Start the add-on campaign with `entry`'s avatar, imported: no template, no tutorial, the
-    /// add-on's own first map (PLAY-01-10, start mode 3) — the same state the creation screen's
-    /// saved-character pick sets (`creation_outcome`'s `CharOutcome::Start` branch).
-    fn import_avatar(&mut self, entry: sf_ui::ImportEntry) {
+    /// add-on's own first map (PLAY-01-10, start mode 3), as the creation screen's
+    /// saved-character pick sets (`creation_outcome`'s `CharOutcome::Start` branch). The list's
+    /// pass picks the side: a hero of the base campaign starts on P201 with the Phoenix Stone, one
+    /// of the first add-on on P202 with the Shadow Blade (`0x00595E10` case 9).
+    pub(super) fn import_avatar(&mut self, entry: sf_ui::ImportEntry) {
         // The original's avatar: read from the picked row's own savegame (its player database;
-        // a character file's block if the row ever names one) - sheet, school, worn items, bag,
-        // purse, experience, spells (SAVE-01-I1, SAVE-01-75). Only when that file
+        // a character file's block if the row ever names one): sheet, school, worn items,
+        // experience, spells and rune board (SAVE-01-81, SAVE-01-75). Only when that file
         // cannot be read does the name and level stand alone.
-        let found = crate::saves::import_from_savegame(std::path::Path::new(&entry.path));
+        let found =
+            crate::saves::import_from_savegame(std::path::Path::new(&entry.path), entry.second);
         let choice = match &found {
             Some(avatar) => {
                 self.note(format!("pre-game: imported {}", avatar.summary()));
@@ -625,11 +622,16 @@ impl Shell {
         self.avatar = Some(choice);
         self.imported = true;
         self.sotp_template = None;
-        self.sotp_side = false;
+        self.sotp_side = entry.second;
         self.tutorial = false;
         self.stash_preview();
         self.note(format!(
-            "start: P201_Blackwater_Coast.map, imported hero ({})",
+            "start: {}.map, imported hero ({})",
+            if entry.second {
+                "P202_City_Of_Souls"
+            } else {
+                "P201_Blackwater_Coast"
+            },
             entry.name
         ));
         self.profile_campaign_start("imported character");
@@ -642,20 +644,40 @@ impl Shell {
 /// only when the avatar's level reaches it, SAVE-01-64).
 const IMPORT_MIN_LEVEL: u8 = 25;
 
+/// The engine's mod-check label text (`CUiMenuPreLoad` Init `0x009FAE50`): shown when the picked
+/// save's mod records differ from the running configuration, and the Accept is disabled
+/// (`0x00A0A470`; UI-01-84). OpenForce compares the save's tuning record with the running game's
+/// (`SaveTuning` / `mod_mismatch`), since our saves keep OpenForce mods in the extras record and
+/// leave the engine's `0x1B5A` mod list empty.
+const IMPORT_MOD_CHECK_NOTE: &str = "This avatar was created using a mod configuration different \
+     from the current configuration, and cannot be loaded.";
+
 /// The import panel's entries out of the folders' savegame rows: one row per save (the engine
 /// lists the saves, not one row per hero), in the folders' order - the base folder's pass
 /// first, then the add-on folder's - and only saves whose avatar reaches
-/// [`IMPORT_MIN_LEVEL`] (`0x005802B0` keeps a save when `minimum <= level`).
-fn importable(rows: Vec<(sf_ui::SaveRow, bool)>) -> Vec<sf_ui::ImportEntry> {
+/// [`IMPORT_MIN_LEVEL`] (`0x005802B0` keeps a save when `minimum <= level`). A save whose tuning
+/// differs from `run` carries the engine's mod-check note, which disables its Accept
+/// (`0x00A0A470`, `0x0078A1B0`).
+fn importable(
+    rows: Vec<(sf_ui::SaveRow, bool)>,
+    run: Option<&sf_ui::SaveTuning>,
+) -> Vec<sf_ui::ImportEntry> {
     rows.into_iter()
         .filter(|(row, _)| !row.is_char && !row.player.is_empty() && row.level >= IMPORT_MIN_LEVEL)
         .map(|(row, second)| sf_ui::ImportEntry {
+            label: row.label,
+            timestamp: row.timestamp,
             name: row.player,
             level: u32::from(row.level),
-            school: String::new(),
-            note: String::new(),
+            note: if sf_ui::mod_mismatch(row.tuning.as_ref(), run).is_some() {
+                IMPORT_MOD_CHECK_NOTE.to_string()
+            } else {
+                String::new()
+            },
             second,
             path: row.path,
+            equipment: row.equipment,
+            look: row.look,
         })
         .collect()
 }
@@ -674,6 +696,7 @@ mod import_tests {
             player: player.to_string(),
             frame: None,
             equipment: Vec::new(),
+            look: None,
             damaged: None,
             tuning: None,
             path: path.to_string(),
@@ -684,15 +707,28 @@ mod import_tests {
     fn the_import_panel_lists_savegames_of_level_25_and_up_in_two_passes() {
         // The engine lists the saves (a hero can appear twice) and never a character save
         // (`save\char\` is a subfolder its `save\*.sav` sweep does not reach).
-        let entries = importable(vec![
-            (row("Below", 24, r"D:\s\Below.sav", false), false),
-            (row("Exact", 25, r"D:\s\Exact25.sav", false), false),
-            (row("Exact", 31, r"D:\s\campaign2\Exact31.sav", false), true),
-            (row("CharacterSave", 40, r"D:\s\CHAR\C.sav", true), false),
-        ]);
-        let offered: Vec<(String, u32, bool, String)> = entries
+        let mut modded = row("Modded", 30, r"D:\s\Modded.sav", false);
+        modded.tuning = Some(sf_ui::SaveTuning {
+            mods: vec!["MyMod".to_string()],
+            rules_hash: 0x1234,
+            mods_hash: "aa11".to_string(),
+        });
+        let entries = importable(
+            vec![
+                (row("Below", 24, r"D:\s\Below.sav", false), false),
+                (row("Exact", 25, r"D:\s\Exact25.sav", false), false),
+                (row("Exact", 31, r"D:\s\campaign2\Exact31.sav", false), true),
+                (row("CharacterSave", 40, r"D:\s\CHAR\C.sav", true), false),
+                (modded, false),
+            ],
+            None,
+        );
+        let offered: Vec<(String, u32, bool, String, bool)> = entries
             .into_iter()
-            .map(|e| (e.name, e.level, e.second, e.path))
+            .map(|e| {
+                let ok = e.compatible();
+                (e.name, e.level, e.second, e.path, ok)
+            })
             .collect();
         assert_eq!(
             offered,
@@ -701,18 +737,86 @@ mod import_tests {
                     "Exact".to_string(),
                     25,
                     false,
-                    r"D:\s\Exact25.sav".to_string()
+                    r"D:\s\Exact25.sav".to_string(),
+                    true
                 ),
                 (
                     "Exact".to_string(),
                     31,
                     true,
-                    r"D:\s\campaign2\Exact31.sav".to_string()
+                    r"D:\s\campaign2\Exact31.sav".to_string(),
+                    true
+                ),
+                (
+                    "Modded".to_string(),
+                    30,
+                    false,
+                    r"D:\s\Modded.sav".to_string(),
+                    false
                 )
             ],
             "one row per save, the base folder's pass first, the add-on folder's flagged, each \
-             row carrying its own save"
+             row carrying its own save; a save played under another mod configuration fails the \
+             mod check"
         );
+    }
+
+    /// `0x00A0A470` -> `0x0078A1B0` and the label `m_pLblImportCharModCheck` (`0x009FAE50`,
+    /// UI-01-84, round 2 rest239): a picked save whose mod configuration differs from the running
+    /// game's shows the engine's note and disables its Accept; the same configuration passes, and
+    /// a plain save is compatible with a plain game.
+    #[test]
+    fn the_import_mod_check_follows_the_saves_tuning_against_the_running_game() {
+        let tuning = |mods: &[&str], rules: u64, hash: &str| sf_ui::SaveTuning {
+            mods: mods.iter().map(|s| (*s).to_string()).collect(),
+            rules_hash: rules,
+            mods_hash: hash.to_string(),
+        };
+        let modded = |player: &str, tuning: Option<sf_ui::SaveTuning>| {
+            let mut save = row(player, 30, r"D:\s\save.sav", false);
+            save.tuning = tuning;
+            (save, false)
+        };
+        let mod_a = tuning(&["ModA"], 0x11, "aa11");
+        let mod_b = tuning(&["ModB"], 0x22, "bb22");
+        let same_run = Some(&mod_a);
+        let entries = importable(
+            vec![
+                modded("Plain", None),
+                modded("ModA", Some(mod_a.clone())),
+                modded("ModB", Some(mod_b)),
+            ],
+            same_run,
+        );
+        let outcomes: Vec<(String, bool)> = entries
+            .into_iter()
+            .map(|e| {
+                let ok = e.compatible();
+                (e.note, ok)
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            vec![
+                (
+                    IMPORT_MOD_CHECK_NOTE.to_string(),
+                    false,
+                    // a plain save under mods mismatches (the original's empty against
+                    // non-empty mod list)
+                ),
+                (String::new(), true),
+                (IMPORT_MOD_CHECK_NOTE.to_string(), false),
+            ],
+            "the same mods and rules pass; a different or plain configuration fails"
+        );
+        // Plain game with a plain save: no note either way.
+        let entries = importable(vec![modded("Plain", None)], None);
+        assert!(entries.iter().all(|e| e.note.is_empty() && e.compatible()));
+        // A modded save imported into the plain game fails the check too.
+        let entries = importable(vec![modded("ModA", Some(mod_a))], None);
+        assert!(entries
+            .iter()
+            .all(|e| e.note == IMPORT_MOD_CHECK_NOTE && !e.compatible()));
     }
 
     /// The engine's Accept starts the game from the **picked row** (`0x00A097B0` copies that
@@ -735,37 +839,49 @@ mod import_tests {
             return;
         }
         let (Some(a), Some(b)) = (
-            crate::saves::import_from_savegame(&start),
-            crate::saves::import_from_savegame(&levelup),
+            crate::saves::import_from_savegame(&start, false),
+            crate::saves::import_from_savegame(&levelup, false),
         ) else {
             println!("skip: a T-001 save's avatar did not read");
             return;
         };
         assert_eq!((a.choice.name.as_str(), a.choice.level), ("Grarg", 1));
         assert_eq!((b.choice.name.as_str(), b.choice.level), ("Grarg", 2));
+        // The row shows the same person the import makes (UI-01-84: the save's own head and sex).
+        for (path, avatar) in [(&start, &a), (&levelup, &b)] {
+            assert_eq!(
+                crate::saves::row_from_file(path)
+                    .look
+                    .map(|look| (look.female, look.head)),
+                Some((avatar.choice.female, avatar.choice.head))
+            );
+        }
         assert_ne!(
             a.choice.level, b.choice.level,
             "each pick gives its own save's level"
         );
         // The savegame's player database carries the hero as he stood: its worn items
-        // (0x7DA slot 0) and its bag. A level-30 hero must not arrive naked.
+        // (0x7DA slot 0). A level-30 hero must not arrive naked. The bag stays behind;
+        // the quest item page holds the start map's Phoenix Stone (0x0058A140, SAVE-01-81).
         for avatar in [&a, &b] {
             assert!(
-                !avatar.worn.is_empty(),
+                !avatar.worn().is_empty(),
                 "{}: the picked save's worn items",
                 avatar.source.display()
             );
             assert!(
                 avatar
-                    .worn
+                    .worn()
                     .iter()
                     .all(|(slot, item)| *item != 0 && *slot < 16),
                 "{}: every worn slot is 0..15 with an item",
                 avatar.source.display()
             );
-            assert!(
-                !avatar.bag.entries.is_empty(),
-                "{}: the picked save's bag",
+            assert!(avatar.page(1).next().is_none(), "the bag stays behind");
+            assert_eq!(
+                avatar.page(0x26).map(|r| r.item).collect::<Vec<_>>(),
+                [2814],
+                "{}: the quest item",
                 avatar.source.display()
             );
         }
@@ -780,13 +896,13 @@ mod import_tests {
                 .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sav")))
                 .max()
                 .unwrap_or(folder);
-            if let Some(avatar) = crate::saves::import_from_savegame(&char_save) {
+            if let Some(avatar) = crate::saves::import_from_savegame(&char_save, false) {
                 assert!(
-                    !avatar.worn.is_empty(),
+                    !avatar.worn().is_empty(),
                     "a character save's worn items ({})",
                     char_save.display()
                 );
-                assert!(!avatar.bag.entries.is_empty(), "and its bag");
+                assert!(avatar.page(1).next().is_some(), "and its bag");
             } else {
                 println!("skip: the shipped character save is absent");
             }

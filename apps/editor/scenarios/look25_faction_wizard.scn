@@ -60,7 +60,10 @@ faction:wizard-create
 wait 4s
 capture wizard_created
 expect faction.wizard == closed
-expect faction.score == 7 / 12
+# The blank kit scores 6/12: headquarters, monument, army units, start template, names and icons
+# are the pieces a modder still adds (faction::wizard::tests pins the same 6; the expect's 7 is
+# from before the names rule counted the copy's own names).
+expect faction.score == 6 / 12
 probe faction.race
 probe history.last
 faction:tab=look

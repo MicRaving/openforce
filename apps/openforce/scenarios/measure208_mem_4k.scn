@@ -1,0 +1,33 @@
+# measure208_mem_4k (PERF-01-R27-measure208-2, mem27): what the process holds with the owner's Sharrowdale
+# save at 3840 x 2160: the peak of the load and the steady state after two minutes in the game.
+# Two builds play it: the release exe says how much ("measure" lines: ws, private and their peaks), and
+# a release exe with `--features mem-count` and OPENFORCE_MEM_DIR says what holds it (its own memory
+# comes on top, so its totals are not the game's). Fixture as for races12_six.
+set covers perf
+set retired a measuring rig, run by name
+set window 3840 2160
+set wallclock on
+set speed 1
+set timeout 1800
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+measure start
+wait 5sw
+measure menu
+measure start
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 900s
+measure ingame
+expect rts.banks == 3
+setup peace
+measure start
+wait 120sw
+measure steady
+# The windows a player opens: what they add and whether it goes back after they close.
+measure start
+key i
+wait 5sw
+key i
+wait 5sw
+measure after_inventory

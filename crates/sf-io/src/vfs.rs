@@ -333,7 +333,24 @@ impl Vfs {
             source: MountSource::Pak(path.to_path_buf()),
             keys: Vec::with_capacity(entries.len()),
         };
+        // The entry table is data: a corrupt or hostile archive can declare a span past the
+        // end of the file (an entry of `u32::MAX` bytes), and a read of it would reserve the
+        // whole declared size before finding nothing (audit 2026-12-12, P1). Stat the archive
+        // once and index only the entries it can hold; the rest are skipped with a note,
+        // never a panic.
+        let archive_len = std::fs::metadata(path).map(|m| m.len()).ok();
+        let mut skipped = 0usize;
         for (full_path, data_offset, file_size, compressed) in entries {
+            // A sum that overflows `u64` cannot fit in any file either.
+            let fits = match (archive_len, data_offset.checked_add(u64::from(file_size))) {
+                (Some(len), Some(end)) => end <= len,
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            if !fits {
+                skipped += 1;
+                continue;
+            }
             let key = join_key(&out.prefix, &full_path);
             if self.index.len() >= MAX_INDEXED_ENTRIES {
                 return Err(Error::new(ErrorKind::Limit).context(format!(
@@ -365,6 +382,12 @@ impl Vfs {
                 },
             );
             out.keys.push(key);
+        }
+        if skipped > 0 {
+            eprintln!(
+                "vfs: {}: {skipped} PAK entries past the archive's length are not indexed",
+                path.display()
+            );
         }
         self.mounts.push(out);
         Ok(id)
@@ -875,6 +898,27 @@ fn read_at(path: &Path, offset: u64, len: u32) -> R<Vec<u8>> {
             .context(format!("vfs: open {}", path.display()))
             .context(e.to_string())
     })?;
+    // Refuse a span the file cannot hold before reserving it: `len` comes from an archive's
+    // entry table, so `u32::MAX` here would reserve 4 GiB and commit whatever the read gets
+    // before failing (audit 2026-12-12, P1: allocation before span validation). The index
+    // check is a snapshot of the mount, so the file is measured again here.
+    let file_len = file
+        .metadata()
+        .map_err(|e| {
+            Error::new(ErrorKind::Io)
+                .context(format!("vfs: stat {}", path.display()))
+                .context(e.to_string())
+        })?
+        .len();
+    if offset
+        .checked_add(u64::from(len))
+        .is_none_or(|end| end > file_len)
+    {
+        return Err(Error::new(ErrorKind::Io).context(format!(
+            "vfs: read {len} bytes at {offset} of {}: past the end ({file_len} bytes)",
+            path.display()
+        )));
+    }
     file.seek(SeekFrom::Start(offset)).map_err(|e| {
         Error::new(ErrorKind::Io)
             .context(format!("vfs: seek {} to {offset}", path.display()))

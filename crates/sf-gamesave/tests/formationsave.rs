@@ -258,7 +258,6 @@ fn place_group(world: &mut World, ids: &[u16]) -> Option<Cell> {
         f.previous_job = sf_game::JobRecord::default();
         f.order_queue.clear();
         f.manual = None;
-        f.continuing_goto = None;
         f.master = 0;
         f.flags &= !sf_game::figure::figure_flags::FOLLOW;
         f.formation = 0;

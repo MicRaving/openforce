@@ -317,7 +317,8 @@ fn describe(api: &ApiIndex, name: &str, observed: Option<&'static CallObs>) -> S
             let uses = obs.uses;
             if !obs.fields.is_empty() {
                 format!(
-                    "{uses} use(s) in the shipped scripts; fields: {}",
+                    "{uses} use{} in the shipped scripts; fields: {}",
+                    crate::ui::widgets::plural_suffix(uses),
                     obs.fields
                         .iter()
                         .map(|f| f.name)
@@ -325,7 +326,10 @@ fn describe(api: &ApiIndex, name: &str, observed: Option<&'static CallObs>) -> S
                         .join(", ")
                 )
             } else {
-                format!("{uses} use(s) in the shipped scripts; {arity}")
+                format!(
+                    "{uses} use{} in the shipped scripts; {arity}",
+                    crate::ui::widgets::plural_suffix(uses)
+                )
             }
         }
         None => format!("in the game's register; {arity}; not used by the shipped scripts"),

@@ -38,7 +38,7 @@ fn worker_kinds(art: &Art, race: u8) -> Vec<ClipKind> {
         ..Figure::default()
     };
     f.job.task = 3;
-    sf_game::rts::workers::dress_worker(&mut f, race, false);
+    sf_game::rts::workers::dress_worker(&mut f, sf_game::rts::workers::worker_body(race), false);
     let recipe = art.dress(&f, HeroLook::default()).unwrap();
     FigureModel::load(art, &recipe).unwrap().clip_kinds()
 }

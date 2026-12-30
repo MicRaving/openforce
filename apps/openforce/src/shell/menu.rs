@@ -39,17 +39,116 @@ pub(super) fn banner_frame(
     Some(std::sync::Arc::new(surface.into_frame()))
 }
 
+/// The mod apply banner (MODREPO-01-122, -123; owner 2026-12-20): "Mod changes are ready —
+/// Restart now / Later", or the hot-add notice "New campaign available: <name>" with Later only.
+pub(super) fn mods_banner_frame(
+    fonts: &FontSet,
+    viewport: (u32, u32),
+    text: &str,
+    hot_only: bool,
+) -> Option<std::sync::Arc<sf_render::gpu::Frame>> {
+    let width = viewport.0.max(1);
+    let height = viewport.1.max(1);
+    let mut surface = sf_render::hud::Surface::new(width, height).ok()?;
+    surface.fill([0, 0, 0, 0]);
+    let layout = crate::pending::ModsBannerLayout::for_viewport(width, height);
+    let top = layout.top;
+    // The strip is inset from the window's sides: it sits in the bottom band between the
+    // frame's corner leaves (owner 2026-12-21).
+    surface.fill_rect(
+        sf_render::hud::Rect::new(layout.left, top, layout.width, layout.height),
+        [10, 12, 16, 214],
+    );
+    surface.fill_rect(
+        sf_render::hud::Rect::new(layout.left, top + layout.height as i32 - 1, layout.width, 1),
+        [208, 184, 104, 190],
+    );
+    let face = fonts.get(6)?;
+    let text_top = top + 9;
+    let text_left = layout.left.saturating_add(16);
+    face.draw_text_tinted(&mut surface, text_left, text_top, text, [244, 236, 208]);
+    let later = sf_ui::own_text::tr("Later");
+    face.draw_text_tinted(
+        &mut surface,
+        layout.later.0,
+        text_top,
+        &later,
+        [255, 246, 121],
+    );
+    if !hot_only {
+        let restart = sf_ui::own_text::tr("Restart now");
+        face.draw_text_tinted(
+            &mut surface,
+            layout.restart.0,
+            text_top,
+            &restart,
+            [255, 246, 121],
+        );
+    }
+    Some(std::sync::Arc::new(surface.into_frame()))
+}
+
+/// The save-failed message of a session's end (PLAY-01-12), over the menu until a click. The
+/// original posts a modal error dialog here (`0x00599DB0` -> `0x005839B0`); a strip keeps the
+/// menu usable and says the same thing. Kept by the caller like the banner.
+pub(super) fn notice_frame(
+    fonts: &FontSet,
+    viewport: (u32, u32),
+    text: &str,
+) -> Option<std::sync::Arc<sf_render::gpu::Frame>> {
+    let width = viewport.0.max(1);
+    let height = viewport.1.max(1);
+    let mut surface = sf_render::hud::Surface::new(width, height).ok()?;
+    surface.fill([0, 0, 0, 0]);
+    let face = fonts.get(6)?;
+    let line = format!("{text}  Click to continue.");
+    let strip = face.text_width(&line).saturating_add(32).min(width).max(1);
+    let x = ((width - strip) / 2) as i32;
+    let box_height = 34u32;
+    surface.fill_rect(
+        sf_render::hud::Rect::new(x, 8, strip, box_height),
+        [10, 12, 16, 226],
+    );
+    surface.fill_rect(
+        sf_render::hud::Rect::new(x, 8 + box_height as i32 - 1, strip, 1),
+        [208, 184, 104, 190],
+    );
+    face.draw_text_tinted(&mut surface, x + 16, 8 + 10, &line, [244, 236, 208]);
+    Some(std::sync::Arc::new(surface.into_frame()))
+}
+
 /// The main menu: its screen and the faces it draws with.
 pub(super) struct MenuUi {
     /// The screen's widget tree and its kept window-sized picture (UI-TREE-08).
     pub(super) kept: sf_ui::tree::Kept<MenuAction>,
+    /// A mod's main-menu document drawn over the picture (`sf_ui::mod_ui`, screen
+    /// `main-menu`), with the shell's live values.
+    pub(super) mod_ui: Option<ModUiMenu>,
 }
 
 impl MenuUi {
-    pub(super) fn new(tree: sf_ui::tree::Tree<MenuAction>) -> Self {
-        Self {
+    pub(super) fn new(tree: sf_ui::tree::Tree<MenuAction>, mod_ui: Option<ModUiMenu>) -> Self {
+        let mut menu = Self {
             kept: sf_ui::tree::Kept::new(tree),
+            mod_ui,
+        };
+        // A document that replaces the menu draws its own buttons: the original's are hidden
+        // (their frames stay in the picture, as the engine bakes them in), and every click is
+        // the document's (`UI-MOD-17`).
+        if menu.replaced() {
+            for tag in 0..=main_menu::QUICKLOAD_TAG {
+                let path = main_menu::button_path(tag);
+                if let Some(id) = menu.kept.tree().id(&path) {
+                    menu.kept.tree_mut().set_hidden(id, true);
+                }
+            }
         }
+        menu
+    }
+
+    /// Whether a mod's `main-menu` document replaces the menu's buttons.
+    pub(super) fn replaced(&self) -> bool {
+        self.mod_ui.as_ref().is_some_and(ModUiMenu::replaces)
     }
 
     /// Whether the Quickload button is hidden now.
@@ -62,10 +161,166 @@ impl MenuUi {
 
     /// Hide or show Quickload: a setter, the damage is that one button's area.
     pub(super) fn set_quickload_hidden(&mut self, hidden: bool) {
+        // Under a replacing document the document's Continue is the Quickload.
+        let hidden = hidden || self.replaced();
         let path = main_menu::button_path(main_menu::QUICKLOAD_TAG);
         if let Some(id) = self.kept.tree().id(&path) {
             self.kept.tree_mut().set_hidden(id, hidden);
         }
+    }
+}
+
+/// A mod's main-menu document (`sf_ui::mod_ui`, screen `main-menu`) drawn over the menu
+/// picture at the window's resolution, with its live values (the newest save, the mod count)
+/// and its own anchored layout.
+pub(super) struct ModUiMenu {
+    screen: sf_ui::mod_ui::ScreenDoc,
+    skins: sf_ui::mod_ui::Skins,
+    bindings: sf_ui::mod_ui::Bindings,
+    /// The compiled screen for the window it was last drawn at.
+    compiled: std::cell::RefCell<Option<(sf_ui::mod_ui::View, sf_ui::mod_ui::Compiled)>>,
+    /// The document button pressed (its action index), for the release that follows.
+    press: std::cell::Cell<Option<u32>>,
+}
+
+impl ModUiMenu {
+    /// Build it when a mod shipped a `main-menu` screen; `bindings` are the shell's live
+    /// values. Its art is resolved from the same loader the menu is built with.
+    pub(super) fn build(
+        loader: &mut sf_ui::AssetLoader,
+        bindings: sf_ui::mod_ui::Bindings,
+    ) -> Option<ModUiMenu> {
+        let screen = sf_ui::mod_ui::registered_screen("main-menu")?;
+        let mut named = std::collections::BTreeMap::new();
+        for name in sf_ui::mod_ui::ModUi::art_names(&screen) {
+            if let Ok(skin) = sf_ui::Skin::load(loader, &name) {
+                named.insert(name, skin);
+            }
+        }
+        let button = sf_ui::Skin::load(loader, "ui_mainmenu_button_default")
+            .ok()
+            .map(|normal| sf_ui::ButtonSkins {
+                normal,
+                hover: None,
+                pressed: sf_ui::Skin::load(loader, "ui_mainmenu_button_pressed")
+                    .unwrap_or_else(|_| sf_ui::Skin::empty()),
+                disabled: sf_ui::Skin::load(loader, "ui_mainmenu_button_disabled")
+                    .unwrap_or_else(|_| sf_ui::Skin::empty()),
+            });
+        Some(ModUiMenu {
+            screen,
+            skins: sf_ui::mod_ui::Skins {
+                panel: sf_ui::Skin::load(loader, "ui_bgr_mainmenu_border").ok(),
+                button,
+                named,
+                bar: None,
+                bar_fill: None,
+            },
+            bindings,
+            compiled: std::cell::RefCell::new(None),
+            press: std::cell::Cell::new(None),
+        })
+    }
+
+    /// Whether the document replaces the menu (its screen lists `main-menu` in `replaces`).
+    pub(super) fn replaces(&self) -> bool {
+        self.screen.replaces.iter().any(|s| s == "main-menu")
+    }
+
+    /// The document as shown: all of it when it replaces the menu, else only its side card
+    /// over the game's own buttons.
+    fn shown(&self) -> sf_ui::mod_ui::ScreenDoc {
+        let mut shown = self.screen.clone();
+        if !self.replaces() {
+            shown.elements.retain(|element| element.name == "side-card");
+        }
+        shown
+    }
+
+    /// The compiled screen for a window of `view`'s size (cached per size).
+    fn with_compiled<R>(
+        &self,
+        view: sf_ui::mod_ui::View,
+        f: impl FnOnce(&mut sf_ui::mod_ui::Compiled) -> R,
+    ) -> Option<R> {
+        let mut cache = self.compiled.try_borrow_mut().ok()?;
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != view) {
+            *cache = Some((
+                view,
+                sf_ui::mod_ui::compile_with(&self.shown(), view, &self.skins, &self.bindings),
+            ));
+        }
+        let (_, compiled) = cache.as_mut()?;
+        Some(f(compiled))
+    }
+
+    /// A press (`Some(true)`), release (`Some(false)`) or move (`None`) at a window position:
+    /// the menu action of the document button released over the one it was pressed on.
+    pub(super) fn pointer(
+        &self,
+        viewport: (u32, u32),
+        x: i32,
+        y: i32,
+        pressed: Option<bool>,
+    ) -> Option<MenuAction> {
+        let view = sf_ui::mod_ui::View::new(viewport.0, viewport.1);
+        let hit = self
+            .with_compiled(view, |compiled| {
+                let index = compiled.screen.hit_test(x, y)?;
+                match compiled.screen.widgets().get(index)? {
+                    sf_ui::widget::Widget::Button(button) if button.enabled => Some(button.action),
+                    _ => None,
+                }
+            })
+            .flatten();
+        match pressed {
+            Some(true) => {
+                self.press.set(hit);
+                None
+            }
+            Some(false) => {
+                let pressed = self.press.take()?;
+                if hit != Some(pressed) {
+                    return None;
+                }
+                let action = self
+                    .with_compiled(view, |compiled| {
+                        compiled.actions.get(pressed as usize).cloned()
+                    })
+                    .flatten()?;
+                match action {
+                    sf_ui::mod_ui::Action::Ui(sf_ui::mod_ui::UiAction::Menu(action)) => {
+                        Some(action)
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        }
+    }
+
+    /// Draw the document onto a window-sized surface, keeping only what falls inside `clip`
+    /// (a partial repaint of the menu's kept picture).
+    fn draw(
+        &self,
+        surface: &mut sf_render::hud::Surface,
+        fonts: &sf_ui::FontSet,
+        clip: Option<sf_render::hud::Rect>,
+    ) {
+        let view = sf_ui::mod_ui::View::new(surface.width(), surface.height());
+        // A replacing document is the whole menu over its picture; otherwise only the side
+        // card is drawn over the game's own buttons (`UI-MOD-17`).
+        self.with_compiled(view, |compiled| {
+            let screen = compiled.wrapped(fonts);
+            match clip {
+                Some(within) => {
+                    screen.draw_scaled_within(surface, fonts, sf_ui::UiScale::IDENTITY, within);
+                }
+                None => {
+                    screen.draw_scaled(surface, fonts, sf_ui::UiScale::IDENTITY);
+                }
+            }
+        });
     }
 }
 
@@ -83,6 +338,10 @@ impl Shell {
         let Some((_, fonts)) = self.ui_fonts.as_ref() else {
             return Err(err(ErrorKind::Schema, "no screen fonts"));
         };
+        // The LAN mod warning screen (owner 2026-12-20) is modal over whatever is behind it.
+        if let Some(ui) = self.lanmods.as_mut() {
+            return ui.panel.image(fonts, view);
+        }
         match self.phase {
             Phase::MainMenu => {
                 // The Custom Campaigns screen is up over the menu (MOD-02-17).
@@ -93,13 +352,23 @@ impl Shell {
                     return Err(err(ErrorKind::Schema, "no menu"));
                 };
                 let began = std::time::Instant::now();
-                let frame = menu.kept.image(fonts, view)?;
+                // A mod's own main menu (`sf_ui::mod_ui`) is painted over the menu's picture.
+                let MenuUi { kept, mod_ui } = menu;
+                let overlay = |surface: &mut sf_render::hud::Surface,
+                               fonts: &sf_ui::FontSet,
+                               _scale: sf_ui::UiScale,
+                               clip: Option<sf_render::hud::Rect>| {
+                    if let Some(mod_ui) = mod_ui.as_ref() {
+                        mod_ui.draw(surface, fonts, clip);
+                    }
+                };
+                let frame = kept.image_over(fonts, view, &overlay)?;
                 if crate::perf_probe::profiling()
-                    && menu.kept.last_painted() != Some(sf_ui::tree::Painted::Reused)
+                    && kept.last_painted() != Some(sf_ui::tree::Painted::Reused)
                 {
                     eprintln!(
                         "profile: main menu picture ({:?}) in {:.1} ms",
-                        menu.kept.last_painted(),
+                        kept.last_painted(),
                         began.elapsed().as_secs_f64() * 1000.0
                     );
                 }
@@ -201,6 +470,13 @@ impl Shell {
             self.custom_pointer(viewport, pressed);
             return;
         }
+        // The save-failed message is the first press's: the click that dismisses it does
+        // nothing else, as the original's modal dialog's OK.
+        if pressed.is_some() && self.menu_notice.is_some() {
+            self.menu_notice = None;
+            self.note("menu: the save-failed message dismissed".to_string());
+            return;
+        }
         if pressed.is_some() && self.pending_banner_press() {
             return;
         }
@@ -208,6 +484,21 @@ impl Shell {
         let at = view.to_canvas(self.cursor.0 as i32, self.cursor.1 as i32);
         let (x, y) = at.unwrap_or((-1, -1));
         let mut action = None;
+        // A mod's replacing main-menu document takes every click (its buttons are the menu's;
+        // the original's are hidden). Its rectangles are window pixels.
+        if let Some(doc) = self
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.mod_ui.as_ref())
+            .filter(|doc| doc.replaces())
+        {
+            let (cx, cy) = (self.cursor.0 as i32, self.cursor.1 as i32);
+            if let Some(action) = doc.pointer(viewport, cx, cy, pressed) {
+                self.note(format!("menu: mod UI button {action:?}"));
+                self.menu_action(action);
+            }
+            return;
+        }
         if let Some(menu) = self.menu.as_mut() {
             // One route through the tree: a move over a button with no hover skin damages
             // nothing (`UI-01-06`: the menus pass no hover mesh), a press or a release damages
@@ -240,6 +531,11 @@ impl Shell {
     /// The banner's line, for the scenario probe (`update.banner`).
     pub(crate) fn pending_banner(&self) -> Option<String> {
         self.pending.banner()
+    }
+
+    /// The save-failed message over the menu, for the scenario probe (`menu_notice`).
+    pub(crate) fn menu_notice_text(&self) -> Option<&str> {
+        self.menu_notice.as_deref()
     }
 
     /// A press on the pending-update banner: Later hides it for this session, Details opens the
@@ -324,10 +620,9 @@ impl Shell {
                     None => {
                         // The newest character save is the hero and the free-game screen
                         // opens at once; without one the creation screen comes first (owner
-                        // 2026-12-02, UI-01-R26-netui29: no character load screen).
+                        // 2026-12-02, UI-01-327: no character load screen).
                         self.note("menu: Free game");
                         self.free_start = None;
-                        self.free_predefined_first = false;
                         if let Err(e) = self.open_free_game_hero() {
                             self.note(format!("cannot open the free game: {e}"));
                         }

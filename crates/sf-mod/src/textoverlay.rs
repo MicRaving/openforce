@@ -87,6 +87,42 @@
 //! leaving every other record as it is. A field the row does not name is zero. Appends apply after
 //! `rows` and `row_sets`, so a mod's row set and a later mod's append compose.
 //!
+//! # The install text reference: a `Str` field that names the install's text row
+//!
+//! A mod that names a thing the game already names - a restored item whose name is the game's
+//! own spell-line name with a level suffix - would otherwise ship the game's words. A `Str`
+//! field's value may instead be an object naming the install's text row (RESTORE-02-35):
+//!
+//! ```json
+//! {
+//!   "chunk": 2016,
+//!   "row_sets": [
+//!     { "key": 55001, "rows": [
+//!       { "fields": { "Language": 1,
+//!                     "String": { "install_text": 468, "suffix": " Level 1" } } }
+//!     ] }
+//!   ]
+//! }
+//! ```
+//!
+//! * `install_text` — **required**: the text row's `ID` in the baseline's chunk 2016.
+//! * `language` — optional: take the install row's text in this language when the overlay row's
+//!   own `Language` is not the one to read (a language the install row lacks, whose name is
+//!   written in English).
+//! * `prefix`, `suffix` — optional, the mod's own words around the resolved text: the level
+//!   suffix or the scroll prefix, so the file carries none of the install's words.
+//! * `lower_first` — optional, ours: lower-case the resolved text's first character (the Polish
+//!   scroll pattern reads the name lower-cased; the genitive the game's own scrolls use is not
+//!   derivable).
+//!
+//! The reference resolves **when the overlay is applied**, against the baseline database's text
+//! table - never against an earlier mod's change of it - and is encoded in the overlay row's own
+//! language exactly like a literal string. A language the install lacks reads the row's English
+//! text, then the German one, then any it has (an install with fewer languages still starts). A
+//! row the install lacks altogether is an error that names the mod, the file, the row and the
+//! field, never a silent empty string. A literal `String` reads exactly as before: old files load
+//! unchanged.
+//!
 //! # The outline-set form: a key whose complete polygons are replaced
 //!
 //! Chunks 2030 (`building_polygon`) and 2057 (`object_outlines`) are variable-length: each record
@@ -137,7 +173,7 @@
 use sf_core::error::{Error, ErrorKind, R};
 use sf_data::fields::{self, Kind, TableSpec};
 use sf_data::{Database, Record, Table};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The directory inside a mod folder that holds the text overlays.
 pub const OVERLAY_DIR: &str = "data";
@@ -172,6 +208,28 @@ pub enum FieldValue {
     Text(Vec<u8>),
     /// `Raw(n)`, exactly `n` bytes.
     Bytes(Vec<u8>),
+    /// A `Str` field that names a row of the install's text table (chunk 2016) instead of
+    /// holding the string, so a mod never ships the game's own words (RESTORE-02-35). The
+    /// reference is resolved when the overlay is applied, against the **baseline** database's
+    /// text table - never against an earlier mod's change of it - and encoded in the overlay
+    /// row's own language like a literal.
+    InstallText {
+        /// The install text row's `ID`.
+        id: u16,
+        /// The language whose text is taken, when it differs from the overlay row's own
+        /// `Language` (a language the install row lacks falls back to none: naming it is how a
+        /// row keeps the English name it shows).
+        language: Option<u8>,
+        /// The mod's own text written before the resolved text (a scroll's word for "scroll").
+        prefix: Option<String>,
+        /// The mod's own text written after the resolved text (a level suffix like
+        /// `, 12 level` in the table's languages).
+        suffix: Option<String>,
+        /// Lower-case the resolved text's first character (ours: the Polish scroll pattern
+        /// reads "Zwój <name lower-cased>, poziom n", and the genitive the game's own scrolls
+        /// use is not derivable from the line's nominative).
+        lower_first: bool,
+    },
 }
 
 /// One row an overlay sets.
@@ -659,27 +717,7 @@ fn parse_value(
             }
             Ok(FieldValue::Float(narrowed))
         }
-        Kind::Str(len) => {
-            let text = value
-                .as_str()
-                .ok_or_else(|| format!("expected a string, got {value}"))?;
-            let code_page =
-                sf_data::language::encoding(language.unwrap_or(sf_data::language::ENGLISH)).name();
-            let encoded = language
-                .and_then(|language| sf_data::language::encode_text(text, language))
-                .unwrap_or_else(|| encoding_rs::WINDOWS_1252.encode(text).0.into_owned());
-            if encoded.len() > len {
-                return Err(format!(
-                    "{text:?} is {} bytes in {code_page}; the field holds {len}",
-                    encoded.len()
-                ));
-            }
-            let mut bytes = vec![0u8; len];
-            for (dst, src) in bytes.iter_mut().zip(encoded.iter()) {
-                *dst = *src;
-            }
-            Ok(FieldValue::Text(bytes))
-        }
+        Kind::Str(len) => parse_str_value(len, value, language),
         Kind::Raw(len) => {
             let text = value
                 .as_str()
@@ -694,6 +732,111 @@ fn parse_value(
             Ok(FieldValue::Bytes(bytes))
         }
     }
+}
+
+/// A `Str` field's value: a literal string, or an object naming a row of the install's text
+/// table (RESTORE-02-35). Both are validated here; the reference is *resolved* only when the
+/// overlay is applied, against the baseline database - parse has no database.
+fn parse_str_value(
+    len: usize,
+    value: &serde_json::Value,
+    language: Option<u8>,
+) -> Result<FieldValue, String> {
+    if let Some(object) = value.as_object() {
+        let mut id = None;
+        let mut override_language = None;
+        let mut prefix = None;
+        let mut suffix = None;
+        let mut lower_first = false;
+        for (key, entry) in object {
+            match key.as_str() {
+                "install_text" => {
+                    let n = entry.as_u64().ok_or_else(|| {
+                        format!("\"install_text\" is not an integer, got {entry}")
+                    })?;
+                    id = Some(u16::try_from(n).map_err(|_| {
+                        format!(
+                            "\"install_text\" {n} is outside the text table's id range 0..={}",
+                            u16::MAX
+                        )
+                    })?);
+                }
+                "language" => {
+                    let n = entry
+                        .as_u64()
+                        .ok_or_else(|| format!("\"language\" is not an integer, got {entry}"))?;
+                    let n = u8::try_from(n)
+                        .map_err(|_| format!("\"language\" {n} is outside 0..={}", u8::MAX))?;
+                    if sf_data::language::language(n).is_none() {
+                        return Err(format!(
+                            "\"language\" {n} is not a language of the text table"
+                        ));
+                    }
+                    override_language = Some(n);
+                }
+                "prefix" | "suffix" => {
+                    let text = entry
+                        .as_str()
+                        .ok_or_else(|| format!("expected a string for \"{key}\", got {entry}"))?;
+                    if text.is_empty() {
+                        return Err(format!("\"{key}\" is empty; leave it out instead"));
+                    }
+                    if key == "prefix" {
+                        prefix = Some(text.to_string());
+                    } else {
+                        suffix = Some(text.to_string());
+                    }
+                }
+                "lower_first" => {
+                    lower_first = entry
+                        .as_bool()
+                        .ok_or_else(|| format!("\"lower_first\" is not a bool, got {entry}"))?;
+                }
+                other => {
+                    return Err(format!(
+                        "unknown key {other:?}; an install text reference \
+                    holds \"install_text\", and optionally \"language\", \"prefix\", \"suffix\", \
+                    \"lower_first\""
+                    ))
+                }
+            }
+        }
+        let id = id.ok_or_else(|| {
+            "an install text reference holds \"install_text\": the text row's id".to_string()
+        })?;
+        return Ok(FieldValue::InstallText {
+            id,
+            language: override_language,
+            prefix,
+            suffix,
+            lower_first,
+        });
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("expected a string, got {value}"))?;
+    encode_text_value(text, len, language).map(FieldValue::Text)
+}
+
+/// Encode a Unicode text into `language`'s code page (the row's own language, else Windows-1252,
+/// the page the pre-LANG-01 mods were written in) and pad it to the field's width.
+fn encode_text_value(text: &str, len: usize, language: Option<u8>) -> Result<Vec<u8>, String> {
+    let code_page =
+        sf_data::language::encoding(language.unwrap_or(sf_data::language::ENGLISH)).name();
+    let encoded = language
+        .and_then(|language| sf_data::language::encode_text(text, language))
+        .unwrap_or_else(|| encoding_rs::WINDOWS_1252.encode(text).0.into_owned());
+    if encoded.len() > len {
+        return Err(format!(
+            "{text:?} is {} bytes in {code_page}; the field holds {len}",
+            encoded.len()
+        ));
+    }
+    let mut bytes = vec![0u8; len];
+    for (dst, src) in bytes.iter_mut().zip(encoded.iter()) {
+        *dst = *src;
+    }
+    Ok(bytes)
 }
 
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
@@ -729,7 +872,9 @@ fn field_span(chunk: u16, field: &str) -> Option<(usize, Kind)> {
     None
 }
 
-/// Write one validated value into a record at `off`, in the field's own width.
+/// Write one validated value into a record at `off`, in the field's own width. An
+/// `install_text` reference never reaches here: the merge resolves every reference into a
+/// concrete text before it applies an overlay.
 fn write_value(raw: &mut [u8], off: usize, kind: Kind, value: &FieldValue) -> R<()> {
     let bytes: Vec<u8> = match value {
         FieldValue::Int(n) => {
@@ -740,6 +885,11 @@ fn write_value(raw: &mut [u8], off: usize, kind: Kind, value: &FieldValue) -> R<
         }
         FieldValue::Float(f) => f.to_le_bytes().to_vec(),
         FieldValue::Text(b) | FieldValue::Bytes(b) => b.clone(),
+        FieldValue::InstallText { id, .. } => {
+            return Err(Error::new(ErrorKind::Internal).context(format!(
+                "install text row {id} was not resolved before the overlay was applied"
+            )));
+        }
     };
     let end = off
         .checked_add(bytes.len())
@@ -846,6 +996,179 @@ struct RowState {
     fields: BTreeMap<String, ()>,
 }
 
+/// The install's text rows a merge's references read: `(text id, language) -> text`, lifted from
+/// the baseline database before the first overlay applies. Only the referenced ids are lifted
+/// (the table has tens of thousands of rows); the map is empty when no overlay refers.
+struct InstallTexts(BTreeMap<(u16, u8), String>);
+
+/// Lift the texts every `install_text` reference of `mods` reads, from `database`'s own chunk
+/// 2016 - the baseline, before any overlay of any mod is applied, so a reference never reads a
+/// mod's change of the install's table (RESTORE-02-35).
+fn install_texts(database: &Database, mods: &[ModOverlay]) -> R<InstallTexts> {
+    let mut ids: BTreeSet<u16> = BTreeSet::new();
+    for overlay_mod in mods {
+        for overlay in &overlay_mod.overlays {
+            for row in overlay.rows.iter().chain(&overlay.append_rows) {
+                collect_refs(std::slice::from_ref(row), &mut ids);
+            }
+            for set in &overlay.row_sets {
+                collect_refs(&set.rows, &mut ids);
+            }
+            for set in &overlay.outline_sets {
+                for row in &set.rows {
+                    collect_refs(std::slice::from_ref(&row.header), &mut ids);
+                }
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(InstallTexts(BTreeMap::new()));
+    }
+    let Some(table) = database.table(2016) else {
+        return Err(Error::new(ErrorKind::Schema).context(
+            "an overlay names an install text row, but the database has no text table (chunk 2016)",
+        ));
+    };
+    let mut out = BTreeMap::new();
+    for record in table.iter() {
+        let Some(id) = record.u16("ID") else {
+            continue;
+        };
+        if !ids.contains(&id) {
+            continue;
+        }
+        let language = record.u8("Language").unwrap_or(sf_data::language::ENGLISH);
+        if let Some(text) = record.text_in("String", language) {
+            out.entry((id, language)).or_insert(text);
+        }
+    }
+    Ok(InstallTexts(out))
+}
+
+impl InstallTexts {
+    /// Row `id`'s text in `language`; a language the install lacks reads English, then German,
+    /// then any other it has, so an install with fewer languages still loads.
+    fn get(&self, id: u16, language: u8) -> Option<&String> {
+        [language, sf_data::language::ENGLISH, GERMAN]
+            .iter()
+            .find_map(|l| self.0.get(&(id, *l)))
+            .or_else(|| {
+                self.0
+                    .range((id, 0)..=(id, u8::MAX))
+                    .next()
+                    .map(|(_, text)| text)
+            })
+    }
+}
+
+/// The text table's German rows, the most complete set after English (LANG-01).
+const GERMAN: u8 = 0;
+
+/// Every install text row a set's rows' `Str` fields name.
+fn collect_refs(rows: &[OverlayRow], ids: &mut BTreeSet<u16>) {
+    for row in rows {
+        for set in &row.fields {
+            if let FieldValue::InstallText { id, .. } = &set.value {
+                ids.insert(*id);
+            }
+        }
+    }
+}
+
+/// The language one overlay row's text fields are written in (its `Language` field, else
+/// English - the same default the literal form reads).
+fn row_language(row: &OverlayRow) -> Option<u8> {
+    row.fields
+        .iter()
+        .find(|set| set.field == "Language")
+        .and_then(|set| match set.value {
+            FieldValue::Int(n) => u8::try_from(n).ok(),
+            _ => None,
+        })
+}
+
+/// Resolve every `install_text` reference of `rows` into the concrete text, against `texts`.
+/// The value a player sees is the install row's text in the named language - the overlay row's
+/// own when the reference names none - with the reference's own prefix and suffix around it,
+/// encoded in the row's language like a literal string. A row the install lacks is an error that
+/// names the mod, the file, the row and the field - never a silent empty string.
+fn resolve_rows<'a>(
+    rows: impl IntoIterator<Item = &'a mut OverlayRow>,
+    chunk: u16,
+    mod_id: &str,
+    texts: &InstallTexts,
+) -> R<()> {
+    let file = TextOverlay::file_name(chunk);
+    let spec = fields::spec(chunk).ok_or_else(|| {
+        Error::new(ErrorKind::Schema).context(format!("chunk {chunk}: no field map"))
+    })?;
+    for row in rows {
+        let language = row_language(row);
+        for set in &mut row.fields {
+            let FieldValue::InstallText {
+                id,
+                language: override_language,
+                prefix,
+                suffix,
+                lower_first,
+            } = &set.value
+            else {
+                continue;
+            };
+            let (id, override_language, prefix, suffix, lower_first) = (
+                *id,
+                *override_language,
+                prefix.clone(),
+                suffix.clone(),
+                *lower_first,
+            );
+            let length = match spec
+                .fields
+                .iter()
+                .chain(spec.alt_fields.iter())
+                .find(|f| f.name == set.field)
+                .map(|declared| declared.kind)
+            {
+                Some(Kind::Str(len)) => len,
+                _ => 0,
+            };
+            let lookup = override_language
+                .or(language)
+                .unwrap_or(sf_data::language::ENGLISH);
+            let resolved = texts.get(id, lookup).ok_or_else(|| {
+                Error::new(ErrorKind::Schema).context(format!(
+                    "{mod_id}/{file}: key {}: field {}: the install's text table has no row {id}",
+                    row.key, set.field
+                ))
+            })?;
+            let mut composed = String::with_capacity(resolved.len() + 16);
+            if lower_first {
+                let mut chars = resolved.chars();
+                if let Some(first) = chars.next() {
+                    composed.extend(first.to_lowercase());
+                }
+                composed.push_str(chars.as_str());
+            } else {
+                composed.push_str(resolved);
+            }
+            if let Some(prefix) = &prefix {
+                composed.insert_str(0, prefix);
+            }
+            if let Some(suffix) = &suffix {
+                composed.push_str(suffix);
+            }
+            let encoded = encode_text_value(&composed, length, language).map_err(|e| {
+                Error::new(ErrorKind::Schema).context(format!(
+                    "{mod_id}/{file}: key {}: field {}: {e}",
+                    row.key, set.field
+                ))
+            })?;
+            set.value = FieldValue::Text(encoded);
+        }
+    }
+    Ok(())
+}
+
 /// Compose the text overlays over `base` in load order and return the merged database.
 ///
 /// `base` is consumed and returned merged. An overlay that names a chunk with no field map, a
@@ -853,6 +1176,33 @@ struct RowState {
 /// the chunk, the row and the field — never a silent no-op.
 pub fn merge_text_overlays(base: Database, mods: &[ModOverlay]) -> R<TextMergeReport> {
     let mut database = base;
+    // The references resolve against the baseline, before any overlay is applied; the pass
+    // replaces them with the concrete text in place, so the apply steps stay as they were.
+    let texts = install_texts(&database, mods)?;
+    let mut mods = mods.to_vec();
+    for overlay_mod in &mut mods {
+        for overlay in &mut overlay_mod.overlays {
+            resolve_rows(
+                &mut overlay.rows,
+                overlay.chunk,
+                &overlay_mod.mod_id,
+                &texts,
+            )?;
+            for set in &mut overlay.row_sets {
+                resolve_rows(&mut set.rows, overlay.chunk, &overlay_mod.mod_id, &texts)?;
+            }
+            resolve_rows(
+                &mut overlay.append_rows,
+                overlay.chunk,
+                &overlay_mod.mod_id,
+                &texts,
+            )?;
+            for set in &mut overlay.outline_sets {
+                let headers = set.rows.iter_mut().map(|row| &mut row.header);
+                resolve_rows(headers, overlay.chunk, &overlay_mod.mod_id, &texts)?;
+            }
+        }
+    }
     let mut written: BTreeMap<(u16, u64), RowState> = BTreeMap::new();
     let mut base_rows: BTreeMap<u16, usize> = BTreeMap::new();
     for table in &database.tables {
@@ -1780,5 +2130,236 @@ mod tests {
             .map(|r| (r.u8("Type").unwrap_or(0), r.u16("Effect").unwrap_or(0)))
             .collect();
         assert_eq!(effects, vec![(3, 900)]);
+    }
+
+    // --- the install text reference (RESTORE-02-35) ------------------------------------------
+
+    const TEXT: u16 = 2016;
+
+    /// A chunk 2016 record: `ID u16 @0, Language u8 @2, Dialog u8 @3, Tag Str(50) @4,
+    /// String Str(512) @54`.
+    fn text_record(id: u16, language: u8, text: &str) -> Vec<u8> {
+        let mut r = vec![0u8; 566];
+        r[0..2].copy_from_slice(&id.to_le_bytes());
+        r[2] = language;
+        r[3] = 1;
+        let encoded = sf_data::language::encode_text(text, language).unwrap_or_default();
+        r[54..54 + encoded.len()].copy_from_slice(&encoded);
+        r
+    }
+
+    /// The install's row 468: German and English (the German column holds the game's own
+    /// English line name, as row 468 does), Russian in its CP1251 bytes, Polish in its CP1250
+    /// bytes; French missing.
+    fn text_db() -> Database {
+        let payload = [
+            text_record(468, 0, "Spell Area Slowness"),
+            text_record(468, 1, "Spell Area Slowness"),
+            text_record(468, 5, "\u{417}\u{430}\u{43A}\u{43B}\u{451}"), // CP1251 bytes on the wire
+            text_record(468, 6, "Zaklecie"),
+        ]
+        .concat();
+        Database::parse(&cff(&[(TEXT, 1, payload)])).expect("fixture parses")
+    }
+
+    fn merge_two(
+        base: Database,
+        first: (&str, &str),
+        second: Option<(&str, &str)>,
+    ) -> TextMergeReport {
+        merge_res(base, first, second).expect("merge")
+    }
+
+    /// The merge's error text, for the tests that assert a refusal.
+    fn merge_err(base: Database, first: (&str, &str)) -> String {
+        merge_res(base, first, None)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+    }
+
+    fn merge_res(
+        base: Database,
+        first: (&str, &str),
+        second: Option<(&str, &str)>,
+    ) -> Result<TextMergeReport, Error> {
+        let mut mods = vec![ModOverlay {
+            mod_id: first.0.to_string(),
+            overlays: vec![TextOverlay::parse(TEXT, first.1.as_bytes()).expect("overlay parses")],
+        }];
+        if let Some((id, json)) = second {
+            mods.push(ModOverlay {
+                mod_id: id.to_string(),
+                overlays: vec![TextOverlay::parse(TEXT, json.as_bytes()).expect("overlay parses")],
+            });
+        }
+        merge_text_overlays(base, &mods)
+    }
+
+    fn merged_text(db: &Database, id: u16, language: u8) -> String {
+        db.table(TEXT)
+            .expect("table")
+            .iter()
+            .find(|r| r.u16("ID") == Some(id) && r.u8("Language") == Some(language))
+            .map(|r| r.text_in("String", language).unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    /// The reference resolves against the baseline's own row: the text is the install row's,
+    /// with the reference's own suffix, encoded in the row's language.
+    #[test]
+    fn an_install_text_reference_resolves_against_the_baseline() {
+        let json = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 1,
+                              "String": { "install_text": 468, "suffix": " Level 1" } } }
+            ] }
+        ] }"#;
+        let report = merge_two(text_db(), ("restored-wares", json), None);
+        assert_eq!(
+            merged_text(&report.database, 55001, 1),
+            "Spell Area Slowness Level 1"
+        );
+    }
+
+    /// The reference reads the baseline, never an earlier mod's change of the install's row:
+    /// a mod that rewrites row 468 does not move the reference's text.
+    #[test]
+    fn a_reference_does_not_read_another_mods_change_of_the_row() {
+        let ours = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 1,
+                              "String": { "install_text": 468, "suffix": " Level 1" } } }
+            ] }
+        ] }"#;
+        let overwriter = r#"{ "chunk": 2016, "rows": [
+            { "key": 468, "fields": { "Language": 1, "String": "Changed" } }
+        ] }"#;
+        let report = merge_two(
+            text_db(),
+            ("rewriter", overwriter),
+            Some(("restored-wares", ours)),
+        );
+        assert_eq!(merged_text(&report.database, 468, 1), "Changed");
+        assert_eq!(
+            merged_text(&report.database, 55001, 1),
+            "Spell Area Slowness Level 1"
+        );
+    }
+
+    /// A language the overlay names overrides the row's own language: the English line name
+    /// lands in the French row, exactly what the pre-reference file carried as a literal.
+    #[test]
+    fn a_reference_may_name_a_language_other_than_the_rows() {
+        let json = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 2,
+                              "String": { "install_text": 468, "language": 1,
+                                          "prefix": "Parchemin ", "suffix": " niveau 1" } } }
+            ] }
+        ] }"#;
+        let report = merge_two(text_db(), ("restored-wares", json), None);
+        assert_eq!(
+            merged_text(&report.database, 55001, 2),
+            "Parchemin Spell Area Slowness niveau 1"
+        );
+    }
+
+    /// The prefix, suffix and lower-case knob of a composed name (the Polish scroll shape).
+    #[test]
+    fn a_reference_composes_prefix_suffix_and_lower_case() {
+        let json = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 6,
+                              "String": { "install_text": 468, "language": 6,
+                                          "prefix": "Zw\u00f3j ", "suffix": ", poziom 1",
+                                          "lower_first": true } } }
+            ] }
+        ] }"#;
+        let report = merge_two(text_db(), ("restored-wares", json), None);
+        let text = merged_text(&report.database, 55001, 6);
+        assert!(text.starts_with("Zw\u{00f3}j "), "{text:?}");
+        assert!(text.ends_with(", poziom 1"), "{text:?}");
+        // The lower-case knob folded the line name's first letter only.
+        assert!(text.contains("zaklecie"), "{text:?}");
+    }
+
+    /// A row the install lacks is an error that names the mod, the file, the row and the field -
+    /// never a silent empty string. A language it lacks is none: the game must start on an
+    /// install with fewer languages, so the row reads English.
+    #[test]
+    fn a_missing_install_row_is_a_named_error_and_a_missing_language_reads_english() {
+        let missing_row = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 1, "String": { "install_text": 9999 } } }
+            ] }
+        ] }"#;
+        let error = merge_err(text_db(), ("restored-wares", missing_row));
+        assert!(
+            error.contains("restored-wares/2016.json") && error.contains("key 55001"),
+            "{error}"
+        );
+        assert!(error.contains("no row 9999"), "{error}");
+        let missing_language = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 2, "String": { "install_text": 468 } } }
+            ] }
+        ] }"#;
+        let report = merge_two(text_db(), ("restored-wares", missing_language), None);
+        assert_eq!(
+            merged_text(&report.database, 55001, 2),
+            "Spell Area Slowness",
+            "the French row the install lacks"
+        );
+    }
+
+    /// The reference's shape is validated: no unknown keys, no missing id, no empty prefix.
+    #[test]
+    fn a_malformed_reference_is_refused_at_parse() {
+        for json in [
+            r#"{ "chunk": 2016, "rows": [ { "key": 1, "fields": { "Language": 1,
+                "String": { "install_text": 468, "typo": 1 } } } ] }"#,
+            r#"{ "chunk": 2016, "rows": [ { "key": 1, "fields": { "Language": 1,
+                "String": { "prefix": "P" } } } ] }"#,
+            r#"{ "chunk": 2016, "rows": [ { "key": 1, "fields": { "Language": 1,
+                "String": { "install_text": 468, "prefix": "" } } } ] }"#,
+            r#"{ "chunk": 2016, "rows": [ { "key": 1, "fields": { "Language": 1,
+                "String": { "install_text": "468" } } } ] }"#,
+        ] {
+            let error = TextOverlay::parse(TEXT, json.as_bytes()).expect_err(json);
+            assert!(!error.is_empty(), "{json}");
+        }
+    }
+
+    /// The Russian row resolves through the install row's own code page into the overlay row's
+    /// (both CP1251): the bytes written are the row's language bytes, like a literal's.
+    #[test]
+    fn a_reference_encodes_in_the_overlay_rows_language() {
+        let json = r#"{ "chunk": 2016, "row_sets": [
+            { "key": 55001, "rows": [
+                { "fields": { "Language": 5,
+                              "String": { "install_text": 468, "suffix": ", 1 \u0443" } } }
+            ] }
+        ] }"#;
+        let report = merge_two(text_db(), ("restored-wares", json), None);
+        let row = report
+            .database
+            .table(TEXT)
+            .expect("table")
+            .iter()
+            .find(|r| r.u16("ID") == Some(55001) && r.u8("Language") == Some(5))
+            .expect("row");
+        let bytes: Vec<u8> = row
+            .raw_field("String")
+            .expect("string")
+            .iter()
+            .copied()
+            .take_while(|b| *b != 0)
+            .collect();
+        // The install row's CP1251 bytes (0xc7 0xe0 0xea 0xeb 0xb8) plus our suffix's bytes.
+        assert_eq!(
+            bytes,
+            vec![0xc7, 0xe0, 0xea, 0xeb, 0xb8, 0x2c, 0x20, 0x31, 0x20, 0xf3]
+        );
     }
 }

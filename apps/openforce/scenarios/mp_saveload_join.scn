@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # mp_saveload_join: the join side of mp_saveload (the host run spawns it hidden). Joins the host's
-# LAN game, readies, plays to tick 160; then the host's F9 sends it the saved game: its window
+# LAN game, readies, plays to tick 160; then the host's Load window sends it the saved game: its window
 # leaves the game for the loading screen, loads the same bytes as the host, controls owner 2
 # again and plays on to tick 320, asserting no desync with its digest printed.
 set covers ui

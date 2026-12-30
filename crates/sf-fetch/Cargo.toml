@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-fetch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[features]
+default = ["net"]
+# The real client (blocking HTTPS through ureq/rustls: the same stack and versions the setup
+# programme's updater already uses, `apps/openforce-setup`'s `update.rs`). Without the
+# feature the crate is the trait, the policy, the errors and the local test server only, so a
+# consumer that must stay offline can name the surface without linking a network client.
+net = ["dep:ureq"]
+
+[dependencies]
+# Streaming SHA-256 for download verification (the version the setup updater checks with).
+sha2 = "0.10"
+# rustls TLS stack, reused from the setup programme (ureq 2 + its `tls` feature; no new TLS
+# stack, no OpenSSL). `proxy-from-env` only adds ureq's own `HTTPS_PROXY` handling so the
+# plan's "HTTPS_PROXY honoured" holds without another crate.
+ureq = { version = "2", default-features = false, features = ["tls", "proxy-from-env"], optional = true }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

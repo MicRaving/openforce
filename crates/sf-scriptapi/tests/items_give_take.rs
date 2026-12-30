@@ -158,7 +158,7 @@ fn a_take_finds_a_heros_worn_item_too() {
     assert_eq!(count(&world, WORN), 0, "and it is not put in the backpack");
 }
 
-/// A saved `TransferItem` keeps its direction (the record's access byte): a host restored from
+/// A saved `TransferItem` keeps its direction (the record's flag byte): a host restored from
 /// the exported chunks still takes the item (r66, the owner's fish; base: nothing was taken
 /// because the restored action had no direction).
 #[test]
@@ -195,4 +195,43 @@ fn a_restored_take_still_takes() {
         api.pump(&mut world);
     }
     assert_eq!(count(&world, 2461), 0, "the restored take removed the item");
+}
+
+/// `Exchange` without a give item does nothing (0x0062C7A0 looks the give item up before it takes
+/// anything), before a save and after a load: the record keeps the script's own flag byte
+/// (0x008DC710). Shipped use: `script\P63\n2897.lua:161`, item 3047.
+#[test]
+fn an_exchange_without_a_give_item_leaves_the_take_item() {
+    let Some((install, mut world, _avatar)) = world() else {
+        eprintln!("skipped: install absent");
+        return;
+    };
+    let mut first = sf_scriptapi::ScriptApi::new(&install, 63).expect("script host");
+    first.load(&[]);
+    for line in [
+        r#"m = GdsMain:CreateStateMachine("_NPC_1", 63, 1, 0, 0)"#,
+        r#"a = m:CreateState("a"); b = m:CreateState("b")"#,
+        r#"t = a:CreateTransition("t", b)"#,
+        "t:AddAction(TransferItem{TakeItem = 3047, Flag = Exchange})",
+    ] {
+        first.eval(line).unwrap();
+    }
+    let chunks = first.export_chunks().expect("export");
+    let mut loaded = sf_scriptapi::ScriptApi::new(&install, 63).expect("script host");
+    loaded.import_chunks(&chunks).unwrap();
+    let mut bag = world
+        .loot
+        .inventory(sf_game::avatar::HERO_OWNER)
+        .cloned()
+        .unwrap_or_default();
+    bag.add(3047, 1, false);
+    world.loot.set_inventory(sf_game::avatar::HERO_OWNER, bag);
+    let before = count(&world, 3047);
+    for api in [&mut first, &mut loaded] {
+        for _ in 0..4 {
+            world.step(&mut GridPlanner);
+            api.pump(&mut world);
+        }
+        assert_eq!(count(&world, 3047), before, "the take item stays");
+    }
 }

@@ -222,6 +222,19 @@ impl Game {
                 .figure(slot)
                 .is_some_and(|f| f.has_flag(sf_game::figure::figure_flags::DEAD));
             let wide = s.profile.iter().copied().fold(0.0f32, f32::max);
+            // The engine's broad box (RENDER-06-D21, 0x008B36D0 doubled and squared about the
+            // footprint, read inline by its figure ray test 0x008AC690): its footprint
+            // halfwidth after doubling is the mesh box's wider horizontal span (the scene
+            // mesh stands y-up, so the footprint is its x/z spans). The column takes the
+            // wider of the two broad phases; the grown-triangle test below still decides.
+            let box_wide = mesh.bounds().map_or(0.0, |(lo, hi)| {
+                let (plo, phi) = sf_render::figure_model::FigureModel::pick_box(
+                    Vec3::new(lo.x, lo.z, lo.y),
+                    Vec3::new(hi.x, hi.z, hi.y),
+                );
+                (phi.x - plo.x) * 0.5
+            });
+            let wide = wide.max(box_wide);
             let reach = if dead { s.height.max(wide) } else { wide };
             pickrule::ray_cylinder(
                 origin,
@@ -558,6 +571,34 @@ impl Game {
             Some(s) => Vec3::new(x + s.cx, y + s.cy, ground + s.height * 0.5),
             None => Vec3::new(x, y, ground + self.head_of(slot) * 0.5),
         }
+    }
+
+    /// The window pixel on the figure's **drawn surface** that lies nearest the middle of its body
+    /// ([`Game::body_centre`]), for the scenario harness's aim (INPUT-01-36c). The middle is that
+    /// of the box round every posed vertex, a weapon held out and an arm spread included, so on a
+    /// thin or stooping body it can be a point in the air between them. A triangle's own middle is
+    /// always on the body: a pick that names nothing there does not cover what is drawn. `None`
+    /// for a marker without a model and for a figure no frame has posed yet.
+    pub fn body_surface_point(&self, slot: u16, viewport: (u32, u32)) -> Option<(f32, f32)> {
+        let f = self.figure(slot)?;
+        let view = self.live.figures.iter().find(|v| v.index == slot)?;
+        let model = self.live.models.get(view.model?)?;
+        let mesh = self.live.scene.meshes.get(view.mesh)?;
+        let posed = self.posed_vertices(slot, model)?;
+        let (x, y, ground) = self.drawn_at(slot, f);
+        let feet = Vec3::new(x, y, ground);
+        let centre = self.body_centre(slot, f) - feet;
+        let triangles = mesh
+            .submeshes
+            .iter()
+            .flat_map(|sm| {
+                let end = sm.first_index.saturating_add(sm.index_count);
+                mesh.indices.get(sm.first_index..end).unwrap_or(&[])
+            })
+            .copied()
+            .collect::<Vec<u32>>();
+        let on_body = surface_point_near(&posed, &triangles, centre)?;
+        self.view.project(feet + on_body, viewport.0, viewport.1)
     }
 
     /// The drawn body's own horizontal centre (mesh render x and z) and height, read from the
@@ -909,10 +950,39 @@ impl Game {
             .collect()
     }
 
-    /// Whether the figure in `slot` is the one its mesh shows (see `drawn_as`).
+    /// Whether the figure in `slot` is the one its mesh shows (see `drawn_as`) and the live
+    /// scene holds its body (a new owner stays out of [`LiveScene::figures`] until the scene
+    /// hand-over): a hidden figure is neither drawn nor picked nor hovered.
     pub(super) fn drawn(&self, slot: u16, figure: &Figure) -> bool {
-        is_drawn(&self.drawn_as, slot, figure)
+        is_drawn(&self.drawn_as, slot, figure) && self.live.figures.iter().any(|f| f.index == slot)
     }
+}
+
+/// The middle of the triangle that lies nearest `centre`, both in game axes (z up) from the body's
+/// feet; the vertices are the posed mesh's (y up). A triangle without surface (a good the figure
+/// does not carry is collapsed to one point) is none.
+fn surface_point_near(
+    vertices: &[sf_render::scene::Vertex],
+    indices: &[u32],
+    centre: Vec3,
+) -> Option<Vec3> {
+    let point = |i: u32| {
+        let v = vertices.get(i as usize)?.position;
+        Some(Vec3::new(v[0], v[2], v[1]))
+    };
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|[a, b, c]| {
+            let (a, b, c) = (point(*a)?, point(*b)?, point(*c)?);
+            let surface = (b - a).cross(c - a).length();
+            (surface > 1e-6).then(|| (a + b + c).scale(1.0 / 3.0))
+        })
+        .min_by(|p, q| {
+            let far = |v: &Vec3| (*v - centre).length();
+            far(p).total_cmp(&far(q))
+        })
 }
 
 /// Where a game-space point shows under a scenario's pinned `view` (the camera `Game::frame`
@@ -1076,7 +1146,7 @@ mod tests {
             .expect("the feet are on screen")
     }
 
-    /// UI-01-R26-rings29-1: of the plain map objects only a talk object takes a hover ring (the
+    /// UI-01-331: of the plain map objects only a talk object takes a hover ring (the
     /// original rings what a cursor behaviour accepts, 0x00A3F050 / 0x00A3E630), and it is one
     /// ring of one colour however often the frame asks.
     #[test]
@@ -1399,6 +1469,49 @@ mod tests {
             plain,
             "and the uncached calls still answer the same"
         );
+    }
+
+    /// A body whose box's middle is in the air (a stooping back and a weapon held out before it):
+    /// the harness's point is on one of the two, not between them (INPUT-01-36c).
+    #[test]
+    fn the_aim_at_a_hollow_body_is_a_point_of_its_surface() {
+        let at = |x: f32, y: f32, z: f32| sf_render::scene::Vertex {
+            position: [x, y, z],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+        };
+        // The back (x 0..0.3), the blade (x 1.8..2), and a good that is not carried.
+        let vertices = [
+            at(0.0, 0.0, 0.0),
+            at(0.3, 0.0, 0.0),
+            at(0.0, 2.0, 0.0),
+            at(1.8, 0.0, 0.0),
+            at(2.0, 0.0, 0.0),
+            at(2.0, 2.0, 0.0),
+            at(1.0, 1.0, 0.0),
+            at(1.0, 1.0, 0.0),
+            at(1.0, 1.0, 0.0),
+        ];
+        let indices: Vec<u32> = (0..9).collect();
+        let centre = Vec3::new(1.0, 0.0, 1.0);
+        let aim = surface_point_near(&vertices, &indices, centre).expect("a surface");
+        let body = |origin: Vec3| {
+            let triangles = vertices.as_chunks::<3>().0.iter().take(2).map(|corners| {
+                corners.map(|v| {
+                    let [x, height, z] = v.position;
+                    Vec3::new(x, z, height)
+                })
+            });
+            let dir = Vec3::new(0.0, 1.0, 0.0);
+            pickrule::ray_grown_triangles(origin, dir, triangles, 0.1)
+        };
+        let before = Vec3::new(0.0, -5.0, 0.0);
+        assert!(body(centre + before).is_none(), "the box's middle is air");
+        assert!(
+            body(aim + before).is_some(),
+            "the aim is on the body: {aim:?}"
+        );
+        assert!(surface_point_near(&vertices[6..], &[0, 1, 2], centre).is_none());
     }
 
     #[test]

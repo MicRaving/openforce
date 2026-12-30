@@ -13,8 +13,8 @@
 //!   local mean and slope at its border and has no outline;
 //! - [`DetailField`]: the cheek's fine paint detail (its brightness against a local blur), laid
 //!   over the fill in mirrored tiles, so the lid is not a flat colour;
-//! - [`margin_shade`]: a soft lash line on the upper margin, a fainter darker margin on the lower
-//!   lid and a slight crease shadow above the closed lid.
+//! - [`lash_line`], [`lash_colour`]: the painted lash line on the upper margin and the darker
+//!   edge of the lower lid; [`crease_shade`]: a slight crease shadow above the closed lid.
 
 use crate::v3::{self, V3};
 use std::cmp::Reverse;
@@ -245,18 +245,49 @@ pub fn trust(sample: [f32; 3], reference: [f32; 3], strict: f32) -> f32 {
     hue * bright
 }
 
-/// The lid's shading by the geodesic distance `d` from the opening (in opening widths), with
-/// `lash` the distance of the lid's visible margin (the template's ring 2) and `upper` 0..1
-/// the upper lid: a soft lash line of 30 % on the upper margin (a gaussian of 0.035 widths),
-/// a softer, wider darker margin of 22 % on the lower one (0.05 widths: the painted eyes have
-/// a dark lower lid line); `crease` 0..1 how much of the closed lid's crease the texel is (a
-/// 9 % shadow). Ours.
-pub fn margin_shade(d: f32, lash: f32, upper: f32, crease: f32) -> f32 {
+/// The least and the most the upper lash line reaches past the lid's margin, opening widths
+/// (ours; the most is the lid up to its crease, painted eyeshadow included).
+pub const LASH_WIDTH: (f32, f32) = (0.07, 0.25);
+/// How far the lower lash line reaches past the lid's margin, opening widths (ours: the lower
+/// lashes are thin; at 0.05 the painted colour made a dark crescent of the lid under it).
+pub const LOWER_LASH_WIDTH: f32 = 0.03;
+
+/// How much of the lash line lies at the geodesic distance `d` from the opening (in opening
+/// widths), 0..1, with `lash` the distance of the lid's visible margin (the template's ring 2)
+/// and `upper` 0..1 the upper lid (FACE-02-54): whole from the opening to the margin, then a
+/// gaussian of [`LOWER_LASH_WIDTH`] on the lower lid; on the upper one as wide as the line is painted
+/// (`thick`, opening widths), within [`LASH_WIDTH`]. Ours.
+pub fn lash_line(d: f32, lash: f32, upper: f32, thick: f32) -> f32 {
+    let wide = thick.clamp(LASH_WIDTH.0, LASH_WIDTH.1);
+    let reach = LOWER_LASH_WIDTH + (wide - LOWER_LASH_WIDTH) * upper.clamp(0.0, 1.0);
+    let x = (d - lash).max(0.0) / reach;
+    (-x * x).exp()
+}
+
+/// The lash line's colour on a lid of `skin`'s colour where the paint's lids end in `painted`
+/// (FACE-02-54): the painted line, at three quarters of its strength on the lower lid (it is
+/// the darkest paint of each column, and the lower lashes are thin), but at least 30 % darker
+/// than the skin on the upper lid and 22 % on the lower one. Ours.
+pub fn lash_colour(skin: [f32; 3], painted: Option<[f32; 3]>, upper: f32) -> [f32; 3] {
     let u = upper.clamp(0.0, 1.0);
-    let x = (d - lash) / (0.05 - 0.015 * u);
-    let line = (-x * x).exp();
-    let depth = 0.22 + 0.08 * u;
-    (1.0 - depth * line) * (1.0 - 0.09 * u * crease.clamp(0.0, 1.0))
+    let least = skin.map(|c| c * (0.78 - 0.08 * u));
+    match painted {
+        Some(p) => {
+            let p = mix(skin, p, 0.75 + 0.25 * u);
+            if lum(p) < lum(least) {
+                p
+            } else {
+                least
+            }
+        }
+        None => least,
+    }
+}
+
+/// The shadow of the closed lid's crease, `crease` 0..1 how much of it the texel is and `upper`
+/// 0..1 the upper lid: 9 %. Ours.
+pub fn crease_shade(upper: f32, crease: f32) -> f32 {
+    1.0 - 0.09 * upper.clamp(0.0, 1.0) * crease.clamp(0.0, 1.0)
 }
 
 /// `x` folded into 0..1 as a mirrored tile of period 2 (continuous everywhere).
@@ -446,12 +477,32 @@ mod tests {
     }
 
     #[test]
-    fn the_lash_line_is_on_the_upper_margin_and_soft() {
-        assert!(margin_shade(0.05, 0.05, 1.0, 0.0) < 0.75);
-        assert!(margin_shade(0.05, 0.05, 0.0, 0.0) > 0.75);
-        assert!(margin_shade(0.05, 0.05, 0.0, 0.0) > margin_shade(0.05, 0.05, 1.0, 0.0));
-        assert!(margin_shade(0.15, 0.05, 1.0, 0.0) > 0.99);
-        assert!(margin_shade(0.3, 0.05, 1.0, 1.0) < 0.95);
+    fn the_lash_line_is_on_the_margin_and_soft() {
+        assert_eq!(lash_line(0.0, 0.05, 1.0, 0.0), 1.0);
+        assert_eq!(lash_line(0.05, 0.05, 0.0, 0.0), 1.0);
+        assert!(lash_line(0.12, 0.05, 1.0, 0.0) > lash_line(0.12, 0.05, 0.0, 0.0));
+        assert!(lash_line(0.25, 0.05, 1.0, 0.0) < 0.01);
+        // Eyeshadow makes it wider, on the upper lid alone.
+        assert!(lash_line(0.25, 0.05, 1.0, 0.2) > 0.3);
+        assert_eq!(
+            lash_line(0.12, 0.05, 0.0, 0.2),
+            lash_line(0.12, 0.05, 0.0, 0.0)
+        );
+        assert!(crease_shade(1.0, 1.0) < 0.95);
+        assert_eq!(crease_shade(0.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn the_lash_line_takes_the_painted_colour_where_it_is_dark() {
+        let skin = [0.6, 0.45, 0.36];
+        let black = [0.05, 0.04, 0.05];
+        assert!((lum(lash_colour(skin, Some(black), 1.0)) - lum(black)).abs() < 1e-5);
+        let lower = lum(lash_colour(skin, Some(black), 0.0));
+        assert!(lower > lum(black) && lower < 0.5 * lum(skin));
+        // Lids painted without a line still end in a darker edge.
+        for painted in [Some(skin), None] {
+            assert!((lum(lash_colour(skin, painted, 1.0)) / lum(skin) - 0.7).abs() < 1e-3);
+        }
     }
 
     #[test]

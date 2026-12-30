@@ -1,0 +1,219 @@
+# traces204_dir: direction proof for the seven painted footprint shapes (TRACES-01-10, feet236
+# step 4). Same fixed close camera as traces204_shapes (006_icegate_marsh snow, row 260, hour 8,
+# 1920x1080, eye 2.2 above the ground 1.5 north of the middle of the track, fov 55). The hero and
+# all other creatures are out, the pointer is outside the window. Each kind walks +x along row
+# 260 and STOPS IN THE FRAME at the front end of its track (cell 346), so the figure still stands
+# above the newest prints: every print's toes must point towards the figure. Both feet alternate
+# (L and R layers). One kind (goblin) also walks +y and diagonally to rule out a camera trick.
+set covers render
+set retired a direction proof capture of a footprint shape, not a golden
+set map map/campaign/006_icegate_marsh.map
+set window 1920 1080
+set hour 8
+set lighting modern
+set autostart on
+set scripts off
+set speed 12
+set timeout 2400
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 60s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+traces on
+wait 20s
+setup alone
+setup hero_at 308 257
+setup reveal all
+setup alone
+move px -100 -100
+
+# Bare3: goblin (783, race 100)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 783 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_01_bare3_goblin
+setup vanish 783
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Bare5: ogre (190, race 104)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 190 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_02_bare5_ogre
+setup vanish 190
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Claw: demon (178, race 121 body home 213)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 178 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_03_claw_demon
+setup vanish 178
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Bony: skeleton (605, race 114)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 605 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_04_bony_skeleton
+setup vanish 605
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Boot: soldier (475, race 139)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 475 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_05_boot_soldier
+setup vanish 475
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Paw: wolf (349, race 130)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 349 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_06_paw_wolf
+setup vanish 349
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# ClovenHoof: minotaur (269, race 119)
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 269 343 260 1 1
+wait 1s
+setup select_own
+rclick cell 346 260
+wait 18s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_07_cloven_hoof_minotaur
+setup vanish 269
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Goblin walking +y: cells 258..261 column 346, stops at 261 (still in frame).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 783 346 258 1 1
+wait 1s
+setup select_own
+rclick cell 346 261
+wait 16s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_08_bare3_goblin_plus_y
+setup vanish 783
+traces off
+wait 5f
+print render.traces
+expect render.traces.prints == 0
+traces on
+wait 2s
+
+# Goblin walking diagonally: 345,259 -> 347,261, stops at 347,261 (still in frame).
+view 484.400,37.410,362.500,484.400,35.210,364.000
+wait 5f
+pan_to cell 346 260
+setup spawn 783 345 259 1 1
+wait 1s
+setup select_own
+rclick cell 347 261
+wait 14s
+move px -100 -100
+print render.traces
+expect render.traces.prints >= 2
+capture dir_09_bare3_goblin_diag
+setup vanish 783
+traces off
+wait 5f
+traces on
+move px -100 -100

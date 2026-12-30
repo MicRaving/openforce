@@ -50,7 +50,7 @@ classic light
 wait 2f
 capture d_unclaimed_classic
 classic off
-setup claim 1721 for 1
+setup bindstone 1721 for 1
 setup queue 1721 1
 wait 4s
 clock 44

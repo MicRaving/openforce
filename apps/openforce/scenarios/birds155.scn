@@ -1,0 +1,60 @@
+# birds155 (lane birds155; BIRDS-01, restored content): the cut bird flies in flocks over
+# Greyfell. Off by default (the engine never flew them); `birds on` lays the map's flocks out and
+# shows every bird, `birds off` hides them again. The scenario switches them on with the Graphics
+# page's checkbox, as a player does. Probes: render.birds.{enabled,flocks,nodes,shown}.
+set covers render
+set retired a restored-content review capture, not a golden
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set scripts off
+set speed 12
+set timeout 900
+
+wait 20s
+wait_until cutscene == false within 400s
+speed 1
+setup peace
+weather clear
+hour 11
+setup hero_at 403 214
+key space
+wait 1s
+wheel -4
+wait 2s
+print render.birds
+expect render.birds.enabled == false
+expect render.birds.shown == 0
+capture 01_birds_default_off
+# On through the Graphics page's own row (foot slot 24, owner 2026-12-21).
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 5f
+click options mode 1
+wait 5f
+expect options.value.Graphic.Birds == 0
+click options row 24
+wait 5f
+expect options.value.Graphic.Birds == 1
+capture options_graphics_birds_row
+click options accept
+wait 5f
+expect options.open == false
+wait 3s
+print render.birds
+expect render.birds.enabled == true
+expect render.birds.nodes > 100
+expect render.birds.shown > 100
+move px 640 200
+wait 5s
+capture 02_birds_on
+wait 2s
+capture 03_birds_on_later
+birds off
+wait 2s
+print render.birds
+expect render.birds.enabled == false
+expect render.birds.shown == 0
+capture 04_birds_off

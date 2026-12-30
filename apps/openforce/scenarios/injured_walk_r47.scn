@@ -19,8 +19,10 @@ setup hero_at 140 300
 setup spawn 777 188 294 1
 let b = nearest ally
 print figure.$b
-# The hostile monster eight cells north of the injured unit.
+# The hostile monster eight cells north of the injured unit; it takes the no-clan byte 100
+# (AI-01-03: no strategy) so it stands where spawned while the attacker crosses the ground.
 setup spawn 1002 188 286 0
+setup no_ai figure 14
 print figure.14
 pan_to cell 188 290
 wait 1s

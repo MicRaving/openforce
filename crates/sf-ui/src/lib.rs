@@ -51,22 +51,31 @@ pub mod cursor;
 pub mod custom;
 pub mod dialog;
 pub mod endgame;
+pub mod extra_hints;
 pub mod frame_fit;
 pub mod freegame;
+pub mod game_speed;
+pub mod hintbar;
 pub mod hud;
 mod hud_cutout;
+pub mod infobox;
 pub mod inventory;
+pub mod itemsort;
 pub mod itemtip;
 pub mod keymap;
+pub mod lanmods;
 pub mod loading;
 pub mod main_menu;
 pub mod minimap;
 pub mod mod_layout;
+pub mod mod_ui;
 pub mod modelcam;
 pub mod modspage;
 pub mod netbox;
+pub mod numbers;
 pub mod options;
 pub mod options_ambient;
+pub mod options_birds;
 pub mod options_cloth;
 pub mod options_collapse;
 pub mod options_dialogcam;
@@ -77,16 +86,21 @@ pub mod options_language;
 pub mod options_levels;
 pub mod options_mods;
 pub mod options_normalmaps;
+pub mod options_sound;
 pub mod options_statusicons;
+pub mod options_traces;
+pub mod options_variety;
 pub mod own_text;
 pub mod paint;
 pub mod pregame;
+pub mod quest_maps;
 pub mod questbook;
 pub mod rtspanel;
 pub mod save_load;
 pub mod scrollbar;
 pub mod skin;
 pub mod spans;
+mod spellicons;
 pub mod spelltip;
 pub mod statistics;
 pub mod text;
@@ -108,10 +122,10 @@ use sf_render::R;
 pub use addons::AddOns;
 pub use assets::{
     band_stats, hd_sheet_cost, hd_sheet_counts, hd_sheet_matches, texture_bytes,
-    texture_candidates, trim_bands, AssetLoader, AssetSource, DirSource, HdSheets, OverlaySource,
-    SheetCache, Texture,
+    texture_candidates, trim_bands, AssetLoader, AssetSource, DirSource, HdSheets, LooseOver,
+    OverlaySource, SheetCache, Texture,
 };
-pub use buildmenu::{BarHit, BuildEntry, BuildMenuArt, BuildMenuView};
+pub use buildmenu::{BarHit, BuildEntry, BuildMenuArt, BuildMenuView, PanelPlace};
 pub use bust::Bust;
 pub use charcreate::{AbilityNames, CharAction, CharCreate, CharEntry, CharOutcome, Side};
 pub use charwin::{
@@ -145,14 +159,16 @@ pub use paint::{Paint, TextAlign};
 pub use pregame::{ImportEntry, PreTitle, Pregame, PregameAction};
 pub use questbook::{Page, QuestEntry, QuestTexts, QuestWindow, QuestbookData, Tab, WindowClick};
 pub use save_load::{
-    mod_mismatch, ListStyle, SaveLoadEvent, SaveLoadMode, SaveLoadPicture, SaveLoadWindow, SaveRow,
-    SaveTuning,
+    format_stamp, mod_mismatch, ListStyle, SaveLoadEvent, SaveLoadMode, SaveLoadPicture,
+    SaveLoadWindow, SaveLook, SaveRow, SaveTuning,
 };
 pub use scrollbar::{ScrollBarArt, ScrollBarParts, ScrollHit};
 pub use skin::{Skin, SkinCache, SkinQuad, UiScale};
 pub use text::{FontSet, TagTexts, UiStrings};
 pub use tooltip::Tip;
-pub use trade::{Side as TradeSide, TradeAction, TradeRow, TradeTexts, TradeView, TradeWindow};
+pub use trade::{
+    ClickKeys, Side as TradeSide, TradeAction, TradeRow, TradeTexts, TradeView, TradeWindow,
+};
 pub use travel::{TravelArt, TravelClick, TravelRow, TravelWindow};
 pub use viewport::{Viewport, CANVAS_HEIGHT, CANVAS_WIDTH};
 pub use widget::{

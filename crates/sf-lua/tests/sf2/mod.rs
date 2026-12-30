@@ -768,7 +768,7 @@ fn walk_block(block: &[Stat], scan: &mut Scan) {
                     walk_expr(e, scan);
                 }
             }
-            Stat::Break | Stat::Goto(_) | Stat::Label(_) => {}
+            Stat::Break | Stat::Goto(_) | Stat::Label(..) => {}
         }
     }
 }

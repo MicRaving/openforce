@@ -490,14 +490,18 @@ impl FootprintCatalog {
                 let points = r.points();
                 // Outline ids are 1-based; 0 wraps to 255 and is dropped, like any index >= 5.
                 let index = usize::from(outline.wrapping_sub(1));
-                if index >= OUTLINES || points.is_empty() {
+                if index >= OUTLINES {
                     continue;
                 }
                 let shape = objects.entry(id).or_default();
                 shape.has_outlines = true;
                 if let Some(slot) = shape.outlines.get_mut(index) {
-                    slot.get_or_insert_with(Vec::new)
-                        .extend(points.iter().map(|&(x, y)| (to_fixed(x), to_fixed(y))));
+                    // 0x0066A920: a repeated (ObjectID, OutlineID - 1) key resets the stored
+                    // points (`puVar3[1] = *puVar3`) before the new record's points are appended,
+                    // so the later row replaces the earlier outline rather than adding to it.
+                    let slot = slot.get_or_insert_with(Vec::new);
+                    slot.clear();
+                    slot.extend(points.iter().map(|&(x, y)| (to_fixed(x), to_fixed(y))));
                 }
                 if kind == 1 {
                     shape.apron = true;
@@ -906,6 +910,12 @@ pub(crate) fn remove_object(
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
     use super::*;
 
     #[test]
@@ -1045,5 +1055,47 @@ mod tests {
             );
         }
         assert_eq!(grid.flags(anchor) & cf::BUILDING, 0, "the anchor's own bit");
+    }
+
+    /// LOADER-SMALL / 0x0066A920: on a repeated `(ObjectID, OutlineID - 1)` row in chunk 2057
+    /// the loader resets the stored points to empty before reading the new record's points; the
+    /// later row replaces the earlier outline instead of adding its points to it.
+    #[test]
+    fn a_repeated_object_outline_row_replaces_the_earlier_points() {
+        let hex = |points: &[(i16, i16)]| -> String {
+            let mut bytes = Vec::new();
+            for &(x, y) in points {
+                bytes.extend_from_slice(&x.to_le_bytes());
+                bytes.extend_from_slice(&y.to_le_bytes());
+            }
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let first = [(0i16, 0i16), (300, 0), (300, 300)];
+        let second = [(-100i16, -100i16), (150, -50), (200, 250)];
+        let dump = serde_json::json!({
+            "header_x": 0,
+            "header_y": 0,
+            "chunks": {
+                "2057": {
+                    "record_size": 5,
+                    "variant": 0,
+                    "records": [
+                        {"ObjectID": 7, "OutlineID": 1, "bCastShadow": 0, "Count": 3,
+                         "Coords2D": hex(&first)},
+                        {"ObjectID": 7, "OutlineID": 1, "bCastShadow": 1, "Count": 3,
+                         "Coords2D": hex(&second)}
+                    ]
+                }
+            }
+        });
+        let db = sf_data::from_dump(&dump).expect("the outline dump reloads");
+        let catalog = FootprintCatalog::from_database(&db);
+        let shape = catalog.objects.get(&7).expect("object 7");
+        let want: Vec<(i32, i32)> = second
+            .iter()
+            .map(|&(x, y)| (to_fixed(x), to_fixed(y)))
+            .collect();
+        assert_eq!(shape.outlines[0].as_deref(), Some(want.as_slice()));
+        assert!(shape.apron, "the second row's kind 1 sets the apron");
     }
 }

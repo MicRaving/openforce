@@ -170,6 +170,10 @@ impl App {
             self.waiting -= 1;
             return;
         }
+        // A `repo:wait:plan` step holds the script until its state arrives.
+        if self.setup.holds_script() {
+            return;
+        }
         let Some(step) = self.options.script.get(self.script_at).cloned() else {
             return;
         };
@@ -253,6 +257,15 @@ impl ApplicationHandler for App {
                                 close = true;
                             }
                         }
+                        // A shot run ends with its script: the last capture is written and
+                        // nothing waits or holds any more (the frame count is only its cap).
+                        if self.options.capture_dir.is_some()
+                            && self.script_at >= self.options.script.len()
+                            && self.waiting == 0
+                            && !self.setup.holds_script()
+                        {
+                            close = true;
+                        }
                         // A running conversion has no wake-up of its own: keep drawing while it runs.
                         let owes_frames = self
                             .options
@@ -286,13 +299,29 @@ fn draw_frame(
         (Some(path), Some(frames)) if frames.saturating_sub(1) == frame_index => Some(path.clone()),
         _ => None,
     };
-    draw_frame_to(state, setup, capture.as_deref())
+    draw_frame_to(state, setup, options, capture.as_deref())
 }
 
 /// Draw one frame; `false` when the surface could not be presented (the frame is not counted and
 /// is tried again, so a capture frame is never lost - a busy machine times a surface out).
-fn draw_frame_to(state: &mut State, setup: &mut Setup, capture: Option<&Path>) -> R<bool> {
+fn draw_frame_to(
+    state: &mut State,
+    setup: &mut Setup,
+    options: &Options,
+    capture: Option<&Path>,
+) -> R<bool> {
     let mut raw_input = state.egui_winit.take_egui_input(&state.window);
+    // A capture run takes no real pointer: the OS cursor's place would light a button under
+    // it and make the picture depend on where the mouse happened to be. A scripted click
+    // pushes its own events below.
+    if options.capture.is_some() || options.capture_dir.is_some() {
+        raw_input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+            )
+        });
+    }
     if let Some((x, y)) = setup.take_click() {
         // A scripted click (a capture run): where a person's click would land.
         let ppp = state.egui.pixels_per_point().max(0.1);
@@ -396,6 +425,18 @@ fn draw_frame_to(state: &mut State, setup: &mut Setup, capture: Option<&Path>) -
     if let Some(path) = capture {
         write_capture(state, &texture.texture, path)?;
     }
+    // A `capture:NAME` script step: the shots runner's several captures per run.
+    if let Some((name, order)) = setup.take_capture() {
+        if let Some(dir) = setup.capture_dir.clone() {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| err(ErrorKind::Io, format!("{}: {e}", dir.display())))?;
+            write_capture(
+                state,
+                &texture.texture,
+                &dir.join(format!("{order:02}_{name}.png")),
+            )?;
+        }
+    }
     state.context.queue.present(texture);
     if full_output
         .viewport_output
@@ -452,12 +493,18 @@ fn write_capture(state: &State, texture: &wgpu::Texture, path: &Path) -> R<()> {
 fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
     let width = options.width.unwrap_or(DEFAULT_WIDTH);
     let height = options.height.unwrap_or(DEFAULT_HEIGHT);
+    let capturing = options.capture.is_some() || options.capture_dir.is_some();
+    // A fixture run says so in its title: a capture can never be mistaken for a real one.
+    let title = match &options.modrepo_fixture {
+        Some(dir) => format!("OpenForce - FIXTURE ({})", dir.display()),
+        None => "OpenForce".to_string(),
+    };
     let attributes = Window::default_attributes()
-        .with_title("OpenForce")
+        .with_title(title)
         .with_window_icon(window_icon())
         .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
         .with_min_inner_size(LogicalSize::new(800.0, 560.0));
-    let attributes = if options.capture.is_some() {
+    let attributes = if capturing {
         attributes
             .with_inner_size(winit::dpi::PhysicalSize::new(width, height))
             .with_decorations(false)
@@ -469,7 +516,7 @@ fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
             .create_window(attributes)
             .map_err(|e| err(ErrorKind::Io, format!("create window: {e}")))?,
     );
-    if options.capture.is_some() {
+    if capturing {
         window.set_maximized(false);
         let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
     }
@@ -491,7 +538,14 @@ fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
         .copied()
         .unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
     let max = context.device.limits().max_texture_dimension_2d.max(1);
-    let (width, height) = (size.width.clamp(1, max), size.height.clamp(1, max));
+    // A capture is exactly the size the shot asked for: the monitor's DPI scaling must not
+    // decide the picture's size (a 150 % monitor drew 1650x1410 for a 1100x940 window), and
+    // the UI is laid out at 1:1 in it.
+    let (width, height) = if capturing {
+        (width.clamp(1, max), height.clamp(1, max))
+    } else {
+        (size.width.clamp(1, max), size.height.clamp(1, max))
+    };
     let can_capture = capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC);
     let config = wgpu::SurfaceConfiguration {
         usage: if can_capture {
@@ -514,11 +568,18 @@ fn build_state(event_loop: &ActiveEventLoop, options: &Options) -> R<State> {
     };
     surface.configure(&context.device, &config);
     let egui = setup_context()?;
+    // A capture lays the UI out at 1:1 (the window is the shot's size), a normal window
+    // follows the monitor's scale.
+    let scale = if capturing {
+        1.0
+    } else {
+        window.scale_factor() as f32
+    };
     let egui_winit = EguiWinit::new(
         egui.clone(),
         egui::ViewportId::ROOT,
         &window,
-        Some(window.scale_factor() as f32),
+        Some(scale),
         None,
         Some(max as usize),
     );

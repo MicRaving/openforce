@@ -1,6 +1,7 @@
 # water_splash: the hero walks from the shore into the pond at (183, 272) north of Greyfell's human monument; a
 # figure's first step into water starts a splash in the renderer (RENDER-01-15). The scene's
-# splash counter is the proof the game asked for it; look at the captures for the ripples.
+# splash counter is the proof the game asked for it; the wading capture is pending with a
+# recorded defect (not clearly in water; no splash visible) and is not compared yet.
 set covers render
 set window 1280 720
 set autostart on

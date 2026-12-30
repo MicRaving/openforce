@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The editor's settings store, its autosave snapshots and the Settings window (UX-03).
+//! The editor's settings store, its autosave snapshots and the Settings tab (UX-03).
+//!
+//! # The tab
+//!
+//! [`panel`] draws the Settings tab (the rail's last item): its pages (Project, Editor, Autosave,
+//! Startup, Recent projects), the search field and every setting: game and mod folder, interface
+//! scale, language, keyboard shortcuts, autosave and its snapshots, startup behaviour and the
+//! recent list. It returns the one action it asked for ([`Action`]) and whether a setting changed;
+//! the shell carries the action out and writes the store, so this module never touches the
+//! window, the game folder or a project itself.
 //!
 //! # One store
 //!
 //! [`EditorSettings`] is the one file the editor keeps between runs
 //! (`%APPDATA%\OpenForce\editor-settings.json`, [`settings_path`]): the game folder, the interface
 //! scale, the language texts are read in, autosave, the recent-project list, the session (what was
-//! open and where the camera stood) and an empty `keys` table the shortcut lane fills. A file from
+//! open and where the camera stood), the remembered Settings page and an empty `keys` table the
+//! shortcut lane fills. A file from
 //! before this lane (only `game_folder`) reads unchanged: every field has a default and the loaded
 //! values are clamped ([`EditorSettings::sanitised`]), so a hand-edited or hostile file can neither
 //! crash the editor nor make it allocate without bound.
@@ -23,14 +33,6 @@
 //! `keep` snapshots are kept, newest first; older ones are removed when a new snapshot is written.
 //! [`restore_snapshot`] copies a snapshot's files back into the mod folder, overwriting what is
 //! there and deleting nothing (a file made after the snapshot stays until the modder removes it).
-//!
-//! # The window
-//!
-//! [`window`] draws the Settings window (the rail's last item): game and mod folder, interface
-//! scale, language, autosave and its snapshots, startup behaviour and the recent list. It returns
-//! the one action it asked for ([`Action`]) and whether a setting changed; the shell carries the
-//! action out and writes the store, so this module never touches the window, the game folder or a
-//! project itself.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -194,6 +196,8 @@ pub struct EditorSettings {
     /// Keyboard bindings, `action id -> key`; `None` is a key the user cleared. The shortcut
     /// registry ([`crate::ui::shortcuts::Bindings`]) owns the rules; this store only keeps them.
     pub keys: BTreeMap<String, Option<String>>,
+    /// The Settings page last shown (`project`, `editor`, `autosave`, `startup`, `recent`).
+    pub settings_page: String,
 }
 
 impl Default for EditorSettings {
@@ -208,6 +212,7 @@ impl Default for EditorSettings {
             restore_session: true,
             original_check: false,
             keys: BTreeMap::new(),
+            settings_page: SettingsPage::Project.id().to_string(),
         }
     }
 }
@@ -266,6 +271,10 @@ impl EditorSettings {
         self.recent = recent;
         if let Some(tab) = self.session.tab.as_mut() {
             *tab = clean_text(tab, 64);
+        }
+        self.settings_page = clean_text(&self.settings_page, 32);
+        if SettingsPage::from_id(&self.settings_page).is_none() {
+            self.settings_page = SettingsPage::Project.id().to_string();
         }
         self.keys = self
             .keys
@@ -709,7 +718,61 @@ fn restore_into(
     Ok(())
 }
 
-/// What the Settings window asked for this frame.
+/// One page of the Settings tab; the last page shown is remembered in the settings file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsPage {
+    #[default]
+    Project,
+    Editor,
+    Autosave,
+    Startup,
+    Recent,
+}
+
+impl SettingsPage {
+    /// Every page, left to right.
+    pub const ALL: [SettingsPage; 5] = [
+        SettingsPage::Project,
+        SettingsPage::Editor,
+        SettingsPage::Autosave,
+        SettingsPage::Startup,
+        SettingsPage::Recent,
+    ];
+
+    /// The page's word.
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::Project => "Project",
+            SettingsPage::Editor => "Editor",
+            SettingsPage::Autosave => "Autosave",
+            SettingsPage::Startup => "Startup",
+            SettingsPage::Recent => "Recent projects",
+        }
+    }
+
+    /// A stable id for the settings file, script steps and logs.
+    pub fn id(self) -> &'static str {
+        match self {
+            SettingsPage::Project => "project",
+            SettingsPage::Editor => "editor",
+            SettingsPage::Autosave => "autosave",
+            SettingsPage::Startup => "startup",
+            SettingsPage::Recent => "recent",
+        }
+    }
+
+    /// The page a word names (`project`, `Editor`, `recent projects`, …), case-insensitively.
+    pub fn from_id(name: &str) -> Option<SettingsPage> {
+        let name = name.trim().to_ascii_lowercase();
+        SettingsPage::ALL.into_iter().find(|page| {
+            page.id() == name
+                || page.title().to_ascii_lowercase() == name
+                || (page == &SettingsPage::Recent && name == "recent")
+        })
+    }
+}
+
+/// What the Settings tab asked for this frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// The user pressed Change beside the game folder: the shell opens the folder dialog.
@@ -734,18 +797,24 @@ pub enum Action {
     ResetKeys,
 }
 
-/// The Settings window's own state (what it has expanded).
+/// The Settings tab's own state (page, search and what it has expanded).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WindowState {
+pub struct TabState {
+    /// The page on show (remembered across tab switches and runs).
+    pub page: SettingsPage,
+    /// The settings search; empty shows the selected page, a query filters every page.
+    pub search: String,
+    /// A Find command asked to focus the search field (EDAUD-29).
+    pub focus_search: bool,
     /// Whether the snapshot list is open.
     pub snapshots_open: bool,
     /// Whether the keyboard-shortcut list is open.
     pub keys_open: bool,
 }
 
-/// What the window drew against.
+/// What the Settings tab draws against.
 #[derive(Clone, Copy, Debug)]
-pub struct WindowView<'a> {
+pub struct TabView<'a> {
     /// The installation this run reads.
     pub install: Option<&'a Path>,
     /// The project's folder, once the project was saved.
@@ -762,456 +831,564 @@ pub struct WindowView<'a> {
     pub bindings: &'a Bindings,
 }
 
-/// What the window did: the one action it asked for and whether a setting changed.
+/// What the Settings tab did: the one action it asked for and whether a setting changed.
 #[derive(Clone, Debug, Default)]
 pub struct Response {
     pub action: Option<Action>,
     pub changed: bool,
 }
 
-/// Draw the Settings window. `open` is its close flag (the title bar's × writes it).
-pub fn window(
-    ctx: &egui::Context,
-    open: &mut bool,
+/// A search query against some words: the shared rule (`widgets::search_matches`).
+fn query_matches(query: &str, text: &str) -> bool {
+    crate::ui::widgets::search_matches(query, text)
+}
+
+/// Keywords the search reads for each section: enough for a query naming a setting to show the
+/// section that holds it, even when it is not the page on show.
+const KEYS_PROJECT: &str = "Project game folder installation mod folder open project save as \
+                            spellforce game folder";
+const KEYS_EDITOR: &str = "Editor interface scale language keyboard shortcuts keys rebind reset \
+                           text table";
+const KEYS_AUTOSAVE: &str = "Autosave snapshots autosave every minutes keep restore now \
+                             .autosave folder";
+const KEYS_STARTUP: &str = "Startup reopen restore session start page new project show start page";
+const KEYS_RECENT: &str = "Recent projects recent clear list missing opened";
+const KEYS_SAVED: &str = "Saved in settings file editor-settings.json application data";
+
+/// Draw the Settings tab: its pages (Project, Editor, Autosave, Startup, Recent projects), the
+/// search field and every setting. Returns the one action it asked for and whether a setting
+/// changed; the shell carries the action out and writes the store.
+pub fn panel(
+    ui: &mut egui::Ui,
     settings: &mut EditorSettings,
     settings_file: Option<&Path>,
-    state: &mut WindowState,
-    view: &WindowView<'_>,
+    state: &mut TabState,
+    view: &TabView<'_>,
 ) -> Response {
     let mut response = Response::default();
     let mut changed = false;
     let mut action = None;
-    egui::Window::new("Settings")
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .fade_in(false)
-        .default_width(700.0)
-        .default_size([700.0, 760.0])
-        .min_width(620.0)
-        .default_pos([crate::app::RAIL_WIDTH + 60.0, 80.0])
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .max_height(720.0)
-                .show(ui, |ui| {
-                    section(ui, "Project");
-                    row(ui, "Game folder", "The SpellForce installation every section reads", |ui| {
-                        let text = match view.install {
-                            Some(path) => path.display().to_string(),
-                            None => "No game folder yet".to_string(),
-                        };
-                        ui.label(
-                            egui::RichText::new(text).color(if view.install_reads {
-                                EMBER_FORGE.text
-                            } else {
-                                EMBER_FORGE.warn
-                            }),
-                        );
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Default,
-                            Some(Icon::Folder),
-                            "Change",
-                            true,
-                            "Choose the folder SpellForce is installed in",
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::ChooseGameFolder);
-                        }
-                    });
-                    if let Some(install) = view.install {
-                        row(ui, "Installation", "", |ui| {
-                            ui.label(egui::RichText::new(install_kind(install)).small().color(EMBER_FORGE.dim));
-                            if view.install_reads {
-                                widgets::badge(ui, BadgeTone::Ok, "reads");
-                            } else {
-                                widgets::badge(ui, BadgeTone::Error, "no GameData.cff");
-                            }
-                        });
-                    }
-                    row(ui, "Mod folder", "The folder of the open project; every edit is written there", |ui| {
-                        let (text, hint) = match view.project_dir {
-                            Some(dir) => (dir.display().to_string(), "The project's folder"),
-                            None => (
-                                "No project open".to_string(),
-                                "Save the project first: its folder is the mod",
-                            ),
-                        };
-                        ui.vertical(|ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(text).small())
-                                    .truncate()
-                                    .sense(egui::Sense::hover()),
-                            )
-                            .on_hover_text(hint);
-                            ui.horizontal(|ui| {
-                                if widgets::button(
-                                    ui,
-                                    ButtonKind::Ghost,
-                                    Some(Icon::Folder),
-                                    "Open project…",
-                                    true,
-                                    "Open a project you saved earlier",
-                                )
-                                .clicked()
-                                {
-                                    action = Some(Action::OpenProject);
-                                }
-                                if widgets::button(
-                                    ui,
-                                    ButtonKind::Ghost,
-                                    Some(Icon::Save),
-                                    "Save as…",
-                                    view.project_file.is_some(),
-                                    if view.project_file.is_some() {
-                                        "Write the project under another name or folder"
-                                    } else {
-                                        "Save the project once first"
-                                    },
-                                )
-                                .clicked()
-                                {
-                                    action = Some(Action::SaveAs);
-                                }
-                            });
-                        });
-                    });
 
-                    section(ui, "Editor");
-                    row(ui, "Interface scale", "Makes every control and text larger or smaller", |ui| {
-                        let mut percent = (settings.ui_scale * 100.0).round();
-                        let slider = ui.add(
-                            egui::Slider::new(&mut percent, (SCALE_MIN * 100.0)..=(SCALE_MAX * 100.0))
-                                .suffix(" %")
-                                .integer(),
-                        );
-                        if slider.changed() {
-                            settings.ui_scale = (percent / 100.0).clamp(SCALE_MIN, SCALE_MAX);
-                            changed = true;
-                        }
-                        if ui
-                            .small_button("Reset")
-                            .on_hover_text("Back to 100 %")
-                            .clicked()
-                            && (settings.ui_scale - 1.0).abs() > 1e-4
-                        {
-                            settings.ui_scale = 1.0;
-                            changed = true;
-                        }
-                    });
-                    row(ui, "Language", "The language names, texts and quests are read in", |ui| {
-                        let current = settings.language;
-                        egui::ComboBox::from_id_salt("settings-language")
-                            .selected_text(crate::ui::language_name(usize::from(current)))
-                            .show_ui(ui, |ui| {
-                                for language in 0..=4u8 {
-                                    if ui
-                                        .selectable_label(
-                                            language == current,
-                                            crate::ui::language_name(usize::from(language)),
-                                        )
-                                        .clicked()
-                                        && language != current
-                                    {
-                                        settings.language = language;
-                                        changed = true;
-                                    }
-                                }
-                            });
-                        ui.label(
-                            egui::RichText::new("the text table's language")
-                                .small()
-                                .color(EMBER_FORGE.mute),
-                        );
-                    });
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Settings")
+                .strong()
+                .size(style::HEADING),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let search = widgets::search_field(ui, &mut state.search, "Search settings");
+            if state.focus_search {
+                search.request_focus();
+                state.focus_search = false;
+            }
+        });
+    });
+    let query = state.search.clone();
+    let searching = !query.trim().is_empty();
+    if !searching {
+        let mut page = state.page;
+        let items: Vec<widgets::TabItem<SettingsPage>> = SettingsPage::ALL
+            .into_iter()
+            .map(|page| widgets::TabItem {
+                value: page,
+                label: page.title(),
+                icon: None,
+                tooltip: Some("Show this Settings page"),
+                count: None,
+            })
+            .collect();
+        widgets::tabs(ui, &mut page, &items);
+        state.page = page;
+    }
+    ui.separator();
 
-                    ui.add_space(style::SPACE_2);
-                    egui::CollapsingHeader::new("Keyboard shortcuts")
-                        .id_salt("settings-keys")
-                        .default_open(false)
-                        .open(if state.keys_open { Some(true) } else { None })
-                        .show(ui, |ui| {
+    egui::ScrollArea::vertical()
+        .id_salt("settings-tab-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if (searching || state.page == SettingsPage::Project)
+                && section(ui, &query, "Project", KEYS_PROJECT)
+            {
+                row(ui, &query, "Game folder", "The SpellForce installation every section reads", "game folder installation change", |ui| {
+                    let text = match view.install {
+                        Some(path) => path.display().to_string(),
+                        None => "No game folder yet".to_string(),
+                    };
                     ui.label(
-                        egui::RichText::new(
-                            "Every command and the key it answers to. Change waits for the key \
-                             you press; Esc cancels. The same map is the F1 overlay.",
-                        )
-                        .small()
-                        .color(EMBER_FORGE.mute),
+                        egui::RichText::new(text).color(if view.install_reads {
+                            EMBER_FORGE.text
+                        } else {
+                            EMBER_FORGE.warn
+                        }),
                     );
-                    for group in commands::Group::ALL {
-                        ui.add_space(style::SPACE_1);
-                        ui.label(
-                            egui::RichText::new(group.title().to_uppercase())
-                                .size(10.0)
-                                .color(EMBER_FORGE.mute),
-                        );
-                        for command in commands::of_group(group) {
-                            let chord = view
-                                .bindings
-                                .chord_text(command.id)
-                                .unwrap_or_else(|| "—".to_string());
-                            ui.horizontal(|ui| {
-                                let (rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(300.0, style::ROW),
-                                    egui::Sense::hover(),
-                                );
-                                let mut label_ui =
-                                    ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                                label_ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(command.label)
-                                            .color(EMBER_FORGE.text),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.label(
-                                    egui::RichText::new(chord)
-                                        .monospace()
-                                        .small()
-                                        .color(if view.bindings.is_rebound(command.id) {
-                                            EMBER_FORGE.accent
-                                        } else {
-                                            EMBER_FORGE.dim
-                                        }),
-                                );
-                                if widgets::button(
-                                    ui,
-                                    ButtonKind::Ghost,
-                                    None,
-                                    "Change",
-                                    true,
-                                    "Press the new key for this command (Esc cancels)",
-                                )
-                                .clicked()
-                                {
-                                    action = Some(Action::Rebind(command.id));
-                                }
-                                if widgets::button(
-                                    ui,
-                                    ButtonKind::Ghost,
-                                    None,
-                                    "Reset",
-                                    view.bindings.is_rebound(command.id),
-                                    if view.bindings.is_rebound(command.id) {
-                                        "Give this command its default key back"
-                                    } else {
-                                        "This command already has its default key"
-                                    },
-                                )
-                                .clicked()
-                                {
-                                    action = Some(Action::ResetKey(command.id));
-                                }
-                            });
-                        }
-                    }
-                    ui.add_space(style::SPACE_1);
                     if widgets::button(
                         ui,
-                        ButtonKind::Ghost,
-                        Some(Icon::Undo),
-                        "Reset all keys",
-                        !view.bindings.overrides().is_empty(),
-                        "Give every command its default key back",
+                        ButtonKind::Default,
+                        Some(Icon::Folder),
+                        "Change",
+                        true,
+                        "Choose the folder SpellForce is installed in",
                     )
                     .clicked()
                     {
-                        action = Some(Action::ResetKeys);
-                    }
-                        });
-
-                    section(ui, "Autosave");
-                    row(ui, "Snapshots", "A copy of the project and its text files in the mod's .autosave folder; never part of a package", |ui| {
-                        let mut enabled = settings.autosave.enabled;
-                        if widgets::toggle(ui, &mut enabled, "Write a snapshot while you work").changed() {
-                            settings.autosave.enabled = enabled;
-                            changed = true;
-                        }
-                        ui.label(egui::RichText::new(if enabled { "on" } else { "off" }).small().color(
-                            if enabled { EMBER_FORGE.ok } else { EMBER_FORGE.mute },
-                        ));
-                    });
-                    row(ui, "Every", "How often a snapshot is written", |ui| {
-                        let mut minutes = settings.autosave.minutes;
-                        let drag = ui.add(
-                            egui::DragValue::new(&mut minutes)
-                                .range(AUTOSAVE_MIN_MINUTES..=AUTOSAVE_MAX_MINUTES)
-                                .suffix(" min"),
-                        );
-                        if drag.changed() {
-                            settings.autosave.minutes = minutes;
-                            changed = true;
-                        }
-                        ui.label(egui::RichText::new("keep the last").small().color(EMBER_FORGE.mute));
-                        let mut keep = settings.autosave.keep;
-                        let drag = ui.add(
-                            egui::DragValue::new(&mut keep).range(1..=AUTOSAVE_MAX_KEEP),
-                        );
-                        if drag.changed() {
-                            settings.autosave.keep = keep;
-                            changed = true;
-                        }
-                    });
-                    row(ui, "Now", "", |ui| {
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Default,
-                            Some(Icon::Save),
-                            "Autosave now",
-                            view.project_dir.is_some(),
-                            if view.project_dir.is_some() {
-                                "Write a snapshot of the project and its text files now"
-                            } else {
-                                "Save the project first: a snapshot needs its folder"
-                            },
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::AutosaveNow);
-                        }
-                        let open_list = state.snapshots_open;
-                        let label = format!(
-                            "{} snapshot(s)",
-                            view.snapshots.len()
-                        );
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Ghost,
-                            Some(Icon::Clock),
-                            &label,
-                            !view.snapshots.is_empty(),
-                            if view.snapshots.is_empty() {
-                                "No snapshot yet: one is written while you work, or press Autosave now"
-                            } else {
-                                "Show the snapshots you can restore"
-                            },
-                        )
-                        .clicked()
-                        {
-                            state.snapshots_open = !open_list;
-                        }
-                    });
-                    if state.snapshots_open {
-                        snapshot_list(ui, view, &mut action);
-                    }
-                    if let Some(note) = view.note {
-                        ui.label(egui::RichText::new(note).small().color(EMBER_FORGE.dim));
-                    }
-
-                    section(ui, "Startup");
-                    row(ui, "Reopen", "Put you back where you left off: the project, its map and the camera", |ui| {
-                        let mut restore = settings.restore_session;
-                        if widgets::toggle(ui, &mut restore, "Reopen the last project and map at start").changed() {
-                            settings.restore_session = restore;
-                            changed = true;
-                        }
-                        ui.label(
-                            egui::RichText::new(if restore { "the last project, map and camera" } else { "the start page" })
-                                .small()
-                                .color(EMBER_FORGE.mute),
-                        );
-                    });
-                    row(ui, "Start page", "", |ui| {
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Ghost,
-                            Some(Icon::Home),
-                            "Show the start page",
-                            true,
-                            "Open the start page now: recent projects, templates and the game folder",
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::ShowStartPage);
-                        }
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Ghost,
-                            Some(Icon::Plus),
-                            "New project…",
-                            true,
-                            "Start a mod project with a name and a folder",
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::NewProject);
-                        }
-                    });
-
-                    section(ui, "Recent projects");
-                    if settings.recent.is_empty() {
-                        ui.label(
-                            egui::RichText::new("None yet: a project is listed here once it is opened or created.")
-                                .small()
-                                .color(EMBER_FORGE.mute),
-                        );
-                    } else {
-                        for entry in &settings.recent {
-                            let missing = !entry.path.is_file();
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(entry.name.as_str())
-                                        .color(if missing { EMBER_FORGE.mute } else { EMBER_FORGE.text }),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(entry.path.display().to_string())
-                                            .small()
-                                            .color(EMBER_FORGE.mute),
-                                    )
-                                    .truncate(),
-                                );
-                                if missing {
-                                    widgets::badge(ui, BadgeTone::Warn, "missing");
-                                }
-                            });
-                        }
-                        if widgets::button(
-                            ui,
-                            ButtonKind::Ghost,
-                            Some(Icon::Trash),
-                            "Clear the list",
-                            true,
-                            "Forget which projects you opened; the files stay where they are",
-                        )
-                        .clicked()
-                        {
-                            action = Some(Action::ClearRecent);
-                        }
-                    }
-
-                    ui.add_space(style::SPACE_2);
-                    ui.separator();
-                    match settings_file {
-                        Some(path) => {
-                            ui.label(
-                                egui::RichText::new(format!("Saved in {}", path.display()))
-                                    .small()
-                                    .color(EMBER_FORGE.mute),
-                            );
-                        }
-                        None => {
-                            ui.label(
-                                egui::RichText::new(
-                                    "This machine has no place for settings: they last for this run only.",
-                                )
-                                .small()
-                                .color(EMBER_FORGE.warn),
-                            );
-                        }
+                        action = Some(Action::ChooseGameFolder);
                     }
                 });
+                if let Some(install) = view.install {
+                    row(ui, &query, "Installation", "", "installation layout pak base", |ui| {
+                        ui.label(egui::RichText::new(install_kind(install)).small().color(EMBER_FORGE.dim));
+                        if view.install_reads {
+                            widgets::badge(ui, BadgeTone::Ok, "reads");
+                        } else {
+                            widgets::badge(ui, BadgeTone::Error, "no GameData.cff");
+                        }
+                    });
+                }
+                row(ui, &query, "Mod folder", "The folder of the open project; every edit is written there", "mod folder open project save as", |ui| {
+                    let (text, hint) = match view.project_dir {
+                        Some(dir) => (dir.display().to_string(), "The project's folder"),
+                        None => (
+                            "No project open".to_string(),
+                            "Save the project first: its folder is the mod",
+                        ),
+                    };
+                    ui.vertical(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(text).small())
+                                .truncate()
+                                .sense(egui::Sense::hover()),
+                        )
+                        .on_hover_text(hint);
+                        ui.horizontal(|ui| {
+                            if widgets::button(
+                                ui,
+                                ButtonKind::Ghost,
+                                Some(Icon::Folder),
+                                "Open project…",
+                                true,
+                                "Open a project you saved earlier",
+                            )
+                            .clicked()
+                            {
+                                action = Some(Action::OpenProject);
+                            }
+                            if widgets::button(
+                                ui,
+                                ButtonKind::Ghost,
+                                Some(Icon::Save),
+                                "Save as…",
+                                view.project_file.is_some(),
+                                if view.project_file.is_some() {
+                                    "Write the project under another name or folder"
+                                } else {
+                                    "Save the project once first"
+                                },
+                            )
+                            .clicked()
+                            {
+                                action = Some(Action::SaveAs);
+                            }
+                        });
+                    });
+                });
+            }
+
+            if (searching || state.page == SettingsPage::Editor)
+                && section(ui, &query, "Editor", KEYS_EDITOR)
+            {
+                row(ui, &query, "Interface scale", "Makes every control and text larger or smaller", "interface scale zoom reset 100%", |ui| {
+                    let mut percent = (settings.ui_scale * 100.0).round();
+                    let slider = ui.add(
+                        egui::Slider::new(&mut percent, (SCALE_MIN * 100.0)..=(SCALE_MAX * 100.0))
+                            .suffix(" %")
+                            .integer(),
+                    );
+                    if slider.changed() {
+                        settings.ui_scale = (percent / 100.0).clamp(SCALE_MIN, SCALE_MAX);
+                        changed = true;
+                    }
+                    if ui
+                        .small_button("Reset")
+                        .on_hover_text("Back to 100 %")
+                        .clicked()
+                        && (settings.ui_scale - 1.0).abs() > 1e-4
+                    {
+                        settings.ui_scale = 1.0;
+                        changed = true;
+                    }
+                });
+                row(ui, &query, "Language", "The language names, texts and quests are read in", "language text table english german", |ui| {
+                    let current = settings.language;
+                    egui::ComboBox::from_id_salt("settings-language")
+                        .selected_text(crate::ui::language_name(usize::from(current)))
+                        .show_ui(ui, |ui| {
+                            for language in 0..=4u8 {
+                                if ui
+                                    .selectable_label(
+                                        language == current,
+                                        crate::ui::language_name(usize::from(language)),
+                                    )
+                                    .clicked()
+                                    && language != current
+                                {
+                                    settings.language = language;
+                                    changed = true;
+                                }
+                            }
+                        });
+                    ui.label(
+                        egui::RichText::new("the text table's language")
+                            .small()
+                            .color(EMBER_FORGE.mute),
+                    );
+                });
+
+                let show_keys = !searching
+                    || query_matches(
+                        &query,
+                        "Keyboard shortcuts keys rebind reset shortcut",
+                    );
+                if show_keys {
+                    ui.add_space(style::SPACE_2);
+                    egui::CollapsingHeader::new("Keyboard shortcuts")
+                        .id_salt("settings-keys")
+                        .default_open(state.keys_open || searching)
+                        .open(if state.keys_open || searching {
+                            Some(true)
+                        } else {
+                            None
+                        })
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Every command and the key it answers to. Change waits for the key \
+                                     you press; Esc cancels. The same map is the F1 overlay.",
+                                )
+                                .small()
+                                .color(EMBER_FORGE.mute),
+                            );
+                            for group in commands::Group::ALL {
+                                let matches: Vec<&commands::Command> = commands::of_group(group)
+                                    .filter(|command| {
+                                        let chord = view
+                                            .bindings
+                                            .chord_text(command.id)
+                                            .unwrap_or_else(|| "—".to_string());
+                                        query_matches(
+                                            &query,
+                                            &format!(
+                                                "{} {} {} {} {}",
+                                                command.label,
+                                                command.id,
+                                                command.keywords,
+                                                group.title(),
+                                                chord
+                                            ),
+                                        )
+                                    })
+                                    .collect();
+                                if matches.is_empty() {
+                                    continue;
+                                }
+                                ui.add_space(style::SPACE_1);
+                                ui.label(
+                                    egui::RichText::new(group.title().to_uppercase())
+                                        .size(10.0)
+                                        .color(EMBER_FORGE.mute),
+                                );
+                                for command in matches {
+                                    let chord = view
+                                        .bindings
+                                        .chord_text(command.id)
+                                        .unwrap_or_else(|| "—".to_string());
+                                    ui.horizontal(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(300.0, style::ROW),
+                                            egui::Sense::hover(),
+                                        );
+                                        let mut label_ui =
+                                            ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                                        label_ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(command.label)
+                                                    .color(EMBER_FORGE.text),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(chord)
+                                                .monospace()
+                                                .small()
+                                                .color(if view.bindings.is_rebound(command.id) {
+                                                    EMBER_FORGE.accent
+                                                } else {
+                                                    EMBER_FORGE.dim
+                                                }),
+                                        );
+                                        if widgets::button(
+                                            ui,
+                                            ButtonKind::Ghost,
+                                            None,
+                                            "Change",
+                                            true,
+                                            "Press the new key for this command (Esc cancels)",
+                                        )
+                                        .clicked()
+                                        {
+                                            action = Some(Action::Rebind(command.id));
+                                        }
+                                        if widgets::button(
+                                            ui,
+                                            ButtonKind::Ghost,
+                                            None,
+                                            "Reset",
+                                            view.bindings.is_rebound(command.id),
+                                            if view.bindings.is_rebound(command.id) {
+                                                "Give this command its default key back"
+                                            } else {
+                                                "This command already has its default key"
+                                            },
+                                        )
+                                        .clicked()
+                                        {
+                                            action = Some(Action::ResetKey(command.id));
+                                        }
+                                    });
+                                }
+                            }
+                            ui.add_space(style::SPACE_1);
+                            if widgets::button(
+                                ui,
+                                ButtonKind::Ghost,
+                                Some(Icon::Undo),
+                                "Reset all keys",
+                                !view.bindings.overrides().is_empty(),
+                                "Give every command its default key back",
+                            )
+                            .clicked()
+                            {
+                                action = Some(Action::ResetKeys);
+                            }
+                        });
+                }
+            }
+
+            if (searching || state.page == SettingsPage::Autosave)
+                && section(ui, &query, "Autosave", KEYS_AUTOSAVE)
+            {
+                row(ui, &query, "Snapshots", "A copy of the project and its text files in the mod's .autosave folder; never part of a package", "snapshots autosave on off write snapshot", |ui| {
+                    let mut enabled = settings.autosave.enabled;
+                    if widgets::toggle(ui, &mut enabled, "Write a snapshot while you work").changed() {
+                        settings.autosave.enabled = enabled;
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new(if enabled { "on" } else { "off" }).small().color(
+                        if enabled { EMBER_FORGE.ok } else { EMBER_FORGE.mute },
+                    ));
+                });
+                row(ui, &query, "Every", "How often a snapshot is written", "every minutes keep last autosave interval", |ui| {
+                    let mut minutes = settings.autosave.minutes;
+                    let drag = ui.add(
+                        egui::DragValue::new(&mut minutes)
+                            .range(AUTOSAVE_MIN_MINUTES..=AUTOSAVE_MAX_MINUTES)
+                            .suffix(" min"),
+                    );
+                    if drag.changed() {
+                        settings.autosave.minutes = minutes;
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new("keep the last").small().color(EMBER_FORGE.mute));
+                    let mut keep = settings.autosave.keep;
+                    let drag = ui.add(
+                        egui::DragValue::new(&mut keep).range(1..=AUTOSAVE_MAX_KEEP),
+                    );
+                    if drag.changed() {
+                        settings.autosave.keep = keep;
+                        changed = true;
+                    }
+                });
+                row(ui, &query, "Now", "", "autosave now write snapshot restore snapshot list", |ui| {
+                    if widgets::button(
+                        ui,
+                        ButtonKind::Default,
+                        Some(Icon::Save),
+                        "Autosave now",
+                        view.project_dir.is_some(),
+                        if view.project_dir.is_some() {
+                            "Write a snapshot of the project and its text files now"
+                        } else {
+                            "Save the project first: a snapshot needs its folder"
+                        },
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::AutosaveNow);
+                    }
+                    let open_list = state.snapshots_open;
+                    let label = format!("{} snapshot{}",  view.snapshots.len(),  crate::ui::widgets::plural_suffix(view.snapshots.len()));
+                    if widgets::button(
+                        ui,
+                        ButtonKind::Ghost,
+                        Some(Icon::Clock),
+                        &label,
+                        !view.snapshots.is_empty(),
+                        if view.snapshots.is_empty() {
+                            "No snapshot yet: one is written while you work, or press Autosave now"
+                        } else {
+                            "Show the snapshots you can restore"
+                        },
+                    )
+                    .clicked()
+                    {
+                        state.snapshots_open = !open_list;
+                    }
+                });
+                if state.snapshots_open {
+                    snapshot_list(ui, view, &mut action);
+                }
+                if let Some(note) = view.note {
+                    ui.label(egui::RichText::new(note).small().color(EMBER_FORGE.dim));
+                }
+            }
+
+            if (searching || state.page == SettingsPage::Startup)
+                && section(ui, &query, "Startup", KEYS_STARTUP)
+            {
+                row(ui, &query, "Reopen", "Put you back where you left off: the project, its map and the camera", "reopen restore session startup last project map camera", |ui| {
+                    let mut restore = settings.restore_session;
+                    if widgets::toggle(ui, &mut restore, "Reopen the last project and map at start").changed() {
+                        settings.restore_session = restore;
+                        changed = true;
+                    }
+                    ui.label(
+                        egui::RichText::new(if restore { "the last project, map and camera" } else { "the start page" })
+                            .small()
+                            .color(EMBER_FORGE.mute),
+                    );
+                });
+                row(ui, &query, "Start page", "", "show start page new project recent templates", |ui| {
+                    if widgets::button(
+                        ui,
+                        ButtonKind::Ghost,
+                        Some(Icon::Home),
+                        "Show the start page",
+                        true,
+                        "Open the start page now: recent projects, templates and the game folder",
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::ShowStartPage);
+                    }
+                    if widgets::button(
+                        ui,
+                        ButtonKind::Ghost,
+                        Some(Icon::Plus),
+                        "New project…",
+                        true,
+                        "Start a mod project with a name and a folder",
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::NewProject);
+                    }
+                });
+            }
+
+            if (searching || state.page == SettingsPage::Recent)
+                && section(ui, &query, "Recent projects", KEYS_RECENT)
+            {
+                let entries: Vec<&RecentProject> = settings
+                    .recent
+                    .iter()
+                    .filter(|entry| {
+                        !searching
+                            || query_matches(
+                                &query,
+                                &format!(
+                                    "{} {} recent projects recent",
+                                    entry.name,
+                                    entry.path.display()
+                                ),
+                            )
+                    })
+                    .collect();
+                if entries.is_empty() {
+                    ui.label(
+                        egui::RichText::new(if searching && !settings.recent.is_empty() {
+                            "No recent project matches."
+                        } else {
+                            "None yet: a project is listed here once it is opened or created."
+                        })
+                        .small()
+                        .color(EMBER_FORGE.mute),
+                    );
+                } else {
+                    for entry in entries {
+                        let missing = !entry.path.is_file();
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(entry.name.as_str())
+                                    .color(if missing { EMBER_FORGE.mute } else { EMBER_FORGE.text }),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(entry.path.display().to_string())
+                                        .small()
+                                        .color(EMBER_FORGE.mute),
+                                )
+                                .truncate(),
+                            );
+                            if missing {
+                                widgets::badge(ui, BadgeTone::Warn, "missing");
+                            }
+                        });
+                    }
+                    if widgets::button(
+                        ui,
+                        ButtonKind::Ghost,
+                        Some(Icon::Trash),
+                        "Clear the list",
+                        true,
+                        "Forget which projects you opened; the files stay where they are",
+                    )
+                    .clicked()
+                    {
+                        action = Some(Action::ClearRecent);
+                    }
+                }
+            }
+
+            if !searching || query_matches(&query, KEYS_SAVED) {
+                ui.add_space(style::SPACE_2);
+                ui.separator();
+                match settings_file {
+                    Some(path) => {
+                        ui.label(
+                            egui::RichText::new(format!("Saved in {}", path.display()))
+                                .small()
+                                .color(EMBER_FORGE.mute),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            egui::RichText::new(
+                                "This machine has no place for settings: they last for this run only.",
+                            )
+                            .small()
+                            .color(EMBER_FORGE.warn),
+                        );
+                    }
+                }
+            }
         });
+
     response.action = action;
     response.changed = changed;
     response
 }
 
 /// The snapshot list under the autosave rows.
-fn snapshot_list(ui: &mut egui::Ui, view: &WindowView<'_>, action: &mut Option<Action>) {
+fn snapshot_list(ui: &mut egui::Ui, view: &TabView<'_>, action: &mut Option<Action>) {
     ui.add_space(style::SPACE_1);
     if view.snapshots.is_empty() {
         ui.label(
@@ -1228,9 +1405,10 @@ fn snapshot_list(ui: &mut egui::Ui, view: &WindowView<'_>, action: &mut Option<A
             ui.label(egui::RichText::new(stamp_label(snapshot.meta.created)).strong());
             ui.label(
                 egui::RichText::new(format!(
-                    "{} · {} file(s) · {}",
+                    "{} · {} file{} · {}",
                     when_label(snapshot.meta.created, now),
                     snapshot.meta.files,
+                    crate::ui::widgets::plural_suffix(snapshot.meta.files),
                     bytes_label(snapshot.meta.bytes)
                 ))
                 .small()
@@ -1274,15 +1452,31 @@ pub fn install_kind(folder: &Path) -> &'static str {
     }
 }
 
-/// A section caption and its divider.
-fn section(ui: &mut egui::Ui, title: &str) {
+/// A section caption and its divider, when the search query names this section. Returns whether
+/// the section is shown.
+fn section(ui: &mut egui::Ui, query: &str, title: &str, keywords: &str) -> bool {
+    if !query_matches(query, &format!("{title} {keywords}")) {
+        return false;
+    }
     ui.add_space(style::SPACE_3);
     ui.label(egui::RichText::new(title).strong().size(style::HEADING));
     ui.separator();
+    true
 }
 
 /// One labelled row: the label column, the value cell (the caller's widgets) and a hover.
-fn row(ui: &mut egui::Ui, label: &str, hint: &str, body: impl FnOnce(&mut egui::Ui)) {
+/// Rows the search query does not name are skipped, closure and all.
+fn row(
+    ui: &mut egui::Ui,
+    query: &str,
+    label: &str,
+    hint: &str,
+    keywords: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if !query_matches(query, &format!("{label} {hint} {keywords}")) {
+        return;
+    }
     ui.horizontal(|ui| {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(140.0, style::ROW), egui::Sense::hover());
@@ -1547,13 +1741,12 @@ mod tests {
     }
 
     #[test]
-    fn the_window_draws_and_asks_for_nothing_without_a_click() {
+    fn the_panel_draws_and_asks_for_nothing_without_a_click() {
         let ctx = egui::Context::default();
         let mut settings = EditorSettings::default();
-        let mut open = true;
-        let mut state = WindowState::default();
+        let mut state = TabState::default();
         let bindings = Bindings::new();
-        let view = WindowView {
+        let view = TabView {
             install: None,
             project_dir: None,
             project_file: None,
@@ -1563,38 +1756,61 @@ mod tests {
             bindings: &bindings,
         };
         let mut response = Response::default();
-        let mut out = ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 900.0),
-                )),
-                ..egui::RawInput::default()
-            },
-            |ctx| {
-                style::apply(ctx);
-                response = window(ctx, &mut open, &mut settings, None, &mut state, &view);
-            },
-        );
-        out.textures_delta.clear();
-        assert!(!out.shapes.is_empty());
-        // A second pass lays the window out from the sizes the first one settled.
-        let mut out = ctx.run_pass(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 900.0),
-                )),
-                ..egui::RawInput::default()
-            },
-            |ctx| {
-                style::apply(ctx);
-                response = window(ctx, &mut open, &mut settings, None, &mut state, &view);
-            },
-        );
-        out.textures_delta.clear();
-        assert!(!out.shapes.is_empty());
+        for page in SettingsPage::ALL {
+            state.page = page;
+            let mut out = ctx.run_pass(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 900.0),
+                    )),
+                    ..egui::RawInput::default()
+                },
+                |ctx| {
+                    style::apply(ctx);
+                    ctx.root_ui(|ui| {
+                        response = panel(ui, &mut settings, None, &mut state, &view);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert!(!out.shapes.is_empty(), "{} draws", page.title());
+        }
         assert_eq!(response.action, None);
         assert!(!response.changed);
+    }
+
+    #[test]
+    fn a_settings_page_round_trips_and_an_unknown_one_falls_back() {
+        for page in SettingsPage::ALL {
+            assert_eq!(SettingsPage::from_id(page.id()), Some(page));
+            assert_eq!(SettingsPage::from_id(page.title()), Some(page));
+        }
+        assert_eq!(SettingsPage::from_id("recent"), Some(SettingsPage::Recent));
+        assert_eq!(SettingsPage::from_id("nonsense"), None);
+        let settings = EditorSettings {
+            settings_page: "autosave".to_string(),
+            ..EditorSettings::default()
+        };
+        let dir = scratch("page");
+        let path = dir.join(SETTINGS_FILE);
+        settings.save_to(&path).expect("save");
+        let back = EditorSettings::load_from(&path);
+        assert_eq!(back.settings_page, "autosave");
+        let junk = EditorSettings {
+            settings_page: "nonsense".to_string(),
+            ..EditorSettings::default()
+        };
+        assert_eq!(junk.sanitised().settings_page, "project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_search_matches_words_case_insensitively() {
+        assert!(query_matches("", "anything"));
+        assert!(query_matches("language", "The LANGUAGE you read"));
+        assert!(query_matches("interface scale", "Interface scale slider"));
+        assert!(!query_matches("interface", "Autosave snapshots"));
+        assert!(!query_matches("scale zoom", "Interface scale"));
     }
 }

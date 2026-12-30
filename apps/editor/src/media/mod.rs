@@ -150,6 +150,12 @@ impl MediaState {
             eprintln!("editor: media: {name}: no file for this sound");
             return;
         };
+        self.play_bytes(name, bytes);
+    }
+
+    /// Start a sound from its own bytes (the pack page's entry payload, read and crc-verified
+    /// from the archive): decode on a thread, hand it to the device when it is ready.
+    pub fn play_bytes(&mut self, name: &str, bytes: Vec<u8>) {
         let format = self.voice.format();
         if !self.voice.has_device() {
             self.note = self.voice.note().map(str::to_string);
@@ -312,15 +318,23 @@ impl MediaState {
         }
     }
 
+    /// The sound library as the Assets hub's Browse page shows it when the kind is Sounds
+    /// (EDAUD-25): the search over the library's names, the groups and the play/stop list, the
+    /// shared player's bar under it. The window calls the same panel.
+    pub fn sounds_panel(&mut self, ui: &mut egui::Ui) {
+        self.sounds_page(ui);
+    }
+
+    /// The movie library, the same fold (EDAUD-25).
+    pub fn videos_panel(&mut self, ui: &mut egui::Ui) {
+        self.videos_page(ui);
+    }
+
     fn sounds_page(&mut self, ui: &mut egui::Ui) {
         let counts = self.library().map(Library::counts).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.label("Search");
-            ui.add(
-                crate::ui::widgets::line_edit(&mut self.search)
-                    .desired_width(220.0)
-                    .hint_text("part of a name, e.g. titan"),
-            );
+            crate::ui::widgets::search_field(ui, &mut self.search, "Part of a name, e.g. titan");
             let selected = self
                 .category
                 .map_or_else(|| "All groups".to_string(), |c| c.label().to_string());
@@ -346,7 +360,9 @@ impl MediaState {
                     .sounds
                     .iter()
                     .filter(|s| category.is_none_or(|c| s.category == c))
-                    .filter(|s| needle.is_empty() || s.name.contains(&needle))
+                    .filter(|s| {
+                        needle.is_empty() || crate::ui::widgets::search_matches(&needle, &s.name)
+                    })
                     .map(|s| (s.name.clone(), s.category))
                     .collect()
             })

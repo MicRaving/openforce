@@ -1,0 +1,27 @@
+# rain_farland175: rain over far land the fog has taken (RENDER-09-01). A drop there has the colour of
+# the fogged land behind it, so no bright specks stand on it; the near rain is as it was. The two
+# pictures of each view are the same second without and with the rain.
+set covers render
+set retired suite243, viewing only, its pictures cannot be compared: only expect line 22 held by farland_overcast173:29,40; captures have no golden reference so nothing else checked
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+clock 30
+view 700,40,600,700,40,200
+weather rain
+wait 26s
+expect weather contains "closing 1.00"
+capture far_rain
+view 700,40,600,700,0,560
+wait 2s
+capture near_rain

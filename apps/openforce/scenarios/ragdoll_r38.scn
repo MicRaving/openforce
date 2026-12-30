@@ -9,6 +9,8 @@
 #   3. the hero then walks back and forth across the corpses: they are nudged a little.
 #   4. a spell-sized blow (the damage fixture) on a fresh goblin throws it farther than a sword
 #      blow; a corpse by water or a cliff stays on dry, open ground.
+# owner-review: thrown corpses' hop, roll and coming to rest
+# no check: the header does not promise a count of corpses, and no probe reads a corpse's motion.
 set covers render
 set window 1280 720
 set windowmode borderless

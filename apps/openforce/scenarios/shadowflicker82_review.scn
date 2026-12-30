@@ -1,0 +1,71 @@
+# shadowflicker82_review (lane shadowflicker82; owner 2026-12-14, Extreme lighting: "shadows
+# gradually updating and rippling over the screen, particularly visible for larger entities
+# (e.g. farmhouses), and flickering for moving foliage (e.g. bushes)"). For the eye, live:
+# borderless at the monitor's resolution, a live clock, the sun running from noon at the
+# game's pace, ending with `handover`.
+#   01  Greyfell's cattle farm still for 30 s at Lighting Extreme: the farmhouse's shadow on
+#       the grass and the bushes' shadows should stand still apart from the sun's own glide
+#       and the bushes' sway - no crawl, no ripple, no flicker;
+#   02  a slow pan west across the farmyard (to the farmhouse) for 30 s: the shadows stay put under the pan.
+# Run it with `--realtime` (a review), or the lane exe:
+#   target\openforce-shadowflicker82.exe --scenario shadowflicker82_review --realtime
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set hour 12
+set speed 4
+set timeout 1200
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup building 6 170 292 complete for 2
+key space
+wait 3s
+
+view 228.0,32.0,424.0,246.0,16.0,398.0
+hour 12 run
+wait 2s
+capture still_start
+wait 28s
+capture still_end
+
+view 227.4,32.0,424.0,245.4,16.0,398.0
+wait 2s
+view 226.8,32.0,424.0,244.8,16.0,398.0
+wait 2s
+view 226.2,32.0,424.0,244.2,16.0,398.0
+wait 2s
+view 225.6,32.0,424.0,243.6,16.0,398.0
+wait 2s
+view 225.0,32.0,424.0,243.0,16.0,398.0
+wait 2s
+view 224.4,32.0,424.0,242.4,16.0,398.0
+wait 2s
+view 223.8,32.0,424.0,241.8,16.0,398.0
+wait 2s
+view 223.2,32.0,424.0,241.2,16.0,398.0
+wait 2s
+view 222.6,32.0,424.0,240.6,16.0,398.0
+wait 2s
+view 222.0,32.0,424.0,240.0,16.0,398.0
+wait 2s
+view 221.4,32.0,424.0,239.4,16.0,398.0
+wait 2s
+view 220.8,32.0,424.0,238.8,16.0,398.0
+wait 2s
+view 220.2,32.0,424.0,238.2,16.0,398.0
+wait 2s
+view 219.6,32.0,424.0,237.6,16.0,398.0
+wait 2s
+view 219.0,32.0,424.0,237.0,16.0,398.0
+wait 2s
+capture pan_end
+handover

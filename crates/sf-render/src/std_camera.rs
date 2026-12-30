@@ -76,15 +76,16 @@ pub fn to_render(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, p.y)
 }
 
-/// Wrap an angle into `(-pi, pi]`.
+/// Wrap an angle into `[-pi, pi)`, as the engine's angle object does (0x005E6CB0): a value at
+/// or above pi loses 2*pi, one below -pi gains it, so +pi becomes -pi and -pi stays -pi.
 pub fn wrap_angle(a: f32) -> f32 {
     if !a.is_finite() {
         return 0.0;
     }
     let mut a = a % (2.0 * PI);
-    if a > PI {
+    if a >= PI {
         a -= 2.0 * PI;
-    } else if a <= -PI {
+    } else if a < -PI {
         a += 2.0 * PI;
     }
     a
@@ -280,9 +281,31 @@ pub struct View {
     pub forward: Vec3,
     pub right: Vec3,
     pub up: Vec3,
+    /// The scripted cutscene camera's `SetViewAngles(fx, fy)` lens (0x007E9CC0, CAM-01-08), when
+    /// the program set one: it replaces the standard camera's field of view for this view.
+    pub view_angles: Option<(f32, f32)>,
 }
 
 impl View {
+    /// The horizontal half-tangent this view projects with: the standard camera's viewport fov,
+    /// or the cutscene lens's own angle.
+    fn tan_half_h(&self, width: u32, height: u32) -> f32 {
+        match self.view_angles {
+            // The engine's frustum is `tan(fx/2)` wide and `tan(fy/2)/aspect` tall (0x007E9CC0).
+            // A camera has one field of view; the vertical is the one applied (every shipped
+            // program sets the pair equal), so the horizontal follows the window aspect.
+            Some((_, fy)) => {
+                let tan = (fy * 0.5).tan();
+                if tan.is_finite() && tan > 1.0e-4 {
+                    tan
+                } else {
+                    (horizontal_fov(width, height) * 0.5).tan()
+                }
+            }
+            None => (horizontal_fov(width, height) * 0.5).tan(),
+        }
+    }
+
     /// The renderer camera for this view at a viewport size.
     pub fn render_camera(&self, width: u32, height: u32) -> Camera {
         let aspect = if height > 0 {
@@ -290,7 +313,7 @@ impl View {
         } else {
             4.0 / 3.0
         };
-        let tan_half_h = (horizontal_fov(width, height) * 0.5).tan();
+        let tan_half_h = self.tan_half_h(width, height);
         let fov_y = 2.0 * (tan_half_h / aspect.max(1e-3)).atan();
         let eye = to_render(self.eye);
         let mut camera = Camera::look_at(eye, eye + to_render(self.forward), to_render(self.up))
@@ -308,11 +331,23 @@ impl View {
         if depth <= 1e-4 {
             return None;
         }
-        let tan_h = (horizontal_fov(width, height) * 0.5).tan();
+        let tan_h = self.tan_half_h(width, height);
         let tan_v = tan_h / (w / h);
         let nx = d.dot(self.right) / (depth * tan_h);
         let ny = d.dot(self.up) / (depth * tan_v);
         Some(((nx + 1.0) * 0.5 * w, (1.0 - ny) * 0.5 * h))
+    }
+
+    /// The half tangents of this view's frustum at a viewport size, `(horizontal, vertical)`,
+    /// the pair [`View::project`] maps a point with: `|x| <= depth * tan_h`, `|y| <= depth * tan_v`.
+    pub fn half_tangents(&self, width: u32, height: u32) -> (f32, f32) {
+        let tan_h = self.tan_half_h(width, height);
+        let aspect = if height > 0 {
+            width as f32 / height as f32
+        } else {
+            4.0 / 3.0
+        };
+        (tan_h, tan_h / aspect.max(1e-3))
     }
 
     /// The world-space ray through a pixel (top-left origin): origin and unit direction.
@@ -320,7 +355,7 @@ impl View {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let nx = 2.0 * px / w - 1.0;
         let ny = 1.0 - 2.0 * py / h;
-        let tan_h = (horizontal_fov(width, height) * 0.5).tan();
+        let tan_h = self.tan_half_h(width, height);
         let tan_v = tan_h / (w / h);
         let dir = self.forward + self.right.scale(nx * tan_h) + self.up.scale(ny * tan_v);
         (self.eye, dir.normalize_or(self.forward))
@@ -494,6 +529,24 @@ impl StdCamera {
         self.distance = step_distance(self.step);
         self.pitch = step_pitch(self.step);
         self.rotating = false;
+    }
+
+    /// The dialog camera gives the view back (DIALOG-01-09: 0x007E9E00, 0x007E9770). The mode it
+    /// interrupted is activated afresh and then reads its own state back, which holds no current
+    /// distance or pitch. The standard mode's activation (0x007E3340) copies them from step 0 when
+    /// the dialog's view ray meets the ground and from step 3 when it does not, so the view then
+    /// eases to the player's own step (trace T-001: from 70 degrees down back to 42, in about ten
+    /// ticks). The third-person mode starts at its table's pitch and eases to the saved one.
+    pub fn return_from_dialog(&mut self, grid: &HeightGrid, eye: Vec3, forward: Vec3) {
+        if self.third_person {
+            self.restore_third_person(self.yaw, self.look_pitch);
+            return;
+        }
+        let to_grid = |v: Vec3| Vec3::new(v.x / CELL_SIZE, v.y / CELL_SIZE, v.z / HEIGHT_UNIT);
+        let hit = ray_vs_heightfield(grid, to_grid(eye), to_grid(forward), 0.0).is_some();
+        let entry = if hit { 0 } else { STEP_COUNT - 1 };
+        self.distance = step_distance(entry);
+        self.pitch = step_pitch(entry);
     }
 
     /// The third-person view a save records (mode 2, CAM-01-10, CAM-01-14): its one zoom step (the
@@ -739,6 +792,7 @@ impl StdCamera {
             forward,
             right,
             up,
+            view_angles: None,
         }
     }
 
@@ -819,6 +873,7 @@ impl StdCamera {
             forward,
             right,
             up,
+            view_angles: None,
         }
     }
 }
@@ -1166,6 +1221,62 @@ mod tests {
     }
 
     #[test]
+    fn the_view_after_a_dialog_eases_from_the_entry_step_to_the_players_own() {
+        let mut cam = StdCamera::at_cell(20, 20);
+        cam.yaw = 0.5;
+        cam.step = 1;
+        let grid = HeightGrid::flat(64, 0);
+        let eye = Vec3::new(20.0, 20.0, 5.0);
+        // The dialog's eye looks at the ground: step 0. It looks over it: step 3.
+        cam.return_from_dialog(&grid, eye, Vec3::new(1.0, 0.0, -1.0));
+        assert_eq!((cam.distance, cam.pitch), (step_distance(0), step_pitch(0)));
+        cam.return_from_dialog(&grid, eye, Vec3::new(1.0, 0.0, 0.1));
+        assert_eq!((cam.distance, cam.pitch), (step_distance(3), step_pitch(3)));
+        assert_eq!(
+            (cam.yaw, cam.step),
+            (0.5, 1),
+            "the player's own view is kept"
+        );
+        cam.update(0.1);
+        assert!(cam.pitch > step_pitch(3) && cam.pitch < step_pitch(1));
+        cam.update(100.0);
+        assert!((cam.distance - step_distance(1)).abs() < 0.1);
+    }
+
+    /// Trace T-001: the Captain's dialog ends at tick 3845 with the standard mode at step 2. Its
+    /// first samples look 64.5, 58.2 and 53.7 degrees down on the way from step 3's 70 to 42.
+    #[test]
+    fn the_captains_dialog_returns_through_step_three() {
+        let Some(grid) = greyfell_grid() else {
+            eprintln!("skipped: no SPELLFORCE_CORPUS");
+            return;
+        };
+        let mut cam = StdCamera::at_cell(66, 154);
+        assert_eq!(cam.step, 2);
+        cam.return_from_dialog(
+            &grid,
+            Vec3::new(90.618, 216.716, 32.096),
+            Vec3::new(0.6519, -0.7565, -0.0522),
+        );
+        assert!((cam.pitch.to_degrees() + 70.0).abs() < 1e-3);
+        // The switch falls inside the first tick; the later samples shrink by 0.72 a tick, i.e.
+        // 0.117 s of the 0.3 s ease.
+        for (dt, traced) in [
+            (0.073, -0.9027f32),
+            (0.117, -0.8503),
+            (0.117, -0.8062),
+            (0.117, -0.7714),
+        ] {
+            cam.update(dt);
+            assert!(
+                (cam.pitch.sin() - traced).abs() < 0.002,
+                "{}",
+                cam.pitch.sin()
+            );
+        }
+    }
+
+    #[test]
     fn a_saved_standard_view_restores_the_target_yaw_and_step_at_once() {
         let mut cam = StdCamera::at_cell(0, 0);
         let (target, yaw, roll, step) = cam.standard_save();
@@ -1193,6 +1304,24 @@ mod tests {
         // The yaw is wrapped as the engine's angle setter does (0x005E6CB0).
         cam.restore_standard([0.0, 0.0], 4.0, 0);
         assert!((cam.yaw - (4.0 - std::f32::consts::TAU)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn an_angle_wraps_into_minus_pi_inclusive_pi_exclusive() {
+        use std::f32::consts::{PI, TAU};
+        // The engine's angle setter (0x005E6CB0): +pi becomes -pi, -pi stays -pi.
+        assert_eq!(wrap_angle(PI), -PI);
+        assert_eq!(wrap_angle(-PI), -PI);
+        assert!((wrap_angle(0.5) - 0.5).abs() < 1e-6);
+        assert!((wrap_angle(TAU + 0.5) - 0.5).abs() < 1e-5);
+        // A value just under pi stays positive; one just over flips to the negative side.
+        assert!(wrap_angle(PI - 1e-4) > 0.0);
+        assert!(wrap_angle(PI + 1e-4) < 0.0);
+        // Every result lies in [-pi, pi), also after whole turns.
+        for a in [3.0 * PI, -3.0 * PI, 100.0, -100.0, TAU, -TAU] {
+            let w = wrap_angle(a);
+            assert!((-PI..PI).contains(&w), "{a} -> {w}");
+        }
     }
 
     #[test]
@@ -1923,6 +2052,54 @@ mod tests {
         assert!(view
             .project(view.eye - view.forward.scale(5.0), 800, 600)
             .is_none());
+    }
+
+    /// `SetViewAngles(fx, fy)` (0x007E9CC0, CAM-01-08): the scripted lens replaces the standard
+    /// viewport fov. The engine's frustum is `tan(fx/2)` wide and `tan(fy/2)/aspect` tall; our
+    /// camera has one field of view, the vertical, so the horizontal comes out as `fy`.
+    #[test]
+    fn a_cutscene_lens_replaces_the_standard_field_of_view() {
+        let view = |angles| View {
+            eye: Vec3::ZERO,
+            forward: Vec3::new(0.0, 1.0, 0.0),
+            right: Vec3::new(1.0, 0.0, 0.0),
+            up: Vec3::new(0.0, 0.0, 1.0),
+            view_angles: angles,
+        };
+        let standard = view(None).render_camera(1280, 720);
+        let tan_h = (horizontal_fov(1280, 720) * 0.5).tan();
+        let expected = 2.0 * (tan_h / (1280.0 / 720.0)).atan().to_degrees();
+        assert!((standard.fov_y_degrees - expected).abs() < 1e-3);
+        // The script's usual pair: the horizontal angle is the same at every window shape, the
+        // vertical is it divided by the aspect.
+        for (w, h) in [(1024u32, 768u32), (1280, 720), (2560, 1080)] {
+            let camera = view(Some((0.8, 0.8))).render_camera(w, h);
+            let aspect = w as f32 / h as f32;
+            let tan_v = (camera.fov_y_degrees.to_radians() * 0.5).tan();
+            assert!(
+                (tan_v * aspect - 0.4f32.tan()).abs() < 1e-4,
+                "{w}x{h}: horizontal half-tangent {} != {}",
+                tan_v * aspect,
+                0.4f32.tan()
+            );
+            assert!(camera.validate().is_ok());
+        }
+        // At 4:3 the default lens IS the standard camera (its fov formula is 0.8 there).
+        let standard = view(None).render_camera(1024, 768);
+        let lens = view(Some((0.8, 0.8))).render_camera(1024, 768);
+        assert!((standard.fov_y_degrees - lens.fov_y_degrees).abs() < 0.05);
+        // A lens of no angle (a program that passed nothing) keeps the standard view.
+        let bad = view(Some((0.8, 0.0))).render_camera(1280, 720);
+        assert!(
+            (bad.fov_y_degrees - view(None).render_camera(1280, 720).fov_y_degrees).abs() < 1e-3
+        );
+        // Picking follows the same lens: the centre ray of the projected point returns it.
+        let lens = view(Some((0.6, 0.6)));
+        let point = Vec3::new(0.0, 10.0, 3.0);
+        let (px, py) = lens.project(point, 800, 600).unwrap();
+        let (origin, dir) = lens.pick_ray(px, py, 800, 600);
+        let t = (point - origin).dot(dir);
+        assert!((origin + dir.scale(t) - point).length() < 1e-2);
     }
 
     /// The live check of CAM-01-05 on a real map: the probe height, the eye's rounded base, the

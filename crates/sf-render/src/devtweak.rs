@@ -51,13 +51,13 @@ pub fn set_bc7_alpha_floor(on: bool) {
     BC7_FLOOR.store(on, Ordering::Relaxed);
 }
 
-/// The normal-map look (ours, `RENDER-01-R26-visnorm31-2`; owner decision 2026-12-06): Off / Low /
+/// The normal-map look (ours, `RENDER-01-90`; owner decision 2026-12-06): Off / Low /
 /// Medium / High with relief strengths 0.4 / 1.0 / 1.5. The maps are generated once at their own
 /// strength (4.0 on the slope, `RENDER-01-R36-relief56-1`) and the level scales
 /// `Material::normal_strength` as the material's uniform is made - no map is regenerated for a
 /// level. Medium is the level a player gets when they turn the look on (`from_name("on")`).
 /// SF1's shipped second texture stage is not a normal map
-/// (`RENDER-01-R26-visnorm31-1`), so there is no "shipped" level.
+/// (`RENDER-01-89`), so there is no "shipped" level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NormalMaps {
     /// The SF1 look (the default).
@@ -291,8 +291,20 @@ pub fn last_applied_scales() -> (f32, f32) {
     (load(&LAST_KEY), load(&LAST_AMBIENT))
 }
 
-/// Apply the light scales to a frame's light.
+/// Apply the light scales to a frame's light and record what the probe reports.
 pub fn tweak_light(light: &mut SceneLight) {
+    let (key, ambient) = apply_light_scales(light);
+    LAST_KEY.store(key.to_bits(), Ordering::Relaxed);
+    LAST_AMBIENT.store(ambient.to_bits(), Ordering::Relaxed);
+}
+
+/// Scale a light without recording scales as the frame's: for reference lights (the fog
+/// veil's calibrated day) which must not overwrite the probe's last frame.
+pub fn tweak_light_reference(light: &mut SceneLight) {
+    let _ = apply_light_scales(light);
+}
+
+fn apply_light_scales(light: &mut SceneLight) -> (f32, f32) {
     let (sun, moon, _) = light_scales();
     // The night's scales come in over the dusk ramp and go over the dawn's (the night dimmer's
     // own 10-degree ramps, `lighting::night_gain_at`), so the night defaults do not pop
@@ -301,25 +313,23 @@ pub fn tweak_light(light: &mut SceneLight) {
     let mix = |day: f32, night: f32| day + (night - day) * share;
     let ambient = mix(ambient_scale(false), ambient_scale(true));
     let key = mix(sun, moon);
-    LAST_KEY.store(key.to_bits(), Ordering::Relaxed);
-    LAST_AMBIENT.store(ambient.to_bits(), Ordering::Relaxed);
     // The lab's sky row scales the sky's own light on top of the sun and moon rows.
     let sky = lab(Lab::Sky);
-    if sun == 1.0 && moon == 1.0 && ambient == 1.0 && sky == 1.0 {
-        return;
+    if sun != 1.0 || moon != 1.0 || ambient != 1.0 || sky != 1.0 {
+        let (sun_sky, moon_sky) = (sun * sky, moon * sky);
+        let scale = |c: &mut [f32; 3], k: f32| c.iter_mut().for_each(|v| *v *= k);
+        scale(&mut light.directed, key);
+        scale(&mut light.map_sun, key);
+        scale(&mut light.ambient, ambient);
+        scale(&mut light.map_sky, ambient);
+        scale(&mut light.sky_sun, sun_sky);
+        scale(&mut light.sky_moon, moon_sky);
+        scale(&mut light.cloud_sun, sun_sky);
+        scale(&mut light.cloud_moon, moon_sky);
+        light.sun_colour[3] = (light.sun_colour[3] * sun).min(1.0);
+        light.star = (light.star * moon).min(1.0);
     }
-    let (sun_sky, moon_sky) = (sun * sky, moon * sky);
-    let scale = |c: &mut [f32; 3], k: f32| c.iter_mut().for_each(|v| *v *= k);
-    scale(&mut light.directed, key);
-    scale(&mut light.map_sun, key);
-    scale(&mut light.ambient, ambient);
-    scale(&mut light.map_sky, ambient);
-    scale(&mut light.sky_sun, sun_sky);
-    scale(&mut light.sky_moon, moon_sky);
-    scale(&mut light.cloud_sun, sun_sky);
-    scale(&mut light.cloud_moon, moon_sky);
-    light.sun_colour[3] = (light.sun_colour[3] * sun).min(1.0);
-    light.star = (light.star * moon).min(1.0);
+    (key, ambient)
 }
 
 /// The dev menu's weather kind (RENDER-03-18: the top priority, over a script's force and the
@@ -392,6 +402,22 @@ mod default_tests {
         light.angle = None;
         light.night = true;
         assert_eq!(super::night_share(&light), 1.0);
+    }
+
+    /// A reference light (the fog veil's calibrated day) scales by the current rows without
+    /// replacing the frame's recorded key/ambient scales (`render.light_scales`).
+    #[test]
+    fn a_reference_light_does_not_overwrite_the_last_frame_scales() {
+        let _gpu = crate::capture::gpu_lock();
+        let (mut frame, _) = crate::lighting::SceneLight::at_day_fraction(23.0 / 24.0);
+        super::tweak_light(&mut frame);
+        let before = super::last_applied_scales();
+        let (mut reference, _) = crate::lighting::SceneLight::at_day_fraction(10.0 / 24.0);
+        super::tweak_light_reference(&mut reference);
+        assert_eq!(super::last_applied_scales(), before);
+        // The reference light still took the scales (the ambient default is not 1.0).
+        let (plain, _) = crate::lighting::SceneLight::at_day_fraction(10.0 / 24.0);
+        assert!((reference.ambient[0] - plain.ambient[0] * super::DEFAULT_AMBIENT).abs() < 1e-5);
     }
 
     #[test]

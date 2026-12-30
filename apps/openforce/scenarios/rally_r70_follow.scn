@@ -1,8 +1,9 @@
 # rally_r70_follow (r70 rally-r70; owner-requested, beyond the original, docs/PARITY.md): the rally
 # flag on a unit (idea from the RallyFollow mod). The original's rally point is a cell and only a
 # monument has one (RTS-01-42). The rally click on one of
-# the player's own units puts the monument's flag on that unit: the exit cell follows it, and a
-# produced worker walks to wherever the unit stands. A click on the ground is a
+# the player's own units puts the monument's flag on that unit: the exit cell follows it (only
+# army units and heroes walk to that exit/rally cell; a finished worker always walks to the
+# monument's front, RTS-01-05, 0x006BEC60 -> 0x00699E20). A click on the ground is a
 # plain rally point on the ground (the base rule).
 set covers rts,ui
 set window 1280 720
@@ -26,7 +27,8 @@ wait_until rts.claimed >= 1 within 240s
 expect rts.exit.0 == 188
 expect rts.exit.1 == 287
 
-# The flag on a unit is always on (no setting).
+# The rally flag on a unit is always on since 2026-11-25 (no setting, RTS-01-45). DropPoint, the
+# other r70 option (RTS-01-46, display only), starts on by default.
 expect settings_game.drop_point == true
 
 # An own unit stands apart from the default exit.
@@ -56,7 +58,10 @@ print figure.$u.cell
 expect rts.exit.0 >= 201
 capture unit_walked
 
-# A worker comes out and walks to the unit, not to the default exit (188, 287).
+# A worker comes out and walks to the monument's front (188, 287), not to the rally flag on
+# the unit: the finished worker's release always uses the fixed front cell (RTS-01-05, 0x006BEC60
+# -> 0x00699E20, whatever the rally point and its sector; only army units and heroes take the
+# exit/rally cell, RTS-01-42). The exit still follows the unit (printed above).
 click monument
 wait 3f
 click rts QueueWorker
@@ -64,6 +69,8 @@ wait_until rts.workers >= 1 within 60s
 wait 5s
 let w = nearest worker
 print figure.$w.cell
-expect figure.$w.cell.0 >= 197
-expect figure.$w.cell.1 >= 291
+expect rts.exit.0 >= 201
+expect rts.exit.1 >= 294
+expect figure.$w.cell.0 == 188
+expect figure.$w.cell.1 == 287
 capture worker_at_unit

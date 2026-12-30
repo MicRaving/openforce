@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The normal-map row of the options dialog (ours, `RENDER-01-R26-visnorm31-2`; owner decision
+//! The normal-map row of the options dialog (ours, `RENDER-01-90`; owner decision
 //! 2026-12-06): the relief the generated normal maps give the building textures, Off / Low /
 //! Medium / High (strength 0.6 / 1.0 / 1.5). **Off by default**; a drawing choice only. The map's
 //! art reads it as the scene is built, so a change lands on the next map.

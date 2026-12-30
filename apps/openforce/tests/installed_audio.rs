@@ -160,8 +160,8 @@ fn probe_installed_pack() {
         .expect("speech");
     let speech = run(&mut sound, 1.0);
     eprintln!("speech: rms {speech:.5}");
-    // Ambience: the grass wind loop.
-    let env = sound.play_wind_loop("grass");
+    // Ambience: the grass wind.
+    let env = sound.play_env_one_shot("atmo_grass_loop_wind", 1.0, 0.0);
     let amb = run(&mut sound, 1.0);
     eprintln!("ambience {env:?}: rms {amb:.5}");
     // Music: as `set_game_music` starts it.

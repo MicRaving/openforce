@@ -1,6 +1,8 @@
 # meshhd_r59_review_fam_off: live review of the per-family HD models (lane meshhd-r59), hdmodels off. Part 1: the hero from behind between conifer trunks (figure smoothing, round trunks and branches), then a rock and a stone well base (rocks not blobby, straight stone stays straight); 20 s each.
 # Borderless at the monitor's resolution; the preamble and the station order are the captured ones (the camera depends on them), only the holds are longer.
 # Needs OPENFORCE_GAMEDATA with models_hd. Review scenario: no golden references.
+# owner-review: smoothness of hero, trunks, rock and well base with HD models off
+# no check: the reference half of an HD on/off pair; smoothness is judged against the other.
 set covers render
 set windowmode borderless
 set hdmodels off

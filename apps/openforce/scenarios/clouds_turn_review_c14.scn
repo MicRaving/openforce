@@ -6,6 +6,7 @@
 # sky beside the trees and the pillars during a turn: before the fix the deck was drawn for the
 # previous frame's camera and cut by its depth, so straight cloud-free bands trailed every
 # silhouette; now the deck stays whole and moves with the view.
+# owner-review: no cloud-free bands trail the silhouettes while the view turns
 set covers render
 set windowmode borderless
 set autostart on
@@ -29,8 +30,12 @@ wheel 1
 wait 200ms
 wheel 1
 wait 1s
+# expect: the sky does not fill the frame top outside the close-up; source: header (third-person close-up)
+expect camera.third_person == true
 weather overcast
 wait 22s
+# expect: the deck is not dense; source: header (overcast)
+expect weather contains kind overcast
 capture review_still
 
 keydown q
@@ -56,6 +61,8 @@ wait 22s
 
 weather storm
 wait 10s
+# expect: the storm deck is not the one judged; source: header step (storm)
+expect weather contains kind storm
 keydown e
 wait 6s
 keyup e

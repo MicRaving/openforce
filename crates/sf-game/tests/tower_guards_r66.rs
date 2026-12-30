@@ -168,3 +168,67 @@ fn the_tower_crews_stay_on_their_towers_while_they_shoot() {
     }
     assert!(shot >= 1, "a crew shot at a wolf in reach");
 }
+
+/// 0x006D9290 and the retail saves: an own tower's shooter takes the level of its player's
+/// avatar figure when the tower is finished; life, mana, weapon and armour follow that level.
+/// Without an avatar figure the creature row's level stands, and a stored crew keeps its level
+/// when the avatar rises later.
+#[test]
+fn an_own_tower_crew_takes_the_avatars_level_when_the_tower_is_finished() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let units = world.units.clone().unwrap();
+    let row_level = units.unit(833).unwrap().level;
+    assert_eq!(row_level, 10);
+    let stock = world.rts.stocks.get_mut(1);
+    for g in 0..8u8 {
+        stock.add(sf_game::rts::goods::side_of_race(1), g, 100_000);
+    }
+    // No avatar figure yet: the creature row's level.
+    let first = world
+        .place_building(1, 13, sf_game::Cell::new(180, 286), 0, &[])
+        .unwrap();
+    world.complete_building(first);
+    let crew1 = world.tower_crew(first).expect("the first tower's crew");
+    let f1 = world.figure(crew1).unwrap();
+    assert_eq!(f1.level, row_level);
+    let life_row = f1.stats.life.base;
+    let melee_row = f1.melee.max_damage;
+    // An avatar figure at level 30: the next tower's crew is made at that level.
+    let avatar = world
+        .spawn_figure(0, sf_game::Cell::new(170, 280), 1)
+        .expect("the avatar's slot");
+    {
+        let av = world.figure_mut(avatar).unwrap();
+        av.level = 30;
+        av.job.task = sf_game::figure::KIND_AVATAR;
+    }
+    // The next free site beside the first one.
+    let second = (184..204)
+        .find_map(|x| {
+            world
+                .place_building(1, 13, sf_game::Cell::new(x, 286), 0, &[])
+                .ok()
+        })
+        .expect("a second site");
+    world.complete_building(second);
+    let crew2 = world.tower_crew(second).expect("the second tower's crew");
+    let f2 = world.figure(crew2).unwrap();
+    assert_eq!(f2.level, 30);
+    let expected = units
+        .build_figure_at_level(833, 30, sf_game::Cell::new(180, 286), 1, 0)
+        .unwrap();
+    assert_eq!(f2.stats.life.base, expected.stats.life.base);
+    assert_eq!(f2.stats.mana.base, expected.stats.mana.base);
+    assert_eq!(f2.melee.max_damage, expected.melee.max_damage);
+    assert!(f2.stats.life.base > life_row);
+    assert!(f2.melee.max_damage > melee_row);
+    // The earlier crew keeps the row's level; the new one keeps 30 when the avatar rises.
+    assert_eq!(world.figure(crew1).unwrap().level, row_level);
+    world.figure_mut(avatar).unwrap().level = 40;
+    world.step(&mut GridPlanner);
+    assert_eq!(world.figure(crew2).unwrap().level, 30);
+    assert_eq!(world.figure(crew1).unwrap().level, row_level);
+}

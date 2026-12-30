@@ -165,10 +165,14 @@ impl RepairLog<'_> {
         cpu: bool,
     ) {
         match result {
-            Ok((after, path, entry)) => {
-                self.manifest
-                    .entries
-                    .insert(format!("hd:{}", target.stem), entry);
+            Ok((after, path, mut entry)) => {
+                // The repair keeps the entry's origin (own/hrt/set): the new entry comes from the
+                // converter with an empty origin, which would drop a combined pack's provenance.
+                let key = format!("hd:{}", target.stem);
+                if let Some(origin) = self.manifest.entries.get(&key).map(|e| e.origin.clone()) {
+                    entry.origin = origin;
+                }
+                self.manifest.entries.insert(key, entry);
                 mark_entry(self.manifest, target, id, after);
                 self.repaired += 1;
                 if cpu {

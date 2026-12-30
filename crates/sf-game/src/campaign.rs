@@ -7,9 +7,10 @@
 //! table 2053 (`portals`) and table 2052 (`platforms`) and builds the next map
 //! (CAMPAIGN-01-03/-18).
 //!
-//! The player's bind points are the entry list of `DB` chunk `0x815` v4 (CAMPAIGN-01-13): the last
-//! entry is the active one, the avatar comes back there after death (CAMPAIGN-01-16), and a claimed
-//! bindstone appends one (CAMPAIGN-01-15).
+//! The player's bind points are the entry list of `DB` chunk `0x815` v4 (CAMPAIGN-01-13). The
+//! active one is a field of its own (the player record's `+0x5D`): the avatar comes back there after
+//! death (CAMPAIGN-01-16). The Bind button of a bindstone appends an entry and makes it active; the
+//! claim of a monument does neither (CAMPAIGN-01-15).
 //!
 //! The player's own state — the avatar figure, the purse and backpack, experience and ability
 //! slots, the rune board and the memorised spells, the bind points — is the player database
@@ -71,8 +72,12 @@ pub const PORTAL_RING_CELLS: f32 = 4.0 / 1.4;
 /// The effect a local teleport plays on the avatar (event 0x1C, CAMPAIGN-01-14).
 pub const TELEPORT_EFFECT: u16 = 0x1C;
 
-/// A figure the player takes across a map change besides the avatar (CAMPAIGN-01-12): a summoned
-/// rune hero or another of the player's companions. The engine keeps heroes in the player
+/// What a rebirth at a bindstone takes, in ticks times the rune power percent (0x006BA730:
+/// 60000, half of it for the class words 1 and 2): 600 ticks, one minute, at full rune power.
+pub const REBIRTH_WORK: u32 = 60_000;
+/// The rune power a rebirth at a bindstone takes (0x006BA730 -> 0x006A1C60 with 0x32).
+pub const REBIRTH_POWER: u32 = 50 * crate::rts::monument::POWER_UNIT;
+
 /// One portal object: where it stands, its angle and the portal id of its x-data `0x1F`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PortalObject {
@@ -131,6 +136,9 @@ pub struct PendingRespawn {
 /// The first platform id of the two add-on campaigns (Breath of Winter 101.., Shadow of the
 /// Phoenix 200..); the base campaign and the tutorial (platforms below) keep their start rule.
 const ADDON_PLATFORMS: u32 = 100;
+/// The tutorial's platform (`0x4E`, 78): its death asks for no experience penalty (0x00628630
+/// skips the take when the platform fetched reads 78).
+pub const TUTORIAL_PLATFORM: u32 = 78;
 
 /// Where a portal id leads: table 2053's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +157,8 @@ pub struct CampaignTables {
     portals: BTreeMap<u16, PortalTarget>,
     /// PlatformID -> the map path without the extension (`Campaign\001_liannon`).
     platforms: BTreeMap<u32, String>,
+    /// PlatformID -> the `StringID`s of the portals that lead there (table 2053).
+    portal_names: BTreeMap<u32, std::collections::BTreeSet<u16>>,
 }
 
 impl CampaignTables {
@@ -161,6 +171,13 @@ impl CampaignTables {
                 else {
                     continue;
                 };
+                if let Some(name) = row.u16("StringID").filter(|&n| n != 0) {
+                    tables
+                        .portal_names
+                        .entry(platform)
+                        .or_default()
+                        .insert(name);
+                }
                 tables.portals.insert(
                     id,
                     PortalTarget {
@@ -240,6 +257,26 @@ impl CampaignTables {
         (!out.is_empty()).then_some(out)
     }
 
+    /// The text id of a translated name for a platform (ours, HINTS-01-04): a portal leading
+    /// there whose English text ends with the map's own name ([`Self::map_title`], ignoring
+    /// case, punctuation and "the"), so the text names the map and nothing inside it. The lowest
+    /// id when several do; `None` when none does.
+    pub fn portal_name_id(
+        &self,
+        platform: u32,
+        english: impl Fn(u16) -> Option<String>,
+    ) -> Option<u16> {
+        let title = name_words(&self.map_title(platform)?);
+        if title.is_empty() {
+            return None;
+        }
+        self.portal_names
+            .get(&platform)?
+            .iter()
+            .copied()
+            .find(|&id| english(id).is_some_and(|t| name_words(&t).ends_with(&title)))
+    }
+
     /// Which platform a map path names (`map\Campaign\001_liannon.map`,
     /// `Campaign\001_liannon` and a full disk path all match table 2052's file), compared
     /// case-insensitively as Windows does.
@@ -257,6 +294,20 @@ impl CampaignTables {
     pub fn portals(&self) -> impl Iterator<Item = (u16, PortalTarget)> + '_ {
         self.portals.iter().map(|(id, t)| (*id, *t))
     }
+}
+
+/// The words of a map's name as two spellings of it compare: lower case, no punctuation, no
+/// "the".
+fn name_words(name: &str) -> Vec<String> {
+    name.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty() && w != "the")
+        .collect()
 }
 
 /// Whether a map file's first underscore-separated part is the install's file number rather than
@@ -295,11 +346,17 @@ pub struct PlayerCarry {
     /// and a revisit would lose the trades.
     pub merchant_goods:
         Option<std::collections::BTreeMap<u16, std::collections::BTreeMap<u16, u16>>>,
-    /// `DB` chunk `0x815` v4: the entries in acquisition order, last = active.
+    /// `DB` chunk `0x815` v4: the entries in acquisition order; the active point is kept
+    /// separately in [`World::active_bind_points`].
     pub bind_points: Vec<BindPoint>,
+    /// The player's active bind point as it crossed the change (`0x650710`'s player-record pointer;
+    /// saved as the hero block's `+0x5D` triplet).
+    pub active_bind_point: Option<BindPoint>,
     /// The player's statistics record: the engine's table is one for the whole game, so it
     /// crosses a map change (SAVE-01-T29).
     pub stats: Option<crate::player_stats::PlayerStats>,
+    /// The tick a dead avatar fell, on the clock of the map it fell on (CAMPAIGN-01-16c).
+    pub fell: Option<u64>,
 }
 
 impl World {
@@ -365,10 +422,20 @@ impl World {
     /// Order `index` to walk onto the portal object at `portal` (job 102, INPUT-01-07): the
     /// target is the object (type 3) at the portal's cell. On arrival the job raises the map
     /// change (CAMPAIGN-01-05).
+    ///
+    /// Refused, with nothing changed, for a dead or waiting figure and for a portal outside the
+    /// figure's own walk sector (0x00726B30, FIG-JOB-24).
     pub fn order_use_portal(&mut self, index: u16, portal: usize) -> bool {
         let Some(object) = self.portals.get(portal).copied() else {
             return false;
         };
+        let allowed = self.figure(index).is_some_and(|f| {
+            !f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
+                && self.grid.sector(f.cell) == self.grid.sector(object.cell)
+        });
+        if !allowed {
+            return false;
+        }
         self.leave_formation(index);
         self.leave_through_door(index);
         if let Some(f) = self.figure_mut(index) {
@@ -400,21 +467,31 @@ impl World {
         self.map_change
     }
 
-    /// Append a bind point (`DB 0x815` add, CAMPAIGN-01-13): a duplicate of the same platform and
-    /// cell is refused. Returns whether the list grew.
+    /// Append a bind point (`DB 0x815` add, DB vt+0x138 = 0x0064F0E0, CAMPAIGN-01-13): a
+    /// duplicate of the same platform and cell is refused, else the point goes to the **end** of
+    /// the list and the order of the older entries stays. The active bind point is a separate
+    /// field ([`World::active_bind_point`]). The table writes it only at the start, on Bind and on
+    /// a journey: a list with no stored active point seeds it with the first point added, and a
+    /// later add leaves the active point alone.
+    /// Returns whether the list grew.
     pub fn add_bind_point(&mut self, point: BindPoint) -> bool {
         if self.bind_points.contains(&point) {
             return false;
         }
         self.bind_points.push(point);
+        // Seed the one hashed active map when it has no entry: the first point added stays
+        // active until the start, Bind or a journey writes another (CAMPAIGN-01-13); a later add
+        // leaves it alone.
+        self.active_bind_points
+            .entry(crate::avatar::HERO_OWNER)
+            .or_insert(point);
         true
     }
 
     /// Append a bind point to `player`'s list. The engine keeps the list on each player record
     /// (the vector at player record `+0x14`, CAMPAIGN-01-13); the save's `DB 0x815` chunk is the
     /// save player's, so the local player's list is [`World::bind_points`] and the other clans'
-    /// lists live in [`World::foreign_bind_points`] (not saved — a foreign player's list across
-    /// a save/load is unmodelled, draft).
+    /// lists live in [`World::foreign_bind_points`] (saved in our extras image).
     pub fn add_bind_point_for(&mut self, player: u16, point: BindPoint) -> bool {
         if player == crate::avatar::HERO_OWNER {
             return self.add_bind_point(point);
@@ -424,9 +501,30 @@ impl World {
             return false;
         }
         list.push(point);
+        // Seed the one hashed active map when it has no entry; a later add leaves the active
+        // point alone (only the start, Bind and a journey write it, CAMPAIGN-01-13).
+        self.active_bind_points.entry(player).or_insert(point);
         true
     }
 
+    /// Make `point` the active bind point of `player` (0x00627BF0: the point joins the list when it
+    /// is not there, and becomes the active one). The active point is its own field (parity212):
+    /// the list's order is kept (a point already in it is not moved).
+    pub fn activate_bind_point_for(&mut self, player: u16, point: BindPoint) {
+        self.add_bind_point_for(player, point);
+        self.set_active_bind_point_for(player, point);
+    }
+
+    /// Make `point` the active bind point of `player` only when it is already in the player's
+    /// list (DB vt+0x19C = 0x00650710 searches the list and writes nothing otherwise; a duplicate
+    /// bind reactivates the earlier point). `false` when the point is not in the list.
+    pub fn set_active_bind_point_for(&mut self, player: u16, point: BindPoint) -> bool {
+        if !self.bind_points_of(player).contains(&point) {
+            return false;
+        }
+        self.active_bind_points.insert(player, point);
+        true
+    }
     /// `player`'s bind points: the save player's list, or their own for another clan.
     pub fn bind_points_of(&self, player: u16) -> &[BindPoint] {
         if player == crate::avatar::HERO_OWNER {
@@ -438,12 +536,22 @@ impl World {
         }
     }
 
-    /// The active bind point (`DB 0x815`'s last entry, CAMPAIGN-01-13): **one point for the
-    /// player, on whatever map it was claimed on**. The engine keeps it in the player record at
-    /// `+0x71` and makes the list's last entry active (`0x0064FC40` reads it, `0x00650710` sets
-    /// it, `0x0064FA40` falls back to the list's new last entry when it is removed).
+    /// `player`'s active bind point (DB vt+0x164 = 0x0064FC40 reads the player record's `+0x71`
+    /// point, saved as the hero block's `+0x5D` triplet): **one point for the player, on whatever
+    /// map it was bound on**. It is set by the Bind button (0x00627BF0 -> DB vt+0x19C), by a bind
+    /// travel to another platform (0x0062C140) and at the game start (0x005A1A40), never by
+    /// claiming a stone. A world that holds a list but no stored active point (an old save, a
+    /// test that seeded the list) falls back to the list's last entry.
+    pub fn active_bind_point_for(&self, player: u16) -> Option<BindPoint> {
+        self.active_bind_points
+            .get(&player)
+            .copied()
+            .or_else(|| self.bind_points_of(player).last().copied())
+    }
+
+    /// The save player's active bind point ([`World::active_bind_point_for`]).
     pub fn active_bind_point(&self) -> Option<BindPoint> {
-        self.bind_points.last().copied()
+        self.active_bind_point_for(crate::avatar::HERO_OWNER)
     }
 
     /// Where the player comes back after death **on this map** (CAMPAIGN-01-16b): the active bind
@@ -453,8 +561,14 @@ impl World {
     /// ([`World::respawn_map_change`]), never a cell of that map used here (by construction:
     /// no caller can receive another platform's cell as a target).
     pub fn respawn_target(&self) -> Option<Cell> {
-        match self.active_bind_point() {
-            Some(p) if p.platform == self.platform => Some(p.cell()),
+        self.respawn_target_for(crate::avatar::HERO_OWNER)
+    }
+
+    /// [`World::respawn_target`] of any player: 0x00628630 reads the active point of the player who
+    /// fell (DB vt+0x164), so every seat of a network game comes back at its own.
+    pub fn respawn_target_for(&self, player: u16) -> Option<Cell> {
+        match self.active_bind_point_for(player) {
+            Some(p) if self.is_this_map(p.platform) => Some(p.cell()),
             Some(_) => None,
             None => self.map_start,
         }
@@ -466,8 +580,61 @@ impl World {
     /// placing the avatar locally; the avatar then arrives on the point's own map, so a
     /// coordinate of one platform is never used as a cell of another.
     pub fn respawn_map_change(&self, player: u16) -> Option<BindPoint> {
-        let active = self.bind_points_of(player).last().copied()?;
-        (active.platform != self.platform).then_some(active)
+        let active = self.active_bind_point_for(player)?;
+        (!self.is_this_map(active.platform)).then_some(active)
+    }
+
+    /// The number a bind point on this map carries: the map's platform, and the engine's fallback
+    /// 6666 (0x0066CE80) for a map table 2052 does not list - a free game's, whose
+    /// [`World::platform`] is 0 here.
+    pub fn map_number(&self) -> u32 {
+        if self.platform == 0 {
+            crate::ai::FREE_GAME_PLATFORM
+        } else {
+            self.platform
+        }
+    }
+
+    /// Whether a bind point's `platform` names the map this world runs ([`World::map_number`]; 0
+    /// is what our own saves from before 2026-12-26 wrote for a map without a number).
+    pub fn is_this_map(&self, platform: u32) -> bool {
+        platform == self.platform || platform == self.map_number()
+    }
+
+    /// A player's first placement on the map its game starts on: `cell` joins the bind list and
+    /// becomes the active point (0x00599040 writes the start into `+0x5D`, 0x1F42 -> 0x00628020
+    /// adds it), then the placement's silent hand-over (0x00628320 -> 0x00630340: `0xFF0`, flag 1)
+    /// gives the player a bindstone on one of its points. A loaded game runs none of it.
+    pub fn bind_at_start(&mut self, player: u16, cell: Cell) {
+        self.activate_bind_point_for(player, BindPoint::at(self.map_number(), cell));
+        self.run_bind_handover(player, true);
+    }
+
+    /// The Bind button of a bindstone's window (sim command `0x1F95`, handler `0x00627BF0`; the
+    /// window's click `0x00A4E9D0` -> `0x006A0940` sends the stone's cell). No reach, enemies or
+    /// rune-power test stands in the sim handler: the window greys the button when the avatar is
+    /// dead or farther than 10 (`0x00A4FBB0` with `0x0096A209`), so the command does:
+    ///
+    /// 1. read `platform` = the player's current map ([`World::map_number`]; the engine's 0, a player
+    ///    on no map, for which the command does nothing, does not exist here);
+    /// 2. add `{platform, x, y}` to the player's bind list when it is new (DB vt+0x138, appended,
+    ///    order kept) and make it the **active** point (DB vt+0x19C);
+    /// 3. send sim command `0xFF0` with the player's points on that platform and flag 0
+    ///    ([`World::restore_bindstones`]): every bindstone standing on one of them joins the
+    ///    player's monument list and raises the bind burst; a stone whose slot effect field
+    ///    (+0x10) is empty is handed over at the power [`crate::rts::monument::BINDSTONE_POWER`],
+    ///    while one with a live effect keeps its owner and power pair.
+    pub fn bind_command(&mut self, player: u16, cell: Cell) -> bool {
+        let point = BindPoint::at(self.map_number(), cell);
+        self.activate_bind_point_for(player, point);
+        self.restore_bindstones(player);
+        self.active_bind_point_for(player) == Some(point)
+    }
+
+    /// The Bind command as the sim command handler calls it (`Command::BindStone`,
+    /// [`World::bind_command`]).
+    pub fn bind_stone(&mut self, player: u16, cell: Cell) {
+        self.bind_command(player, cell);
     }
 
     /// The map changes a death asked for since the last call: `(player, bind point)`.
@@ -484,11 +651,18 @@ impl World {
             return false;
         }
         let now = self.tick;
+        // 0x00756F70 re-times an entry the death opened; a standing avatar, or one that already
+        // waits inside its bindstone, has none.
+        let down = self
+            .avatar_of(player)
+            .and_then(|a| self.figure(a))
+            .is_some_and(|f| f.has_flag(figure_flags::DEAD));
         match self.respawns.iter_mut().find(|r| r.player == player) {
             Some(entry) => {
                 entry.due = now;
                 entry.requested = true;
             }
+            None if !down => return false,
             None => self.respawns.push(PendingRespawn {
                 player,
                 due: now,
@@ -504,8 +678,35 @@ impl World {
     }
 
     /// Put back the respawn entries a save held (the entries of the saved map's dead players).
+    ///
+    /// The tick of the fall is taken from the entry, for a save from before extras version 28: an
+    /// entry nobody asked for yet is due one heartbeat after it, and one that was asked for runs on
+    /// the next pass, so its due tick stands for it. A later save carries the tick itself
+    /// ([`World::set_avatar_fell`]).
     pub fn set_pending_respawns(&mut self, entries: Vec<PendingRespawn>) {
+        self.avatar_fell = entries
+            .iter()
+            .map(|e| {
+                let back = if e.requested {
+                    0
+                } else {
+                    self.rules.respawn_heartbeat_ticks
+                };
+                (e.player, e.due.saturating_sub(back))
+            })
+            .collect();
         self.respawns = entries;
+    }
+
+    /// The tick each player's dead avatar fell at (the time word of the engine's event 7,
+    /// CAMPAIGN-01-16c).
+    pub fn avatar_fell(&self) -> &BTreeMap<u16, u64> {
+        &self.avatar_fell
+    }
+
+    /// Put back the ticks of the falls a save held.
+    pub fn set_avatar_fell(&mut self, fell: BTreeMap<u16, u64>) {
+        self.avatar_fell = fell;
     }
 
     /// The respawn notices raised since the last call (the engine's message `0x1F94`, one per
@@ -526,11 +727,15 @@ impl World {
     ///    `campaign.respawn_heartbeat_ticks` rule - the engine's event id 7 (`0x00758E00`);
     /// 2. an entry that is due and was not asked for raises a notice and re-arms itself another
     ///    heartbeat later (the engine's repeating `0x1F94`);
-    /// 3. an entry the app asked for (`0xFF1`) places the avatar and ends.
+    /// 3. an entry the app asked for (`0xFF1`) places the avatar and ends. When no place is free
+    ///    near the bind point, 0x006BA730 changes nothing and answers 0, and nothing in the engine
+    ///    reads the answer (0x00756E20, 0x006A0F90): the avatar stays dead until another notice.
+    ///    Ours keeps the entry, so the next tick tries again and nobody is stuck.
     ///
     /// Deterministic: one entry per player, tick-ordered, no random draw.
     pub(crate) fn respawn_pass(&mut self) {
         let now = self.tick;
+        self.stamp_fallen_avatars();
         // 1. A dead avatar opens the entry (the engine schedules event 7 on the player's death).
         if let Some(avatar) = self.avatar() {
             let owner = self.figure(avatar).map(|f| f.owner);
@@ -560,14 +765,38 @@ impl World {
                 // A bind point on another map is a map change, not a placement here
                 // (CAMPAIGN-01-16b, 0x00628630 sends 0x1F77): the 5 % penalty comes off now
                 // (the receiver takes it before the request) and the app travels; the arrival
-                // revives the carried avatar (`give_player_carry`).
+                // revives the carried avatar (`give_player_carry`). No penalty on the tutorial
+                // (platform 0x4E, 0x00628630 tests the platform).
                 if let Some(point) = self.respawn_map_change(entry.player) {
-                    self.xp.lose_death_penalty(entry.player);
+                    if self.platform != TUTORIAL_PLATFORM {
+                        self.xp.lose_death_penalty(entry.player);
+                    }
                     self.respawn_map_changes.push((entry.player, point));
+                    continue;
+                }
+                // At a bindstone the avatar waits inside first (CAMPAIGN-01-16c); it is reported
+                // when the stone lets it out ([`World::avatar_released`]).
+                if let Some(stone) = self
+                    .rebirth_cell(entry.player)
+                    .and_then(|cell| self.bindstone_at(cell))
+                {
+                    if self.wait_at_bindstone(entry.player, stone) {
+                        // The notice that leads here takes the penalty each time (0x00628630),
+                        // except on the tutorial's platform (0x4E, 78), where the body skips it.
+                        if self.platform != TUTORIAL_PLATFORM {
+                            self.xp.lose_death_penalty(entry.player);
+                        }
+                        self.run_bind_handover(entry.player, true);
+                    } else {
+                        keep.push(entry);
+                    }
                     continue;
                 }
                 if let Some(cell) = self.respawn_player(entry.player) {
                     self.respawned.push((entry.player, cell));
+                    self.run_bind_handover(entry.player, true);
+                } else if self.rebirth_cell(entry.player).is_some() {
+                    keep.push(entry);
                 }
                 continue;
             }
@@ -578,42 +807,182 @@ impl World {
         self.respawns = keep;
     }
 
-    /// Put a dead player's avatar back (the placement `0x1F94` leads to, ours; CAMPAIGN-01-16):
-    /// the same figure is revived on the free standing place nearest [`World::respawn_target`]
-    /// (the placement search 0x0074E9A0 ring), its life, mana and stamina are filled again, its
-    /// corpse pose is dropped and it stands idle. The death penalty (0x00628630) comes off the
-    /// hero's experience first. `None` when the player has no avatar or no place is free.
+    /// Stamp every avatar that fell with this tick, and drop the stamp of one that stands again
+    /// (the time word of the engine's event 7, CAMPAIGN-01-16c).
+    fn stamp_fallen_avatars(&mut self) {
+        let (mut fallen, mut standing) = (Vec::new(), Vec::new());
+        for (_, f) in self.figures() {
+            if f.is_free()
+                || (f.job.task != crate::figure::KIND_AVATAR && !crate::experience::is_avatar(f))
+            {
+                continue;
+            }
+            if f.has_flag(figure_flags::DEAD) {
+                fallen.push(f.owner);
+            } else if !f.has_flag(figure_flags::RESERVED_ONLY) {
+                standing.push(f.owner);
+            }
+        }
+        for owner in standing {
+            self.avatar_fell.remove(&owner);
+        }
+        for owner in fallen {
+            self.avatar_fell.entry(owner).or_insert(self.tick);
+        }
+    }
+
+    /// The cell a player's avatar comes back to: the player's own active bind point (0x00628630
+    /// reads it for whoever fell). Holding a nearer bindstone changes nothing.
+    fn rebirth_cell(&self, player: u16) -> Option<Cell> {
+        self.avatar_of(player)?;
+        self.respawn_target_for(player)
+    }
+
+    /// The bindstone (object type `0x301`) that stands on `cell` (0x006BA730 looks the bind
+    /// point's cell up in the object table and keeps only that type).
+    fn bindstone_at(&self, cell: Cell) -> Option<u16> {
+        self.rts
+            .monuments
+            .iter()
+            .find(|(_, m)| m.cell == cell && m.is_bindstone())
+            .map(|(id, _)| *id)
+    }
+
+    /// The bindstone a player's avatar waits in, with its cell ([`World::wait_at_bindstone`]).
+    pub fn avatar_waits_in(&self, player: u16) -> Option<(u16, Cell)> {
+        let avatar = self.avatar_of(player)?;
+        self.figure(avatar)
+            .filter(|f| f.has_flag(figure_flags::RESERVED_ONLY))?;
+        self.rts
+            .monuments
+            .iter()
+            .find(|(_, m)| m.queue.iter().any(|p| p.figure == avatar))
+            .map(|(id, m)| (*id, m.cell))
+    }
+
+    /// The avatar enters its bindstone and is produced by it (0x006BA730 -> 0x0071C440,
+    /// CAMPAIGN-01-16c). The wait is [`REBIRTH_WORK`] over the rune power percent, counted from
+    /// the tick the avatar fell, and at least one tick; the rebirth then takes [`REBIRTH_POWER`]
+    /// of rune power. `false`: no avatar, or no free place near the stone, and nothing happens.
+    fn wait_at_bindstone(&mut self, player: u16, stone: u16) -> bool {
+        let Some(avatar) = self.avatar_of(player) else {
+            return false;
+        };
+        let Some(cell) = self.rts.monuments.get(&stone).map(|m| m.cell) else {
+            return false;
+        };
+        if self
+            .free_standing_near_except(cell, 0, self.rules.bind_search_radius, avatar)
+            .is_none()
+        {
+            return false;
+        }
+        // Classes 1 and 2 are the two-sided network games (0x006A2710); every campaign and the
+        // free game have another word.
+        let work = if matches!(self.avatar_type, 1 | 2) {
+            REBIRTH_WORK / 2
+        } else {
+            REBIRTH_WORK
+        };
+        let (power, _) = self.rts.power_of(player);
+        let whole = work / crate::rts::monument::power_percent(power);
+        // The engine subtracts the stamp from the clock of the map the avatar arrives on, 32 bits
+        // unsigned: after a map change to an earlier clock the wait is over at once.
+        let fell = self.avatar_fell.remove(&player).unwrap_or(self.tick);
+        let passed = (self.tick as u32).wrapping_sub(fell as u32);
+        let ticks = whole.saturating_sub(passed).clamp(1, u32::from(u16::MAX)) as u16;
+        self.rts.spend_power(player, REBIRTH_POWER);
+        self.revive_avatar(avatar, cell);
+        self.clear_route(avatar);
+        if let Some(mut f) = self.figure(avatar).cloned() {
+            self.wait_inside_monument(&mut f);
+            self.insert(avatar, f);
+        }
+        if let Some(m) = self.rts.monuments.get_mut(&stone) {
+            m.queue.push_back(crate::rts::monument::Production {
+                figure: avatar,
+                item: crate::rts::monument::ProductionItem::Avatar(ticks),
+                creo: 0,
+                tag: 0,
+            });
+        }
+        self.respawns.retain(|r| r.player != player);
+        true
+    }
+
+    /// The bindstone lets the avatar out (0x006BEC60, kind 10): it appears on the free cell
+    /// nearest the stone's front with `kGdEffectMainCharAppears` (28, `Materialize` and the sound
+    /// `spell_teleport`) and walks to the stone's exit.
+    pub(crate) fn avatar_released(&mut self, avatar: u16, stone: Cell, exit: Option<Cell>) {
+        // The search starts one row above the stone, except at the map's edge.
+        let front = if stone.y > 2 {
+            Cell::new(stone.x, stone.y - 1)
+        } else {
+            stone
+        };
+        let at = self
+            .free_standing_near_except(front, 0, crate::rts::monument::AVATAR_RINGS, avatar)
+            .unwrap_or(front);
+        self.release(avatar, at, exit);
+        self.add_visual_effect(
+            TELEPORT_EFFECT,
+            0,
+            EffectAt::Cell(stone),
+            EffectAt::Figure(avatar),
+            crate::rts::monument::WORKER_APPEAR_TICKS,
+        );
+        if let Some(player) = self.figure(avatar).map(|f| f.owner) {
+            self.respawned.push((player, at));
+        }
+    }
+
+    /// The stone an avatar waits in is reset (0x006BDBC0, event 0x2D -> 0x00759640): the notice
+    /// goes out again at once with a new stamp, so the wait starts over.
+    pub(crate) fn avatar_thrown_out(&mut self, avatar: u16) {
+        let Some(player) = self.figure(avatar).map(|f| f.owner) else {
+            return;
+        };
+        self.avatar_fell.insert(player, self.tick);
+        self.respawns.retain(|r| r.player != player);
+        self.respawns.push(PendingRespawn {
+            player,
+            due: self.tick,
+            requested: true,
+        });
+    }
+
+    /// Put a dead player's avatar back where no bindstone stands (0x006BA730's other arm,
+    /// 0x006FF377; CAMPAIGN-01-16): the same figure is revived on the free standing place nearest
+    /// [`World::respawn_target`] (the placement search 0x0074E9A0 ring), its life, mana and stamina
+    /// are filled again, its corpse pose is dropped and it stands idle. The death penalty
+    /// (0x00628630) comes off the hero's experience first. `None` when the player has no avatar or
+    /// no place is free.
     pub fn respawn_player(&mut self, player: u16) -> Option<Cell> {
         let avatar = self.avatar_of(player)?;
-        // A player who holds bindstones of the map (a free game or multiplayer seat) comes back
-        // at the one nearest where it died (RTS-01-04: a bindstone is the respawn place; ours
-        // the choice of the nearest); the campaign's player at its bind point.
-        let died = self.figure(avatar).map(|f| f.cell);
-        let own_stone = self
-            .rts
-            .monuments
-            .values()
-            .filter(|m| m.owner == player && m.is_bindstone())
-            .map(|m| m.cell)
-            .min_by_key(|c| died.map_or(0, |d| crate::buildings::engine_distance(*c, d)));
-        let target = match own_stone {
-            Some(c)
-                if player
-                    != self
-                        .avatar()
-                        .and_then(|a| self.figure(a))
-                        .map_or(0, |f| f.owner) =>
-            {
-                c
-            }
-            _ => self.respawn_target()?,
-        };
-        // The placement search 0x0074E9A0 takes a sector filter; the engine's placements of the
-        // avatar pass 0xFFFF (any sector, as the local teleport 0x00727760 does), so the place
-        // need not be in the sector the avatar died in (a death across a cliff or a closed gate
-        // from the bind point would otherwise never respawn).
+        let target = self.rebirth_cell(player)?;
+        // 0x006BA730 pre-checks rings 0..=10 and then places the figure through 0x006FF377,
+        // whose free-standing search passes the ring pair 0x006CF130(0, 0x14): rings 0..=20,
+        // sector 0xFFFF (any sector), as the local teleport 0x00727760 does. The pre-check
+        // cannot be the placement cell's bound: a cell in rings 11..=20 is free for the
+        // engine even when the 0..=10 square is full (CAMPAIGN-01-16, round 2 rest239).
         let cell =
-            self.free_standing_near_except(target, 0, self.rules.bind_search_radius, avatar)?;
+            self.free_standing_near_except(target, 0, crate::rts::monument::AVATAR_RINGS, avatar)?;
+        self.revive_avatar(avatar, cell);
+        self.clear_route(avatar);
+        self.start_idle(avatar);
+        self.respawns.retain(|r| r.player != player);
+        self.avatar_fell.remove(&player);
+        // The death penalty comes off once the avatar stands again (0x00628630), except on
+        // the tutorial's platform (0x4E, 78), where the body skips the take.
+        if self.platform != TUTORIAL_PLATFORM {
+            self.xp.lose_death_penalty(player);
+        }
+        Some(cell)
+    }
+
+    /// The avatar's figure as a rebirth leaves it on `cell`: alive, full life, mana and stamina,
+    /// no corpse, no enemy and no order left.
+    fn revive_avatar(&mut self, avatar: u16, cell: Cell) {
         if let Some(f) = self.figure_mut(avatar) {
             f.flags &= !(figure_flags::DEAD | figure_flags::HAS_LOOT | figure_flags::AGGROED);
             f.hate = Default::default();
@@ -631,12 +1000,6 @@ impl World {
             f.destination = cell;
             f.corpse = None;
         }
-        self.clear_route(avatar);
-        self.start_idle(avatar);
-        self.respawns.retain(|r| r.player != player);
-        // The death penalty comes off once the avatar stands again (0x00628630).
-        self.xp.lose_death_penalty(player);
-        Some(cell)
     }
 
     /// The standing place nearest `cell` within `radius` for figure `index`: walkable, in the
@@ -728,6 +1091,10 @@ impl World {
     /// platform maps the slot to the carried figure.
     pub fn take_player_carry(&mut self, player: u16) -> Option<PlayerCarry> {
         let avatar = self.avatar_of(player)?;
+        // An avatar that waits in a bindstone leaves it with the player.
+        if let Some((stone, _)) = self.avatar_waits_in(player) {
+            self.leave_monument(avatar, stone);
+        }
         let figure = self.take_figure(avatar)?;
         // **No hero figure crosses** (r63 item 3). A hero becomes a figure only through the
         // summon - message 0x1F50, `0x006261B0` -> template 0x00624D70, the template's only
@@ -767,8 +1134,10 @@ impl World {
                 .map(|((_, slot), record)| (*slot, record.clone()))
                 .collect(),
             merchant_goods: (!self.trade.is_pristine()).then(|| self.trade.all_goods().clone()),
+            active_bind_point: self.active_bind_points.remove(&player),
             bind_points: std::mem::take(&mut self.bind_points),
             stats: self.player_stats.get(player).cloned(),
+            fell: self.avatar_fell.remove(&player),
         };
         Some(carry)
     }
@@ -800,16 +1169,21 @@ impl World {
             memory,
             heroes,
             merchant_goods,
+            active_bind_point,
             bind_points,
             stats,
+            fell,
         } = carry;
         figure.cell = arrival;
         figure.destination = arrival;
         // A death whose active bind point lay on another map arrives here: the carried avatar is
         // still dead, and this is its rebirth (CAMPAIGN-01-16b) - the same refill the local
         // placement makes (01-16, ours).
-        let was_dead = figure.has_flag(figure_flags::DEAD);
-        figure.flags &= !(figure_flags::DEAD | figure_flags::HAS_LOOT | figure_flags::AGGROED);
+        let was_dead = figure.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY);
+        figure.flags &= !(figure_flags::DEAD
+            | figure_flags::RESERVED_ONLY
+            | figure_flags::HAS_LOOT
+            | figure_flags::AGGROED);
         figure.hate = Default::default();
         figure.next_job = JobRecord::default();
         figure.path_code = crate::direction::PathCode::default();
@@ -882,6 +1256,31 @@ impl World {
         } else {
             self.foreign_bind_points.insert(player, bind_points);
         }
+        if let Some(active) = active_bind_point {
+            if self.bind_points_of(player).contains(&active) {
+                self.active_bind_points.insert(player, active);
+            }
+        }
+        // A carry without a stored active point (an old save) takes the list's last entry, and
+        // the map keeps that fallback represented (one hashed field, CAMPAIGN-01-13).
+        if let Some(last) = self.bind_points_of(player).last().copied() {
+            self.active_bind_points.entry(player).or_insert(last);
+        }
+        // A death that brought the player here ends in the arrival's bindstone (0x006BA730 asks
+        // only whether the avatar fell and whether a stone stands on the bind point). A portal, a
+        // journey to a bind point and a first start place the avatar at once.
+        if was_dead {
+            if let Some(stone) = self
+                .bindstone_at(arrival)
+                .or_else(|| self.bindstone_at(self.active_bind_point_for(player)?.cell()))
+            {
+                self.avatar_fell.extend(fell.map(|at| (player, at)));
+                self.wait_at_bindstone(player, stone);
+            }
+        }
+        // Every placement on a map ends with the silent hand-over, after the avatar's own command
+        // (0x00630340 sends 0xFB0, then 0xFF0 with flag 1; 0x00628320 and 0x00628630 call it).
+        self.run_bind_handover(player, true);
         self.player_name = name;
         Some(slot)
     }
@@ -906,6 +1305,9 @@ impl World {
     /// near the target.
     pub fn teleport_player(&mut self, player: u16, target: Cell) -> Option<Cell> {
         let avatar = self.avatar_of(player)?;
+        if self.avatar_waits_in(player).is_some() {
+            return None;
+        }
         let cell =
             self.free_standing_near_except(target, 0, self.rules.bind_search_radius, avatar)?;
         if let Some(f) = self.figure_mut(avatar) {
@@ -1159,6 +1561,29 @@ impl BindLabels {
     clippy::indexing_slicing
 )]
 mod tests {
+    #[test]
+    fn a_maps_translated_name_is_the_portal_that_ends_with_its_own_name() {
+        let mut t = super::CampaignTables::default();
+        t.platforms.insert(32, "Campaign\\027_sharrowdale".into());
+        t.platforms.insert(7, "Campaign\\006_icegate_marsh".into());
+        t.portal_names.insert(32, [1, 2, 3].into_iter().collect());
+        t.portal_names.insert(7, [4].into_iter().collect());
+        let english = |id: u16| {
+            Some(
+                match id {
+                    1 => "Portal to the Plain",
+                    2 => "Portal to Sharrowdale",
+                    3 => "Portal to Sharrowdale",
+                    _ => "Portal to the Frost Marshes",
+                }
+                .to_string(),
+            )
+        };
+        assert_eq!(t.portal_name_id(32, english), Some(2));
+        assert_eq!(t.portal_name_id(7, english), None);
+        assert_eq!(t.portal_name_id(99, english), None);
+    }
+
     use super::*;
     use crate::job::JobTable;
     use crate::map::MapGrid;
@@ -1190,23 +1615,79 @@ mod tests {
     }
 
     #[test]
-    fn a_bind_point_is_added_once_and_the_last_one_is_active() {
+    fn a_bind_point_is_added_once_and_the_first_stays_active() {
         let mut w = world();
         w.platform = 63;
-        assert!(w.add_bind_point(BindPoint::at(63, Cell::new(62, 249))));
-        assert!(!w.add_bind_point(BindPoint::at(63, Cell::new(62, 249))));
-        assert!(w.add_bind_point(BindPoint::at(63, Cell::new(187, 293))));
+        let first = BindPoint::at(63, Cell::new(62, 249));
+        let second = BindPoint::at(63, Cell::new(187, 293));
+        assert!(w.add_bind_point(first));
+        assert!(!w.add_bind_point(first));
+        assert!(w.add_bind_point(second));
+        // The first seeded point stays active until an explicit activation (CAMPAIGN-01-13).
+        assert_eq!(w.active_bind_point(), Some(first));
+        // An explicit activation moves the active point, also to another platform.
+        w.activate_bind_point_for(crate::avatar::HERO_OWNER, second);
+        assert_eq!(w.active_bind_point(), Some(second));
+        let far = BindPoint::at(1, Cell::new(131, 116));
+        w.activate_bind_point_for(crate::avatar::HERO_OWNER, far);
+        assert_eq!(w.active_bind_point(), Some(far));
+        assert_eq!(w.bind_points, vec![first, second, far]);
+    }
+
+    #[test]
+    fn a_later_add_keeps_the_first_active_point_and_a_seeded_list_takes_the_last() {
+        let first = BindPoint::at(63, Cell::new(62, 249));
+        let second = BindPoint::at(63, Cell::new(187, 293));
+        // Add A, add B without activating: the seeded map keeps A (only the start, Bind and a
+        // journey write the active point, CAMPAIGN-01-13).
+        let mut w = world();
+        assert!(w.add_bind_point(first));
+        assert!(w.add_bind_point(second));
+        assert_eq!(w.active_bind_point(), Some(first));
+        // A world that holds a list and no stored active point (an old save's shape) falls back
+        // to the list's last entry.
+        let mut old = world();
+        old.bind_points = vec![first, second];
+        assert_eq!(old.active_bind_point(), Some(second));
+    }
+
+    #[test]
+    fn a_duplicate_bind_reactivates_an_earlier_point_without_reordering_the_list() {
+        let mut w = world();
+        w.platform = 63;
+        let first = BindPoint::at(63, Cell::new(62, 249));
+        let second = BindPoint::at(63, Cell::new(187, 293));
+        assert!(w.add_bind_point(first));
+        assert!(w.add_bind_point(second));
         assert_eq!(
             w.active_bind_point(),
-            Some(BindPoint::at(63, Cell::new(187, 293)))
+            Some(first),
+            "a later add leaves the first seeded active point alone (CAMPAIGN-01-13)"
         );
-        // The active point is the list's last entry **on any map** (CAMPAIGN-01-13, 0x0064FC40
-        // reads the player record's one point): a stone claimed on another platform is active.
-        assert!(w.add_bind_point(BindPoint::at(1, Cell::new(131, 116))));
-        assert_eq!(
-            w.active_bind_point(),
-            Some(BindPoint::at(1, Cell::new(131, 116)))
-        );
+        // 0x1F95 -> 0x00627BF0: binding the later point writes it active without reordering.
+        assert!(w.bind_command(crate::avatar::HERO_OWNER, second.cell()));
+        assert_eq!(w.bind_points, vec![first, second]);
+        assert_eq!(w.active_bind_point(), Some(second));
+        // A duplicate bind of the earlier point: the add refuses it (0x0064F0E0), the set-active
+        // (0x00650710) still writes the earlier point and the list keeps acquisition order.
+        assert!(w.bind_command(crate::avatar::HERO_OWNER, first.cell()));
+        assert_eq!(w.bind_points, vec![first, second]);
+        assert_eq!(w.active_bind_point(), Some(first));
+        assert_eq!(w.respawn_target(), Some(first.cell()));
+        // A death from another platform follows the reactivated point, not the list's last.
+        w.platform = 1;
+        assert_eq!(w.respawn_map_change(crate::avatar::HERO_OWNER), Some(first));
+        // The carry takes the active point with the list.
+        w.platform = 63;
+        w.spawn_figure(0, Cell::new(5, 5), 1).unwrap();
+        let carry = w.take_player_carry(1).unwrap();
+        assert_eq!(carry.active_bind_point, Some(first));
+        assert!(w.active_bind_point().is_none());
+        let mut next = world();
+        next.platform = 1;
+        next.give_player_carry(carry, Cell::new(6, 6)).unwrap();
+        assert_eq!(next.bind_points, vec![first, second]);
+        assert_eq!(next.active_bind_point(), Some(first));
     }
 
     #[test]
@@ -1218,7 +1699,7 @@ mod tests {
         w.platform = 102;
         w.map_start = Some(Cell::new(370, 119));
         let hero = w.spawn_figure(0, Cell::new(111, 104), 1).unwrap();
-        w.add_bind_point(BindPoint::at(101, Cell::new(47, 66)));
+        w.activate_bind_point_for(1, BindPoint::at(101, Cell::new(47, 66)));
         assert_eq!(
             w.active_bind_point(),
             Some(BindPoint::at(101, Cell::new(47, 66)))
@@ -1249,8 +1730,8 @@ mod tests {
             w.figure(hero).unwrap().has_flag(figure_flags::DEAD),
             "the avatar travels dead and is revived on the point's map"
         );
-        // The last entry is on this map again: the death is a local placement there.
-        w.add_bind_point(BindPoint::at(102, Cell::new(20, 20)));
+        // The active point is on this map again: the death is a local placement there.
+        w.activate_bind_point_for(1, BindPoint::at(102, Cell::new(20, 20)));
         assert_eq!(w.respawn_target(), Some(Cell::new(20, 20)));
         assert_eq!(w.respawn_map_change(1), None);
         assert_eq!(w.respawn_player(1), Some(Cell::new(20, 20)));
@@ -1277,6 +1758,31 @@ mod tests {
         assert_eq!(f.next_job.id, WALK_TO_PORTAL);
         assert_eq!(f.next_job.target.kind, 3);
         assert_eq!(f.next_job.walk_to, (10, 10));
+    }
+
+    /// FIG-JOB-24 (0x00726B30): a portal in another walk sector and a dead figure take no order.
+    #[test]
+    fn a_portal_in_another_sector_is_refused() {
+        let mut w = world();
+        w.portals.push(PortalObject {
+            cell: Cell::new(10, 10),
+            angle: 0,
+            portal_id: 1117,
+        });
+        let hero = w.spawn_figure(0, Cell::new(3, 3), 1).unwrap();
+        for y in 8..13 {
+            for x in 8..13 {
+                assert!(w.grid.set_dynamic(Cell::new(x, y), 0, 77, 0xFF));
+            }
+        }
+        let before = w.figure(hero).unwrap().next_job;
+        assert!(!w.order_use_portal(hero, 0));
+        assert_eq!(w.figure(hero).unwrap().next_job, before);
+        // The figure in the portal's sector may, a dead one may not.
+        w.figure_mut(hero).unwrap().cell = Cell::new(9, 9);
+        assert!(w.order_use_portal(hero, 0));
+        w.figure_mut(hero).unwrap().flags |= figure_flags::DEAD;
+        assert!(!w.order_use_portal(hero, 0));
     }
 
     #[test]
@@ -1310,6 +1816,49 @@ mod tests {
             next.active_bind_point(),
             Some(BindPoint::at(63, Cell::new(62, 249)))
         );
+    }
+
+    /// Every arrival ends with the silent hand-over (0x00630340 sends 0xFF0 with flag 1): a free
+    /// bindstone on one of the player's points of this map becomes theirs; one another clan holds
+    /// keeps its owner and joins the player's monument list.
+    #[test]
+    fn an_arrival_takes_the_free_bindstones_on_the_players_points() {
+        let mut w = world();
+        w.platform = 63;
+        w.spawn_figure(0, Cell::new(5, 5), 1).unwrap();
+        let (free, held) = (Cell::new(20, 20), Cell::new(10, 20));
+        for cell in [free, held] {
+            w.activate_bind_point_for(1, BindPoint::at(1, cell));
+        }
+        let carry = w.take_player_carry(1).unwrap();
+        let mut next = world();
+        next.platform = 1;
+        for (id, cell, owner) in [(8, free, 0), (9, held, 2)] {
+            let mut stone = crate::rts::Monument::placed(&crate::rts::objects::SpecialObject {
+                id,
+                kind: 0x301,
+                cell,
+                angle: 0,
+                capacity: 0,
+            });
+            stone.owner = owner;
+            next.rts.monuments.insert(id, stone);
+        }
+        // A held stone carries the claim's running 0x15 slot effect, the one gate 0x006BAFB0
+        // checks: with it the held stone keeps its owner and power (RTS-01-04).
+        let based = crate::effects::EffectAt::Cell(held);
+        next.add_visual_effect(crate::effects::kind::MONUMENT_CLAIMED, 0, based, based, 0);
+        next.give_player_carry(carry, Cell::new(6, 6)).unwrap();
+        assert_eq!(next.rts.monuments[&8].owner, 1);
+        assert_eq!(next.rts.monuments[&9].owner, 2);
+        assert_eq!(
+            next.claimed_monuments
+                .iter()
+                .filter(|m| m.player == 1)
+                .count(),
+            2
+        );
+        assert!(next.rts.take_events().is_empty(), "no effect at an arrival");
     }
 
     /// Only the travelling player's account crosses a change; another player's stock on the
@@ -1475,6 +2024,30 @@ mod tests {
         assert_eq!(f.stats.life.current(), i32::from(f.stats.life.max()));
     }
 
+    /// 0x006BA730 pre-checks a free place in rings 0..=10, then places the avatar through the
+    /// retry 0x006FF377, whose search passes `0x006CF130(0, 0x14)` = rings 0..=20, sector
+    /// 0xFFFF (any sector): a full 0..=10 square still respawns in rings 11..=20.
+    #[test]
+    fn the_respawn_placement_search_covers_rings_to_twenty() {
+        let mut w = world();
+        w.platform = 63;
+        let hero = w.spawn_figure(0, Cell::new(16, 16), 1).unwrap();
+        w.add_bind_point(BindPoint::at(63, Cell::new(16, 16)));
+        // Close every cell of the 32x32 map, leaving one free cell at ring 15 from the bind
+        // point (and inside ring 20): a 0..=10 search finds nothing.
+        for y in 0..32 {
+            for x in 0..32 {
+                w.grid
+                    .or_flags(Cell::new(x, y), crate::map::cell_flags::BLOCKED);
+            }
+        }
+        let far = Cell::new(31, 16);
+        w.grid.clear_flags(far, crate::map::cell_flags::BLOCKED);
+        w.deal_damage(0, hero, 0x7FFF);
+        assert_eq!(w.respawn_player(1), Some(far));
+        assert!(!w.figure(hero).unwrap().has_flag(figure_flags::DEAD));
+    }
+
     /// The placement takes any sector (0x0074E9A0 called with 0xFFFF): an avatar that died in
     /// another walk sector than its bind point still comes back (lane walk-r37: three campaign
     /// maps kept a dead avatar forever).
@@ -1561,6 +2134,38 @@ mod tests {
         assert!(!f.has_flag(figure_flags::DEAD));
         assert!(f.corpse.is_none(), "the rest pose is dropped");
         assert_eq!(f.stats.life.current(), i32::from(f.stats.life.max()));
+    }
+
+    /// A closed screen with every place near the bind point taken keeps its entry: the next tick
+    /// after one is free places the avatar (0x006BA730 changes nothing when its search fails).
+    #[test]
+    fn a_full_bind_point_delays_the_respawn_and_loses_nothing() {
+        let mut w = world();
+        w.platform = 63;
+        let hero = w.spawn_figure(0, Cell::new(20, 20), 1).unwrap();
+        w.add_bind_point(BindPoint::at(63, Cell::new(5, 5)));
+        // CAMPAIGN-01-16: 0x006BA730 pre-checks rings 0..=10, then 0x006FF377 places through
+        // 0x006CF130(0, 0x14) - rings 0..=20 (`AVATAR_RINGS`).
+        let radius = crate::rts::monument::AVATAR_RINGS;
+        for y in 0..=5 + radius {
+            for x in 0..=5 + radius {
+                w.grid
+                    .or_flags(Cell::new(x, y), crate::map::cell_flags::BLOCKED);
+            }
+        }
+        w.deal_damage(0, hero, 0x7FFF);
+        w.respawn_pass();
+        assert!(w.request_respawn(1));
+        for _ in 0..3 {
+            w.tick += 1;
+            w.respawn_pass();
+        }
+        assert!(w.figure(hero).unwrap().has_flag(figure_flags::DEAD));
+        assert_eq!(w.pending_respawns().len(), 1);
+        w.grid = world().grid;
+        w.respawn_pass();
+        assert_eq!(w.take_respawned(), vec![(1, Cell::new(5, 5))]);
+        assert!(w.pending_respawns().is_empty());
     }
 
     #[test]
@@ -1670,7 +2275,7 @@ mod tests {
     }
 
     #[test]
-    fn the_script_action_spawns_a_bindstone_that_a_claim_turns_into_a_point() {
+    fn the_script_action_spawns_a_bindstone_that_a_bind_turns_into_a_point() {
         let mut w = world();
         w.platform = 63;
         let (object, cell) = w.spawn_bindstone(Cell::new(10, 10)).unwrap();
@@ -1681,8 +2286,10 @@ mod tests {
         assert!(w.bind_points.is_empty(), "spawning writes no bind point");
         let avatar = w.spawn_figure(0, Cell::new(8, 10), 1).unwrap();
         assert!(w.figure(avatar).is_some());
-        w.claim_monument(1, object).unwrap();
+        assert!(w.bind_points.is_empty());
+        w.bind_stone(1, cell);
         assert_eq!(w.bind_points, vec![BindPoint::at(63, cell)]);
+        assert_eq!(w.rts.monuments[&object].owner, 1, "nobody held it");
     }
 
     #[test]

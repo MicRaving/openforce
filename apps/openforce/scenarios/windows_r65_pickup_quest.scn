@@ -44,7 +44,7 @@ capture dropped
 
 click charwin page questbook
 wait 1s
-click charwin quest 1
+click charwin quest 2
 wait 1s
 print ui.quest_chosen
 expect ui.quest_chosen != null
@@ -56,7 +56,7 @@ print ui.tip_drawn
 expect ui.quest_hover != null
 expect ui.tip_drawn == @ui.quest_hover_title
 capture step_hover
-move charwin step 1
+move charwin step 2
 wait 1s
 print ui.quest_hover
 capture step_hover_1

@@ -4,6 +4,7 @@
 use super::*;
 use sf_game::orders::{Order, OrderMode};
 use sf_game::Command;
+use sf_sound::UiCue;
 
 /// A second click on the same figure within this many sim ticks (a tenth of a second each) is a
 /// double click (ours; the original has none, INPUT-01-12). The window follows the sim, so a
@@ -21,6 +22,23 @@ fn double_click_ticks() -> u64 {
 /// is unrestricted.
 fn same_trade(clicked: u8, other: u8) -> bool {
     !sf_game::rts::is_civilian(clicked) || clicked == other
+}
+
+/// How far the Ctrl click looks for the clicked figure's type, in cells around the point the view
+/// is centred on, by the engine's distance (0x0096A842 hands 0x1E and the camera's ground point to
+/// 0x00967331; INPUT-01-12).
+const TYPE_SEARCH_RADIUS: u32 = 30;
+
+/// The kind test of the Ctrl click's search (0x00967331): two plain workers, two of the kinds 9 to
+/// 12 (hero, avatar, unit, pet), else the same kind.
+fn same_kind(clicked: u8, other: u8) -> bool {
+    let fighter = |kind: u8| (9..=12).contains(&kind);
+    clicked == other || (fighter(clicked) && fighter(other))
+}
+
+/// The jobs a Ctrl click with Alt held leaves out (0x006E3A90).
+fn is_waiting(job: u16) -> bool {
+    matches!(job, 0x01 | 0x2A | 0x6A | 0x8C)
 }
 
 /// The steps around the clicked figure a double click takes its unit from (ours: "in
@@ -49,7 +67,8 @@ impl Game {
     /// the nearest standing ones. Used by the minimap click and the cast tool's put-away click,
     /// which were the avatar's alone.
     pub(super) fn order_selection_walk(&mut self, cell: Cell) {
-        let group = self.order_group();
+        let group = self.walk_group();
+        self.click_sound(&group, true, UiCue::GotoSuccess, UiCue::GotoFailed);
         match group[..] {
             [] => {}
             [only] => self.queue(Command::Walk {
@@ -62,6 +81,15 @@ impl Game {
                 to: cell,
                 run: true,
             }),
+        }
+    }
+
+    /// The answer of an order click (SOUND-01-55): one sound for the click, not one a figure. It
+    /// goes to this window alone, so in a network game only the player who clicked hears it. With
+    /// nobody to order there is no click to answer.
+    pub(super) fn click_sound(&mut self, group: &[u16], accepted: bool, yes: UiCue, no: UiCue) {
+        if !group.is_empty() {
+            self.ui_sound(if accepted { yes } else { no });
         }
     }
 
@@ -94,11 +122,10 @@ impl Game {
                 })
             });
             if let Some(master) = own {
-                let group: Vec<u16> = self
-                    .order_group()
-                    .into_iter()
-                    .filter(|s| *s != master)
-                    .collect();
+                let mut group = self.order_group();
+                let others = group.iter().any(|s| *s != master);
+                self.click_sound(&group, others, UiCue::FollowSuccess, UiCue::FollowFailed);
+                group.retain(|s| *s != master);
                 eprintln!(
                     "spellforce: {} figure(s) follow figure {master}",
                     group.len()
@@ -122,23 +149,34 @@ impl Game {
         // (0x00A3B030 -> 0x00A3A880 over each figure's validator 0x006F85B2). With none, the
         // plain click is the move order for the whole selection (0x00A3F780,
         // INPUT-01-41). With Shift or Alt the engine sends nothing there; ours keeps
-        // its refused attack orders, which do nothing.
+        // its refused attack orders, which do nothing. A building goes the same way: its
+        // behaviour asks the same validator for each figure (0x00A39130), so workers alone walk.
         let refused = !queued
             && !attack_all
-            && matches!(clicked, looting::Target::Enemy(enemy) if !self
-                .order_group()
-                .iter()
-                .any(|slot| self.world.attack_order_valid(*slot, enemy, false)));
+            && match clicked {
+                looting::Target::Enemy(enemy) => !self
+                    .order_group()
+                    .iter()
+                    .any(|slot| self.world.attack_order_valid(*slot, enemy, false)),
+                looting::Target::Building(building) => !self.may_attack_building(building),
+                _ => false,
+            };
         if refused {
             clicked = looting::Target::Ground;
         }
         match clicked {
             looting::Target::Corpse(corpse) => {
                 eprintln!("spellforce: loot corpse {corpse}");
-                let _ = self.click_corpse(corpse);
+                let taken = self.click_corpse(corpse).is_ok();
+                self.ui_sound(if taken {
+                    UiCue::LootSuccess
+                } else {
+                    UiCue::LootFailed
+                });
             }
             looting::Target::Npc(npc) => {
                 eprintln!("spellforce: hero talks to figure {npc}");
+                self.ui_sound(UiCue::TalkSuccess);
                 self.queue(Command::Issue {
                     figure: self.hero,
                     order: Order::Talk { npc },
@@ -176,6 +214,10 @@ impl Game {
                         },
                     });
                 }
+                let valid = group
+                    .iter()
+                    .any(|slot| self.world.attack_order_valid(*slot, enemy, attack_all));
+                self.click_sound(&group, valid, UiCue::AttackSuccess, UiCue::AttackFailed);
                 // One of the ordered fighters answers (the AttackVoices mod, SOUND-01-MODS).
                 self.voice_attack_order(&group);
             }
@@ -201,6 +243,13 @@ impl Game {
                         },
                     });
                 }
+                let valid = self.may_attack_building(building);
+                self.click_sound(
+                    &group,
+                    valid,
+                    UiCue::AttackBuildingSuccess,
+                    UiCue::AttackBuildingFailed,
+                );
                 // The building-attack tool answers like the figure attack (0x00A39AF0, 106).
                 self.voice_attack_order(&group);
             }
@@ -210,6 +259,8 @@ impl Game {
                 // modifier the engine's forced attack cursor reads (`0x00A38C00`, mask 0xC) on a
                 // click that hits no figure or building. Ours: the attack-move order.
                 if forced && !queued {
+                    // No `Cursor` dust here: the forced-attack behaviour, not the move tool,
+                    // takes this click, and only the move tool spawns the puff (EFFECT-02-16).
                     let group = self.order_group();
                     eprintln!(
                         "spellforce: {} figure(s) attack-move to ({}, {})",
@@ -217,14 +268,9 @@ impl Game {
                         cell.x,
                         cell.y
                     );
+                    self.click_sound(&group, true, UiCue::GotoSuccess, UiCue::GotoFailed);
                     self.voice_move_order(&group);
-                    for slot in group {
-                        self.queue(Command::Issue {
-                            figure: slot,
-                            order: Order::AttackMove { to: cell },
-                            mode: OrderMode::Now,
-                        });
-                    }
+                    self.order_attack_move(group, cell);
                     return;
                 }
                 // A scripted map object with a dialog (a cave, a gravestone) is talked to, not
@@ -234,6 +280,7 @@ impl Game {
                 if !queued && !refused {
                     if let Some(object) = self.world.talk_object_near(cell, object_pick_radius()) {
                         eprintln!("spellforce: hero talks to map object {object}");
+                        self.ui_sound(UiCue::TalkSuccess);
                         self.queue(Command::TalkObject {
                             figure: self.hero,
                             object,
@@ -241,7 +288,11 @@ impl Game {
                         return;
                     }
                 }
-                let group = self.order_group();
+                let group = self.walk_group();
+                // The move tool puffs its `Cursor` dust at the clicked cell once an order went
+                // out (0x00A3F780 -> 0x007A58F0, EFFECT-02-16); an empty group sends nothing and
+                // puffs nothing (the tool's selection count gate).
+                let ordered = !group.is_empty();
                 eprintln!(
                     "spellforce: {} figure(s) walk to ({}, {}){}",
                     group.len(),
@@ -294,6 +345,9 @@ impl Game {
                             run: true,
                         });
                     }
+                    // No puff: the move tool walks and puffs only when neither Shift nor Alt
+                    // is held (0x00A3F780; the waypoint queue is ours, its click has no puff of
+                    // the original's to show - clickdust131, EFFECT-02-16 corrected).
                     return;
                 }
                 // A new order ends a follow (0x006FA3CE, INPUT-01-02).
@@ -323,6 +377,11 @@ impl Game {
                         run: true,
                     });
                 }
+                // The move tool's dust puff at the clicked cell (0x007A58F0, EFFECT-02-16).
+                if ordered {
+                    self.ui_sound(UiCue::GotoSuccess);
+                    self.note_click_dust(cell);
+                }
             }
         }
     }
@@ -343,6 +402,15 @@ impl Game {
     /// `0xFB8`'s fourth byte: 50000 hate instead of 5000 for a figure target.
     pub(super) fn forced_attack(&self) -> bool {
         self.held.is(LiveKey::Ctrl)
+    }
+
+    /// Whether some selected figure's attack order on `building` would be carried out: the order's
+    /// own validator (0x006F85B2: armed, a free entry, the relation) for each, ORed (0x00A3A880).
+    fn may_attack_building(&self, building: u16) -> bool {
+        let all = self.attack_all();
+        self.order_group()
+            .into_iter()
+            .any(|slot| self.world.building_attack_order_valid(slot, building, all))
     }
 
     /// Whether a right click on `building` means an attack order: the engine's accept asks the
@@ -382,27 +450,69 @@ impl Game {
             })
             .collect()
     }
+
+    /// The figures a **walk** click orders: the order group without the avatar while the
+    /// close-up view steers it over its shoulder (camera mode 2). Both walk clicks do this -
+    /// the move tool `0x00A3F780` and the minimap's right button `0x00A2F0F0` pack the player's
+    /// avatar reference (`0x0086DD60`) and call `0x00A27C70`, which finds that reference in the
+    /// local order list and removes it; with the avatar alone selected the list is empty and no
+    /// order is sent. Attacks and the other orders keep the avatar (INPUT-01-18b).
+    pub(super) fn walk_group(&self) -> Vec<u16> {
+        let mut group = self.order_group();
+        if self.camera.third_person {
+            group.retain(|slot| *slot != self.hero);
+        }
+        group
+    }
     /// Select a figure as a left click on it would (tools and the smoke run).
     pub fn select(&mut self, slot: Option<u16>) {
         self.select_many(slot.into_iter().collect());
     }
 
+    /// The order key the original's selection list gives a figure (`0x00A29A40`, UI-01-34b):
+    /// the avatar leads with `0xFFFF`, a rune hero follows with `0xFFFE`, and every other figure
+    /// takes its unit id (the figure record's `+0x28`, the UiTypes key the original groups the
+    /// portraits by); a figure without one takes `0` for a worker (kind 2) and `1` otherwise.
+    /// The record list is then sorted (`0x00A270C0`, an introsort comparing the key at `+0x10`
+    /// only) with `std::greater`, so the order is descending.
+    pub(super) fn selection_order_key(&self, slot: u16) -> u32 {
+        let Some(f) = self.figure(slot) else {
+            return 0;
+        };
+        if slot == self.hero || f.job.task == sf_game::figure::KIND_AVATAR {
+            0xFFFF
+        } else if f.job.task == sf_game::heroes::KIND_HERO {
+            0xFFFE
+        } else if f.unit_id != 0 {
+            u32::from(f.unit_id)
+        } else if f.job.task == 2 {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// Puts the figures in the original's portrait-bar order (`0x00A29A40`): descending by
+    /// [`Self::selection_order_key`], the input order kept among equal keys.
+    pub(super) fn order_selection(&self, slots: &mut [u16]) {
+        slots.sort_by(|a, b| {
+            self.selection_order_key(*b)
+                .cmp(&self.selection_order_key(*a))
+        });
+    }
+
     /// Select several figures; the HUD shows the first (INPUT-01-12).
     ///
-    /// The avatar leads whenever it is part of the selection (the owner's round-47 finding 1):
-    /// a box already puts it first, but a Shift-click, a Ctrl type-grab or a control group can
-    /// append it last, and then the HUD showed the avatar's portrait under a group whose orders
-    /// the detail view claimed to describe. Moving it to the front also makes the formation
-    /// spread (FORMATION-01-01, selection order) give the click cell to the avatar.
+    /// The list takes the original's portrait order ([`Self::order_selection`]): the avatar
+    /// leads (the owner's round-47 finding 1), a rune hero follows it, then the units by unit id,
+    /// the worker runes last. The order also decides the representative figure and the formation
+    /// spread (FORMATION-01-01, selection order).
     pub fn select_many(&mut self, mut slots: Vec<u16>) {
         // A summoned creature (the spell's pet, SPELL-01-27) is selected like any own figure: the
         // K key's "kill selection" (0x009EF000) acts on the selection only, and dismissing a
         // summon to save its upkeep is that key's use (the owner's r68 row). It still takes no
         // order: the sim's command guard (`commands::orderable`) refuses every order to it.
-        if let Some(at) = slots.iter().position(|s| *s == self.hero) {
-            slots.remove(at);
-            slots.insert(0, self.hero);
-        }
+        self.order_selection(&mut slots);
         slots.truncate(feedback::MAX_SELECTION);
         if !slots.is_empty() {
             // One selection at a time: figures take the place of a selected monument or
@@ -422,6 +532,85 @@ impl Game {
         // The command row is what the pointer hits: a click right after this one (the same frame,
         // before the next tick) must find the new panel, not the one of the old selection.
         self.refresh_rts();
+    }
+
+    /// The player's selection and six control groups as a save carries them in the engine's own
+    /// chunks (`0x1388` v2 slot 0, `0x1389` v1 slots 1..=7; SAVE-01-T61): the live lists the
+    /// original reads back, the selection of figures in portrait order, a building, a monument or
+    /// a portal object (or nothing), and the groups of the keys 1..=6.
+    pub fn ui_chunks(&self) -> sf_gamesave::retailselect::UiChunks {
+        use sf_gamesave::Selected;
+        let selection = if !self.selection.is_empty() {
+            Selected::Figures(self.selection.clone())
+        } else if let Some(building) = self.rts.building {
+            Selected::Building(building)
+        } else if let Some(monument) = self.rts.monument {
+            Selected::Object(monument)
+        } else if let Some(object) = &self.rts.object {
+            match object {
+                SelectedObject::Resource(id) => Selected::Object(*id),
+                SelectedObject::Portal(index) => self
+                    .world
+                    .portals
+                    .get(*index)
+                    .and_then(|portal| self.world.map_objects.at(portal.cell))
+                    .map_or(Selected::Nothing, |object| Selected::Object(object.id)),
+            }
+        } else {
+            Selected::Nothing
+        };
+        let groups = (0..sf_ui::hud::CONTROL_GROUPS)
+            .map(|slot| self.control_group(slot).to_vec())
+            .collect();
+        sf_gamesave::retailselect::UiChunks { selection, groups }
+    }
+
+    /// Put the selection a save of the original carried in place (SAVE-01-T61): the figures in
+    /// its list, a building, a monument or a portal, or nothing. An object this build does not
+    /// model as selectable leaves nothing selected.
+    pub fn restore_selection(&mut self, selected: sf_gamesave::Selected) {
+        match selected {
+            sf_gamesave::Selected::Figures(slots) => self.select_many(slots),
+            sf_gamesave::Selected::Building(b) => self.select_building(Some(b)),
+            sf_gamesave::Selected::Object(id) if self.world.rts.monuments.contains_key(&id) => {
+                self.select_monument(Some(id))
+            }
+            sf_gamesave::Selected::Object(id) => {
+                let portal = self.world.portals.iter().position(|p| {
+                    self.world
+                        .map_objects
+                        .at(p.cell)
+                        .is_some_and(|o| o.id == id)
+                });
+                match portal {
+                    Some(i) => {
+                        self.rts.building = None;
+                        self.rts.monument = None;
+                        self.rts.object = Some(SelectedObject::Portal(i));
+                        self.select(None);
+                        self.rts.note.clear();
+                        self.refresh_rts();
+                    }
+                    None => self.select_nothing(),
+                }
+            }
+            sf_gamesave::Selected::Nothing => self.select_nothing(),
+        }
+    }
+
+    /// Clear every selection: the figures, a building, a monument and a selected object.
+    fn select_nothing(&mut self) {
+        self.rts.building = None;
+        self.rts.monument = None;
+        self.rts.object = None;
+        self.select(None);
+    }
+
+    /// Toggle `slot` in the selection: a selected figure leaves, an unselected one joins (the
+    /// Shift click of the world and of the quick-select portraits, `0x00A3E160` / `0x009F1B60`).
+    pub(super) fn toggle_selected(&mut self, slot: u16) {
+        let slots = toggled(&self.selection, slot);
+        self.select_many(slots);
     }
 
     /// The first figure of the selection (INPUT-01-12).
@@ -448,9 +637,10 @@ impl Game {
 
     /// A left click in the world selects the figure under the cursor, or nothing (INPUT-01-12: a
     /// click that hits nothing clears the selection). Shift toggles the clicked figure in the
-    /// selection; Ctrl or a second click on the same figure within `input.double_click_ticks`
+    /// selection; Ctrl takes the figures of [`Self::ctrl_group`] with it, and Ctrl+Shift adds them
+    /// to the selection. A second click on the same figure within `input.double_click_ticks`
     /// selects every figure of its unit type within `input.double_click_radius` steps (ours: the
-    /// original has no double click, INPUT-01-12).
+    /// original has no double click).
     pub(super) fn select_at(
         &mut self,
         at: (f32, f32),
@@ -476,16 +666,11 @@ impl Game {
         });
         self.last_click = picked.map(|slot| (slot, at, now));
         match picked {
-            Some(slot) if double || ctrl => self.select_unit_near(slot),
+            Some(slot) if ctrl && self.is_own(slot) => self.select_with_group(&[slot], shift),
+            Some(slot) if double => self.select_unit_near(slot),
             Some(slot) if shift => {
-                let mut slots = self.selection.clone();
-                if let Some(at) = slots.iter().position(|s| *s == slot) {
-                    slots.remove(at);
-                } else {
-                    slots.push(slot);
-                }
                 eprintln!("spellforce: selection toggled figure {slot}");
-                self.select_many(slots);
+                self.toggle_selected(slot);
             }
             Some(slot) => {
                 if self.selection.as_slice() != [slot] {
@@ -505,8 +690,70 @@ impl Game {
         self.voice_selected();
     }
 
+    /// Whether the figure belongs to the player.
+    fn is_own(&self, slot: u16) -> bool {
+        self.figure(slot).is_some_and(|f| f.owner == self.player())
+    }
+
+    /// What a Ctrl click on `picked`, one of the player's own figures, takes with it (0x0096A842,
+    /// INPUT-01-12): on the avatar or a hero the player's living heroes, the avatar leading when it
+    /// was the one clicked; on any other figure every own figure of its unit row, or of its race
+    /// where it has no row, of a like kind and within [`TYPE_SEARCH_RADIUS`] of the point the view
+    /// is centred on. With Alt held the search leaves out the figures that stand waiting.
+    fn ctrl_group(&self, picked: u16) -> Vec<u16> {
+        use sf_game::figure::{figure_flags, KIND_AVATAR};
+        let Some(clicked) = self.figure(picked) else {
+            return Vec::new();
+        };
+        let kind = clicked.job.task;
+        if picked == self.hero || matches!(kind, KIND_AVATAR | sf_game::heroes::KIND_HERO) {
+            let mut group = self.quick_group(kind != sf_game::heroes::KIND_HERO);
+            group.retain(|slot| {
+                self.figure(*slot)
+                    .is_some_and(|f| !f.is_free() && !f.has_flag(figure_flags::DEAD))
+            });
+            return group;
+        }
+        let cell = |v: f32| (v / sf_render::std_camera::CELL_SIZE).max(0.0) as u16;
+        let centre = Cell::new(cell(self.camera.target[0]), cell(self.camera.target[1]));
+        let busy_only = self.held.is(LiveKey::Alt);
+        self.world
+            .figures()
+            .filter(|(slot, f)| {
+                f.owner == clicked.owner
+                    && f.unit_id == clicked.unit_id
+                    && (f.unit_id != 0 || f.race == clicked.race)
+                    && same_kind(kind, f.job.task)
+                    && !(busy_only && is_waiting(f.job.id.0))
+                    && sf_game::spells::flight_distance(centre, f.cell) <= TYPE_SEARCH_RADIUS
+                    && self.markable(*slot, f)
+            })
+            .map(|(slot, _)| slot)
+            .collect()
+    }
+
+    /// Select `picked` and, when it is a single figure, its [`Self::ctrl_group`]; with `add` the
+    /// player's figures selected before stay selected.
+    pub(super) fn select_with_group(&mut self, picked: &[u16], add: bool) {
+        let mut slots: Vec<u16> = Vec::new();
+        if add {
+            slots.extend(self.selection.iter().filter(|s| self.is_own(**s)));
+        }
+        let group = match picked {
+            [only] => self.ctrl_group(*only),
+            _ => Vec::new(),
+        };
+        for &slot in picked.iter().chain(&group) {
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        eprintln!("spellforce: Ctrl selected {} figure(s)", slots.len());
+        self.select_many(slots);
+    }
+
     /// Every drawn figure of the clicked one's unit type within `input.double_click_radius` steps of
-    /// it, nearest first (the owner's double and Ctrl click; ours, INPUT-01-12 has none). The
+    /// it, nearest first (the owner's double click; ours, INPUT-01-12 has none). The
     /// player's own figures only, and never a hero: a rune hero is unit-less (kind 9, unit_id 0
     /// — the workers' row), so a type grab off the hero would take every worker nearby. Clicking
     /// a hero selects the hero alone. The clicked figure leads, and the selection stops at
@@ -549,9 +796,9 @@ impl Game {
 
     /// The figures a dragged rectangle would take: the player's own live figures whose body
     /// point falls inside it (INPUT-01-12's filter: the player's figures only, the first 100),
-    /// hero first when it is in the box (the HUD shows the first), then left to right. The
-    /// release selects these (`box_select`); the drag already marks them the hover mark (the
-    /// owner's round-62 drag-box item).
+    /// in the original's portrait order (`0x00A29A40`: the avatar, the heroes, then the units by
+    /// unit id). The release selects these (`box_select`); the drag already marks them the hover
+    /// mark (the owner's round-62 drag-box item).
     pub(super) fn box_candidates(
         &self,
         a: (f32, f32),
@@ -563,7 +810,7 @@ impl Game {
         let Some(owner) = self.figure(self.hero).map(|f| f.owner) else {
             return Vec::new();
         };
-        let mut picked: Vec<(u16, f32)> = self
+        let picked: Vec<(u16, f32)> = self
             .world
             .figures()
             .filter(|(slot, f)| {
@@ -579,32 +826,36 @@ impl Game {
                 Some((slot, px))
             })
             .collect();
-        // The hero first when it is in the box (the HUD shows the first), then left to right.
-        picked.sort_by(|p, q| {
-            (q.0 == self.hero)
-                .cmp(&(p.0 == self.hero))
-                .then(p.1.total_cmp(&q.1))
-                .then(p.0.cmp(&q.0))
-        });
-        picked.into_iter().map(|p| p.0).collect()
+        // The original's portrait order (`0x00A29A40`), not left to right: a box feeds the same
+        // selection list the portraits are sorted from.
+        let mut slots: Vec<u16> = picked.into_iter().map(|p| p.0).collect();
+        self.order_selection(&mut slots);
+        slots
     }
 
     /// A dragged rectangle selects the player's own live figures inside it (INPUT-01-12: a box
     /// takes the player's figures only, the first 100). Shift adds the box's figures to the
     /// selection (the owner's rule; INPUT-01-12's manual text toggles each picked figure, which
     /// would drop a figure both boxes hold). A box that holds none clears the selection, as a
-    /// click on empty ground does.
+    /// click on empty ground does. With Ctrl held a box around exactly one figure takes that
+    /// figure's [`Self::ctrl_group`] too (0x00A3D920).
     pub(super) fn box_select(
         &mut self,
         a: (f32, f32),
         b: (f32, f32),
         viewport: (u32, u32),
         shift: bool,
+        ctrl: bool,
     ) {
         if self.figure(self.hero).is_none() {
             return;
         }
         let mut slots: Vec<u16> = self.box_candidates(a, b, viewport);
+        if ctrl && slots.len() == 1 {
+            self.select_with_group(&slots, shift);
+            self.voice_selected();
+            return;
+        }
         if shift {
             for slot in self.selection.iter().copied() {
                 if !slots.contains(&slot) {
@@ -823,9 +1074,60 @@ pub fn selection_after_tick(
     }
 }
 
+/// `selection` with `figure` toggled: removed when it is there, appended when it is not.
+fn toggled(selection: &[u16], figure: u16) -> Vec<u16> {
+    let mut slots = selection.to_vec();
+    if let Some(at) = slots.iter().position(|s| *s == figure) {
+        slots.remove(at);
+    } else {
+        slots.push(figure);
+    }
+    slots
+}
+
+/// The selection after a click on a quick-select portrait with the modifiers held
+/// (`0x009F1B60`, UI-01-322), or `None` for a plain click (the caller keeps its own rule):
+/// Shift toggles `figure`; Ctrl takes the whole `group` (the avatar's button groups the avatar
+/// and every hero, a hero's the five hero places); Ctrl+Shift toggles the group - any of its
+/// figures selected removes all of them, none adds all. A pure function so the rule is testable
+/// without a window.
+pub(super) fn portrait_click_selection(
+    selection: &[u16],
+    figure: u16,
+    group: &[u16],
+    shift: bool,
+    ctrl: bool,
+) -> Option<Vec<u16>> {
+    if ctrl {
+        if !shift {
+            return Some(group.to_vec());
+        }
+        if group.iter().any(|f| selection.contains(f)) {
+            Some(
+                selection
+                    .iter()
+                    .copied()
+                    .filter(|s| !group.contains(s))
+                    .collect(),
+            )
+        } else {
+            let mut slots = selection.to_vec();
+            slots.extend(group.iter().copied().filter(|f| !selection.contains(f)));
+            Some(slots)
+        }
+    } else if shift {
+        Some(toggled(selection, figure))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{refollow_hero_groups, selection_after_tick, HeroRefollow, OldFigure};
+    use super::{
+        portrait_click_selection, refollow_hero_groups, selection_after_tick, HeroRefollow,
+        OldFigure,
+    };
 
     /// The owner's answer of 2026-11-15 (INPUT-01-19): a hero that fell and is summoned again
     /// re-enters the command groups it was in. The groups hold figure ids, and the re-summon gives
@@ -993,5 +1295,54 @@ mod tests {
         assert_eq!(parked, vec![(0, 3), (0, 4)]);
         selection_after_tick(&mut selection, &mut parked, |_| false, none);
         assert_eq!(selection, vec![3, 4], "both return in their old order");
+    }
+
+    /// UI-01-322: Shift on a portrait toggles its figure (0x009F1B60).
+    #[test]
+    fn a_portrait_shift_click_toggles_one_figure() {
+        assert_eq!(
+            portrait_click_selection(&[5, 7], 7, &[], true, false),
+            Some(vec![5]),
+            "a selected figure leaves"
+        );
+        assert_eq!(
+            portrait_click_selection(&[5], 7, &[], true, false),
+            Some(vec![5, 7]),
+            "an unselected one joins"
+        );
+    }
+
+    /// UI-01-322: Ctrl takes the whole group, replacing the selection.
+    #[test]
+    fn a_portrait_ctrl_click_takes_the_quick_group() {
+        let group = [1u16, 2, 3];
+        assert_eq!(
+            portrait_click_selection(&[9], 1, &group, false, true),
+            Some(group.to_vec()),
+            "the group replaces what was selected"
+        );
+    }
+
+    /// UI-01-322: Ctrl+Shift toggles the group whole - one of it selected takes all out, none
+    /// adds all - and leaves figures outside the group alone.
+    #[test]
+    fn a_portrait_ctrl_shift_click_toggles_the_quick_group() {
+        let group = [1u16, 2, 3];
+        assert_eq!(
+            portrait_click_selection(&[9], 1, &group, true, true),
+            Some(vec![9, 1, 2, 3]),
+            "none of the group selected: it is added to the rest"
+        );
+        assert_eq!(
+            portrait_click_selection(&[9, 2], 1, &group, true, true),
+            Some(vec![9]),
+            "one of the group selected: the whole group leaves"
+        );
+    }
+
+    /// A plain portrait click carries no modifier rule; the button's own plain rule runs.
+    #[test]
+    fn a_plain_portrait_click_is_the_buttons_own_rule() {
+        assert_eq!(portrait_click_selection(&[5], 7, &[7], false, false), None);
     }
 }

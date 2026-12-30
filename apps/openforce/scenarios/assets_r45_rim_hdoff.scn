@@ -5,6 +5,7 @@
 # The cobweb site is the hideout at Greyfell cell (105,142) (`find_mesh_cells spider_hideout`); renderer
 # space is cell * 1.4. The branch view is the fir at cell (109,147), seen from below against the sky.
 set covers render
+set retired suite243, covered elsewhere: expect line 31 and branches picture line 39 duplicated by alpha_r44_hdoff lines 31-32 and 37-40
 set hdtextures off
 set window 1920 1080
 set autostart on

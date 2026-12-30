@@ -119,6 +119,30 @@ fn hypnotize_holds_in_periods_and_a_blow_breaks_it() {
     assert!(w.has_spell_line(2, 165), "Dominate's break");
     run(&mut w, 5);
     assert!(w.figure(2).unwrap().has_flag(figure_flags::FREEZED));
+    // 0x006F4A57 (spells219 point 6): while either side carries line 0xA5 (Dominate's break,
+    // 165), a blow breaks no hypnosis and records no hate; once the marker is gone, it breaks.
+    let before = w.figure(2).unwrap().hate;
+    w.deal_damage(1, 2, 3);
+    assert!(w.has_spell_line(2, 21), "line 0xA5 keeps the hypnosis");
+    assert!(w.figure(2).unwrap().has_flag(figure_flags::FREEZED));
+    assert_eq!(w.figure(2).unwrap().hate, before, "and records no hate");
+    let (slot, _) = w.slot_of_line(2, 165).expect("the break slot");
+    w.handlers.spell_table.unlink(2, slot);
+    w.deal_damage(1, 2, 3);
+    assert!(!w.has_spell_line(2, 21), "the blow ends the hypnosis");
+    assert!(!w.figure(2).unwrap().has_flag(figure_flags::FREEZED));
+    // The marker itself lasts two seconds when it is not removed.
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(21, 21, 1, 1, &[2000, 9, 4]));
+    w.handlers.spells.insert_row(row(0x69D, 165, 3, 1, &[2000]));
+    w.add_spell(21, SpellTarget::figure(1), SpellTarget::figure(2))
+        .unwrap();
+    run(&mut w, 6);
+    assert!(w.has_spell_line(2, 165), "Dominate's break");
+    run(&mut w, 20);
+    assert!(!w.has_spell_line(2, 165), "two seconds are over");
     w.deal_damage(1, 2, 3);
     assert!(!w.has_spell_line(2, 21), "the blow ends the hypnosis");
     assert!(!w.figure(2).unwrap().has_flag(figure_flags::FREEZED));
@@ -335,6 +359,11 @@ fn raise_dead_raises_the_casters_side_from_the_summon_table() {
         .map(|(i, _)| i)
         .expect("a risen undead");
     assert_eq!(w.figure(risen).unwrap().owner, 1);
+    // The raise mark rides the record of the corpse and the risen figure (0x006B6950).
+    assert!(w.figure(risen).unwrap().raised);
+    assert!(w.figure(3).unwrap().raised, "the used corpse is marked");
+    assert!(w.handlers.spell_table.raised.contains(&risen));
+    assert!(w.handlers.spell_table.raised.contains(&3));
 }
 
 #[test]
@@ -371,6 +400,169 @@ fn a_chain_jumps_from_figure_to_figure() {
     for f in [2u16, 3, 4] {
         assert_eq!(used(&w, f), 10, "figure {f} took the chain's Pain");
     }
+}
+
+/// The figures that carry the illusion mark and live.
+fn copies(w: &World) -> Vec<u16> {
+    w.figures()
+        .filter(|(_, f)| super::alive(f) && f.flags & super::illusion::ILLUSION != 0)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Mirage (0x00740920): the slot's target becomes the copy, the hit record starts and ends on the
+/// copy, the caster pays the upkeep, and when it cannot the copy falls.
+#[test]
+fn a_mirage_stands_on_its_copy_until_the_mana_is_gone() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(3056, 211, 2, 1, &[50, 5000, 3]));
+    w.figure_mut(1).unwrap().stats.stamina.base = 40;
+    w.figure_mut(1).unwrap().stats.life.base = 100;
+    let slot = w
+        .add_spell(3056, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    let made = copies(&w);
+    assert_eq!(made.len(), 1);
+    let copy = made[0];
+    assert_eq!(w.figure(copy).unwrap().stats.stamina.base, 20);
+    assert_eq!(
+        w.handlers.spell_table.get(slot).unwrap().target,
+        SpellTarget::figure(copy)
+    );
+    assert!(w.visual_effects.iter().any(|(_, e)| {
+        e.kind == crate::effects::kind::SPELL_HIT_TARGET
+            && e.source == crate::effects::EffectAt::Figure(copy)
+            && e.target == crate::effects::EffectAt::Figure(copy)
+    }));
+    run(&mut w, 50);
+    assert_eq!(w.figure(1).unwrap().stats.mana.used, 3, "one upkeep");
+    assert_eq!(copies(&w), [copy]);
+    w.figure_mut(1).unwrap().stats.mana.used = 98;
+    run(&mut w, 50);
+    assert!(copies(&w).is_empty(), "no mana for the upkeep: it falls");
+    assert_eq!(used(&w, 1), 0, "the caster is not hurt");
+}
+
+/// Self Illusion (0x007463C0): no copy carries the spell, so its second run finds none, takes no
+/// mana and ends; the copies stay.
+#[test]
+fn self_illusions_copies_outlive_the_spell() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(66, 63, 2, 1, &[2, 50, 5000, 3]));
+    let slot = w
+        .add_spell(66, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    assert_eq!(copies(&w).len(), 2);
+    run(&mut w, 60);
+    assert!(w.handlers.spell_table.get(slot).is_none());
+    assert_eq!(copies(&w).len(), 2);
+    assert_eq!(w.figure(1).unwrap().stats.mana.used, 0);
+}
+
+/// EndSpell's arm for the chain lines is `Done(slot, 1)` (0x0074B0A0, 0x0072A730): the first
+/// victim's death takes the slot off its list and drops the list of reached figures, the chain
+/// itself goes on, from the caster again.
+#[test]
+fn a_chain_goes_on_when_its_first_victim_falls() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(2992, 193, 1, 1, &[1000, 10, 2, 14, 4]));
+    for (slot, x) in [(3u16, 13u16), (4, 15)] {
+        let mut other = w.figure(2).cloned().unwrap();
+        other.cell = crate::Cell::new(x, 10);
+        w.insert(slot, other);
+    }
+    // Pain deals 10: the first victim has 5 left.
+    w.figure_mut(2).unwrap().stats.life.set_used(95);
+    let chain = w
+        .add_spell(2992, SpellTarget::figure(1), SpellTarget::figure(2))
+        .unwrap();
+    run(&mut w, 5);
+    assert!(!super::alive(w.figure(2).unwrap()), "the first victim fell");
+    assert!(
+        w.handlers.spell_table.get(chain).is_some(),
+        "the chain runs on"
+    );
+    assert!(w.handlers.spell_table.on_figure(2).is_empty());
+    run(&mut w, 40);
+    for f in [3u16, 4] {
+        assert_eq!(used(&w, f), 10, "figure {f} took the chain's Pain");
+    }
+    assert!(
+        w.handlers.spell_table.get(chain).is_none(),
+        "it ends when it finds nobody new"
+    );
+}
+
+/// 0x0072B310 has no case for Dark Banishing (line 0x24): a second cast on the same figure takes
+/// the first one's slot but not its change back, so the black resistance falls twice and the first
+/// share stays when the second spell runs out.
+#[test]
+fn a_replaced_dark_banishing_leaves_its_cut() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(38, 0x24, 1, 1, &[40, 30000]));
+    let black = |w: &World| w.figure(2).unwrap().stats.resist_black.buff;
+    for want in [-40, -80] {
+        w.add_spell(38, SpellTarget::figure(1), SpellTarget::figure(2))
+            .unwrap();
+        run(&mut w, 1);
+        assert_eq!(black(&w), want);
+    }
+    run(&mut w, 310);
+    assert!(!w.has_spell_line(2, 0x24), "the second ran out");
+    assert_eq!(black(&w), -40, "the first cut is never given back");
+}
+
+/// 0x0072B310 for Fast Fighting (line 0x76) takes back `Params[0]`, the handler's second run the
+/// gain it kept: a replaced one leaves the difference.
+#[test]
+fn a_replaced_fast_fighting_takes_back_the_plain_parameter() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(1160, 0x76, 2, 1, &[14, 30000]));
+    let speed = |w: &World| w.figure(1).unwrap().stats.fight_speed.buff;
+    w.add_spell(1160, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    // (40 + 15) * 14 * 2 / 100 = 15.
+    assert_eq!(speed(&w), 15);
+    w.add_spell(1160, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    assert_eq!(speed(&w), 15 - 14 + 15);
+    run(&mut w, 310);
+    assert_eq!(speed(&w), 1);
+}
+
+/// 0x0072B310 does not ask whether the spell had taken hold: two Decays (line 0x10) that arrive in
+/// one tick cancel, and the armour is higher by one share when the survivor runs out.
+#[test]
+fn two_curses_of_one_line_in_one_tick_take_back_one_too_many() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(17, 0x10, 1, 1, &[2000, 15, 10]));
+    let armour = |w: &World| w.figure(2).unwrap().stats.armor.buff;
+    for _ in 0..2 {
+        w.add_spell(17, SpellTarget::figure(1), SpellTarget::figure(2))
+            .unwrap();
+    }
+    run(&mut w, 1);
+    assert!(w.has_spell_line(2, 0x10), "one of the two lives");
+    assert_eq!(armour(&w), 0);
+    run(&mut w, 310);
+    assert!(!w.has_spell_line(2, 0x10));
+    assert_eq!(armour(&w), 10);
 }
 
 #[test]
@@ -449,7 +641,10 @@ fn the_ai_heals_a_hurt_friend_and_strikes_an_enemy() {
         "the hurt healer heals itself"
     );
     assert!(w.ai_cast(2, 1));
-    assert_eq!(w.figure(2).unwrap().next_job.action_sub, 19);
+    let f = w.figure(2).unwrap();
+    assert_eq!(f.job.id, JobId::PRE_CAST, "an in-band cast starts PreCast");
+    assert_eq!(f.job.action_sub, 19);
+    assert_eq!(f.next_job.id, JobId::NONE, "no walk order was issued");
 }
 
 /// Owner 2026-11-15 (docs/PARITY.md "Auto-attack"): a hero casts from the spell AI in the mode
@@ -638,14 +833,44 @@ fn the_portrait_lists_a_buff_and_a_debuff_by_the_spells_cast_type() {
         .unwrap();
     w.add_spell(902, SpellTarget::figure(1), SpellTarget::figure(2))
         .unwrap();
-    let hero = w.portrait_effects(1);
+    let hero = w.portrait_effects(1, true);
     assert_eq!(hero.len(), 1, "only the portrait line shows");
     assert_eq!(hero[0].line, 900);
     assert!(!hero[0].debuff, "CastType1 friend is a buff");
-    let beast = w.portrait_effects(2);
+    let beast = w.portrait_effects(2, false);
     assert_eq!(beast.len(), 1);
     assert_eq!(beast[0].line, 901);
     assert!(beast[0].debuff, "CastType1 enemy is a debuff");
+}
+
+/// The avatar's portrait shows the summon and charm spells it holds; any other figure's leaves
+/// them out (`0x00A49B10` asks the flag alone for the avatar, `0x0096AC13` for the rest).
+#[test]
+fn only_the_avatars_portrait_shows_summon_and_domination_lines() {
+    let mut w = arena();
+    for id in [SUMMON_LINES[0], DOMINATION_LINES[0], 900] {
+        w.handlers.spells.insert_line(LineRow {
+            id,
+            text_id: 0,
+            school: school::MIND,
+            ui_handle: format!("ui_spell_{id}"),
+            aura: false,
+            portrait: true,
+        });
+        w.handlers
+            .spells
+            .insert_row(row(id, id, relation::FRIEND, 1, &[2000]));
+        w.add_spell(id, SpellTarget::figure(1), SpellTarget::figure(2))
+            .unwrap();
+    }
+    let lines = |avatar| -> Vec<u16> {
+        w.portrait_effects(2, avatar)
+            .iter()
+            .map(|e| e.line)
+            .collect()
+    };
+    assert_eq!(lines(true), [SUMMON_LINES[0], DOMINATION_LINES[0], 900]);
+    assert_eq!(lines(false), [900]);
 }
 
 const FRIEND_RACE: u8 = 3;
@@ -1262,6 +1487,13 @@ fn a_0x50e_corpse_rings_damage_on_a_weakened_enemy_beside_it() {
         w.figure(2).unwrap().has_flag(figure_flags::DEAD),
         "the 0x50E dies"
     );
+    let dead = w.figure(2).unwrap();
+    let mark = crate::job::job_flags::DEATH_RING;
+    assert_eq!(dead.job.flags & mark, mark, "its job record is marked");
+    assert!(
+        !dead.has_flag(figure_flags::RETREATING),
+        "the mark is no figure flag"
+    );
     assert!(
         w.figure(1).unwrap().has_flag(figure_flags::DEAD),
         "the ring takes the hero's 40 life from no source"
@@ -1540,4 +1772,308 @@ fn a_dispel_without_an_aura_runs_the_bands_on_the_level_table() {
             assert!(!w.has_spell_line(2, line), "it runs out");
         }
     }
+}
+
+/// The four heals of one figure and the healing set (item set byte 9): Healing (0x0073C070) and
+/// Suicide Heal (0x007497A0) draw once for a wearer and double on a draw below 26; Healing Aura's
+/// heal (0x0073C770) and Holy Touch (0x0073C8C0) neither draw nor double.
+#[test]
+fn only_the_heals_of_the_casters_power_ask_the_healing_set() {
+    use crate::items::set_effect::HEALING;
+    // (line, params, the plain heal of a caster with charisma 40, whether the set is asked)
+    let cases: [(u16, &[u32], u16, bool); 4] = [
+        (2, &[15], 16, true),
+        (105, &[30, 0], 33, true),
+        (144, &[2], 2, false),
+        (185, &[0], 90, false),
+    ];
+    for (line, params, plain, asks) in cases {
+        for (set, word) in [(HEALING, 0u16), (HEALING, 0x9C40), (0, 0)] {
+            let mut w = arena();
+            let mut friend = w.figure(1).cloned().unwrap();
+            friend.cell = crate::Cell::new(10, 11);
+            friend.stats.life.used = 90;
+            friend.job.task = crate::figure::KIND_UNIT;
+            w.insert(3, friend);
+            w.figure_mut(1).unwrap().set_bonus = set;
+            w.handlers.spells.insert_row(row(500, line, 2, 1, params));
+            w.add_spell(500, SpellTarget::figure(1), SpellTarget::figure(3))
+                .unwrap();
+            w.rng = crate::GameRng::from_words(0, 0, word);
+            let mut stream = w.rng;
+            let drawn = (asks && set == HEALING).then(|| stream.draw(100));
+            run(&mut w, 1);
+            let want = if drawn.is_some_and(|d| d < 26) {
+                plain * 2
+            } else {
+                plain
+            };
+            assert_eq!(90 - used(&w, 3), want, "line {line}, set {set}, {drawn:?}");
+            assert_eq!(w.rng, stream, "line {line}, set {set}: draws");
+        }
+    }
+    // The two streams of the wearer show both sides of the roll.
+    let first = |word| crate::GameRng::from_words(0, 0, word).draw(100);
+    assert!(first(0) < 26 && first(0x9C40) >= 26);
+}
+
+/// Healing stops at 0x7FFE, after the doubling: the power is 44,000, so 32,767 missing life
+/// leaves 1 (the block's base is read as a signed word, so the largest maximum is 32,767).
+#[test]
+fn healing_stops_at_its_cap() {
+    let mut w = arena();
+    let f = w.figure_mut(1).unwrap();
+    f.stats.life.base = 32_767;
+    f.stats.life.used = 32_767;
+    w.handlers.spells.insert_row(row(500, 2, 2, 1, &[40_000]));
+    w.add_spell(500, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    assert_eq!(used(&w, 1), 32_767 - 0x7FFE);
+}
+
+fn hate_entry(w: &World, holder: u16, enemy: u16) -> Option<(u16, u16)> {
+    w.figure(holder)
+        .unwrap()
+        .hate
+        .iter()
+        .find(|e| e.figure == enemy)
+        .map(|e| (e.aggro, e.hate))
+}
+
+/// Forget and Distract write the whole entry (0x006B6AE0 with mode 0 -> 0x006AE160): the hate they
+/// leave stands with aggro 0. The cooling (0x006AEA10) then wears the hate down at once instead of
+/// the aggro first, so the monster lets go much sooner, and the caster's next blow engages it
+/// afresh, with hate from 100 up.
+#[test]
+fn forget_and_distract_leave_an_entry_without_aggro() {
+    let rules = crate::rules::Rules::default();
+    let cooled = |f: &Figure| {
+        let mut f = f.clone();
+        let mut passes = 0u32;
+        while f.has_flag(figure_flags::AGGROED) {
+            crate::combat::cool_hate(&mut f, &rules);
+            passes += 1;
+            assert!(passes < 5000, "it never lets go");
+        }
+        assert!(f.hate.iter().all(|e| e.figure == 0), "the entry is gone");
+        passes
+    };
+    for distract in [false, true] {
+        let mut w = arena();
+        crate::combat::record_attack(w.figure_mut(2).unwrap(), 2, 1, 4, &rules);
+        assert_eq!(hate_entry(&w, 2, 1), Some((12_000, 500)));
+        let before = cooled(w.figure(2).unwrap());
+        let target = if distract {
+            // Distract (line 119): Params {radius, percent}.
+            w.handlers.spells.insert_row(row(500, 119, 2, 5, &[7, 50]));
+            SpellTarget {
+                kind: 5,
+                figure: 0,
+                x: 0,
+                y: 0,
+            }
+        } else {
+            // Forget (line 62): nothing up to Params[1], half on a roll up to Params[2].
+            w.handlers
+                .spells
+                .insert_row(row(500, 62, 1, 1, &[0, 0, 100, 100]));
+            SpellTarget::figure(2)
+        };
+        w.add_spell(500, SpellTarget::figure(1), target).unwrap();
+        w.rng = crate::GameRng::from_words(0, 0, 0x9C40);
+        run(&mut w, 1);
+        assert_eq!(hate_entry(&w, 2, 1), Some((0, 250)), "distract {distract}");
+        assert!(w.figure(2).unwrap().has_flag(figure_flags::AGGROED));
+        let after = cooled(w.figure(2).unwrap());
+        assert!(after < before, "{after} passes instead of {before}");
+        crate::combat::record_attack(w.figure_mut(2).unwrap(), 2, 1, 4, &rules);
+        assert_eq!(hate_entry(&w, 2, 1), Some((12_000, 500)), "engaged afresh");
+    }
+}
+
+/// Distract writes for every enemy that fails its roll (0x00735C30), also for one that did not
+/// know the caster: it then holds an empty entry and AGGROED until the next cooling. A full table
+/// has no place for it.
+#[test]
+fn distract_gives_an_enemy_without_hate_an_empty_entry() {
+    for full in [false, true] {
+        let mut w = arena();
+        if full {
+            for enemy in 20..30u16 {
+                crate::combat::add_hate(w.figure_mut(2).unwrap(), enemy, 5);
+            }
+        }
+        w.handlers.spells.insert_row(row(500, 119, 2, 5, &[7, 50]));
+        let at = SpellTarget {
+            kind: 5,
+            figure: 0,
+            x: 0,
+            y: 0,
+        };
+        w.add_spell(500, SpellTarget::figure(1), at).unwrap();
+        run(&mut w, 1);
+        assert_eq!(hate_entry(&w, 2, 1), (!full).then_some((0, 0)));
+        assert!(w.figure(2).unwrap().has_flag(figure_flags::AGGROED));
+        assert_eq!(w.battle_pick(2), None, "no hate, no fight");
+    }
+}
+
+/// Sentinel Healing (0x00746AB0): the exchange sort puts the highest life percent first, so the
+/// least hurt friend takes the big power (75) and the most hurt the next (35).
+#[test]
+fn sentinel_heals_the_least_hurt_friend_first() {
+    let mut w = arena();
+    for (slot, cell, used) in [(3u16, (11u16, 10u16), 10u16), (4, (12, 10), 60)] {
+        let mut friend = w.figure(1).cloned().unwrap();
+        friend.cell = Cell::new(cell.0, cell.1);
+        friend.stats.life.used = used;
+        friend.job.task = crate::figure::KIND_UNIT;
+        w.insert(slot, friend);
+    }
+    w.handlers
+        .spells
+        .insert_row(row(44, 44, 2, 4, &[10, 75, 35, 5]));
+    let at = SpellTarget::cell(Cell::new(12, 10));
+    w.add_spell(44, SpellTarget::figure(1), at).unwrap();
+    run(&mut w, 1);
+    // (charisma 40 + 15) * 75 * 2 / 100 = 82, and * 35 * 2 / 100 = 38.
+    assert_eq!(
+        used(&w, 3),
+        0,
+        "the 90 % friend took the 75 power (82 healed)"
+    );
+    assert_eq!(used(&w, 4), 60 - 38, "the 40 % friend took the 35 power");
+}
+
+/// Eternity (0x00738260) reads Params[0] for all four attributes; Params[1..4] are never read.
+#[test]
+fn eternity_uses_its_first_parameter_for_all_four_attributes() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(145, 229, 2, 1, &[16, 5, 5, 5, 60_000]));
+    w.add_spell(145, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    // (charisma 40 + 15) * 16 * 2 / 100 = 17.
+    let s = &w.figure(1).unwrap().stats;
+    assert_eq!(s.dexterity.buff, 17);
+    assert_eq!(s.agility.buff, 17, "Params[1] (5) is not read");
+    assert_eq!(s.fight_speed.buff, 17, "Params[2] (5) is not read");
+    assert_eq!(s.walk_speed.buff, 17, "Params[3] (5) is not read");
+}
+
+/// Darkness Area (0x007339B0) takes the caster's enemies that carry no spell of line 200 yet; a
+/// friend in reach and an enemy already carrying it keep their black resistance.
+#[test]
+fn darkness_area_reaches_enemies_without_its_line_only() {
+    let mut w = arena();
+    fanned(&mut w);
+    let warded = 3;
+    w.handlers.spell_table.fixture_slot(warded, 20, 200);
+    w.handlers
+        .spells
+        .insert_row(row(500, 200, 1, 4, &[60_000, 10, 3]));
+    let at = SpellTarget::cell(Cell::new(11, 10));
+    w.add_spell(500, SpellTarget::figure(1), at).unwrap();
+    run(&mut w, 1);
+    assert_eq!(w.figure(2).unwrap().stats.resist_black.buff, -10);
+    assert_eq!(w.figure(warded).unwrap().stats.resist_black.buff, 0);
+    assert_eq!(w.figure(1).unwrap().stats.resist_black.buff, 0);
+}
+
+/// Charisma (0x00731BF0) works only on the caster itself: cast at another figure it does nothing
+/// and ends at once.
+#[test]
+fn charisma_blessing_touches_only_the_caster() {
+    let mut w = arena();
+    w.handlers
+        .spells
+        .insert_row(row(500, 125, 2, 1, &[20, 60_000]));
+    let other = w
+        .add_spell(500, SpellTarget::figure(1), SpellTarget::figure(2))
+        .unwrap();
+    run(&mut w, 1);
+    assert!(w.handlers.spell_table.get(other).is_none(), "ended at once");
+    assert_eq!(w.figure(1).unwrap().stats.charisma.buff, 0);
+    assert_eq!(w.figure(2).unwrap().stats.charisma.buff, 0);
+    let own = w
+        .add_spell(500, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    assert!(w.handlers.spell_table.get(own).is_some());
+    assert_eq!(w.figure(1).unwrap().stats.charisma.buff, 20);
+}
+
+/// A second figure of the beast's side, close by (slot 3), for the enemy-filter tests.
+fn fanned(w: &mut World) {
+    let mut enemy = w.figure(2).cloned().unwrap();
+    enemy.cell = Cell::new(12, 10);
+    w.insert(3, enemy);
+}
+
+/// Tower Extinct (0x00738A50): every valid enemy within Params[1] whose life is at most Params[0]
+/// dies by spell damage; one above keeps its life; a bearer of line 0xA4 is provoked and spared.
+#[test]
+fn tower_extinct_kills_the_weak_and_spares_the_warded() {
+    let mut w = arena();
+    fanned(&mut w);
+    // Close to the caster (10,10): slot 2 at (11,10), slot 3 at (12,10).
+    w.figure_mut(2).unwrap().stats.life.used = 75; // 25 left
+    w.figure_mut(3).unwrap().stats.life.used = 50; // 50 left
+    let mut warded = w.figure(2).cloned().unwrap();
+    warded.cell = Cell::new(13, 10);
+    w.insert(4, warded);
+    w.figure_mut(4).unwrap().stats.life.used = 80; // 20 left, but warded
+    w.handlers.spell_table.fixture_slot(4, 20, 0xA4);
+    w.handlers.spells.insert_row(row(500, 171, 1, 1, &[30, 6]));
+    w.add_spell(500, SpellTarget::figure(1), SpellTarget::figure(1))
+        .unwrap();
+    run(&mut w, 1);
+    assert!(!super::alive(w.figure(2).unwrap()), "25 <= 30 dies");
+    assert!(super::alive(w.figure(3).unwrap()), "50 > 30 lives");
+    assert_eq!(used(&w, 3), 50);
+    assert!(super::alive(w.figure(4).unwrap()), "line 0xA4 spares it");
+    assert_eq!(used(&w, 4), 80);
+    assert!(
+        !w.figure(4).unwrap().hate.is_empty(),
+        "the ward is provoked"
+    );
+}
+
+/// Fire Resistance (0x0073A3E0): Params[0] for every living figure of the caster's owner on the
+/// whole map, taken back from them all when Params[1] ms have passed.
+#[test]
+fn fire_resistance_reaches_the_owners_side_and_ends() {
+    let mut w = arena();
+    let mut friend = w.figure(1).cloned().unwrap();
+    friend.cell = Cell::new(30, 30);
+    w.insert(3, friend);
+    w.handlers
+        .spells
+        .insert_row(row(500, 173, 2, 5, &[25, 10_000]));
+    let at = SpellTarget {
+        kind: 5,
+        figure: 0,
+        x: 11,
+        y: 10,
+    };
+    let slot = w.add_spell(500, SpellTarget::figure(1), at).unwrap();
+    run(&mut w, 1);
+    assert_eq!(w.figure(1).unwrap().stats.resist_fire.buff, 25);
+    assert_eq!(
+        w.figure(3).unwrap().stats.resist_fire.buff,
+        25,
+        "far friend"
+    );
+    assert_eq!(
+        w.figure(2).unwrap().stats.resist_fire.buff,
+        0,
+        "not the beast"
+    );
+    run(&mut w, 105);
+    assert!(w.handlers.spell_table.get(slot).is_none());
+    assert_eq!(w.figure(1).unwrap().stats.resist_fire.buff, 0);
+    assert_eq!(w.figure(3).unwrap().stats.resist_fire.buff, 0);
 }

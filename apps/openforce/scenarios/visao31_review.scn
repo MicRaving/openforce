@@ -17,6 +17,7 @@
 #   3 ao_house_rts      the spawned house from the RTS camera at the closest zoom.
 #   4 ao_house_close    the same house's base and corner from the RPG close-up (`rpg_walk`'s
 #                       camera): the hero stands west of the house and faces east into its wall.
+# owner-review: ambient occlusion and bloom, on against off
 set covers render
 set windowmode borderless
 set window 2560 1440
@@ -44,6 +45,8 @@ wait 1s
 pan_to cell 75 249
 wheel 3
 wait 22s
+# expect: the ambient occlusion pass draws nothing; source: header
+expect render.post.ao_draws >= 1
 capture ao_figure_ground_on
 ao off
 capture ao_figure_ground_off
@@ -58,6 +61,8 @@ pan_to cell 192 308
 wheel 3
 wait 22s
 print render.effects.named
+# expect: the orc titan's fire is not drawn for the bloom state; source: header (Titan fire)
+expect render.effects.named contains "Titan"
 capture bloom_fire_night_on
 bloom off
 capture bloom_fire_night_off

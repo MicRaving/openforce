@@ -99,4 +99,41 @@ impl ScriptFiles {
         let unified = sf_io::vfs::normalise(name);
         self.base.contains(&unified) || self.root.join(&unified).is_file()
     }
+
+    /// The source of a module `name` that `asking` (a script key) requires, read through
+    /// the same mounted file set the script itself came from.
+    ///
+    /// Resolution is relative to the requiring file's own folder -
+    /// `<dir>/<name with dots as separators>.lua`, then `<dir>/<name>/init.lua` - which is
+    /// the sandbox: a module cannot name `..`, an absolute path, a drive, or a file of
+    /// another mod's folder. The returned key is the resolved virtual path, so
+    /// `package.loaded` keeps two mods' modules of the same name apart.
+    pub fn module_source(&self, asking: &str, name: &str) -> Option<sf_lua::LoadedModule> {
+        let name = name.replace('\\', "/");
+        let parts: Vec<&str> = name.split('/').collect();
+        if parts
+            .iter()
+            .any(|p| !p.is_empty() && (*p == ".." || *p == "." || p.contains(':')))
+        {
+            return None;
+        }
+        let rel: Vec<String> = parts
+            .iter()
+            .filter(|p| !p.is_empty())
+            .map(|p| p.replace('.', "/"))
+            .collect();
+        if rel.is_empty() {
+            return None;
+        }
+        let rel = rel.join("/");
+        let asking = asking.replace('\\', "/");
+        let dir = asking.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        for cand in [format!("{dir}/{rel}.lua"), format!("{dir}/{rel}/init.lua")] {
+            let key = cand.trim_start_matches('/').to_string();
+            if let Some(source) = self.read(&key) {
+                return Some(sf_lua::LoadedModule { key, source });
+            }
+        }
+        None
+    }
 }

@@ -1,7 +1,7 @@
 # texfmt_r41: the "HD textures" row of the options dialog (ASSETS-02-CURATED): the Graphics page
 # shows it, the drop-down opens, choosing Off is accepted. Captures only; no sim assertion.
-# (Round 46 moved the row from the Enhancements tab to the Graphics page's row 4 and reordered
-# the tabs Interface, Graphics, Game, Sound, Net, Controls, Enhancements - settings-r46, 8d699257.)
+# The row is on the Graphics page (current five-tab order: General, Graphics, Game, Controls,
+# Mods) at row 5 for this dialog's current layout.
 set covers ui
 set window 1280 720
 set autostart on

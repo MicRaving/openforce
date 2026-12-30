@@ -20,8 +20,13 @@ everywhere.
   ([Linux and macOS](#linux-and-macos)).
 * The mod that ships with OpenForce, *Restored original content*, is inside the setup: an install
   writes it into your mods folder as one file (`mods\restored-content.ofpak`) and lists it
-  **switched on, with every one of its ten options off** - so the game plays as the original until
+  **switched on, with every one of its twelve options off** - so the game plays as the original until
   you switch parts on in the game's **Options > Mods**.
+* The extra recordings of the **Varied sounds** option (steps by ground, rubble, animal cries; 2.9 MB) are
+  inside the setup too: an install writes them to `audio_extra\` with a `LICENSES.txt` that names their
+  authors (CC0 and CC BY 4.0). After a program update the launcher writes them when it opens, or the
+  game's own update check does in the background (at most every 12 hours); you hear them from the next
+  start of the game. Without them the game plays its original steps.
 * The two third-party tools are not in the download. When you upscale the textures yourself, the
   setup downloads Real-ESRGAN (BSD-3-Clause) and the 4x LSDIR Compact C3 model (CC-BY-4.0, by Helaman)
   from their own repositories, and when you fit the speaking
@@ -212,17 +217,17 @@ or folder (`pack-info.json` or `<pack>.pack-info.json`; in a `.7z` put it **firs
 read without unpacking the pack):
 
 ```json
-{ "format": 1, "pack": "models_hd", "tool": "sf-meshhd 10",
-  "settings": "building+nature+figure figure_segments 3", "setup_version": "0.1.5" }
+{ "format": 1, "pack": "models_hd", "tool": "sf-meshhd 11",
+  "settings": "building+nature+figure figure_segments 3", "setup_version": "0.3.0" }
 ```
 
-`tool` is the stage's tag in the maker's `openforce-setup.json` (`texfmt-7 ...`, `sf-meshhd 10`,
-`faceinsert/21.3`). An older tag is refused (*this pack is older than this setup - convert instead
+`tool` is the stage's tag in the maker's `openforce-setup.json` (`texfmt-8 bc7-basic alpha-repair
+soft-edge decontam cutout-mask zstd3`, `sf-meshhd 11`, `faceinsert/28.3`). An older tag is refused (*this pack is older than this setup - convert instead
 or get the newer pack*), a newer one too (*update the setup*). **`openforce-setup --pack-info`**
 prints the three stamps of an install (read from its manifest) to save as the upload's
 `<pack>.pack-info.json`. Without a stamp the pack is judged by its files' own markers (KTX2 written
 by the OpenForce converter, `OFM1` version 1 and the `openforce.hdmesh.v1` schema, the face rig
-version, the lip-sync magic) and recorded as this setup's converter; the packs written so far carry no
+version, the lip-sync magic and the face heads' cut contract, version 3) and recorded as this setup's converter; the packs written so far carry no
 tool version in their files, so an unstamped pack cannot be told from an older one - **stamp new
 uploads**. A `.zip` member over 1 GiB is not unpacked (use `.7z` or the bare `.ofpak`).
 

@@ -18,6 +18,7 @@ mod chat;
 mod chests;
 mod cloak;
 mod commands;
+mod confirm;
 mod ctrlgroups;
 mod cursor;
 mod devmenu;
@@ -29,6 +30,7 @@ mod frame_cache;
 mod groups;
 #[cfg(test)]
 mod hurt_walk_tests;
+mod infotext;
 mod keys;
 mod marks;
 mod mouse;
@@ -48,12 +50,15 @@ mod scout;
 mod selection;
 mod settings;
 pub mod sound;
+pub mod speed;
 mod sync;
 pub mod targetbar;
 #[cfg(test)]
 mod tests;
 pub mod tick;
+mod traces;
 mod trade;
+pub use traces::Blood;
 mod trails;
 mod travel;
 mod ui_link;
@@ -80,7 +85,7 @@ use crate::rundir;
 use sf_game::figure::figure_flags;
 use sf_game::footprint::FootprintCatalog;
 use sf_game::{Archetype, AvatarChoice, Cell, Figure, JobTable, MapGrid, StarterKit, World};
-use sf_render::figure_motion::{FigureMotion, MotionInput};
+use sf_render::figure_motion::{FigureMotion, MotionInput, Stance};
 use sf_render::math::Vec3;
 use sf_render::{
     build_live_scene_with, clip_for_cast, clip_time, ground_transform, heading_of_direction, Art,
@@ -186,8 +191,10 @@ pub const HERO_OWNER: u16 = 1;
 pub enum QuickAction {
     /// F7: write the quicksave slot.
     Save,
-    /// F9: read the quicksave slot.
+    /// F9: ask whether to read the quicksave slot.
     Load,
+    /// The question's OK: read the quicksave slot.
+    LoadConfirmed,
     /// F12: open the save window.
     OpenSaveMenu,
     /// F10 (ours): open the load window.
@@ -256,7 +263,7 @@ impl FixedStep {
     /// A scenario run's fixed clock (`docs/TESTING.md`) replaces this: the harness says how many
     /// ticks this frame is worth, so the run's tick sequence depends on the script, not on the
     /// machine's frame times. The accumulator stays empty, so the renderer interpolates nothing.
-    pub fn advance(&mut self, elapsed: Duration) -> u32 {
+    pub fn advance(&mut self, elapsed: Duration, player_speed: f32) -> u32 {
         let fixed = sf_render::frame_tick_budget();
         if fixed > 0 {
             self.acc = Duration::ZERO;
@@ -267,13 +274,13 @@ impl FixedStep {
                 fixed
             };
         }
-        // The scenario's speed and the dev menu's game speed (ours): real time runs that many
-        // times faster or slower, so more or fewer ticks fall in a frame; the sim's own tick is
-        // unchanged.
+        // The scenario's speed, the dev menu's and the player's game speed (ours): real time runs
+        // that many times faster or slower, so more or fewer ticks fall in a frame; the sim's
+        // own tick is unchanged.
         self.advance_scaled(
             elapsed,
             crate::scenario::time_scale(),
-            devmenu::speed_scale(),
+            devmenu::speed_scale() * player_speed,
         )
     }
 
@@ -338,6 +345,9 @@ pub struct Game {
     /// The figure rings of the last marks pass: the scene draws them as tori
     /// (UI-01-299).
     scene_rings: Vec<sf_render::effects::GroundRing>,
+    /// The names over what the pointer marks, on their way in and out (UI-01-339).
+    highlights: sf_render::marks::Highlights,
+    highlight_marks: marks::HighlightMarks,
     /// Where each figure is drawn and which way it faces (FIG-JOB-T7).
     motions: BTreeMap<u16, FigureMotion>,
     /// The line the close-up walk draws the hero on (CAM-01-14, ours): set when the walk order
@@ -373,6 +383,10 @@ pub struct Game {
     drawn_before: bool,
     started: Instant,
     fixed: FixedStep,
+    /// The player's game speed (ours, CORE-01-15): 1x with every new game.
+    speed: speed::GameSpeed,
+    /// The speed this frame runs at (1x while the game is held or a scene plays).
+    speed_now: f32,
     last: Instant,
     held: Held,
     cursor: Option<(f32, f32)>,
@@ -418,6 +432,8 @@ pub struct Game {
     /// game, where the player's `Game.OrderStagger` row decides; a peer's row never moves a
     /// session, so all peers keep the host's world (MP-01).
     order_stagger_host: Option<bool>,
+    /// The host's "Formations fight on the way" in a network session (FORMATION-01-11).
+    formation_fight_host: Option<bool>,
     /// The key bindings the player's settings give (INPUT-02-KEYS): a physical key plus the held
     /// modifiers is looked up here, never matched against a hard-coded key.
     keymap: sf_ui::KeyMap,
@@ -501,6 +517,9 @@ pub struct Game {
     face: face::FaceDirector,
     /// The dialog camera's shot/countershot cut state (dialog-r44; round 47: hard cuts).
     dialog_shots: dialog_cam::DialogShots,
+    /// The dialog camera's eye and forward while it owns the view: what the player's camera
+    /// returns from when the dialog closes (DIALOG-01-09).
+    dialog_eye: Option<(Vec3, Vec3)>,
     /// HD models (ASSETS-03, ours): draw the subdivided meshes in the curated folder's
     /// `models_hd/*.glb` instead of the shipped `.msb` when one exists. A drawing choice
     /// that never reaches the sim; it switches `sf_render::hd_models` for the next map load.
@@ -584,6 +603,8 @@ pub struct Game {
     effects: Option<std::sync::Arc<crate::effects_view::EffectsView>>,
     /// What the per-tick sync keeps: deposits, splashes, the script host's view of the client.
     sync: sync::WorldSync,
+    /// The ground traces' memory (TRACES-01, ours): drawing only.
+    traces: traces::Traces,
     /// The `.map` this game runs (the shell's saves and the map change name it).
     map: PathBuf,
     /// The change-map request a portal arrival raised (CAMPAIGN-01-05); the shell rebuilds the
@@ -606,8 +627,15 @@ pub struct Game {
     /// effects are back on the sim's clock (portalfx20: the morph leg drew the arrival map
     /// through the freeze, and the frozen clock outlived it for the map's whole life).
     freeze_clock: Option<(u64, f64)>,
-    /// The map name of each platform (table 2052's file), for the travel window.
-    platform_titles: BTreeMap<u32, String>,
+    /// The maps the player has been to or holds a bind point on: what the quest book may name
+    /// (ours, HINTS-01-04).
+    known_maps: BTreeMap<u32, travel::KnownMap>,
+    /// The database the maps' translated names are read from.
+    map_texts: Option<std::sync::Arc<sf_data::Database>>,
+    /// Which scripts solve which quest, read in the background (the shell's, HINTS-01-04).
+    quest_scan: Option<sf_scriptapi::questmaps::Solved>,
+    /// The line's inputs, built once the read is done, with the text language they are in.
+    quest_maps: Option<(u8, std::sync::Arc<sf_ui::quest_maps::QuestMaps>)>,
     /// The maps the dev menu offers: the campaign platforms whose `.map` the install has, with
     /// their readable names (the shell fills it; J2 item 5).
     dev_maps: Vec<(u32, String)>,
@@ -648,6 +676,11 @@ pub struct Game {
     chat_input: Option<String>,
     /// The channel the chat field was opened on (MP-01-30).
     chat_channel: mp::ChatChannel,
+    /// The lines the chat window shows now (UI-01-221).
+    chat_lines: chat::ChatLines,
+    /// This window's info text box in a session (UI-01-361): the world keeps the scripts' state
+    /// on the tick schedule, this copy is timed by the window's speech, Enter and clicks.
+    info_box: sf_game::InfoText,
     /// Whether the player-list panel is shown (NET-02, INPUT-02-06: `L` toggles it).
     player_list: bool,
 }
@@ -705,7 +738,7 @@ impl Game {
     }
 
     pub fn new(world: World, live: LiveScene, hero: u16, border_scroll: bool) -> Self {
-        let cell = world.figure(hero).map_or(Cell::new(0, 0), |f| f.cell);
+        let cell = avatar_place(&world, hero).unwrap_or_default();
         let camera = StdCamera::at_cell(cell.x, cell.y);
         let view = camera.view(&live.heights);
         let motions = world
@@ -774,8 +807,11 @@ impl Game {
             settings: sf_ui::Settings::defaults(),
             loaded_allied_auras: None,
             order_stagger_host: None,
+            formation_fight_host: None,
             keymap: sf_ui::KeyMap::defaults(),
             paused: false,
+            speed: speed::GameSpeed::default(),
+            speed_now: 1.0,
             inactive: false,
             quick: None,
             menu_paused_ticks: 0,
@@ -784,6 +820,8 @@ impl Game {
             dialog_digit: false,
             hover: None,
             scene_rings: Vec::new(),
+            highlights: sf_render::marks::Highlights::default(),
+            highlight_marks: marks::HighlightMarks::default(),
             frame_caches: std::cell::RefCell::new(frame_cache::FrameCache::default()),
             bar_latch: None,
             fog_cloak: cloak::Cloak::default(),
@@ -808,6 +846,7 @@ impl Game {
             ragdolls: false,
             face: face::FaceDirector::new(),
             dialog_shots: dialog_cam::DialogShots::default(),
+            dialog_eye: None,
             hd_models: false,
             exit: false,
             view,
@@ -847,13 +886,17 @@ impl Game {
             command_tool: None,
             effects: None,
             sync: sync::WorldSync::default(),
+            traces: traces::Traces::default(),
             map: PathBuf::new(),
             map_change: None,
             bind_travel: None,
             end_game: false,
             cloak: None,
             freeze_clock: None,
-            platform_titles: BTreeMap::new(),
+            known_maps: BTreeMap::new(),
+            map_texts: None,
+            quest_scan: None,
+            quest_maps: None,
             dev_maps: Vec::new(),
             dev_travel: None,
             bind_labels: BTreeMap::new(),
@@ -869,6 +912,8 @@ impl Game {
             session: false,
             chat_input: None,
             chat_channel: mp::ChatChannel::All,
+            chat_lines: chat::ChatLines::default(),
+            info_box: sf_game::InfoText::default(),
             player_list: false,
         }
     }
@@ -885,6 +930,21 @@ impl Game {
     /// attached (`MP-01-20b`; the "runs alone" line).
     pub(crate) fn keep_session(&mut self, session: bool) {
         self.session = session;
+        // A resumed checkpoint's world arrives before this flag: the window's box starts on the
+        // text the world has shown, in this window's language (UI-01-361).
+        if session && self.info_box == sf_game::InfoText::default() {
+            let mut info = self.world.info_text.clone();
+            if let Some(ui) = self.ui.as_ref() {
+                let line = |l: &mut sf_game::InfoLine| {
+                    if !l.text.is_empty() {
+                        l.text = ui.script_text(&l.tag, &l.text);
+                    }
+                };
+                line(&mut info.shown);
+                info.queue.iter_mut().for_each(line);
+            }
+            self.info_box = info;
+        }
     }
 
     /// Whether this world is one peer of a lockstep session.
@@ -918,6 +978,11 @@ impl Game {
         let Some(commands) = session.begin_tick(tick) else {
             return false;
         };
+        // A player that left is off the map before the first tick without it (0x006284B0,
+        // MP-01-34), at the same tick on every peer.
+        for player in session.take_departures() {
+            let _ = self.world.remove_player(player);
+        }
         if !commands.is_empty() {
             let batch: Vec<sf_game::Queued> = commands
                 .into_iter()
@@ -926,7 +991,17 @@ impl Game {
                     command,
                 })
                 .collect();
-            let answers = tick::run_commands(&mut self.world, batch);
+            let mut answers = Vec::new();
+            for queued in batch {
+                // Another player's cast or equipment is answered in that player's window only.
+                let theirs = self
+                    .feedback_owner(&queued.command)
+                    .is_some_and(|owner| self.figure(self.hero).is_some_and(|f| f.owner != owner));
+                let answer = tick::run_commands(&mut self.world, vec![queued]);
+                if !theirs {
+                    answers.extend(answer);
+                }
+            }
             self.absorb_answers(answers);
             if let Some(ui) = self.ui.as_mut() {
                 ui.post_commands_sync(&self.world);
@@ -1062,6 +1137,7 @@ impl Game {
         flight.clock = (flight.clock + f64::from(dt)).min(flight.duration + 1.0);
         flight.camera.advance_to(flight.clock, &|_| None);
         let (eye, forward) = flight.camera.view()?;
+        let view_angles = flight.camera.view_angles();
         let right = forward
             .cross(Vec3::new(0.0, 0.0, 1.0))
             .normalize_or(Vec3::new(1.0, 0.0, 0.0));
@@ -1071,6 +1147,7 @@ impl Game {
             forward,
             right,
             up,
+            view_angles,
         })
     }
 
@@ -1106,7 +1183,14 @@ impl Game {
 
     /// The avatar's cell (the arrival cell on the new map).
     pub fn hero_cell(&self) -> Option<Cell> {
-        self.world.figure(self.hero).map(|f| f.cell)
+        avatar_place(&self.world, self.hero)
+    }
+
+    /// Whether the avatar waits inside its bindstone (CAMPAIGN-01-16c).
+    pub fn hero_waits_in_bindstone(&self) -> bool {
+        self.world
+            .figure(self.hero)
+            .is_some_and(|f| self.world.avatar_waits_in(f.owner).is_some())
     }
 
     /// The camera's eye and forward in game space, as the standard camera holds it (the cloak's
@@ -1114,6 +1198,12 @@ impl Game {
     pub fn view_pose(&self) -> ([f64; 3], [f64; 3]) {
         let v = |a: Vec3| [f64::from(a.x), f64::from(a.y), f64::from(a.z)];
         (v(self.view.eye), v(self.view.forward))
+    }
+
+    /// The scripted lens the view was built with, radians, when a cutscene program set one with
+    /// `SetViewAngles` (0x007E9CC0, CAM-01-08): the scenario probe checks it.
+    pub fn view_angles(&self) -> Option<(f32, f32)> {
+        self.view.view_angles
     }
 }
 
@@ -1192,6 +1282,7 @@ impl Game {
     /// uploaded again afterwards.
     pub fn take_scene_change(&mut self) -> Option<sf_render::Scene> {
         self.settle_scene_change()?;
+        self.settle_figure_swaps();
         for state in self.poses.values_mut() {
             state.uploaded = None;
         }
@@ -1206,6 +1297,150 @@ impl Game {
             );
         }
         Some(scene)
+    }
+
+    /// What the HUD reads from the world before its picture is painted (PERF-01-R27-perf240-1):
+    /// the hero's inventory page and hero quick-select buttons (the latter inside the former), the
+    /// command row's spells, the command strip, the busts' animation step, the armed slot, the
+    /// formation and the spell states, the camera mark, the hover and its tooltips, the cursor and
+    /// the pause banner; returns the figures drawn as silhouettes. Pure preparation: it fills the
+    /// UI's model from the world's state and queues the pictures a paint then draws, and touches
+    /// neither the world nor the scripts nor the order of the tick. Called for every frame by
+    /// [`Game::draw_frame`], and once before the HUD's warm paint in the load
+    /// ([`Game::warm_first_hud`]) so that the kept warm picture is the one the first frame wants.
+    fn sync_hud(&mut self, viewport: (u32, u32), look_at: (f32, f32)) -> Vec<(usize, u8)> {
+        self.sync_inventory_hero();
+        crate::perf_probe::lap("hs_inventory");
+        self.sync_spell_row();
+        crate::perf_probe::lap("hs_spell_row");
+        self.sync_hero_buttons();
+        crate::perf_probe::lap("hs_hero_buttons");
+        let strip = self.strip_state();
+        let bust_tick = self.sim_tick();
+
+        let settle_busts = std::mem::take(&mut self.capture_settle);
+        if settle_busts {
+            // A capture shows the selected building's rendered portrait too (r48).
+            self.settle_building_portrait();
+        }
+        // The running cutscene's speaker busts, prepared before their lines show
+        // (CUTSCENE-01-05b): the script's speakers as their figures stand on the map and the
+        // current line's speaker. The first picture of a new speaker is rendered before the
+        // line's frame is painted (`GameUi::ensure_cutscene_pic`).
+        self.prepare_cutscene_busts();
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_strip_state(strip);
+            // The bottom-left bust draws job 1's own idle movie (round 29,
+            // UI-01-R29-portrait29-1): the detail view's own drawer stands on draw job 1
+            // (0x00A33A10 writes its +0x2C as 1) and its per-frame draw resolves that job's
+            // modifier-0 movie on the figure's library. The update that would hand it the figure's
+            // world job (0x007D8B00 -> 0x007DC050) has no caller in the UI layer, so the portrait
+            // never mimics a walk, swing or cast.
+            ui.animate_busts(
+                &self.live,
+                self.figure_art.as_ref().map(|(a, _)| a),
+                self.hero,
+                bust_tick,
+            );
+            crate::perf_probe::lap("hs_busts");
+            // A capture shows this frame's step: wait for the worker's picture of it (r47).
+            if settle_busts {
+                ui.settle_busts(viewport);
+                // ...and paint the whole HUD once: an incremental repaint carries the run's own
+                // history (which frame each zone was last repainted in), so two runs with a
+                // different frame count could leave a strip at an older step (r47).
+                ui.invalidate_hud();
+            }
+        }
+        let armed_slot = self.armed_slot();
+        let formation = self.formation_ui();
+        let spell_states = self.spell_slot_states();
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_armed_slot(armed_slot);
+            ui.set_formation(formation);
+            ui.set_spell_states(&spell_states);
+            ui.set_camera_mark(Some(camera_mark(&self.camera, look_at)));
+        }
+        crate::perf_probe::lap("hud_sync");
+        self.hover = self.hover_target(viewport);
+        self.update_bar_latch();
+        let world_tip = self.world_tip(viewport);
+        let worker_wait = self.worker_wait_hint();
+        if self.ui.as_ref().is_some_and(|ui| ui.travel_open()) {
+            // The read may finish while the window is up.
+            let marked = self.quest_marks();
+            if let Some(ui) = self.ui.as_mut() {
+                ui.mark_travel(&marked);
+            }
+        }
+        if self.ui.as_ref().is_some_and(|ui| ui.quest_book_shown()) {
+            let maps = self.quest_maps();
+            if let Some(ui) = self.ui.as_mut() {
+                ui.set_quest_maps(maps);
+            }
+        }
+        let cursor_kind = self.context_cursor(viewport);
+        let paused = self.paused;
+        let silhouette = self.silhouette_nodes();
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_world_tip(world_tip);
+            ui.set_worker_wait(worker_wait);
+            ui.set_cursor(cursor_kind);
+            ui.set_paused(paused);
+        }
+        crate::perf_probe::lap("hud_hover");
+        silhouette
+    }
+
+    /// The load's first frame's HUD reading and warm paint (PERF-01-R27-perf240-1): everything the
+    /// first frame sets on the UI before its picture, the pictures that are made off the frame
+    /// (the hero's busts and the quick-select faces, the building portraits that came back), the
+    /// fog veil's light plane, and then the warm paint, so that the warmed picture is kept: the
+    /// first frame finds every key unchanged and repaints only what its tick changed. Run in the
+    /// load while the options thread samples the in-game menu's dialog, so it does not lengthen
+    /// the load.
+    pub fn warm_first_hud(&mut self, viewport: (u32, u32)) {
+        let started = std::time::Instant::now();
+        // The quest book's baseline (a pure read of the script's rows): its first sync normally
+        // falls on the first tick, which would touch the windows' key and rebuild the book.
+        if let Some(ui) = self.ui.as_mut() {
+            ui.warm_quests(&self.script, self.world.tick);
+        }
+        self.sync_plan_marks();
+        self.sync_rts_view();
+        // The avatar button's still picture is made from the bust as the load built it, before
+        // the first tick's bust step poses it, as a load's warm paint always made it
+        // (PERF-01-R27-perf240-1: the saved game's tick is far into the idle loop and the first
+        // frame's picture must be main's).
+        if let Some(ui) = self.ui.as_mut() {
+            ui.prime_bust_pictures(viewport);
+        }
+        let look_at = (
+            self.camera.target[0] / sf_render::std_camera::CELL_SIZE,
+            self.camera.target[1] / sf_render::std_camera::CELL_SIZE,
+        );
+        let _ = self.sync_hud(viewport, look_at);
+        // The minimap's fog (the UI mirrors the world's restored grid) and the fog veil's light
+        // plane: both derived from the world as the first frame would derive them.
+        if let Some(ui) = self.ui.as_mut() {
+            ui.update_fog(&mut self.world, self.hero);
+        }
+        self.update_cloak(false);
+        // The bust worker's pictures of this step (the detail view, the avatar button, the hero
+        // buttons): awaited so the warm paint draws the pictures the first frame would.
+        if let Some(ui) = self.ui.as_mut() {
+            ui.settle_busts(viewport);
+        }
+        self.poll_portraits();
+        let prep = started.elapsed().as_secs_f64() * 1000.0;
+        self.warm_hud(viewport);
+        if std::env::var_os("OPENFORCE_PROFILE").is_some() {
+            let total = started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "profile: HUD first frame warmed in {total:.1} ms (prep {prep:.1}, paint {:.1})",
+                total - prep
+            );
+        }
     }
 
     /// Paint the HUD once with the real world at `viewport` (PERF-01-FIRST-61): the scratch-world
@@ -1248,6 +1483,11 @@ impl Game {
             before
         });
         self.draw_new_buildings();
+        // The sites among them show their parts from the first picture on.
+        self.cut_wanted_parts(true);
+        self.place_construction();
+        self.live.buildup.uploaded();
+        self.place_construction();
         if let (Some(art), Some(before)) = (self.figure_art(), streamed) {
             art.stream_shapes(before);
         }
@@ -1290,6 +1530,7 @@ impl Game {
         } else {
             self.settle_scene_change()?;
         }
+        self.settle_figure_swaps();
         self.hide_replaced_bases();
         let scene = &self.live.scene;
         let growth = self.handed.as_ref().and_then(|h| {
@@ -1360,6 +1601,17 @@ impl Game {
         Some(())
     }
 
+    /// Activate the figures staged for this hand-over (SLOT-BODY): an old body a redressed
+    /// figure kept drawn is retired, its new body takes its place, and the pose is sent again
+    /// on the new mesh, which holds only the bind pose until then.
+    fn settle_figure_swaps(&mut self) {
+        for slot in self.live.settle_pending_figures() {
+            if let Some(state) = self.poses.get_mut(&slot) {
+                state.uploaded = None;
+            }
+        }
+    }
+
     /// A map object a script replaced is hidden in the scene only until now: its base transform
     /// follows in the rebuild that draws its successor.
     fn hide_replaced_bases(&mut self) {
@@ -1388,6 +1640,18 @@ impl Game {
     /// The world, read-only (reports and tests).
     pub fn world_ref(&self) -> &World {
         &self.world
+    }
+
+    /// Whether a mod's whole-UI document replaces the HUD's own picture (the scenario reads
+    /// it: a capture that shows both the original HUD and the document is this returning false).
+    pub fn mod_ui_replaces(&self) -> bool {
+        self.ui.as_ref().is_some_and(GameUi::mod_ui_replaces)
+    }
+
+    /// The place (surface pixels) of an element of the mod's HUD document in the last drawn
+    /// frame, for the scenario probe (`hud.place.<element>`).
+    pub fn mod_ui_place(&self, name: &str) -> Option<sf_render::hud::Rect> {
+        self.ui.as_ref()?.mod_ui_place(name)
     }
 
     /// The world, mutably: for scripted smoke runs that stage a scene (place the hero, weaken a
@@ -1591,10 +1855,13 @@ impl Game {
     }
 
     /// Re-aim the camera at its target and refresh the view (no window: the sound listener
-    /// and the shell's headless ticks read it).
+    /// and the shell's headless ticks read it). The fog the frame would draw follows here too:
+    /// the load's warm paint sets it once (PERF-01-R27-perf240-1), and a headless tick has no
+    /// draw frame to bring it up to date for picking.
     pub fn refresh_view(&mut self) {
         self.camera.update(0.0);
         self.view = self.camera.view(&self.live.heights);
+        self.update_cloak(false);
     }
 
     /// Whether Escape belongs to the game now (an armed cast tool is put away, a cutscene is
@@ -1615,6 +1882,9 @@ impl Game {
             // by Escape before the menu opens (INPUT-01-14).
             || self.ui.as_ref().is_some_and(GameUi::inventory_open)
             || self.ui.as_ref().is_some_and(GameUi::loot_open)
+            // The in-game confirm box takes Escape as Cancel (UI-01-370) and must not open the
+            // game menu through the shell's Escape handler.
+            || self.confirm_up()
             // While a dialog runs Esc ends it (0x00A41F50), never the game menu (DIALOG-01-18).
             || self.ui.as_ref().is_some_and(GameUi::dialog_open)
     }
@@ -1643,7 +1913,7 @@ impl Game {
                 }
                 CommandResult::Claimed(Err(why)) => {
                     self.rts.pending_claim = None;
-                    self.rts.note = rtsplay::claim_text(why).into();
+                    self.rts.note = self.rts.texts.claim_text(why);
                 }
                 CommandResult::Placed(placed) => self.absorb_placed(&placed),
                 CommandResult::Production(Ok(slot)) => {
@@ -1685,6 +1955,7 @@ impl Game {
                     // goes out with the same answer (SCRIPT-02-23: the engine raises it in
                     // 0x00727760, after placing the avatar; the sync hands it to the scripts).
                     self.sync.note_teleport();
+                    self.sound_fx.music.moved();
                     let direction = self
                         .figure(self.hero)
                         .map_or(sf_game::Direction::default(), |f| f.direction);
@@ -1711,13 +1982,27 @@ impl Game {
                         screen.asked = true;
                     }
                 }
-                CommandResult::SpellBook(Err(sf_game::spellmemory::SpellError::Requirements)) => {
-                    // The equip check failed (the red marking): the spell stays in the book.
-                    if let Some(ui) = self.ui.as_mut() {
-                        ui.set_notice("You do not meet the requirements of this spell");
+                CommandResult::SpellBook(page, result) => {
+                    // The item-move answer (0x1F4D): the page's sample, or the error's on a
+                    // refusal (SOUND-01-24). A spell taken out of the memory is silent.
+                    if let Some(cue) = page.and_then(|page| match result {
+                        Ok(()) => sf_sound::UiCue::move_cue(page),
+                        Err(_) => Some(sf_sound::UiCue::Error),
+                    }) {
+                        self.ui_sound(cue);
+                    }
+                    if result == Err(sf_game::spellmemory::SpellError::Requirements) {
+                        // The equip check failed (the red marking): the spell stays in the book.
+                        if let Some(ui) = self.ui.as_mut() {
+                            ui.set_notice("You do not meet the requirements of this spell");
+                        }
                     }
                 }
-                CommandResult::SpellBook(_) => {}
+                CommandResult::ItemDestroyed(true) => {
+                    self.ui_sound(sf_sound::UiCue::ItemDestroy);
+                }
+                // 0x00976BD0 plays nothing unless the answer says it was done.
+                CommandResult::ItemDestroyed(false) => {}
                 CommandResult::Traded(result, buying) => {
                     let hero = self.hero;
                     if let Some(ui) = self.ui.as_mut() {
@@ -1728,6 +2013,22 @@ impl Game {
                     eprintln!("spellforce: rune board action refused: {why:?}");
                 }
                 CommandResult::Rune(Ok(())) => {}
+                CommandResult::PlanLearned(outcome) => {
+                    // The answer `0x1F4D` (0x009786C0): a learned plan plays the sample of the
+                    // board page it went to (0x112 for a building, 1 for a unit), every
+                    // refusal the error sound.
+                    let cue = match outcome {
+                        sf_game::rts::LearnPlan::Learned { page, .. } => {
+                            sf_sound::UiCue::move_cue(page)
+                        }
+                        sf_game::rts::LearnPlan::AlreadyHeld | sf_game::rts::LearnPlan::Refused => {
+                            Some(sf_sound::UiCue::Error)
+                        }
+                    };
+                    if let Some(cue) = cue {
+                        self.ui_sound(cue);
+                    }
+                }
                 CommandResult::Equip(result) => {
                     // The item-move answer (0x1F4D): the engine plays the destination page's
                     // sample on a move that went through and kMnuSoundError on a refusal
@@ -1735,7 +2036,11 @@ impl Game {
                     // plays nothing itself, so the sample is heard here, at the answer.
                     self.ui_sound(sf_sound::UiCue::equip_answer_cue(result.is_ok()));
                 }
-                CommandResult::Cast(Err(why)) => self.notice(casting::cast_refusal_text(why)),
+                CommandResult::Cast(Err(why)) => {
+                    // The cast tool's refusal (0x00A364F0, SOUND-01-56).
+                    self.ui_sound(sf_sound::UiCue::CastSpellFailed);
+                    self.notice(casting::cast_refusal_text(why));
+                }
                 CommandResult::Cast(Ok(())) | CommandResult::Issued(_) | CommandResult::Done => {}
                 CommandResult::Bindstone(Some((object, cell))) => {
                     eprintln!(
@@ -1855,6 +2160,57 @@ impl Game {
     /// The tick itself: the world, the scripts, the HUD's step, the fight events, the sound view,
     /// the RTS panel and the per-tick sync, in the order the window has always run them. `alpha`
     /// is the window's point between two ticks (the sound's steps and the fight events read it).
+    /// Prepare the cutscene speakers' busts (CUTSCENE-01-05b, `GameUi::cutscene_busts`): every
+    /// speaker the running cutscene's script names and the current line's speaker whose figure
+    /// stands on the map, built from the live scene by the dialog portraits' own `bust_of` (its
+    /// class and per-model camera). A speaker spawned during the cutscene is prepared on the
+    /// first frame its figure stands in the live scene, well before its line.
+    fn prepare_cutscene_busts(&mut self) {
+        if !self.ui.as_ref().is_some_and(|ui| ui.in_cutscene()) {
+            return;
+        }
+        let mut npcs: Vec<u32> = Vec::new();
+        if let Some(script) = self.script.as_ref() {
+            let c = script.cutscene();
+            if c.active() {
+                npcs.extend(c.speakers.iter().copied());
+                if let Some(line) = &c.line {
+                    npcs.push(line.npc);
+                }
+            }
+        }
+        let mut slots: Vec<u16> = Vec::new();
+        if npcs.contains(&0) {
+            slots.push(self.hero);
+        }
+        let map = sf_scriptapi::pump::npc_slots(&self.world);
+        for npc in npcs.iter().filter(|npc| **npc != 0) {
+            if let Some(slot) = map.get(npc) {
+                slots.push(*slot);
+            }
+        }
+        if let Some(slot) = self.ui.as_ref().and_then(|ui| ui.cutscene_line_slot()) {
+            slots.push(slot);
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_cutscene_speakers(slots);
+        }
+        let missing = self
+            .ui
+            .as_ref()
+            .map(|ui| ui.cutscene_missing_busts())
+            .unwrap_or_default();
+        for slot in missing {
+            if let Some(bust) = self.cutscene_bust_of(slot) {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.add_cutscene_bust(slot, bust);
+                }
+            }
+        }
+    }
+
     pub(super) fn post_tick(&mut self) {
         // The death pass may have placed the avatar (CAMPAIGN-01-16): read it before the scripts
         // run so they see the live figure.
@@ -1926,12 +2282,21 @@ impl Game {
             // after this block, so the list holds this tick's blows only.
             let landed = self.world.tick;
             for event in &events {
-                if let sf_game::handlers::GameEvent::FigureHurt { figure } = event {
+                // A damage the target's spells took whole (event 0x19) sprays none.
+                if let sf_game::handlers::GameEvent::FigureHurt {
+                    figure,
+                    damage: 1..,
+                    ..
+                } = event
+                {
                     self.hit_fx.push((*figure, landed));
                 }
             }
             self.hit_fx
                 .retain(|(_, at)| landed.saturating_sub(*at) <= BLOOD_KEEP_TICKS);
+            if let Some(ui) = self.ui.as_mut() {
+                ui.close_for_attack(&mut self.world, &mut self.script, self.hero, &events);
+            }
             let owner = self.world.figure(self.hero).map_or(HERO_OWNER, |f| f.owner);
             let mut fx = std::mem::take(&mut self.fx);
             let place = |slot: u16| match self.world.figure(slot) {
@@ -1960,6 +2325,7 @@ impl Game {
             let tick = self.world.tick;
             self.sound_fx
                 .game_voices(&self.world, self.hero, &events, tick);
+            self.attack_warning(&events);
         }
         crate::perf_probe::lap("tick_fx");
         self.chest_walk();
@@ -2094,6 +2460,27 @@ impl Game {
         self.absorb_answers(answers);
     }
 
+    /// Whose command this is, for the commands whose answer is a sound or a line of the player
+    /// who gave them (a cast, an equipment or spell move, a destroyed item). `None` for every
+    /// other command.
+    fn feedback_owner(&self, command: &sf_game::Command) -> Option<u16> {
+        use sf_game::Command;
+        match command {
+            Command::Cast { caster, .. } => self.figure(*caster).map(|f| f.owner),
+            Command::EquipCharacter { subject, .. } | Command::UnequipCharacter { subject, .. } => {
+                self.figure(*subject).map(|f| f.owner)
+            }
+            Command::EquipWaitingHero { owner, .. }
+            | Command::UnequipWaitingHero { owner, .. }
+            | Command::LearnSpell { owner, .. }
+            | Command::MemoriseSpell { owner, .. }
+            | Command::MoveMemory { owner, .. }
+            | Command::ForgetSpell { owner, .. }
+            | Command::DestroyItem { owner, .. } => Some(*owner),
+            _ => None,
+        }
+    }
+
     /// The answers the sim gave since the last call.
     pub fn take_answers(&mut self) -> Vec<sf_game::Applied> {
         std::mem::take(&mut self.answers)
@@ -2202,6 +2589,8 @@ impl Game {
                 "spellforce: the avatar respawns at ({}, {})",
                 cell.x, cell.y
             );
+            // No portal event for the music: a rebirth raises only the avatar's event 2
+            // (0x00630340 -> 0xFB0 -> 0x006BA730), which clears the dead flag (SOUND-01-53).
             self.post_mortem = None;
             if let Some(camera) = self.camera_before_death.take() {
                 self.camera = camera;
@@ -2217,6 +2606,20 @@ impl Game {
             if let Some(motion) = self.motions.get_mut(&self.hero) {
                 *motion = FigureMotion::at((cell.x, cell.y), direction);
             }
+        }
+        // The avatar entered its bindstone (CAMPAIGN-01-16c): the screen is over and the player's
+        // figures and buildings take orders while the stone works. The view goes to the stone
+        // (ours: where the avatar will appear), and once more to the avatar when it is out.
+        if self.post_mortem.as_ref().is_some_and(|screen| screen.asked)
+            && self.hero_waits_in_bindstone()
+        {
+            self.post_mortem = None;
+            if let Some(camera) = self.camera_before_death.take() {
+                self.camera = camera;
+            }
+            self.centre_on_hero();
+            self.walk_guide = None;
+            self.walk_evade = None;
         }
         // A respawn the world could not place leaves no entry behind (no bind point and no map
         // start: a free game whose seat's start is not bound yet, pt-free3 F3-6 - Esc did nothing
@@ -2266,6 +2669,17 @@ impl Game {
     }
 }
 
+/// Where the player's avatar is: its own cell, or its bindstone's while it waits inside
+/// (CAMPAIGN-01-16c; the waiting figure itself stands on no cell).
+fn avatar_place(world: &World, hero: u16) -> Option<Cell> {
+    let f = world.figure(hero)?;
+    Some(
+        world
+            .avatar_waits_in(f.owner)
+            .map_or(f.cell, |(_, stone)| stone),
+    )
+}
+
 impl LiveApp for Game {
     fn event(&mut self, event: LiveEvent, viewport: (u32, u32)) {
         let wheel_factor = sf_config::f32(sf_config::camera::WHEEL_FACTOR);
@@ -2279,6 +2693,10 @@ impl LiveApp for Game {
         let Some(event) = self.dev_menu_event(event) else {
             return;
         };
+        // The confirm box holds the keys and the mouse while it is up (UI-01-370).
+        if self.confirm_event(&event, viewport) {
+            return;
+        }
         // The post-mortem screen takes the input (CAMPAIGN-01-16): a click or a key sends `0xFF1`,
         // and the world places the avatar (or, with the bind point on another platform, asks for
         // that map) on the next tick. The screen's own text is "Click or press Esc to return to
@@ -2549,13 +2967,27 @@ impl LiveApp for Game {
         // A multiplayer game is never held by one peer alone (MP-01-20b): its ticks wait for
         // the session instead.
         let held = (self.menu_open() || self.paused || self.inactive) && self.mp.is_none();
+        // The player's game speed (CORE-01-15). The network and a scene that plays at its
+        // own pace (cutscene, dialog, map flight, death) hold 1x, and so does a held game.
+        let rate = self.speed.effective(held || self.held_at_normal_speed());
+        self.speed_now = rate;
+        self.speed.advance_offset(real.min(MAX_LAG), rate);
         let due = if held && sf_render::frame_tick_budget() == 0 {
             0
         } else {
-            self.fixed.advance(real)
+            self.fixed.advance(real, rate)
         };
         self.mp_frame();
-        for _ in 0..due {
+        for done in 0..due {
+            // Above 1x the rest of the due ticks is dropped when a scene begins or when the
+            // ticks already took the frame's budget: the wait is shortened, never the sim.
+            if rate > 1.0
+                && done > 0
+                && sf_render::frame_tick_budget() == 0
+                && (stepping.elapsed() >= speed::TICK_TIME_BUDGET || self.held_at_normal_speed())
+            {
+                break;
+            }
             if held {
                 self.menu_paused_ticks += 1;
             } else if self.mp.is_some() {
@@ -2610,6 +3042,9 @@ impl LiveApp for Game {
         };
         let step_ms = stepping.elapsed().as_secs_f64() * 1000.0;
         let ticks = self.sim_tick().saturating_sub(ticks_before) as u32;
+        if !held && (ticks > 0 || sf_render::frame_tick_budget() == 0) {
+            self.sound_fx.ran(dt);
+        }
         let frame = self.draw_frame(viewport, dt);
         let laps = crate::perf_probe::end_frame();
         let update_ms = stepping.elapsed().as_secs_f64() * 1000.0;
@@ -2747,10 +3182,21 @@ impl Game {
         let sim_dt = ((clock - self.motion_clock) / 10.0).clamp(0.0, 1.0) as f32;
         self.motion_clock = clock;
         let mut transforms = self.live.base_transforms.clone();
+        // The cut birds over the map (BIRDS-01, restored content): placed on the smooth animation
+        // clock, hidden with the switch off. The drawing only.
+        let bird_clock = crate::scenario::animation_seconds_at(
+            self.started,
+            self.sim_tick(),
+            alpha,
+            self.speed.offset(),
+        );
+        self.live.bird_transforms(bird_clock, &mut transforms);
         // Where the hero's close-up walk draws it (CAM-01-14, ours), read once: the figure loop
         // holds the motions mutably.
         let guide = self.active_walk_guide();
         let walk_yaw = self.rpg_walk_yaw();
+        // A held key's walk goes on past its aim, unless the way ahead is closed.
+        let walk_open = self.walk_axis() != 0.0 && !self.walk_ending;
         // The dialog camera's listener is not drawn (round 47, talk-r47 item 1): the two bottom
         // portraits show the two speakers, and the listener's own body would stand over the
         // dialog panel (the owner's "overlapping avatar portrait").
@@ -2810,7 +3256,24 @@ impl Game {
                 if self.walk_ending {
                     wanted = camera::near_the_end(figure, curve, wanted);
                 }
-                self.walk_pull.follow(curve, wanted)
+                // The close-up draws its avatar at a steady pace (CAM-01-17), and the walk clip
+                // counts the ground the body was drawn over; every other view is the curve's.
+                let pace = (self.camera.third_person && input.stance == Stance::Walk)
+                    .then(|| camera::steady_pace(figure, walk_open))
+                    .flatten();
+                if pace.is_none() {
+                    self.walk_pull.end_pace();
+                }
+                let mut at = self.walk_pull.follow(curve, wanted);
+                if let Some(pace) = pace {
+                    let line = guide.filter(|_| !self.walk_ending);
+                    at = self.walk_pull.paced(at, sim_dt * 10.0, pace, line);
+                }
+                let ground = self.walk_pull.covered(at);
+                if self.camera.third_person {
+                    motion.cover_ground(ground);
+                }
+                at
             } else {
                 curve
             };
@@ -2885,11 +3348,12 @@ impl Game {
             if self.follow_hero {
                 // Follow the avatar's world cell (always known), not its drawn position: a
                 // respawn or a scene rebuild must not lose the camera (H15's recording).
-                if let Some(f) = self.world.figure(self.hero) {
+                if let Some(cell) = self.hero_cell() {
                     let s = sf_render::std_camera::CELL_SIZE;
-                    self.camera.target = [f32::from(f.cell.x) * s, f32::from(f.cell.y) * s];
+                    self.camera.target = [f32::from(cell.x) * s, f32::from(cell.y) * s];
                 }
             }
+            self.leave_dialog_camera();
             self.camera_inputs(dt);
             self.camera.update(dt);
         }
@@ -2961,9 +3425,23 @@ impl Game {
                 }
             }
         }
+        // A bird flock near the camera calls now and then (ours, SOUND-01-51).
+        let tick = self.sim_tick();
+        if self.sound_fx.flock_call_due(tick) {
+            let eye = [self.view.eye.x, self.view.eye.y, self.view.eye.z];
+            let reach = crate::play::sound::FLOCK_REACH;
+            // A flock over ground the player has not explored gives nothing away.
+            let known = |at: [f32; 3]| {
+                let [x, y] = [at[0], at[1]].map(|v| (v / sf_render::std_camera::CELL_SIZE).round());
+                self.fog_cloak.shows_objects(Cell::new(x as u16, y as u16))
+            };
+            let at = self.live.nearest_flock(bird_clock, eye, reach, known);
+            self.sound_fx.flock_call(tick, at);
+        }
         // What the fog cloaks is not drawn: figures and buildings off the lit area, map objects
         // off the explored ground (FOG-01, `play/cloak.rs`).
         self.apply_cloak(&mut transforms);
+        let ground_marks = self.frame_traces(&transforms, clock, camera.eye);
         let (mut effect_batch, fades) =
             effects.map_or((None, Vec::new()), |fx| (Some(fx.batch), fx.fades));
         crate::perf_probe::lap("effects");
@@ -2999,62 +3477,7 @@ impl Game {
             self.camera.target[0] / sf_render::std_camera::CELL_SIZE,
             self.camera.target[1] / sf_render::std_camera::CELL_SIZE,
         );
-        self.sync_inventory_hero();
-        self.sync_spell_row();
-        self.sync_hero_buttons();
-        let strip = self.strip_state();
-        let bust_tick = self.sim_tick();
-
-        let settle_busts = std::mem::take(&mut self.capture_settle);
-        if settle_busts {
-            // A capture shows the selected building's rendered portrait too (r48).
-            self.settle_building_portrait();
-        }
-        if let Some(ui) = self.ui.as_mut() {
-            ui.set_strip_state(strip);
-            // The bottom-left bust draws job 1's own idle movie (round 29,
-            // UI-01-R29-portrait29-1): the detail view's own drawer stands on draw job 1
-            // (0x00A33A10 writes its +0x2C as 1) and its per-frame draw resolves that job's
-            // modifier-0 movie on the figure's library. The update that would hand it the figure's
-            // world job (0x007D8B00 -> 0x007DC050) has no caller in the UI layer, so the portrait
-            // never mimics a walk, swing or cast.
-            ui.animate_busts(
-                &self.live,
-                self.figure_art.as_ref().map(|(a, _)| a),
-                self.hero,
-                bust_tick,
-            );
-            // A capture shows this frame's step: wait for the worker's picture of it (r47).
-            if settle_busts {
-                ui.settle_busts(viewport);
-                // ...and paint the whole HUD once: an incremental repaint carries the run's own
-                // history (which frame each zone was last repainted in), so two runs with a
-                // different frame count could leave a strip at an older step (r47).
-                ui.invalidate_hud();
-            }
-        }
-        let armed_slot = self.armed_slot();
-        let formation = self.formation_ui();
-        let spell_states = self.spell_slot_states();
-        if let Some(ui) = self.ui.as_mut() {
-            ui.set_armed_slot(armed_slot);
-            ui.set_formation(formation);
-            ui.set_spell_states(&spell_states);
-            ui.set_camera_mark(Some(camera_mark(&self.camera, look_at)));
-        }
-        crate::perf_probe::lap("hud_sync");
-        self.hover = self.hover_target(viewport);
-        self.update_bar_latch();
-        let world_tip = self.world_tip(viewport);
-        let cursor_kind = self.context_cursor(viewport);
-        let paused = self.paused;
-        let silhouette = self.silhouette_nodes();
-        if let Some(ui) = self.ui.as_mut() {
-            ui.set_world_tip(world_tip);
-            ui.set_cursor(cursor_kind);
-            ui.set_paused(paused);
-        }
-        crate::perf_probe::lap("hud_hover");
+        let silhouette = self.sync_hud(viewport, look_at);
         // A cinematic owns the screen while the cloak plays: no HUD, like a cutscene does.
         let hud = if self.cloak.is_some() {
             None
@@ -3067,11 +3490,11 @@ impl Game {
         // The marks go under the HUD: where the HUD is transparent the world shows them. They
         // are a small picture of their own, laid at their place by the window.
         let marks = self
-            .marks_overlay(viewport)
+            .marks_overlay(viewport, dt)
             .and_then(sf_render::marks::Overlay::into_layer);
         // The figures' rings are the scene's (the marks pass above collected them).
         if let Some(batch) = effect_batch.as_mut() {
-            batch.push_rings(&self.scene_rings);
+            batch.push_rings(&self.scene_rings, self.view.eye.to_array());
         }
         crate::perf_probe::lap("hud_marks");
         // The developer menu is its own picture above the HUD (ours, G1/I10).
@@ -3126,16 +3549,20 @@ impl Game {
             shadow_focus,
             effects: effect_batch,
             fades,
+            looks: self.live.node_looks(),
             splashes: self.take_splashes(),
+            ground_marks: Some(ground_marks),
             sea: crate::scenario::sea(),
             clock: crate::scenario::clock()
                 .or_else(|| crate::scenario::running_clock(self.sim_tick())),
             // The weather: a forced kind (a `weather` step) rides, else a pinned run holds the
             // clear default while a live run carries the map's own machine (RENDER-03-10).
             weather: crate::scenario::weather().or_else(|| {
-                crate::scenario::is_pinned().then_some(sf_render::weather::WeatherKind::Clear)
+                (crate::scenario::is_pinned() && !crate::scenario::weather_sim())
+                    .then_some(sf_render::weather::WeatherKind::Clear)
             }),
             weather_hold: crate::scenario::weather_hold(),
+            weather_transition: crate::scenario::weather_transition(),
             tick: self.sim_tick(),
             // A scenario run steps the cloth by its own clock, not by the frames drawn.
             weather_origin: Some((
@@ -3151,6 +3578,7 @@ impl Game {
                 self.world.weather.ramp(self.sim_tick() as u32),
             )),
             silhouette,
+            pace: (self.speed_now, self.speed.offset()),
         }
     }
 
@@ -3363,6 +3791,10 @@ pub fn run(args: &Args) -> R<()> {
         avatar,
         &avatar_spells,
     )?;
+    // The first placement binds the player to the map's start (CAMPAIGN-01-13).
+    if let Some(start) = world.map_start.filter(|_| world.platform != 0) {
+        world.bind_at_start(HERO_OWNER, start);
+    }
     let (art, map_doc) = open_art(&map, install.as_deref());
     let live_art = art
         .as_ref()

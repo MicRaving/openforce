@@ -118,6 +118,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
         pack: (!flag("full")).then(Default::default),
         keep_failed: flag("keep_failed"),
         picture: flag("pictures"),
+        cut: flag("cut"),
     };
     // `dry`: report what a run would do and write nothing (the setup's `--dry-run`).
     let dry = params.get("dry").and_then(Value::as_bool).unwrap_or(false);
@@ -223,7 +224,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
         head_current(&manifest, &files, stand_in, &tool, key, stem, hash)
             || installed_vfs.as_ref().is_some_and(|view| {
                 sources(view, stem).ok().is_some_and(|src| {
-                    let hash = SourceHashes::of(&src, template_hash).combined();
+                    let hash = SourceHashes::of(&src, template_hash, settings.cut).combined();
                     head_current(&manifest, &files, stand_in, &tool, key, stem, hash)
                 })
             })
@@ -236,7 +237,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
         for stem in &stems {
             let Some(k) = sources(&vfs, stem)
                 .ok()
-                .and_then(|s| twin_key(&s, &SourceHashes::of(&s, template_hash)))
+                .and_then(|s| twin_key(&s, &SourceHashes::of(&s, template_hash, settings.cut)))
             else {
                 continue;
             };
@@ -274,6 +275,51 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
         n.fetch_add(1, Ordering::Relaxed);
     };
     let cancelled = AtomicBool::new(false);
+    // FACE-02-REST: the heads whose wall-time budget ran out while the machine was loaded,
+    // `(source hash, hashes' description, the head still fitting)`; the drains wait for them.
+    let deferred: Mutex<Vec<(u64, String, pipeline::DeferredHead)>> = Mutex::new(Vec::new());
+    let drain_deferred = |results: &Mutex<Vec<(HeadResult, bool)>>| {
+        if cancelled.load(Ordering::Relaxed) || watcher.cancelled() {
+            // A cancelled run drops the wait: the head's manifest entry stays absent, so the
+            // next run fits it.
+            lock(&deferred).clear();
+            return;
+        }
+        for (hash, describe, d) in lock(&deferred).drain(..) {
+            let r = d.wait();
+            let stem = r.stem.clone();
+            let key = head_key(&stem);
+            let mut output = String::new();
+            let mut written = false;
+            if let Some(glb) = &r.glb {
+                let rel = format!("heads/{stem}.glb");
+                let path = faces.join(&rel);
+                let tmp = path.with_extension("glb.tmp");
+                if path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&tmp, glb))
+                    .and_then(|()| std::fs::rename(&tmp, &path))
+                    .is_ok()
+                {
+                    output = rel;
+                    written = true;
+                }
+            } else {
+                // A head that failed now must not leave an older file behind.
+                let _ = std::fs::remove_file(faces.join(format!("heads/{stem}.glb")));
+            }
+            if let (Some(dir), Some(png)) = (&pictures, &r.picture) {
+                let _ = dir.write(&format!("{stem}_readback.png"), png);
+            }
+            record(
+                &manifest, &faces, &key, &stem, hash, &tool, &r, &output, &describe,
+            );
+            lock(results).push((r, written));
+            count(written);
+            tick();
+        }
+    };
     std::thread::scope(|scope| {
         for _ in 0..threads.min(leads.len()).max(1) {
             scope.spawn(|| loop {
@@ -306,7 +352,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
                         continue;
                     }
                 };
-                let hashes = SourceHashes::of(&src, template_hash);
+                let hashes = SourceHashes::of(&src, template_hash, settings.cut);
                 let hash = hashes.combined();
                 if current(&key, stem, hash) {
                     skipped.fetch_add(1, Ordering::Relaxed);
@@ -318,12 +364,20 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
                     tick();
                     continue;
                 }
-                let r = pipeline::run_with_budget(
+                let r = match pipeline::run_head(
                     Arc::clone(&template),
                     src.clone(),
                     settings.clone(),
                     budget,
-                );
+                ) {
+                    pipeline::HeadOutcome::Ready(r) => r,
+                    // FACE-02-REST: the machine was loaded, the head was not done - the drain
+                    // waits for it when the batch's own work is over, instead of dropping it.
+                    pipeline::HeadOutcome::Deferred(d) => {
+                        lock(&deferred).push((hash, hashes.describe(), d));
+                        continue;
+                    }
+                };
                 let mut output = String::new();
                 let mut written = false;
                 if let Some(glb) = &r.glb {
@@ -366,6 +420,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
     });
     // The twins: the lead's insert under the twin's name, or the lead's verdict; a twin whose
     // lead was not converted in this run (skipped as current) is converted itself.
+    drain_deferred(&results);
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     for (stem, lead) in &twin_of {
         if cancelled.load(Ordering::Relaxed) || watcher.cancelled() {
@@ -395,7 +450,7 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
                 continue;
             }
         };
-        let hashes = SourceHashes::of(&src, template_hash);
+        let hashes = SourceHashes::of(&src, template_hash, settings.cut);
         let hash = hashes.combined();
         if current(&key, stem, hash) {
             skipped.fetch_add(1, Ordering::Relaxed);
@@ -426,9 +481,19 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
                 }
                 r
             });
-        let r = from_lead.unwrap_or_else(|| {
-            pipeline::run_with_budget(Arc::clone(&template), src, settings.clone(), budget)
-        });
+        let r = match from_lead {
+            Some(r) => r,
+            None => {
+                match pipeline::run_head(Arc::clone(&template), src, settings.clone(), budget) {
+                    pipeline::HeadOutcome::Ready(r) => r,
+                    // FACE-02-REST: deferred to the drain like a lead's own head.
+                    pipeline::HeadOutcome::Deferred(d) => {
+                        lock(&deferred).push((hash, hashes.describe(), d));
+                        continue;
+                    }
+                }
+            }
+        };
         let (output, written) = match &r.glb {
             Some(glb) => {
                 let rel = format!("heads/{stem}.glb");
@@ -463,6 +528,12 @@ pub fn cmd_face_insert_with(ctx: &Context, params: &Value, watcher: &Watcher) ->
         results.push((r, written));
         count(written);
         tick();
+    }
+    // The twins' own deferred heads (FACE-02-REST).
+    {
+        let m = Mutex::new(results);
+        drain_deferred(&m);
+        results = m.into_inner().unwrap_or_else(|e| e.into_inner());
     }
     results.sort_by(|a, b| a.0.stem.cmp(&b.0.stem));
     let written: Vec<&(HeadResult, bool)> = results.iter().filter(|r| r.1).collect();
@@ -566,8 +637,8 @@ fn twin_key(src: &pipeline::HeadSources, hashes: &SourceHashes) -> Option<u64> {
     bytes.extend(&src.bor);
     bytes.extend(
         format!(
-            "{} {} {} {} {}",
-            hashes.texture, hashes.hd, hashes.rig, hashes.template, hashes.fitter
+            "{} {} {} {} {} {}",
+            hashes.texture, hashes.hd, hashes.rig, hashes.template, hashes.fitter, hashes.cut
         )
         .as_bytes(),
     );
@@ -707,6 +778,9 @@ mod tests {
         let mut stems = vec![
             "figure_npc_desertwarrior1".to_string(),
             "figure_human_clan_wulfgar_chief".to_string(),
+            // Lane facefit70 (FACE-02-48): a head whose refit fails the gate is rejected the
+            // same way, so the setup ships its shipped face.
+            "figure_npc_darkelf_bard".to_string(),
         ];
         let out = take_rejects(
             &mut stems,
@@ -715,7 +789,7 @@ mod tests {
             false,
         );
         assert_eq!(stems, ["figure_human_clan_wulfgar_chief"]);
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 2);
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&faces);
     }

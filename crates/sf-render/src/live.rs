@@ -99,6 +99,28 @@ pub struct LiveFigure {
     /// ([`record_scale`], else the unit's library scale). Read by the selection ring
     /// (`max(1, it) * 0.5`, 0x00887F30) and the work/fight offset (half of it, 0x007D9930).
     pub select: f32,
+    /// The figure's own fixed shade, wear and size (ours, [`crate::figure_look`]).
+    pub look: crate::figure_look::FigureLook,
+}
+
+impl LiveFigure {
+    /// How much bigger than its unit the figure is drawn, 0 with the variety of figures off.
+    pub fn grow(&self) -> f32 {
+        if crate::figure_look::enabled() {
+            self.look.grow
+        } else {
+            0.0
+        }
+    }
+}
+
+/// A replacement figure staged for the next scene hand-over (SLOT-BODY): its node and mesh are
+/// hidden in the scene until the old owner (if kept drawn) is retired.
+#[derive(Clone)]
+struct PendingFigure {
+    figure: LiveFigure,
+    /// Where the figure stands once shown.
+    transform: Mat4,
 }
 
 /// One banner of a claimed monument (RENDER-01-26): the node, its mesh, the shared banner model
@@ -158,6 +180,12 @@ impl RallyFlags {
 /// How long the rally click's `RallyFade` plays: the rally behaviour (0x00A39A40) hands the client
 /// effect list (0x00883C70) the time 2.0, which becomes the effect's window `now .. now + 2.0`.
 pub const RALLY_FADE_SECONDS: f32 = 2.0;
+
+/// How long the ground click's `Cursor` dust plays: the move tool (0x00A3F780) hands the cell
+/// marker spawn (0x007A58F0) effect 2001 (`Cursor`, 0x7D1) with group 0x14 and the time 1.0,
+/// which the effect spool (0x00883BD0) stamps as the window `now .. now + 1.0` with no source
+/// figure (EFFECT-02-16).
+pub const CURSOR_EFFECT_SECONDS: f32 = 1.0;
 
 /// The opacity of the `RallyFade` flag `age` seconds after the click: the effect's
 /// `Color{max=0, path=kDrwPathParabola, dim=kDrwDimTimeScaled}` takes the white down to 0 along
@@ -318,6 +346,10 @@ pub struct LiveScene {
     /// The scene mesh of the terrain (index 0 at build; the ground a placed building flattens).
     pub terrain_mesh: usize,
     pub figures: Vec<LiveFigure>,
+    /// Replacement figures staged since the last scene hand-over, by world slot (one per slot):
+    /// their nodes and meshes are in the scene hidden, so a new owner's slot draws nothing and a
+    /// redressed figure's old body stays drawn until [`LiveScene::settle_pending_figures`].
+    pending_figures: BTreeMap<u16, PendingFigure>,
     /// The banners of claimed monuments (RENDER-01-26) and their shared models.
     pub banners: Vec<LiveBanner>,
     pub banner_models: Vec<BannerModel>,
@@ -339,6 +371,12 @@ pub struct LiveScene {
     pub work: crate::work_pose::WorkPoses,
     /// The debris actors of fallen buildings (DESTRUCT-01, render-only).
     pub collapse: crate::collapse::CollapseFx,
+    /// The buildings assembled in parts (DESTRUCT-01-BUILDUP, render-only).
+    pub buildup: crate::buildup::BuildUpFx,
+    /// The cut birds over the map (BIRDS-01, restored content, render-only).
+    pub birds: crate::birds::Birds,
+    /// The ground of every cell that takes footprints (TRACES-01, ours).
+    pub soils: crate::ground_marks::SoilMap,
     /// The map objects whose mesh ships its own clip (RENDER-01-31), posed per frame from the
     /// moment the object appeared.
     pub object_anims: Vec<ObjectAnim>,
@@ -634,6 +672,7 @@ impl LiveScene {
             heights: HeightGrid::new(1, Vec::new()),
             terrain_mesh: 0,
             figures: Vec::new(),
+            pending_figures: BTreeMap::new(),
             banners: Vec::new(),
             banner_models: Vec::new(),
             banner_model_of: BTreeMap::new(),
@@ -644,6 +683,9 @@ impl LiveScene {
             building_animals: crate::building_effects::BuildingAnimals::default(),
             work: crate::work_pose::WorkPoses::default(),
             collapse: crate::collapse::CollapseFx::default(),
+            buildup: crate::buildup::BuildUpFx::default(),
+            birds: crate::birds::Birds::default(),
+            soils: crate::ground_marks::SoilMap::default(),
             object_anims: Vec::new(),
             working_cells: Vec::new(),
             object_states: Vec::new(),
@@ -736,6 +778,100 @@ impl LiveScene {
         art: Option<(&Art, HeroLook)>,
         world: &sf_game::World,
     ) -> usize {
+        let (entry, _) = self.allocate_figure(index, figure, highlight, art, world);
+        self.figures.push(entry);
+        self.figures.len() - 1
+    }
+
+    /// Stage the figure in slot `index` as a pending replacement (SLOT-BODY): its node and mesh
+    /// are made and added to the scene hidden, and it joins [`LiveScene::figures`] only when
+    /// [`LiveScene::settle_pending_figures`] runs at the scene hand-over. A figure already
+    /// staged for the slot is released first. The old owner (if kept in [`LiveScene::figures`])
+    /// is not touched, so its node and mesh are not free for this figure or anyone else.
+    pub fn push_pending_figure(
+        &mut self,
+        index: u16,
+        figure: &sf_game::Figure,
+        highlight: Option<u16>,
+        art: Option<(&Art, HeroLook)>,
+        world: &sf_game::World,
+    ) {
+        if let Some(previous) = self.pending_figures.remove(&index) {
+            self.release_pending(previous);
+        }
+        let (entry, transform) = self.allocate_figure(index, figure, highlight, art, world);
+        let hidden = hidden_transform();
+        if let Some(t) = self.base_transforms.get_mut(entry.node) {
+            *t = hidden;
+        }
+        if let Some(node) = self.scene.nodes.get_mut(entry.node) {
+            node.transform = hidden;
+        }
+        self.pending_figures.insert(
+            index,
+            PendingFigure {
+                figure: entry,
+                transform,
+            },
+        );
+    }
+
+    /// Whether slot `index` has a replacement staged for the next scene hand-over.
+    pub fn has_pending_figure(&self, index: u16) -> bool {
+        self.pending_figures.contains_key(&index)
+    }
+
+    /// Swap every staged replacement in at the scene hand-over and return the slots it changed.
+    /// The old owner a slot still had (a redressed figure's old body) is retired: its node and
+    /// mesh go hidden and free only now, after the figure that kept them drawn is gone. The
+    /// staged figure's node and base transform take their place in the scene.
+    pub fn settle_pending_figures(&mut self) -> Vec<u16> {
+        let pending = std::mem::take(&mut self.pending_figures);
+        let mut changed = Vec::with_capacity(pending.len());
+        for (slot, staged) in pending {
+            if let Some(at) = self.figures.iter().position(|f| f.index == slot) {
+                self.retire_figure(at);
+            }
+            if let Some(t) = self.base_transforms.get_mut(staged.figure.node) {
+                *t = staged.transform;
+            }
+            if let Some(node) = self.scene.nodes.get_mut(staged.figure.node) {
+                node.transform = staged.transform;
+            }
+            self.figures.push(staged.figure);
+            changed.push(slot);
+        }
+        changed
+    }
+
+    /// Hide and free a staged figure that is replaced before the hand-over.
+    fn release_pending(&mut self, pending: PendingFigure) {
+        let hidden = hidden_transform();
+        if let Some(t) = self.base_transforms.get_mut(pending.figure.node) {
+            *t = hidden;
+        }
+        if let Some(node) = self.scene.nodes.get_mut(pending.figure.node) {
+            node.transform = hidden;
+        }
+        self.spare_nodes.push(pending.figure.node);
+        if let Some(model) = pending.figure.model {
+            self.spare_meshes
+                .entry(model)
+                .or_default()
+                .push(pending.figure.mesh);
+        }
+    }
+
+    /// Allocate the node, mesh and transform of a figure (the shared part of
+    /// [`LiveScene::push_figure`] and [`LiveScene::push_pending_figure`]).
+    fn allocate_figure(
+        &mut self,
+        index: u16,
+        figure: &sf_game::Figure,
+        highlight: Option<u16>,
+        art: Option<(&Art, HeroLook)>,
+        world: &sf_game::World,
+    ) -> (LiveFigure, Mat4) {
         let (x, y, z) = interpolated_position(&self.heights, figure.cell, figure.cell, 1.0);
         let heading = heading_of_direction(figure.direction.index());
         let recipe =
@@ -754,6 +890,9 @@ impl LiveScene {
                 }),
             scale,
         );
+        let look = recipe.as_ref().map_or_else(Default::default, |r| {
+            crate::figure_look::look_for(index, figure, &r.meshes)
+        });
         let scale_key = (scale * 100.0).round() as u16;
         let model = recipe.and_then(|recipe| {
             if let Some(found) = self.model_of.get(&(recipe.clone(), scale_key)) {
@@ -874,15 +1013,29 @@ impl LiveScene {
                 self.scene.nodes.len() - 1
             }
         };
-        self.figures.push(LiveFigure {
+        let entry = LiveFigure {
             index,
             node: node_index,
             mesh,
             model: model_index,
             solid,
             select,
-        });
-        self.figures.len() - 1
+            look,
+        };
+        (entry, transform)
+    }
+
+    /// The scene nodes of the figures with a look of their own, `(node, word)` for
+    /// [`GpuRenderer::set_node_looks`]; none with the variety of figures off.
+    pub fn node_looks(&self) -> Vec<(usize, u16)> {
+        if !crate::figure_look::enabled() {
+            return Vec::new();
+        }
+        self.figures
+            .iter()
+            .filter(|f| f.look.bits != 0)
+            .map(|f| (f.node, f.look.bits))
+            .collect()
     }
 
     /// The re-posed meshes of the monument banners (RENDER-01-26): the claim effect's clip
@@ -1661,7 +1814,7 @@ impl GroundRows {
     /// The stem a ground's generated normal map is written under (ours, `RENDER-01-83`): the picture's
     /// file stem with a trailing chart level (`_l8`) dropped and no path or extension - the HD ground
     /// copy is the chart level, while the map was named for the ground the renderer asks for
-    /// (`sf_convert::normal::output_stem`, `RENDER-01-R26-visnorm31-2`).
+    /// (`sf_convert::normal::output_stem`, `RENDER-01-90`).
     fn normal_stem(name: &str) -> String {
         let stem = sf_assets::curated_textures::texture_stem(name);
         match stem.rsplit_once("_l") {
@@ -2087,6 +2240,7 @@ fn surface_terrain(
     TerrainSurface,
     crate::weather::Climate,
     crate::tile_climate::TileClimate,
+    crate::ground_marks::SoilMap,
     String,
 ) {
     let side = usize::from(cells.size());
@@ -2305,6 +2459,7 @@ fn surface_terrain(
     let cell_classes =
         crate::tile_climate::cell_classes_of(&tiles, side, &mixes, |g| grounds_name(&g));
     let tile_climate = crate::tile_climate::TileClimate::from_cells(&cell_classes, side);
+    let soils = crate::ground_marks::SoilMap::build(&tiles, side, &mixes);
     let tile_note = tile_climate.note(&tile_climate.regions(&cell_classes, side));
     let mut layer_of: BTreeMap<Ground, usize> = BTreeMap::new();
     let mut layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
@@ -2358,7 +2513,7 @@ fn surface_terrain(
         let first = held.insert(second_name.clone());
         detail_layers.push(if first { second.data } else { second.alias() });
         // The map is generated from the `...D` picture's luminance and sits beside it as
-        // `<stem>_n.ktx2` (RENDER-01-R26-visnorm31-2); the HD tier holds it, so the term needs the
+        // `<stem>_n.ktx2` (RENDER-01-90); the HD tier holds it, so the term needs the
         // HD setting on by construction (a shipped-only install has no generated map at all). A
         // file two layers draw (`first` false) is one slice here too, as in the colour arrays.
         let normal_layer = match normal_name_of.get(&second_name) {
@@ -2502,6 +2657,7 @@ fn surface_terrain(
         surface,
         climate,
         tile_climate,
+        soils,
         format!("{note}; {tile_note}{normal_note}; {}", rows.tier_note()),
     )
 }
@@ -3433,10 +3589,11 @@ pub fn build_live_scene_with(
 
     let mut stages = crate::perf::StageClock::start();
     let mut scene = Scene::empty();
+    let mut soils = crate::ground_marks::SoilMap::default();
     let (terrain, materials, textures) = match art {
         Some(a) => {
             let terrain_clock = std::time::Instant::now();
-            let (mesh, mut surface, climate, tile_climate, note) = surface_terrain(
+            let (mesh, mut surface, climate, tile_climate, ground_soils, note) = surface_terrain(
                 &world.grid,
                 terrain,
                 &GroundArt {
@@ -3465,6 +3622,7 @@ pub fn build_live_scene_with(
             // (RENDER-03-09/10, ours).
             scene.climate = climate;
             scene.tile_climate = tile_climate;
+            soils = ground_soils;
             scene.notes.push(note);
             scene.map_seed = (u64::from(world.platform).rotate_left(32)
                 ^ u64::from(world.grid.size()).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -3579,6 +3737,7 @@ pub fn build_live_scene_with(
         heights,
         terrain_mesh,
         figures: Vec::new(),
+        pending_figures: BTreeMap::new(),
         banners,
         banner_models,
         banner_model_of: BTreeMap::new(),
@@ -3589,6 +3748,9 @@ pub fn build_live_scene_with(
         building_animals: crate::building_effects::BuildingAnimals::default(),
         work: crate::work_pose::WorkPoses::default(),
         collapse: crate::collapse::CollapseFx::default(),
+        buildup: crate::buildup::BuildUpFx::default(),
+        birds: crate::birds::Birds::default(),
+        soils,
         object_anims: Vec::new(),
         working_cells: Vec::new(),
         object_states: Vec::new(),
@@ -3662,6 +3824,7 @@ pub fn build_live_scene_with(
         heights,
         terrain_mesh,
         figures,
+        pending_figures: _,
         banners,
         banner_models,
         banner_model_of,
@@ -3685,6 +3848,9 @@ pub fn build_live_scene_with(
         building_animals: _,
         work: _,
         collapse: _,
+        buildup: _,
+        birds: _,
+        soils,
         source,
         ground_numbers,
     } = live;
@@ -3845,6 +4011,7 @@ pub fn build_live_scene_with(
         heights,
         terrain_mesh,
         figures,
+        pending_figures: BTreeMap::new(),
         banners,
         banner_models,
         banner_model_of,
@@ -3868,6 +4035,9 @@ pub fn build_live_scene_with(
         building_animals: crate::building_effects::BuildingAnimals::default(),
         work: crate::work_pose::WorkPoses::default(),
         collapse: crate::collapse::CollapseFx::default(),
+        buildup: crate::buildup::BuildUpFx::default(),
+        birds: crate::birds::Birds::default(),
+        soils,
         source,
         ground_numbers,
     })
@@ -3948,6 +4118,7 @@ pub fn render_live_offscreen_lit(
     }
     renderer.set_node_transforms(&live.base_transforms);
     renderer.set_node_transforms(transforms);
+    renderer.set_node_looks(&live.node_looks());
     if let Some(light) = light {
         renderer.set_light(light);
     }

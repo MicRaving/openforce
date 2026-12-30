@@ -1,7 +1,10 @@
 # ui_menus_r52: the campaign screen with a save in the list (the per-row map picture, UI-01-64) and
 # the save list's order. A throwaway hero "Zork" is made through the creation screen and saved with
 # F7 into this run's own save folder; the in-game menu's Main Menu leaves to the campaign screen.
+# campaign_map_shot is pending (not deterministic); the scene's expects are hero.exists and the
+# pre-game list containing Zork.
 set covers ui,campaign,save
+set retired suite243, covered elsewhere: expects hero.exists==true
 set window 1280 720
 set intro off
 set scripts off

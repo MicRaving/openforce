@@ -145,3 +145,86 @@ fn date_never_reads_the_wall_clock() {
     let out = String::from_utf8_lossy(&st.take_output()).into_owned();
     assert_eq!(out, "1970 00:00:00\n1970 00:00:00\n1970 01:01:01\n");
 }
+
+/// `t.n` is script-writable, so every consumer that casts it, reserves for it or loops to it
+/// validates it first and charges the allocation; `getn` alone keeps reporting the raw field.
+#[test]
+fn a_script_written_n_is_bounded_before_a_consumer_uses_it() {
+    const MIB: u64 = 1 << 20;
+    let budgeted = || {
+        let mut st = sf_lua::State::new();
+        sf_lua::install(&mut st);
+        st.set_step_budget(Some(1_000_000));
+        st.set_alloc_budget(Some(MIB));
+        st
+    };
+    // n < 0 used to reach Vec::with_capacity(usize::MAX) in sort/call (a host panic) and to
+    // run tinsert/tremove/foreachi on a negative count.
+    for src in [
+        "t={} t.n=-1 sort(t)",
+        "t={} t.n=-1 call(function() end, t)",
+        "t={} t.n=-1 tinsert(t, 5)",
+        "t={} t.n=-1 tremove(t)",
+        "t={} t.n=-1 foreachi(t, function() end)",
+    ] {
+        let mut st = budgeted();
+        match sf_lua::run(&mut st, "file `n.lua'", src.as_bytes()) {
+            Err(e) => assert_eq!(e.kind, sf_lua::LuaErrorKind::Runtime, "{src}: {e}"),
+            Ok(_) => panic!("{src}: no error"),
+        }
+        assert!(
+            st.allocated() <= 48,
+            "{src}: only the `t.n' write was charged, {} bytes",
+            st.allocated()
+        );
+    }
+    // Beyond the cell bound: refused before any cast, reserve or loop.
+    for src in [
+        "t={} t.n=1e9 sort(t)",
+        "t={} t.n=1e9 call(function() end, t)",
+        "t={} t.n=1e9 tinsert(t, 5)",
+        "t={} t.n=1e9 tremove(t)",
+    ] {
+        let mut st = budgeted();
+        match sf_lua::run(&mut st, "file `n.lua'", src.as_bytes()) {
+            Err(e) => assert_eq!(e.kind, sf_lua::LuaErrorKind::Runtime, "{src}: {e}"),
+            Ok(_) => panic!("{src}: no error"),
+        }
+        assert!(
+            st.allocated() <= 48,
+            "{src}: only the `t.n' write was charged, {} bytes",
+            st.allocated()
+        );
+    }
+    // Within the bound but over the budget: the slice is charged before it exists.
+    let mut st = budgeted();
+    let err = sf_lua::run(&mut st, "file `n.lua'", b"t={} t.n=1000000 sort(t)").unwrap_err();
+    assert_eq!(err.kind, sf_lua::LuaErrorKind::Limit, "{err}");
+    assert!(st.allocated() <= MIB, "charged {}", st.allocated());
+    // getn keeps the raw field for compatibility.
+    assert_prints("t={} t.n=-1 print(getn(t))", "-1\n");
+}
+
+/// The huge positive `n` on its own: `sort`/`call` used to iterate it without a bound (the
+/// run never returned), so this is the case a shell timeout, not an assertion, catches on the
+/// old code.
+#[test]
+fn a_huge_script_written_n_is_refused_before_it_loops() {
+    const MIB: u64 = 1 << 20;
+    for src in [
+        "t={} t.n=1e9 sort(t)",
+        "t={} t.n=1e9 call(function() end, t)",
+    ] {
+        let mut st = sf_lua::State::new();
+        sf_lua::install(&mut st);
+        st.set_step_budget(Some(1_000_000));
+        st.set_alloc_budget(Some(MIB));
+        let err = sf_lua::run(&mut st, "file `n.lua'", src.as_bytes()).unwrap_err();
+        assert_eq!(err.kind, sf_lua::LuaErrorKind::Runtime, "{src}: {err}");
+        assert!(
+            st.allocated() <= 48,
+            "{src}: only the `t.n' write was charged, {} bytes",
+            st.allocated()
+        );
+    }
+}

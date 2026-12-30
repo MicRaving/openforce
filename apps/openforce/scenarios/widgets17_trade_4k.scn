@@ -54,8 +54,11 @@ click trade sort
 wait 1s
 expect ui.bag_sorted == true
 
-# The magic tab lists the scrolls; the first one is chosen, a second click adds a piece.
+# The magic tab lists the scrolls; a plain click picks one piece, a second puts it back and a
+# third picks it again (the merchant's click 0x009C0080).
 click trade tab buy 1
+wait 1s
+click trade stack buy 0
 wait 1s
 click trade stack buy 0
 wait 1s

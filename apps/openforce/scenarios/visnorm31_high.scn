@@ -1,9 +1,11 @@
-# visnorm31_high: High: 1.5 normal maps (lane visnorm31, ours RENDER-01-R26-visnorm31-2).
+# visnorm31_high: High: 1.5 normal maps (lane visnorm31, ours RENDER-01-90).
 #
 # Owner decision 2026-12-06: Off / Low / Medium / High = 0.6 / 1.0 / 1.5, scaled on a map
 # generated once at 1.0. Same Greyfell camera at low sun for all four levels; the sawmill and the
 # foodstore are captured as a pair one tick apart (an animated building moves), so the crops line
 # up across the levels. Review tier: borderless, every state held 12 s or more.
+# owner-review: normal-map strength on the sawmill and foodstore at a low sun
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set covers render
 set windowmode borderless
 set autostart on

@@ -12,7 +12,7 @@ use crate::figure::Cell;
 use crate::world::World;
 
 /// The spell-data key of Conservation's shield (SFSF `SPELL_CONSERVATION_SHIELD`).
-pub(crate) const CONSERVATION_SHIELD: u8 = 0x31;
+pub const CONSERVATION_SHIELD: u8 = 0x31;
 
 /// Conservation's check interval in ticks (SFSF `effect_conservation`: 20).
 const CONSERVATION_TICKS: u16 = 20;

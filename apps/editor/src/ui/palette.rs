@@ -14,11 +14,17 @@
 //! |---|---|---|
 //! | Go to | the rail's sections (`crate::sections::Section`) | opens the section |
 //! | Tables | the catalogue's kinds (`crate::catalog::Kind`) | opens Game data on that kind |
-//! | Unit, Building, Item, Object, Spell, Race | the named rows of the player-facing tables (`dbedit::simple::SEARCHED`) | opens the row in Game data (a race in Factions) |
+//! | Unit, Building, Item, Object, Spell, Race | the named rows of the player-facing tables (`dbedit::simple::SEARCHED`) | opens the row in Game data (a race in Factions; a spell in Spells) |
 //! | Factions | the race rows (chunk 2022) by their name | opens the faction |
 //! | Quests | the campaign editor's quest books, by quest name | opens the quest on its map |
 //! | Maps | every `.map` under the install and the mod folder | opens the map |
 //! | Scripts | the script editor's list (mod first, then the install's read-only copies) | opens the script |
+//! | Effects | the mod's `object/*.lua` effects, by name | opens the effect in the Effects editor |
+//! | Cutscenes | the cutscene scripts under the install's Lua text | opens the script and its first scene |
+//! | Assets | the Assets hub's catalogue, by file name | opens the hub on the asset |
+//! | NPCs | the platform dialog scripts, `n<NPC>.lua` | opens the NPC's dialog tree |
+//! | Texts | the text table (2016), by text id | shows the row in Game data |
+//! | Spell lines | the spell-line table (2054), by name | selects the line in Spells |
 //!
 //! Ranking is: exact name, then prefix, then a word inside the name, then a word inside its
 //! group, then the search words — the order a user expects from a "go to" field, and stable for
@@ -61,7 +67,7 @@ impl Mode {
     pub fn hint(self) -> &'static str {
         match self {
             Mode::Commands => "Type a command…",
-            Mode::GoTo => "Type a map, quest, table, row, script or faction…",
+            Mode::GoTo => "Type a map, quest, table, row, script, effect, cutscene, asset, NPC, text or spell line…",
         }
     }
 }
@@ -85,6 +91,18 @@ pub enum Target {
     Quest { platform: u32, id: u32 },
     /// A script file to open in the script editor.
     Script(PathBuf),
+    /// One of the mod's effects, opened in the Effects editor.
+    Effect(String),
+    /// A cutscene script (`script/p<platform>/<name>`), opened in the Cutscenes editor.
+    Cutscene { platform: u32, name: String },
+    /// One asset of the Assets hub, by its catalogue name.
+    Asset(String),
+    /// An NPC's dialog tree, opened in the Campaign editor.
+    Npc(u32),
+    /// One row of the text table (2016), shown in Game data.
+    Text(u16),
+    /// One spell line (2054), selected in the Spells editor.
+    SpellLine(u16),
 }
 
 impl Target {
@@ -105,6 +123,14 @@ impl Target {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string()),
+            Target::Effect(name) => format!("effect {name}"),
+            Target::Cutscene { platform, name } => {
+                format!("cutscene {name} of platform {platform}")
+            }
+            Target::Asset(name) => format!("asset {name}"),
+            Target::Npc(npc) => format!("NPC {npc}"),
+            Target::Text(id) => format!("text {id}"),
+            Target::SpellLine(id) => format!("spell line {id}"),
         }
     }
 }
@@ -134,6 +160,18 @@ pub struct Corpus {
     pub quests: Vec<(String, u32, u32)>,
     /// Catalogue kind, row key and display name.
     pub rows: Vec<(Kind, i64, String)>,
+    /// The mod's effects, by name.
+    pub effects: Vec<String>,
+    /// Platform and script name of each cutscene script.
+    pub cutscenes: Vec<(u32, String)>,
+    /// The Assets hub's catalogue names.
+    pub assets: Vec<String>,
+    /// NPC id and its word.
+    pub npcs: Vec<(u32, String)>,
+    /// Text id and the first words of its text.
+    pub texts: Vec<(u16, String)>,
+    /// Spell line id and its name.
+    pub spell_lines: Vec<(u16, String)>,
 }
 
 /// The palette's state.
@@ -319,6 +357,93 @@ pub fn rows(mode: Mode, query: &str, corpus: &Corpus, bindings: &Bindings) -> Ve
                     ));
                 }
             }
+            for name in &corpus.effects {
+                if let Some(score) = score(query, name, "effect particles fx") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Sparkles,
+                            label: name.clone(),
+                            group: "Effect".to_string(),
+                            chord: None,
+                            target: Target::Effect(name.clone()),
+                        },
+                    ));
+                }
+            }
+            for (platform, name) in &corpus.cutscenes {
+                if let Some(score) = score(query, name, "cutscene cinematic camera") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Cutscene,
+                            label: name.clone(),
+                            group: format!("Cutscene · platform {platform}"),
+                            chord: None,
+                            target: Target::Cutscene {
+                                platform: *platform,
+                                name: name.clone(),
+                            },
+                        },
+                    ));
+                }
+            }
+            for name in &corpus.assets {
+                if let Some(score) = score(query, name, "asset texture sound model picture") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Image,
+                            label: name.clone(),
+                            group: "Asset".to_string(),
+                            chord: None,
+                            target: Target::Asset(name.clone()),
+                        },
+                    ));
+                }
+            }
+            for (npc, label) in &corpus.npcs {
+                if let Some(score) = score(query, label, "npc dialog campaign") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Users,
+                            label: label.clone(),
+                            group: format!("NPC {npc}"),
+                            chord: None,
+                            target: Target::Npc(*npc),
+                        },
+                    ));
+                }
+            }
+            for (id, text) in &corpus.texts {
+                if let Some(score) = score(query, text, "text string language") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Book,
+                            label: text.clone(),
+                            group: format!("Text {id}"),
+                            chord: None,
+                            target: Target::Text(*id),
+                        },
+                    ));
+                }
+            }
+            for (id, name) in &corpus.spell_lines {
+                if let Some(score) = score(query, name, "spell line magic") {
+                    scored.push((
+                        score,
+                        Row {
+                            icon: Icon::Spell,
+                            label: name.clone(),
+                            group: format!("Spell line {id}"),
+                            chord: None,
+                            target: Target::SpellLine(*id),
+                        },
+                    ));
+                }
+            }
         }
     }
     // Stable: the registry's order and the corpus's order break ties, so a query always lists
@@ -488,7 +613,8 @@ pub fn window(
                                 ui.label(
                                     egui::RichText::new(match palette.mode {
                                         Mode::Commands => {
-                                            "Ctrl+P goes to a map, quest, table, row, script or faction"
+                                            "Ctrl+P goes to a map, quest, table, row, script, \
+                                             effect, cutscene, asset, NPC, text or spell line"
                                         }
                                         Mode::GoTo => {
                                             "Ctrl+K runs a command; open a project or map to widen the search"
@@ -516,7 +642,7 @@ pub fn window(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 ui.label(
-                                    egui::RichText::new(format!("{} item(s)", shown.len()))
+                                    egui::RichText::new(format!("{} item{}",  shown.len(),  crate::ui::widgets::plural_suffix(shown.len())))
                                         .small()
                                         .color(EMBER_FORGE.mute),
                                 );
@@ -636,6 +762,12 @@ mod tests {
                 (Kind::Units, 117, "Orc Grunt".to_string()),
                 (Kind::Buildings, 30, "Orc Hall".to_string()),
             ],
+            effects: vec!["ModFireball".to_string()],
+            cutscenes: vec![(1, "n0_CutsceneIntro.lua".to_string())],
+            assets: vec!["texture/terrain/grass.dds".to_string()],
+            npcs: vec![(3260, "NPC 3260 · The Keeper".to_string())],
+            texts: vec![(4100, "Welcome to Greyfell".to_string())],
+            spell_lines: vec![(18, "Fireball".to_string())],
         }
     }
 
@@ -663,12 +795,12 @@ mod tests {
             Some(&Target::Command("project.save"))
         );
         // A command that has no default key shows none, and the search words find it.
-        let media = rows(Mode::Commands, "audio", &Corpus::default(), &bindings);
+        let export = rows(Mode::Commands, "original", &Corpus::default(), &bindings);
         assert_eq!(
-            media.first().map(|row| row.label.as_str()),
-            Some("Sound and video…")
+            export.first().map(|row| row.label.as_str()),
+            Some("Export for the original SpellForce…")
         );
-        assert_eq!(media.first().and_then(|row| row.chord.as_deref()), None);
+        assert_eq!(export.first().and_then(|row| row.chord.as_deref()), None);
     }
 
     #[test]
@@ -735,6 +867,37 @@ mod tests {
             map.first().map(|row| row.target.clone()),
             Some(Target::Map(PathBuf::from("map/000_Greyfell.map")))
         );
+        // Nothing named effects, cutscenes, assets, NPCs, texts or spell lines before
+        // EDAUD-21: each is now its own row with its own target.
+        let effect = rows(Mode::GoTo, "fireball", &corpus(), &bindings);
+        assert!(effect
+            .iter()
+            .any(|row| row.target == Target::Effect("ModFireball".to_string())));
+        let cutscene = rows(Mode::GoTo, "cutsceneintro", &corpus(), &bindings);
+        assert_eq!(
+            cutscene.first().map(|row| row.target.clone()),
+            Some(Target::Cutscene {
+                platform: 1,
+                name: "n0_CutsceneIntro.lua".to_string()
+            })
+        );
+        let asset = rows(Mode::GoTo, "grass.dds", &corpus(), &bindings);
+        assert_eq!(
+            asset.first().map(|row| row.target.clone()),
+            Some(Target::Asset("texture/terrain/grass.dds".to_string()))
+        );
+        let npc = rows(Mode::GoTo, "3260", &corpus(), &bindings);
+        assert_eq!(
+            npc.first().map(|row| row.target.clone()),
+            Some(Target::Npc(3260))
+        );
+        let text = rows(Mode::GoTo, "greyfell welcome", &corpus(), &bindings);
+        assert_eq!(
+            text.first().map(|row| row.target.clone()),
+            Some(Target::Text(4100))
+        );
+        let line = rows(Mode::GoTo, "fireball line", &corpus(), &bindings);
+        assert!(line.iter().any(|row| row.target == Target::SpellLine(18)));
     }
 
     #[test]

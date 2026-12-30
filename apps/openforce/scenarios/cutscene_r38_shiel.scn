@@ -1,6 +1,8 @@
 # cutscene_r38_shiel: F8, the Shiel's opening (Einar's homecoming scene). Run realtime through
 # preview-cutscene-r38.bat (second window). Starts on the Shiel map as a new game would not;
 # the scene is begun by quest 87, which the platform script starts.
+# owner-review: Einar's homecoming scene: staging, camera and voices
+# no check: staging, camera and voices of a scripted scene; no probe states what a shot shows.
 set covers render,ui
 set window 1280 720
 set windowmode borderless

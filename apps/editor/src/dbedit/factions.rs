@@ -908,18 +908,23 @@ mod tests {
         let problems = validate(&doc);
         for faction in &factions {
             println!(
-                "race {:>3} {:<26} {:>3} building(s), {:>4} unit(s), {:>2} worker rune(s)",
+                "race {:>3} {:<26} {:>3} building{}, {:>4} unit{}, {:>2} worker rune{}",
                 faction.race,
                 faction.name,
                 faction.buildings.len(),
+                crate::ui::widgets::plural_suffix(faction.buildings.len()),
                 faction.units.len(),
-                faction.worker_runes.len()
+                crate::ui::widgets::plural_suffix(faction.units.len()),
+                faction.worker_runes.len(),
+                crate::ui::widgets::plural_suffix(faction.worker_runes.len())
             );
         }
         println!(
-            "{} race(s); {} dangling id(s): {:?}",
+            "{} race{}; {} dangling id{}: {:?}",
             factions.len(),
+            crate::ui::widgets::plural_suffix(factions.len()),
             problems.len(),
+            crate::ui::widgets::plural_suffix(problems.len()),
             problems
                 .iter()
                 .take(12)

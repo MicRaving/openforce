@@ -1,0 +1,243 @@
+# buildup192_parts: the woodcutter's hut, the tower and the large headquarters assembled in parts
+# (DESTRUCT-01-BUILDUP, ours): the parts come with the work, the scaffold stands meanwhile, the
+# finished building is its own body again.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+buildparts on
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+setup hero_at 184 304
+setup worker 1 1 196 290
+setup worker 1 1 197 290
+setup worker 1 1 198 290
+setup worker 1 1 199 290
+setup worker 1 1 200 290
+setup worker 1 1 201 290
+setup worker 1 1 196 291
+setup worker 1 1 197 291
+setup worker 1 1 198 291
+setup worker 1 1 199 291
+setup worker 1 1 200 291
+setup worker 1 1 201 291
+setup worker 1 1 196 292
+setup worker 1 1 197 292
+wait 2s
+
+# --- hut
+setup building 4 200 288
+wait 5f
+expect rts.construction.0.scaffold == true
+setup select_own
+pan_to building 4
+wait 5f
+rclick building 4
+move px 60 330
+view 267.4,43.0,375.1,267.4,24.5,394.1
+speed 4
+wait_until rts.construction.0.risen >= 10 within 240s
+speed 1
+wait 5f
+capture hut_10_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_10_close
+view 267.4,43.0,375.1,267.4,24.5,394.1
+speed 4
+wait_until rts.construction.0.risen >= 25 within 240s
+speed 1
+wait 5f
+capture hut_25_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_25_close
+view 267.4,43.0,375.1,267.4,24.5,394.1
+speed 4
+wait_until rts.construction.0.risen >= 50 within 240s
+speed 1
+wait 5f
+capture hut_50_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_50_close
+view 267.4,43.0,375.1,267.4,24.5,394.1
+expect rts.construction.0.parts.come >= 5
+speed 4
+wait_until rts.construction.0.risen >= 75 within 240s
+speed 1
+wait 5f
+capture hut_75_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_75_close
+view 267.4,43.0,375.1,267.4,24.5,394.1
+speed 4
+wait_until rts.construction.0.risen >= 90 within 240s
+speed 1
+wait 5f
+capture hut_90_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_90_close
+view 267.4,43.0,375.1,267.4,24.5,394.1
+speed 4
+wait_until rts.complete.4 >= 1 within 240s
+speed 1
+wait 20f
+expect rts.construction.0.parts == null
+capture hut_100_play
+view 259.4,30.0,385.1,267.4,25.0,394.1
+wait 3f
+capture hut_100_close
+view off
+
+# --- tower
+setup building 13 212 288
+wait 5f
+expect rts.construction.1.scaffold == true
+setup select_own
+pan_to building 13
+wait 5f
+rclick building 13
+move px 60 330
+view 301.0,47.0,379.6,301.0,24.5,401.6
+speed 4
+wait_until rts.construction.1.risen >= 10 within 240s
+speed 1
+wait 5f
+capture tower_10_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_10_close
+view 301.0,47.0,379.6,301.0,24.5,401.6
+speed 4
+wait_until rts.construction.1.risen >= 25 within 240s
+speed 1
+wait 5f
+capture tower_25_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_25_close
+view 301.0,47.0,379.6,301.0,24.5,401.6
+speed 4
+wait_until rts.construction.1.risen >= 50 within 240s
+speed 1
+wait 5f
+capture tower_50_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_50_close
+view 301.0,47.0,379.6,301.0,24.5,401.6
+expect rts.construction.1.parts.come >= 5
+speed 4
+wait_until rts.construction.1.risen >= 75 within 240s
+speed 1
+wait 5f
+capture tower_75_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_75_close
+view 301.0,47.0,379.6,301.0,24.5,401.6
+speed 4
+wait_until rts.construction.1.risen >= 90 within 240s
+speed 1
+wait 5f
+capture tower_90_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_90_close
+view 301.0,47.0,379.6,301.0,24.5,401.6
+speed 4
+wait_until rts.complete.13 >= 1 within 240s
+speed 1
+wait 20f
+expect rts.construction.1.parts == null
+capture tower_100_play
+view 292.0,32.0,391.6,301.0,27.0,401.6
+wait 3f
+capture tower_100_close
+view off
+
+# --- hq
+setup building 3 200 270
+wait 5f
+expect rts.construction.2.scaffold == true
+setup select_own
+pan_to building 3
+wait 5f
+rclick building 3
+move px 60 330
+view 280.0,50.0,359.5,280.0,24.5,384.5
+speed 4
+wait_until rts.construction.2.risen >= 10 within 240s
+speed 1
+wait 5f
+capture hq_10_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_10_close
+view 280.0,50.0,359.5,280.0,24.5,384.5
+speed 4
+wait_until rts.construction.2.risen >= 25 within 240s
+speed 1
+wait 5f
+capture hq_25_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_25_close
+view 280.0,50.0,359.5,280.0,24.5,384.5
+speed 4
+wait_until rts.construction.2.risen >= 50 within 240s
+speed 1
+wait 5f
+capture hq_50_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_50_close
+view 280.0,50.0,359.5,280.0,24.5,384.5
+expect rts.construction.2.parts.come >= 5
+speed 4
+wait_until rts.construction.2.risen >= 75 within 240s
+speed 1
+wait 5f
+capture hq_75_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_75_close
+view 280.0,50.0,359.5,280.0,24.5,384.5
+speed 4
+wait_until rts.construction.2.risen >= 90 within 240s
+speed 1
+wait 5f
+capture hq_90_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_90_close
+view 280.0,50.0,359.5,280.0,24.5,384.5
+speed 4
+wait_until rts.complete.3 >= 1 within 240s
+speed 1
+wait 20f
+expect rts.construction.2.parts == null
+capture hq_100_play
+view 268.0,35.0,371.5,280.0,26.5,384.5
+wait 3f
+capture hq_100_close
+view off
+
+print tick
+print sim_hash

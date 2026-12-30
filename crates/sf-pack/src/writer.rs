@@ -145,6 +145,7 @@ impl PackWriter {
         let payload_offset = name_pool_offset + pool.len() as u64;
 
         let mut records: Vec<EntryRecord> = Vec::with_capacity(named.len());
+        let mut heads: Vec<crate::polyglot::Head> = Vec::with_capacity(named.len());
         let mut payloads: Vec<u8> = Vec::new();
         for ((name, entry), (name_offset, name_length)) in named.iter().zip(name_offsets) {
             let original = &entry.bytes;
@@ -164,6 +165,19 @@ impl PackWriter {
                 Some(frame) if frame.len() < original.len() => (Compression::Zstd, frame),
                 _ => (Compression::Stored, original.clone()),
             };
+            // The payload stands behind its ZIP local header; the record names the data, the
+            // header's owner (the pack's ZIP side) names the header (`crate::polyglot`).
+            let crc = crc32(original);
+            let local_offset = payload_offset + payloads.len() as u64;
+            let head = crate::polyglot::Head::new(
+                name.clone(),
+                compression,
+                crc,
+                stored.len() as u64,
+                original.len() as u64,
+                local_offset,
+            );
+            payloads.extend_from_slice(&crate::polyglot::local_header(&head));
             let at = payload_offset + payloads.len() as u64;
             records.push(EntryRecord {
                 name_offset,
@@ -172,8 +186,9 @@ impl PackWriter {
                 payload_offset: at,
                 stored_size: stored.len() as u64,
                 original_size: original.len() as u64,
-                crc32: crc32(original),
+                crc32: crc,
             });
+            heads.push(head);
             payloads.extend_from_slice(&stored);
         }
 
@@ -189,8 +204,16 @@ impl PackWriter {
             reserved: 0,
             crc32: 0,
         };
+        let overhead = pool
+            .len()
+            .saturating_mul(2)
+            .saturating_add(records.len().saturating_mul(160));
         let mut out: Vec<u8> = Vec::with_capacity(
-            HEADER_SIZE + records.len() * RECORD_SIZE + pool.len() + payloads.len(),
+            HEADER_SIZE
+                .saturating_add(records.len() * RECORD_SIZE)
+                .saturating_add(pool.len())
+                .saturating_add(payloads.len())
+                .saturating_add(overhead),
         );
         out.extend_from_slice(&header.to_bytes());
         for record in &records {
@@ -198,6 +221,9 @@ impl PackWriter {
         }
         out.extend_from_slice(&pool);
         out.extend_from_slice(&payloads);
+        // The ZIP central directory and end record, after the last payload (`crate::polyglot`).
+        let cd_offset = payload_offset + payloads.len() as u64;
+        out.extend_from_slice(&crate::polyglot::trailer(&heads, cd_offset));
         Ok(out)
     }
 
@@ -294,6 +320,59 @@ mod tests {
             archive.entry("a.txt").unwrap().compression,
             Compression::Stored
         );
+    }
+
+    #[test]
+    fn a_pack_is_a_zip_archive_too_and_the_ofpak_reader_needs_no_trailer() {
+        let text = b"the quick brown fox jumps over the lazy dog. ".repeat(64);
+        let noisy: Vec<u8> = (0..4096u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        let mut writer = PackWriter::new();
+        writer.add(EntryInput::new("text.txt", text.clone()));
+        writer.add(EntryInput::stored("noise.bin", noisy.clone()));
+        writer.add(EntryInput::new("tiny.txt", b"hi".to_vec()));
+        let bytes = writer.finish().unwrap();
+        assert!(
+            crate::polyglot::has_zip_directory(&bytes),
+            "the ZIP directory is there"
+        );
+
+        // A ZIP reader lists the same entries and extracts every one: the text as zstd
+        // (method 93), the rest stored (method 0).
+        let dir = std::env::temp_dir().join(format!("sf-pack-polyglot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("round.ofpak");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(crate::polyglot::file_has_zip_directory(&path));
+        let mut zip = crate::zip::Zip::open(&path).unwrap();
+        let names: Vec<&str> = zip.members.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["noise.bin", "text.txt", "tiny.txt"]);
+        let members = zip.members.clone();
+        assert_eq!(members[0].method, 0, "the noisy payload is stored");
+        assert_eq!(members[1].method, 93, "the text is one zstd frame");
+        assert_eq!(members[2].method, 0);
+        assert_eq!(zip.read(&members[0]).unwrap(), noisy);
+        assert_eq!(zip.read(&members[1]).unwrap(), text);
+        assert_eq!(zip.read(&members[2]).unwrap(), b"hi");
+
+        // The OFPACK side stands without the trailer: cut it away at the last payload's end
+        // and the archive still opens and reads (a reader from before the ZIP side existed
+        // sees exactly this file).
+        let archive = Archive::open_bytes(bytes.clone()).unwrap();
+        let last = archive.entries().last().unwrap();
+        let payload_end = (last.payload_offset + last.stored_size) as usize;
+        let cut = Archive::open_bytes(bytes[..payload_end].to_vec()).unwrap();
+        assert_eq!(cut.read("text.txt").unwrap(), text);
+        assert!(!crate::polyglot::has_zip_directory(&bytes[..payload_end]));
+        // A trailer cut in half is refused by the ZIP reader, never a panic.
+        assert!(crate::zip::Zip::open(&{
+            let half = dir.join("half.ofpak");
+            std::fs::write(&half, &bytes[..bytes.len() - 10]).unwrap();
+            half
+        })
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

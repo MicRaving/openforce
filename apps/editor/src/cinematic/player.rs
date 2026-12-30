@@ -925,6 +925,7 @@ impl FreeFly {
             forward: Vec3::new(-sy * cp, cy * cp, sp),
             right: Vec3::new(cy, sy, 0.0),
             up: Vec3::new(sy * sp, -cy * sp, cp),
+            view_angles: None,
         }
     }
 }
@@ -942,6 +943,9 @@ pub fn view_from(eye: Vec3, forward: Vec3) -> Option<View> {
         forward,
         right,
         up,
+        // The editor's preview keeps the standard lens; a script's SetViewAngles is not
+        // replayed here yet (CAM-01-08 is honoured by the game's directed view).
+        view_angles: None,
     })
 }
 
@@ -1272,6 +1276,11 @@ impl PlayerState {
                  fly, eye=X,Y,Z, look=YAW_DEGREES,PITCH_DEGREES, cutscene, addpoint)"
             )),
         }
+    }
+
+    /// The free-fly camera's eye (`ours`; a scenario probe reads it).
+    pub fn free_fly_eye(&self) -> [f32; 3] {
+        self.free_fly.eye
     }
 
     /// Switch to the free-fly view, starting where the cutscene camera's shot is (so a point added
@@ -1605,11 +1614,27 @@ impl PlayerState {
         let Some(map) = &self.map else {
             return;
         };
-        let (mut scene, report) =
-            crate::terrain::scene::build(&map.document, &map.heights, self.art.as_deref());
+        // The cutscene preview's own library: the install's scripts (no mod rows — the preview
+        // shows the map as the game ships it).
+        let library = self
+            .art
+            .as_ref()
+            .map(|art| sf_render::objects::ObjectLibrary::load(art))
+            .unwrap_or_default();
+        let (mut scene, report) = crate::terrain::scene::build(
+            &map.document,
+            &map.heights,
+            self.art.as_deref(),
+            &library,
+        );
         self.notes.push(format!(
-            "{} ground(s), {} object(s), {} building(s)",
-            report.grounds, report.objects, report.buildings
+            "{} ground{}, {} object{}, {} building{}",
+            report.grounds,
+            crate::ui::widgets::plural_suffix(report.grounds),
+            report.objects,
+            crate::ui::widgets::plural_suffix(report.objects),
+            report.buildings,
+            crate::ui::widgets::plural_suffix(report.buildings)
         ));
         self.notes.extend(report.notes.iter().cloned());
         let actors = map.placements.clone();
@@ -1660,7 +1685,8 @@ impl PlayerState {
         }
         if missing > 0 {
             self.notes.push(format!(
-                "{missing} unit(s) have no mesh in the install's art"
+                "{missing} unit{} have no mesh in the install's art",
+                crate::ui::widgets::plural_suffix(missing)
             ));
         }
         // The scene's cast as its own dressed figures: one mesh each, so the playhead can move
@@ -1705,12 +1731,16 @@ impl PlayerState {
             });
         }
         if !self.cast_figures.is_empty() {
-            self.notes
-                .push(format!("{} actor figure(s)", self.cast_figures.len()));
+            self.notes.push(format!(
+                "{} actor figure{}",
+                self.cast_figures.len(),
+                crate::ui::widgets::plural_suffix(self.cast_figures.len())
+            ));
         }
         if cast_missing > 0 {
             self.notes.push(format!(
-                "{cast_missing} actor(s) have no mesh in the install's art; they stay markers"
+                "{cast_missing} actor{} have no mesh in the install's art; they stay markers",
+                crate::ui::widgets::plural_suffix(cast_missing)
             ));
         }
         let centre = Vec3::new(
@@ -1739,7 +1769,10 @@ impl PlayerState {
         };
         match GpuRenderer::new(&context, &scene, FORMAT) {
             Ok(renderer) => {
-                self.notes.push(format!("{drawn} actor(s) drawn"));
+                self.notes.push(format!(
+                    "{drawn} actor{} drawn",
+                    crate::ui::widgets::plural_suffix(drawn)
+                ));
                 self.renderer = Some(renderer);
                 self.scene = Some(scene);
                 // The sky and the weather textures are the device's first frames; redraw a few
@@ -2534,11 +2567,12 @@ fn transport(ui: &mut egui::Ui, player: &mut PlayerState) {
     let _ = changed;
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
-            "{:.1} s of {:.1} s  -  step {}  -  {} actor(s)",
+            "{:.1} s of {:.1} s  -  step {}  -  {} actor{}",
             player.time,
             duration,
             player.stage.step_index(player.time).map_or(0, |i| i + 1),
-            player.stage.actors.len()
+            player.stage.actors.len(),
+            crate::ui::widgets::plural_suffix(player.stage.actors.len())
         ));
         ui.separator();
         let cutscene = player.mode == Mode::Cutscene;
@@ -2989,67 +3023,72 @@ fn free_fly_controls(ui: &mut egui::Ui, player: &mut PlayerState) {
     let ctx = ui.ctx().clone();
     let mut fly = player.free_fly;
     let mut moved = false;
+    let typing = crate::ui::shortcuts::typing(&ctx);
     let step = if ctx.input(|i| i.modifiers.shift) {
         4.0
     } else {
         1.0
     };
-    ctx.input(|input| {
-        let forward = fly.view().forward;
-        let mut eye = fly.eye;
-        if input.key_down(egui::Key::W) {
-            eye = [
-                eye[0] + forward.x * step,
-                eye[1] + forward.y * step,
-                eye[2] + forward.z * step,
-            ];
-            moved = true;
-        }
-        if input.key_down(egui::Key::S) {
-            eye = [
-                eye[0] - forward.x * step,
-                eye[1] - forward.y * step,
-                eye[2] - forward.z * step,
-            ];
-            moved = true;
-        }
-        let (sy, cy) = fly.yaw.sin_cos();
-        if input.key_down(egui::Key::D) {
-            eye = [eye[0] + cy * step, eye[1] + sy * step, eye[2]];
-            moved = true;
-        }
-        if input.key_down(egui::Key::A) {
-            eye = [eye[0] - cy * step, eye[1] - sy * step, eye[2]];
-            moved = true;
-        }
-        if input.key_down(egui::Key::E) {
-            eye[2] += step;
-            moved = true;
-        }
-        if input.key_down(egui::Key::Q) {
-            eye[2] -= step;
-            moved = true;
-        }
-        if moved {
-            fly.eye = eye;
-        }
-        if input.key_down(egui::Key::ArrowLeft) {
-            fly.yaw -= 0.02;
-            moved = true;
-        }
-        if input.key_down(egui::Key::ArrowRight) {
-            fly.yaw += 0.02;
-            moved = true;
-        }
-        if input.key_down(egui::Key::ArrowUp) {
-            fly.pitch = (fly.pitch + 0.02).min(1.5);
-            moved = true;
-        }
-        if input.key_down(egui::Key::ArrowDown) {
-            fly.pitch = (fly.pitch - 0.02).max(-1.5);
-            moved = true;
-        }
-    });
+    // While a text field has the keyboard the camera stays put: typing a subtitle or a name
+    // must not fly the view (EDAUD-28).
+    if !typing {
+        ctx.input(|input| {
+            let forward = fly.view().forward;
+            let mut eye = fly.eye;
+            if input.key_down(egui::Key::W) {
+                eye = [
+                    eye[0] + forward.x * step,
+                    eye[1] + forward.y * step,
+                    eye[2] + forward.z * step,
+                ];
+                moved = true;
+            }
+            if input.key_down(egui::Key::S) {
+                eye = [
+                    eye[0] - forward.x * step,
+                    eye[1] - forward.y * step,
+                    eye[2] - forward.z * step,
+                ];
+                moved = true;
+            }
+            let (sy, cy) = fly.yaw.sin_cos();
+            if input.key_down(egui::Key::D) {
+                eye = [eye[0] + cy * step, eye[1] + sy * step, eye[2]];
+                moved = true;
+            }
+            if input.key_down(egui::Key::A) {
+                eye = [eye[0] - cy * step, eye[1] - sy * step, eye[2]];
+                moved = true;
+            }
+            if input.key_down(egui::Key::E) {
+                eye[2] += step;
+                moved = true;
+            }
+            if input.key_down(egui::Key::Q) {
+                eye[2] -= step;
+                moved = true;
+            }
+            if moved {
+                fly.eye = eye;
+            }
+            if input.key_down(egui::Key::ArrowLeft) {
+                fly.yaw -= 0.02;
+                moved = true;
+            }
+            if input.key_down(egui::Key::ArrowRight) {
+                fly.yaw += 0.02;
+                moved = true;
+            }
+            if input.key_down(egui::Key::ArrowUp) {
+                fly.pitch = (fly.pitch + 0.02).min(1.5);
+                moved = true;
+            }
+            if input.key_down(egui::Key::ArrowDown) {
+                fly.pitch = (fly.pitch - 0.02).max(-1.5);
+                moved = true;
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(
             egui::RichText::new("Free fly: W A S D move, Q E height, arrows turn, Shift faster")
@@ -3564,6 +3603,7 @@ mod tests {
             forward: Vec3::new(0.0, 0.0, -1.0),
             right: Vec3::new(1.0, 0.0, 0.0),
             up: Vec3::new(0.0, 1.0, 0.0),
+            view_angles: None,
         };
         let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(640.0, 360.0));
         let size = (640, 360);
@@ -3842,6 +3882,67 @@ mod tests {
             }
             other => panic!("the inserted point looks at a position, got {other:?}"),
         }
+    }
+
+    /// EDAUD-28: the free-fly steering ignores W/A/S/D and the arrows while a text field has the
+    /// keyboard; without a focused field the same held key moves the camera.
+    #[test]
+    fn free_fly_keys_wait_for_a_focused_field() {
+        let ctx = egui::Context::default();
+        let mut player = PlayerState::new();
+        player.enter_free_fly();
+        let start = player.free_fly.eye;
+        let id = egui::Id::unique("free-fly-field-probe");
+        let mut text = String::new();
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 800.0),
+        ));
+        let mut first = ctx.run_pass(
+            egui::RawInput {
+                screen_rect: screen,
+                ..egui::RawInput::default()
+            },
+            |ctx| {
+                ctx.root_ui(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                    ui.memory_mut(|memory| memory.request_focus(id));
+                });
+            },
+        );
+        first.textures_delta.clear();
+        let held_w = || egui::RawInput {
+            screen_rect: screen,
+            events: vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: Some(egui::Key::W),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_pass(held_w(), |ctx| {
+            ctx.root_ui(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                free_fly_controls(ui, &mut player);
+            });
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            player.free_fly.eye, start,
+            "typing in a field must not fly the camera"
+        );
+
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_pass(held_w(), |ctx| {
+            ctx.root_ui(|ui| free_fly_controls(ui, &mut player));
+        });
+        output.textures_delta.clear();
+        assert_ne!(
+            player.free_fly.eye, start,
+            "with no field focused the camera flies"
+        );
     }
 
     /// The cutscene's platform resolves to its map file under the install or the corpus.

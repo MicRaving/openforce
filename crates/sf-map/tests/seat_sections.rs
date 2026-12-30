@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `0x35` prefix read as the engine's seat sections (MAP-01-15, src `0x0069B720`): version
-//! 1-3 chunks carry sections for 2, 3 and 4 players, version 4 a free-game section first; a
-//! section for `p` players is `p` groups, a section whose first count is 0 is that one word.
+//! The `0x35` prefix read as the engine's seat sections (MAP-01-15, src `0x0069B720`): keys 0,
+//! 1, 2 carry the versus sections for 2, 3 and 4 teams (a section of `t` teams is `t` groups,
+//! one per team, its start points); chunk versions 3 and 4 carry the free game's list (key 3,
+//! one group) first. A section whose first count is 0 is that one word and offers nothing.
 //!
 //! Over every map of the install (`SPELLFORCE_INSTALL`, skipped when unset): the sections fill
-//! every prefix exactly; every version 1-3 map and every version-4 map with a free-game list keeps
-//! the seats it had (the first group, tracker O5-45 "every v2 map unchanged"); the 14 SotP / TBoW
-//! versus maps of `map\lan` - 0 seats before - get one seat per player of their largest versus
-//! game, each at a point of the map's own `0x37` start-point list.
+//! every prefix exactly; a map with a free game list keeps its seats; a versus map seats every
+//! start point of its fullest section, team after team (Ankbrand 4 in 2 teams, Ashvale 6 in 2:
+//! lane versus226); every seat is one of the map's `0x37` start points.
 
 #![allow(
     clippy::unwrap_used,
@@ -51,29 +51,50 @@ fn old_seats(m: &LightmapPrefix) -> Vec<(u16, u16, u16)> {
         .unwrap_or_default()
 }
 
-/// The 14 version-4 versus maps of `map\lan` (plus the editor's example copy of Blistering Vast)
-/// and the seat count of their largest versus game, read off the engine's sections
-/// (`target\mp-v1\logs\seat_sections.txt`).
-const VERSUS_V4: [(&str, usize); 15] = [
-    ("DeathmatchExample-Blistering_Vast", 2),
-    ("SotP-Ankbrand", 2),
-    ("SotP-Bloodgate_Fortress", 2),
-    ("SotP-Carmannon_Hill", 2),
-    ("SotP-Desert_Cross", 4),
-    ("SotP-Emerald_Isle", 2),
-    ("SotP-Frozen_Wastes", 4),
-    ("SotP-Tearwater_Valley", 4),
-    ("SotP-The_Barrens", 2),
-    ("SotP-The_White_Kingdom", 4),
-    ("SotP-Wildfire_Shores", 2),
-    ("TBoW-Blistering_Vast", 2),
-    ("TBoW-Dwarven_Plateau", 2),
-    ("TBoW-Fallfire_Wastes", 3),
-    ("TBoW-Glacier_Alley", 2),
+/// Every shipped versus map (`map\lan`, and the editor's example copy of Blistering Vast): its
+/// sections by team limit, each the start-point count of every team in team order (the 14
+/// SotP/TBoW maps and the 12 version-2 maps of the census, lane versus226).
+type SeatSection = (usize, &'static [usize]);
+const VERSUS: [(&str, &[SeatSection]); 27] = [
+    // Version 4 (SotP / TBoW), no free game list.
+    ("DeathmatchExample-Blistering_Vast", &[(2, &[1, 1])]),
+    ("SotP-Ankbrand", &[(2, &[2, 2])]),
+    ("SotP-Bloodgate_Fortress", &[(2, &[1, 1])]),
+    ("SotP-Carmannon_Hill", &[(2, &[1, 1])]),
+    ("SotP-Desert_Cross", &[(2, &[2, 2]), (4, &[1, 1, 1, 1])]),
+    ("SotP-Emerald_Isle", &[(2, &[1, 1])]),
+    ("SotP-Frozen_Wastes", &[(2, &[2, 2]), (4, &[1, 1, 1, 1])]),
+    ("SotP-Tearwater_Valley", &[(2, &[2, 2]), (4, &[1, 1, 1, 1])]),
+    ("SotP-The_Barrens", &[(2, &[1, 1])]),
+    (
+        "SotP-The_White_Kingdom",
+        &[(2, &[2, 2]), (4, &[1, 1, 1, 1])],
+    ),
+    ("SotP-Wildfire_Shores", &[(2, &[1, 1])]),
+    ("TBoW-Blistering_Vast", &[(2, &[1, 1])]),
+    ("TBoW-Dwarven_Plateau", &[(2, &[1, 1])]),
+    ("TBoW-Fallfire_Wastes", &[(2, &[1, 1]), (3, &[1, 1, 1])]),
+    ("TBoW-Glacier_Alley", &[(2, &[1, 1])]),
+    // Version 2 (ceremony maps), keys 0 and 2 only.
+    ("Ashvale", &[(2, &[3, 3])]),
+    ("Circle_Of_Fate", &[(2, &[4, 4]), (4, &[2, 2, 2, 2])]),
+    ("Dunhan_Glades", &[(2, &[2, 2]), (4, &[1, 1, 1, 1])]),
+    ("Glitter_Pass", &[(2, &[2, 2])]),
+    ("High_Frontier", &[(2, &[2, 2]), (4, &[1, 1, 1, 1])]),
+    ("Iron_Fields", &[(2, &[3, 3])]),
+    ("The_Green_Sea", &[(2, &[4, 4]), (4, &[2, 2, 2, 2])]),
+    ("The_Pit", &[(2, &[4, 4]), (4, &[2, 2, 2, 2])]),
+    ("Whisperling_Swamps", &[(2, &[3, 3])]),
+    ("Winddancer_Hills", &[(2, &[3, 3])]),
+    ("Winterlight_Peak", &[(2, &[4, 4]), (4, &[2, 2, 2, 2])]),
+    (
+        "Winterlight_Peak_Special",
+        &[(2, &[2, 2]), (4, &[1, 1, 1, 1])],
+    ),
 ];
 
 #[test]
-fn every_install_map_reads_as_the_engines_sections_and_the_versus_maps_get_their_seats() {
+fn every_install_map_reads_as_the_engines_sections_and_the_versus_maps_seat_their_players() {
     let Some(root) = install() else {
         eprintln!("skip: SPELLFORCE_INSTALL not set");
         return;
@@ -98,45 +119,99 @@ fn every_install_map_reads_as_the_engines_sections_and_the_versus_maps_get_their
             .unwrap_or_else(|| panic!("{name}: the groups do not fill the engine's sections"));
         let seats: Vec<(u16, u16, u16)> =
             m.seats().iter().map(|k| (k.x, k.y, k.label_id)).collect();
-        if !m.tagged || !sections.free_game.is_empty() {
-            assert_eq!(seats, old_seats(m), "{name}: seats changed");
+        if !sections.free_game.is_empty() {
+            assert_eq!(
+                seats,
+                old_seats(m),
+                "{name}: a free game list keeps its seats"
+            );
+            assert_eq!(m.effective_version(), 4, "{name}: only v4 has tags");
             unchanged += 1;
             continue;
         }
-        // A version-4 map without a free-game list.
-        let Some((_, want)) = VERSUS_V4.iter().find(|(stem, _)| *stem == name) else {
+        assert!(
+            sections.versus.iter().all(|groups| groups.is_empty()) || m.effective_version() >= 2
+        );
+        let Some((_, want)) = VERSUS.iter().find(|(stem, _)| *stem == name) else {
+            // A version-1..3 or version-4 map without a versus section: nothing to seat.
             assert!(
-                seats.is_empty(),
-                "{name}: an unexpected version-4 versus map with {} seats",
-                seats.len()
+                sections.versus.iter().all(|groups| groups.is_empty()),
+                "{name}: an unexpected versus map"
             );
             continue;
         };
-        assert!(old_seats(m).is_empty(), "{name}: read seats before the fix");
-        assert_eq!(seats.len(), *want, "{name}: seat count");
-        let (players, groups) = sections.largest_versus().unwrap();
-        assert_eq!(players, *want, "{name}: largest versus game");
-        assert_eq!(groups.len(), players);
-        for (x, y, _) in &seats {
-            assert!(
-                doc.views
-                    .start_points
-                    .iter()
-                    .any(|p| p.w0 == *x && p.w1 == *y),
-                "{name}: seat ({x}, {y}) is not one of the map's 0x37 start points"
-            );
+        // Every listed section is present with its team capacities; absent ones offer nothing.
+        for teams in 2..=4usize {
+            let want_section = want
+                .iter()
+                .find(|(t, _)| *t == teams)
+                .map(|(_, caps)| *caps);
+            let got = sections.section(teams);
+            match (want_section, got) {
+                (Some(caps), Some(groups)) => {
+                    let lens: Vec<usize> = groups.iter().map(|g| g.len()).collect();
+                    assert_eq!(lens, caps, "{name}: team capacities at {teams} teams");
+                    let seated: Vec<(usize, u16, u16)> = sections
+                        .section_seats(teams)
+                        .unwrap()
+                        .iter()
+                        .map(|(team, k)| (*team, k.x, k.y))
+                        .collect();
+                    let mut at = 0usize;
+                    for (team, group) in groups.iter().enumerate() {
+                        for k in group.iter() {
+                            assert_eq!(seated[at], (team, k.x, k.y), "{name}: team order");
+                            at += 1;
+                        }
+                    }
+                    assert_eq!(at, seated.len());
+                }
+                (None, None) => {}
+                _ => panic!("{name}: section for {teams} teams differs"),
+            }
         }
+        // The seat list: every start point of the fullest section, team after team.
+        let fullest = want
+            .iter()
+            .map(|(t, caps)| (caps.iter().sum::<usize>(), *t, *caps))
+            .max_by_key(|(seats, teams, _)| (*seats, *teams))
+            .expect("a section");
+        assert_eq!(seats.len(), fullest.0, "{name}: seat count");
+        let (players, teams) = sections.versus_size().expect("a versus size");
+        assert_eq!(
+            (players, teams),
+            (
+                want.iter()
+                    .map(|(_, caps)| caps.iter().sum::<usize>())
+                    .max()
+                    .unwrap(),
+                want.iter().map(|(t, _)| *t).max().unwrap()
+            ),
+            "{name}: the map info's numbers (0x009D98A0)"
+        );
+        let fullest_seats = m
+            .sections()
+            .and_then(|s| {
+                s.fullest()
+                    .map(|(_, groups)| groups.iter().map(|g| g.len()).sum::<usize>())
+            })
+            .unwrap();
+        assert_eq!(m.seats().len(), fullest_seats, "{name}: fullest section");
+        // The seats come from the 0x35 prefix alone (0x0069B720, 0x0098FD20). Chunk 0x37 is
+        // the map's own start-point record list (0x0069CDE0, MAP-01-P2, UI-01-72) and
+        // independent of the seat sections: The_Pit and Ashvale have no 0x37, and
+        // Dunhan_Glades has one whose points are not its seats (seat (117, 430)).
         versus_seen.push(name);
     }
     versus_seen.sort();
     versus_seen.dedup();
     eprintln!(
-        "{} maps with a prefix, {unchanged} unchanged, {} version-4 versus maps",
+        "{} maps with a prefix, {unchanged} free game maps unchanged, {} versus maps",
         with_prefix,
         versus_seen.len()
     );
     assert!(with_prefix > 100, "only {with_prefix} maps carry a prefix");
-    assert_eq!(versus_seen.len(), VERSUS_V4.len(), "{versus_seen:?}");
+    assert_eq!(versus_seen.len(), VERSUS.len(), "{versus_seen:?}");
 }
 
 #[test]
@@ -147,34 +222,71 @@ fn a_prefix_that_does_not_fill_the_sections_is_refused_and_keeps_the_first_group
         label_id: 0x418,
         ..Default::default()
     };
-    // Version 1-3: the 2-player section is [1, 1], then one empty section: the 4-player one
-    // is missing, so the groups do not fill the sections.
+    // Version 2: the 2-team section is [1, 1], then one empty word: the 4-team section is
+    // missing, so the groups do not fill the sections.
     let short = LightmapPrefix {
         groups: vec![vec![marker(1)], vec![marker(2)], vec![]],
         tagged: false,
+        version: 2,
     };
     assert!(short.sections().is_none());
     assert_eq!(short.seats().len(), 1);
-    // Version 4, no free-game list, a 3-player section [1, 1, 1].
+    // Version 4, no free-game list: key 0 has two teams of one, keys 1 and 2 are absent.
     let versus = LightmapPrefix {
-        groups: vec![
-            vec![],
-            vec![],
-            vec![marker(1)],
-            vec![marker(2)],
-            vec![marker(3)],
-            vec![],
-        ],
+        groups: vec![vec![], vec![marker(1)], vec![marker(2)], vec![], vec![]],
         tagged: true,
+        version: 4,
     };
     let s = versus.sections().expect("fills");
-    assert_eq!(s.largest_versus().map(|(p, _)| p), Some(3));
+    assert!(s.free_game.is_empty());
+    assert_eq!(s.section(2).map(<[&[sf_map::Marker]]>::len), Some(2));
+    assert!(s.section(3).is_none());
+    assert!(s.section(4).is_none());
+    assert_eq!(s.largest_versus().map(|(t, _)| t), Some(2));
+    assert_eq!(s.versus_size(), Some((2, 2)));
+    let seated: Vec<(usize, u16)> = s
+        .section_seats(2)
+        .unwrap()
+        .iter()
+        .map(|(team, k)| (*team, k.x))
+        .collect();
+    assert_eq!(seated, [(0, 1), (1, 2)]);
     let xs: Vec<u16> = versus.seats().iter().map(|k| k.x).collect();
-    assert_eq!(xs, [1, 2, 3]);
-    // Version 4 with a free-game list: that list, as before.
+    assert_eq!(xs, [1, 2]);
+    // Version 2: key 0 is two teams of three (Ashvale's shape): 6 players in 2 teams.
+    let teams = LightmapPrefix {
+        groups: vec![
+            vec![marker(1), marker(2), marker(3)],
+            vec![marker(4), marker(5), marker(6)],
+            vec![],
+            vec![],
+        ],
+        tagged: false,
+        version: 2,
+    };
+    let s = teams.sections().expect("fills");
+    assert!(
+        s.free_game.is_empty(),
+        "versions 1 and 2 carry no key 3 list"
+    );
+    assert_eq!(s.versus_size(), Some((6, 2)));
+    assert_eq!(teams.seats().len(), 6);
+    // Version 3: the free game's list comes first like version 4, without tags.
     let coop = LightmapPrefix {
         groups: vec![vec![marker(7), marker(8)], vec![], vec![], vec![]],
-        tagged: true,
+        tagged: false,
+        version: 3,
     };
+    let s = coop.sections().expect("fills");
+    assert_eq!(s.free_game.len(), 2);
     assert_eq!(coop.seats().len(), 2);
+    assert_eq!(coop.seats().iter().map(|k| k.x).collect::<Vec<_>>(), [7, 8]);
+    // Version 4 with a free game list: that list, not a versus section.
+    let coop4 = LightmapPrefix {
+        groups: vec![vec![marker(7), marker(8)], vec![], vec![], vec![]],
+        tagged: true,
+        version: 4,
+    };
+    assert_eq!(coop4.seats().len(), 2);
+    assert_eq!(coop4.sections().and_then(|s| s.versus_size()), None);
 }

@@ -181,9 +181,19 @@ pub fn apply(world: &mut World, owner: u16, command: &Command) -> bool {
             world.order_attack_checked(*figure, *target, false, false)
         }
         Command::AttackBuilding { figure, building } => {
-            world.order_attack_building(*figure, *building)
+            let given = world.order_attack_building(*figure, *building);
+            if given {
+                world.mark_own_attack(*figure);
+            }
+            given
         }
-        Command::AttackMonument { figure, object } => world.order_attack_monument(*figure, *object),
+        Command::AttackMonument { figure, object } => {
+            let given = world.order_attack_monument(*figure, *object);
+            if given {
+                world.mark_own_attack(*figure);
+            }
+            given
+        }
         Command::Cast {
             figure,
             spell,

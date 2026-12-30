@@ -1091,10 +1091,12 @@ mod tests {
                 }
             }
             println!(
-                "t {now:.3} s: {} draw(s), {} light(s); billboards above the ground {above}; \
+                "t {now:.3} s: {} draw{}, {} light{}; billboards above the ground {above}; \
                  centres x {:.2}..{:.2}, y {:.2}..{:.2}, z {:.2}..{:.2}; widest {widest:.3}",
                 emitted.draws.len(),
+                crate::ui::widgets::plural_suffix(emitted.draws.len()),
                 emitted.lights.len(),
+                crate::ui::widgets::plural_suffix(emitted.lights.len()),
                 low[0],
                 high[0],
                 low[1],

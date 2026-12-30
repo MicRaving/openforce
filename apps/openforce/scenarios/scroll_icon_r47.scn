@@ -2,6 +2,7 @@
 # centre and blends softly into it (owner round-47 addition, item 9; reference Screenshots/
 # scrolls.png). Captures the spellbook page's scroll at the current placement.
 set covers ui
+set retired suite243, covered elsewhere: sole expect
 set window 1280 720
 set autostart on
 set speed 6

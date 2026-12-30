@@ -164,6 +164,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AssetsState, host: &mut Host<'_>) {
             Page::Import => import_page(&mut centre, state, host),
             Page::Skins => skins_page(&mut centre, host),
             Page::Layouts => layouts_page(&mut centre, host),
+            Page::Packs => packs_page(&mut centre, state, host.media),
         }
     }
     if with_inspector {
@@ -284,6 +285,9 @@ fn page_list(ui: &mut egui::Ui, state: &mut AssetsState) {
         ) {
             state.page = Page::Layouts;
         }
+        if row(ui, Page::Packs.title(), None, state.page == Page::Packs) {
+            state.page = Page::Packs;
+        }
         ui.add_space(style::SPACE_2);
         ui.separator();
         if state.page == Page::Browse {
@@ -317,12 +321,12 @@ fn page_list(ui: &mut egui::Ui, state: &mut AssetsState) {
             );
             ui.add_space(style::SPACE_1);
             ui.horizontal(|ui| {
-                ui.label(Icon::Search.rich(style::ICON_SMALL, theme.mute));
-                ui.add(
-                    crate::ui::widgets::line_edit(&mut state.search)
-                        .desired_width(ui.available_width() - 4.0)
-                        .hint_text("Search assets"),
-                );
+                let search =
+                    crate::ui::widgets::search_field(ui, &mut state.search, "Search assets");
+                if state.focus_search {
+                    search.request_focus();
+                    state.focus_search = false;
+                }
             });
             ui.add_space(style::SPACE_1);
             ui.label(
@@ -397,9 +401,26 @@ fn page_header(ui: &mut egui::Ui, page: Page) {
     ui.separator();
 }
 
-/// Browse: the tile grid of the filtered assets.
-fn browse_page(ui: &mut egui::Ui, state: &mut AssetsState, media: &MediaState) {
+/// Browse: the tile grid of the filtered assets. When the kind filter names a playable kind,
+/// the media library's own panel (its search, its groups, its play list) sits above the tiles:
+/// the Sound and video window's extras folded in (EDAUD-25), so there is one browser.
+fn browse_page(ui: &mut egui::Ui, state: &mut AssetsState, media: &mut MediaState) {
     page_header(ui, Page::Browse);
+    match state.category {
+        Some(Category::Sounds) => {
+            media.sounds_panel(ui);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+        }
+        Some(Category::Videos) => {
+            media.videos_panel(ui);
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+        }
+        _ => {}
+    }
     let visible: Vec<Asset> = state.visible().into_iter().cloned().collect();
     if visible.is_empty() {
         let what = if state.favourites_only {
@@ -483,6 +504,43 @@ fn tile(ui: &mut egui::Ui, state: &mut AssetsState, asset: &Asset, media: &Media
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     theme.white,
                 );
+                painted = true;
+            }
+            super::TileArt::Bik(facts) => {
+                // A raw .bik has no picture until the setup's video step converts it (Bink is
+                // transcoded, not decoded in-tree); its container's own facts make the tile
+                // (edkit26).
+                ui.painter().text(
+                    egui::pos2(picture_rect.center().x, picture_rect.min.y + 14.0),
+                    egui::Align2::CENTER_CENTER,
+                    "Bink",
+                    egui::FontId::proportional(15.0),
+                    theme.mute,
+                );
+                for (row, line) in [
+                    format!("{} × {}", facts.width, facts.height),
+                    format!("{} frames", facts.frames),
+                    format!(
+                        "{} fps{}",
+                        facts.fps,
+                        if facts.audio { ", audio" } else { "" }
+                    ),
+                    format!("{} s", facts.seconds),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.painter().text(
+                        egui::pos2(
+                            picture_rect.center().x,
+                            picture_rect.min.y + 36.0 + (row as f32) * 14.0,
+                        ),
+                        egui::Align2::CENTER_CENTER,
+                        line,
+                        egui::FontId::monospace(11.0),
+                        theme.text,
+                    );
+                }
                 painted = true;
             }
         }
@@ -572,7 +630,7 @@ fn tile(ui: &mut egui::Ui, state: &mut AssetsState, asset: &Asset, media: &Media
 }
 
 /// A sound's waveform strip: one bar per column, the peak from the middle in both directions.
-fn paint_waveform(
+pub(crate) fn paint_waveform(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     waveform: &super::art::Waveform,
@@ -956,8 +1014,9 @@ fn licence_panel(
     ui.separator();
     ui.label(
         egui::RichText::new(format!(
-            "Licence and credit for the chosen {} file(s)",
-            state.chosen_count()
+            "Licence and credit for the chosen {} file{}",
+            state.chosen_count(),
+            crate::ui::widgets::plural_suffix(state.chosen_count())
         ))
         .strong(),
     );
@@ -1066,7 +1125,14 @@ fn usages_panel(ui: &mut egui::Ui, state: &mut AssetsState, asset: &Asset) {
                 .strong()
                 .color(theme.dim),
         );
-        for usage in items {
+        // The scan's answer is complete (EDAUD-24); the panel still draws a page's worth and
+        // names the true rest.
+        const MAX_DRAWN: usize = 24;
+        let (drawn, hidden) = match items.get(..MAX_DRAWN) {
+            Some(head) if items.len() > MAX_DRAWN => (head, items.len() - MAX_DRAWN),
+            _ => (&items[..], 0usize),
+        };
+        for usage in drawn {
             let link = ui
                 .add(egui::Link::new(
                     egui::RichText::new(&usage.label).small().color(theme.blue),
@@ -1080,6 +1146,17 @@ fn usages_panel(ui: &mut egui::Ui, state: &mut AssetsState, asset: &Asset) {
                 jump = usage.jump.clone();
             }
             ui.label(egui::RichText::new(&usage.detail).small().color(theme.mute));
+        }
+        if hidden > 0 {
+            ui.label(
+                egui::RichText::new(format!(
+                    "… {} more place{} of this kind",
+                    hidden,
+                    crate::ui::widgets::plural_suffix(hidden)
+                ))
+                .small()
+                .color(theme.mute),
+            );
         }
     }
     if let Some(jump) = jump {
@@ -1382,21 +1459,31 @@ fn licence_step(
                     state.note = Some(if missing == 0 {
                         "Every queued file has a licence and an author".to_string()
                     } else {
-                        format!("{missing} file(s) still need a licence and an author")
+                        format!(
+                            "{missing} file{} still need a licence and an author",
+                            crate::ui::widgets::plural_suffix(missing)
+                        )
                     });
                 }
                 let missing = state.fill_queue(import);
                 if missing == 0 && !import.queue.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!("{} file(s) ready", import.queue.len()))
-                            .small()
-                            .color(theme.ok),
+                        egui::RichText::new(format!(
+                            "{} file{} ready",
+                            import.queue.len(),
+                            crate::ui::widgets::plural_suffix(import.queue.len())
+                        ))
+                        .small()
+                        .color(theme.ok),
                     );
                 } else if !import.queue.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!("{missing} file(s) need a licence"))
-                            .small()
-                            .color(theme.warn),
+                        egui::RichText::new(format!(
+                            "{missing} file{} need a licence",
+                            crate::ui::widgets::plural_suffix(missing)
+                        ))
+                        .small()
+                        .color(theme.warn),
                     );
                 }
             });
@@ -1638,6 +1725,17 @@ fn skins_page(ui: &mut egui::Ui, host: &mut Host<'_>) {
                 host.install.as_deref(),
                 host.mod_dir.as_deref(),
             );
+        });
+}
+
+/// Packs: one `.ofpak` browsed and edited (`super::pack`).
+fn packs_page(ui: &mut egui::Ui, state: &mut AssetsState, media: &mut MediaState) {
+    page_header(ui, Page::Packs);
+    egui::ScrollArea::vertical()
+        .id_salt("assets-packs")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            super::pack::packs_panel(ui, &mut state.pack, media);
         });
 }
 

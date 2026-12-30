@@ -29,10 +29,13 @@ impl CheckReport {
     /// One line for a status message: the counts of errors, warnings and notes.
     pub fn summary(&self) -> String {
         format!(
-            "check: {} error(s), {} warning(s), {} note(s)",
+            "check: {} error{}, {} warning{}, {} note{}",
             self.count(Severity::Error),
+            crate::ui::widgets::plural_suffix(self.count(Severity::Error)),
             self.count(Severity::Warning),
-            self.count(Severity::Info)
+            crate::ui::widgets::plural_suffix(self.count(Severity::Warning)),
+            self.count(Severity::Info),
+            crate::ui::widgets::plural_suffix(self.count(Severity::Info))
         )
     }
 }
@@ -194,9 +197,11 @@ mod tests {
         assert_eq!(
             checked.summary(),
             format!(
-                "check: 0 error(s), {} warning(s), {} note(s)",
+                "check: 0 errors, {} warning{}, {} note{}",
                 checked.count(Severity::Warning),
-                checked.count(Severity::Info)
+                crate::ui::widgets::plural_suffix(checked.count(Severity::Warning)),
+                checked.count(Severity::Info),
+                crate::ui::widgets::plural_suffix(checked.count(Severity::Info))
             )
         );
         let _ = std::fs::remove_dir_all(&root);

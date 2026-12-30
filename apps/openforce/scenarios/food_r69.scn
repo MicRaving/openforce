@@ -116,19 +116,24 @@ setup clear cell 185 163
 setup clear cell 250 170
 setup clear cell 245 220
 setup clear cell 195 262
-# The farm east of the store, by another worker.
+# The farm east of the store, by another worker. The plan's preview starts at the original's
+# random start turn (UI-01-98, 0x00A379B0 -> 0x00677441 and 0x006683C0): this scene's fourth
+# placement rolls 26 degrees, at which the old cell (220,276) is blocked; (222,275) is open
+# ground and stays within 25 of the store (RTS-01-25, 0x006D97D0).
 print rts.carriers
 let w2 = nearest free_worker
 click figure $w2
 expect figure.$w2.selected == true
 click rts Place(12)
 expect rts.placing == 12
+print rts.angle
+expect rts.angle == 26
 pan_to cell 222 278
 wait 10f
-move cell 220 276
+move cell 222 275
 wait 5f
 print rts.preview.fits
-click cell 220 276
+click cell 222 275
 wait 10f
 # reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
 expect rts.placed.12 >= 1

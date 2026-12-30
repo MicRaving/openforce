@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# netui29_nosave (lane netui29, UI-01-R26-netui29, owner 2026-12-02): Free Game without a character save
+# netui29_nosave (lane netui29, UI-01-327, owner 2026-12-02): Free Game without a character save
 # opens the creation screen at once (no character load screen), and the created hero is on the
 # free-game screen's left column. 1280x720.
 set covers ui

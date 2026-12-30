@@ -4,7 +4,7 @@
 //! The start page is what the editor shows when no project is open: the projects opened last,
 //! the templates a project can start from, and the one game folder every section reads. A click
 //! either opens a project ([`Action::OpenRecent`]), asks for the New-project dialog
-//! ([`Action::NewProject`] or a template), or opens the Settings window. Nothing here touches the
+//! ([`Action::NewProject`] or a template), or opens the Settings tab. Nothing here touches the
 //! file system beyond an `is_file` test per recent row (to mark a project that moved); the shell
 //! loads the project and writes the store.
 //!
@@ -127,7 +127,10 @@ pub enum Action {
     OpenProject,
     OpenMap,
     OpenRecent(PathBuf),
-    /// The game folder's Change button: the Settings window's game folder row.
+    /// "Open the Undead example": build the example mod from the install into a folder the
+    /// editor asks for, and open it (GAMEDATA-UNDEAD item 3).
+    OpenUndeadExample,
+    /// The game folder's Change button: the Settings tab's game folder row.
     Settings,
 }
 
@@ -142,8 +145,14 @@ pub struct PageView<'a> {
     pub now: u64,
 }
 
-/// Draw the start page into `ui`. Returns what was clicked.
-pub fn page(ui: &mut egui::Ui, view: &PageView<'_>) -> Option<Action> {
+/// Draw the start page into `ui`. Returns what was clicked; `undead_at` takes the "Open the
+/// Undead example" button's centre the last frame drew (the `probe start.undead-button` a
+/// scripted click at the button takes its position from).
+pub fn page(
+    ui: &mut egui::Ui,
+    view: &PageView<'_>,
+    undead_at: &mut Option<egui::Pos2>,
+) -> Option<Action> {
     let mut action = None;
     egui::ScrollArea::vertical()
         .id_salt("start-page")
@@ -252,6 +261,21 @@ pub fn page(ui: &mut egui::Ui, view: &PageView<'_>) -> Option<Action> {
                             {
                                 action = Some(Action::OpenMap);
                             }
+                        });
+                        ui.horizontal(|ui| {
+                            let undead = widgets::button(
+                                ui,
+                                ButtonKind::Ghost,
+                                Some(Icon::Faction),
+                                "Open the Undead example…",
+                                true,
+                                "Build the Undead example mod (a complete undead faction) from \
+                                 your install into a folder you choose, and open it",
+                            );
+                            if undead.clicked() {
+                                action = Some(Action::OpenUndeadExample);
+                            }
+                            *undead_at = Some(undead.rect.center());
                         });
                     });
                     ui.add_space(style::SPACE_3);
@@ -546,134 +570,129 @@ pub enum DialogAction {
 /// Draw the New-project dialog. The dialog closes when this returns something.
 pub fn dialog(ctx: &egui::Context, state: &mut NewProjectState) -> Option<DialogAction> {
     let mut answer = None;
-    let mut open = true;
     let mut create = false;
-    egui::Window::new("New project")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .fade_in(false)
-        .default_width(560.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "A project is one file (.sfedit) inside the folder that is your mod: every \
+    // A modal (EDAUD-51): the start page and the title bar behind it take no clicks while the
+    // dialog is up.
+    let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        ui.label(
+            egui::RichText::new(
+                "A project is one file (.sfedit) inside the folder that is your mod: every \
                      edit the editor writes goes into that folder.",
-                )
-                .small()
-                .color(EMBER_FORGE.dim),
-            );
-            ui.add_space(style::SPACE_2);
-            egui::Grid::new("new-project-form")
-                .num_columns(2)
-                .spacing([style::SPACE_3, style::SPACE_1])
-                .show(ui, |ui| {
-                    ui.label("Name");
-                    let named = ui.add(
-                        crate::ui::widgets::line_edit(&mut state.name)
-                            .desired_width(360.0)
-                            .hint_text("e.g. My first mod"),
-                    );
-                    if named.changed() {
-                        // The proposed folder is the name's: a rename before Create moves it.
-                        state.follow_name();
-                    }
-                    ui.end_row();
-                    ui.label("Folder");
-                    let folder = crate::ui::dialog::path_row(
-                        ui,
-                        &mut state.folder,
-                        "the folder your mod lives in (created when missing)",
-                        360.0,
-                        crate::ui::dialog::Pick::Folder,
-                    );
-                    if folder.edited || folder.picked {
-                        state.follows_name = false;
-                    }
-                    ui.end_row();
-                });
-            let id = mod_id(&state.name);
-            ui.label(
-                egui::RichText::new(if id.is_empty() {
-                    "The mod id comes from the name.".to_string()
-                } else {
-                    format!("Mod id: {id}")
-                })
-                .small()
-                .color(EMBER_FORGE.mute),
-            );
-            ui.add_space(style::SPACE_2);
-            ui.label(egui::RichText::new("Start with").strong());
-            for template in Template::ALL {
-                let selected = state.template == template;
-                let response = ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new(format!(
-                                "{}   {}",
-                                template.icon().glyph(),
-                                template.title()
-                            ))
-                            .color(if selected {
-                                EMBER_FORGE.accent
-                            } else {
-                                EMBER_FORGE.text
-                            }),
-                        )
-                        .fill(if selected {
-                            EMBER_FORGE.accent_bg
-                        } else {
-                            EMBER_FORGE.bg1
-                        })
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            if selected {
-                                EMBER_FORGE.accent
-                            } else {
-                                EMBER_FORGE.line
-                            },
-                        ))
-                        .min_size(egui::vec2(ui.available_width(), style::ROW)),
-                    )
-                    .on_hover_text(template.hint());
-                if response.clicked() {
-                    state.template = template;
+            )
+            .small()
+            .color(EMBER_FORGE.dim),
+        );
+        ui.add_space(style::SPACE_2);
+        egui::Grid::new("new-project-form")
+            .num_columns(2)
+            .spacing([style::SPACE_3, style::SPACE_1])
+            .show(ui, |ui| {
+                ui.label("Name");
+                let named = ui.add(
+                    crate::ui::widgets::line_edit(&mut state.name)
+                        .desired_width(360.0)
+                        .hint_text("e.g. My first mod"),
+                );
+                if named.changed() {
+                    // The proposed folder is the name's: a rename before Create moves it.
+                    state.follow_name();
                 }
-            }
-            if let Some(problem) = &state.problem {
-                ui.add_space(style::SPACE_2);
-                ui.colored_label(EMBER_FORGE.error, problem);
-            }
-            ui.add_space(style::SPACE_2);
-            ui.horizontal(|ui| {
-                if widgets::button(
+                ui.end_row();
+                ui.label("Folder");
+                let folder = crate::ui::dialog::path_row(
                     ui,
-                    ButtonKind::Primary,
-                    Some(Icon::Plus),
-                    "Create project",
-                    true,
-                    "Write the project and its sfmod.json into the folder, then open it",
-                )
-                .clicked()
-                {
-                    create = true;
+                    &mut state.folder,
+                    "the folder your mod lives in (created when missing)",
+                    360.0,
+                    crate::ui::dialog::Pick::Folder,
+                );
+                if folder.edited || folder.picked {
+                    state.follows_name = false;
                 }
-                if widgets::button(
-                    ui,
-                    ButtonKind::Ghost,
-                    None,
-                    "Cancel",
-                    true,
-                    "Close without making a project",
-                )
-                .clicked()
-                {
-                    answer = Some(DialogAction::Cancel);
-                }
+                ui.end_row();
             });
+        let id = mod_id(&state.name);
+        ui.label(
+            egui::RichText::new(if id.is_empty() {
+                "The mod id comes from the name.".to_string()
+            } else {
+                format!("Mod id: {id}")
+            })
+            .small()
+            .color(EMBER_FORGE.mute),
+        );
+        ui.add_space(style::SPACE_2);
+        ui.label(egui::RichText::new("Start with").strong());
+        for template in Template::ALL {
+            let selected = state.template == template;
+            let response = ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(format!(
+                            "{}   {}",
+                            template.icon().glyph(),
+                            template.title()
+                        ))
+                        .color(if selected {
+                            EMBER_FORGE.accent
+                        } else {
+                            EMBER_FORGE.text
+                        }),
+                    )
+                    .fill(if selected {
+                        EMBER_FORGE.accent_bg
+                    } else {
+                        EMBER_FORGE.bg1
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if selected {
+                            EMBER_FORGE.accent
+                        } else {
+                            EMBER_FORGE.line
+                        },
+                    ))
+                    .min_size(egui::vec2(ui.available_width(), style::ROW)),
+                )
+                .on_hover_text(template.hint());
+            if response.clicked() {
+                state.template = template;
+            }
+        }
+        if let Some(problem) = &state.problem {
+            ui.add_space(style::SPACE_2);
+            ui.colored_label(EMBER_FORGE.error, problem);
+        }
+        ui.add_space(style::SPACE_2);
+        ui.horizontal(|ui| {
+            if widgets::button(
+                ui,
+                ButtonKind::Primary,
+                Some(Icon::Plus),
+                "Create project",
+                true,
+                "Write the project and its sfmod.json into the folder, then open it",
+            )
+            .clicked()
+            {
+                create = true;
+            }
+            if widgets::button(
+                ui,
+                ButtonKind::Ghost,
+                None,
+                "Cancel",
+                true,
+                "Close without making a project",
+            )
+            .clicked()
+            {
+                answer = Some(DialogAction::Cancel);
+            }
         });
-    if !open {
+    });
+    if modal.should_close() {
         return Some(DialogAction::Cancel);
     }
     if create {
@@ -763,6 +782,7 @@ mod tests {
         let mut state = NewProjectState::new(PathBuf::from("C:\\mods\\new"), Template::Quest);
         let mut page_action = Some(Action::NewProject);
         let mut dialog_action = Some(DialogAction::Cancel);
+        let mut undead_at = None;
         for _ in 0..2 {
             let mut output = ctx.run_pass(
                 egui::RawInput {
@@ -776,7 +796,7 @@ mod tests {
                     style::apply(ctx);
                     ctx.root_ui(|ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
-                            page_action = page(ui, &view);
+                            page_action = page(ui, &view, &mut undead_at);
                         });
                     });
                     dialog_action = dialog(ctx, &mut state);
@@ -787,6 +807,10 @@ mod tests {
         }
         assert_eq!(page_action, None);
         assert!(dialog_action.is_none());
+        assert!(
+            undead_at.is_some(),
+            "the start page drew its Undead example button"
+        );
     }
 
     /// A new mod's folder is the mods folder plus the mod's id: it follows a rename until the

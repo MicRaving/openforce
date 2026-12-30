@@ -101,13 +101,15 @@ const HD_ALPHA_WRONG_PER_MILLE: u64 = 20;
 /// factor on both axes, and each original texel's alpha the mean of its `k x k` block, up to
 /// [`HD_ALPHA_STEP`] on all but [`HD_ALPHA_WRONG_PER_MILLE`] of the texels. The UI's
 /// see-through panels live in the alpha: an upscale that cut it to a 1-bit mask would draw
-/// them solid or not at all.
+/// them solid or not at all. A sheet is refused at the first texel past the limit: the rest cannot
+/// change the answer (PERF-01-R27-perf207-3).
 pub fn hd_sheet_matches(original: &Texture, hd: &Texture) -> bool {
     let (w, h) = (original.width, original.height);
     let k = hd.width / w.max(1);
     if k < 2 || w.checked_mul(k) != Some(hd.width) || h.checked_mul(k) != Some(hd.height) {
         return false;
     }
+    let allowed = u64::from(w) * u64::from(h) * HD_ALPHA_WRONG_PER_MILLE;
     let mut wrong = 0u64;
     for y in 0..h {
         for x in 0..w {
@@ -119,10 +121,13 @@ pub fn hd_sheet_matches(original: &Texture, hd: &Texture) -> bool {
             }
             if (sum / (k * k)).abs_diff(u32::from(original.texel(x, y)[3])) > HD_ALPHA_STEP {
                 wrong += 1;
+                if wrong * 1000 > allowed {
+                    return false;
+                }
             }
         }
     }
-    wrong * 1000 <= u64::from(w) * u64::from(h) * HD_ALPHA_WRONG_PER_MILLE
+    true
 }
 
 /// An unpacked tree on disk (`SPELLFORCE_CORPUS`, or a loose install directory).
@@ -178,6 +183,56 @@ impl<S: AssetSource> AssetSource for OverlaySource<S> {
         self.folders
             .iter()
             .find_map(|folder| DirSource::new(folder).read(path))
+    }
+
+    fn overridden(&self, path: &str) -> bool {
+        self.primary.overridden(path)
+    }
+
+    fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        let copies = self.primary.copies(path);
+        if copies.is_empty() {
+            self.read(path).into_iter().collect()
+        } else {
+            copies
+        }
+    }
+}
+
+/// A source whose **loose folder** answers first for files of one name family, then its primary
+/// tree (`LooseOver::new(corpus, install, "font_fonttable_")`).
+///
+/// The engine reads the installation's loose file before its paks, and the unpacked corpus a
+/// scenario run reads is a pak extraction: where the retail installation ships a loose copy of a
+/// font sheet that differs from the archived one, the corpus holds only the archived sheet. The
+/// 14 px face is such a sheet (its loose copy carries the marker circles in cells 0x8A / 0x8B
+/// and none of the archived digit slip). The primary source answers every other path.
+pub struct LooseOver<S> {
+    primary: S,
+    folder: PathBuf,
+    only: &'static str,
+}
+
+impl<S: AssetSource> LooseOver<S> {
+    /// `folder` first for files named `only*` when it holds them, else `primary`.
+    pub fn new(primary: S, folder: impl Into<PathBuf>, only: &'static str) -> Self {
+        Self {
+            primary,
+            folder: folder.into(),
+            only,
+        }
+    }
+}
+
+impl<S: AssetSource> AssetSource for LooseOver<S> {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name.starts_with(self.only) {
+            if let Some(bytes) = DirSource::new(&self.folder).read(path) {
+                return Some(bytes);
+            }
+        }
+        self.primary.read(path)
     }
 
     fn overridden(&self, path: &str) -> bool {
@@ -1435,6 +1490,41 @@ mod tests {
         }
     }
 
+    /// The limit is 20 texels in a thousand, wherever they lie: a sheet at it is an upscale, one
+    /// texel more is not, whether the check meets them first or last.
+    #[test]
+    fn a_sheet_is_refused_at_the_first_texel_past_the_limit() {
+        let sheet = |side: u32, texel: &dyn Fn(u32, u32) -> u8| {
+            let mut rgba = Vec::new();
+            for y in 0..side {
+                for x in 0..side {
+                    rgba.extend_from_slice(&[9, 9, 9, texel(x, y)]);
+                }
+            }
+            Texture::from_rgba(side, side, rgba).unwrap()
+        };
+        // 50 x 50 texels: 50 wrong ones are allowed.
+        let original = sheet(50, &|_, _| 200);
+        for last in [false, true] {
+            for (wrong, matches) in [(0, true), (50, true), (51, false), (2500, false)] {
+                let hd = sheet(100, &|x, y| {
+                    let at = y / 2 * 50 + x / 2;
+                    let at = if last { 2499 - at } else { at };
+                    if at < wrong {
+                        0
+                    } else {
+                        200
+                    }
+                });
+                assert_eq!(
+                    hd_sheet_matches(&original, &hd),
+                    matches,
+                    "{wrong} wrong, last {last}"
+                );
+            }
+        }
+    }
+
     /// Two loaders over one cache decode a sheet once and hold one copy; the cache keeps
     /// nothing alive, so once no loader holds it the next one loads it again.
     #[test]
@@ -1466,5 +1556,59 @@ mod tests {
         assert_eq!(t.sample(0.5, 0.99), [255, 0, 0, 255]);
         assert_eq!(t.sample(0.5, 0.01), [0, 0, 255, 255]);
         assert!(Texture::from_rgba(2, 2, vec![0; 3]).is_none());
+    }
+
+    #[test]
+    fn a_loose_font_sheet_wins_over_the_corpus_and_other_files_stay_in_the_corpus() {
+        let base = std::env::temp_dir().join(format!("openforce-looseover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for (tree, font, art) in [
+            (
+                "corpus",
+                b"archived 14px".as_slice(),
+                b"corpus art".as_slice(),
+            ),
+            ("install", b"loose 14px".as_slice(), b"loose art".as_slice()),
+        ] {
+            std::fs::create_dir_all(base.join(tree).join("texture")).unwrap();
+            std::fs::write(
+                base.join(tree)
+                    .join("texture/font_fonttable_0512_14px_l9.tga"),
+                font,
+            )
+            .unwrap();
+            std::fs::write(base.join(tree).join("texture/ui_panel.tga"), art).unwrap();
+        }
+        let source = LooseOver::new(
+            DirSource::new(base.join("corpus")),
+            base.join("install"),
+            "font_fonttable_",
+        );
+        assert_eq!(
+            source
+                .read("texture/font_fonttable_0512_14px_l9.tga")
+                .as_deref(),
+            Some(b"loose 14px".as_slice()),
+            "the installation's loose font sheet wins"
+        );
+        assert_eq!(
+            source.read("texture/ui_panel.tga").as_deref(),
+            Some(b"corpus art".as_slice()),
+            "every other file stays the corpus's"
+        );
+        // A sheet the install's loose folder lacks falls back to the corpus (e.g. an archived
+        // sheet with no loose override).
+        std::fs::write(
+            base.join("corpus/texture/font_fonttable_0512_10px_l9.tga"),
+            b"archived 10px",
+        )
+        .unwrap();
+        assert_eq!(
+            source
+                .read("texture/font_fonttable_0512_10px_l9.tga")
+                .as_deref(),
+            Some(b"archived 10px".as_slice())
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

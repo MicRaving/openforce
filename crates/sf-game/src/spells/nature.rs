@@ -215,7 +215,7 @@ impl World {
         let resistant = self
             .figure(target)
             .is_some_and(|t| SPARK_RESISTANT_UNITS.contains(&t.unit_id));
-        self.deal_cast_damage(caster, target, damage);
+        self.deal_spell_damage(caster, target, damage, false);
         if caster == 0 {
             self.spell_done(index);
             return;
@@ -320,7 +320,9 @@ impl World {
     /// engine's 8x8-block visit order, `figures_within`, SPELL-01-40). A figure that fails the caster's roll is reached:
     /// a projectile record flies `distance * 1400 / 4000` ticks (at least 1) and casts the
     /// sub-spell on it; one that resists shows a resist and ends the chain, as does reaching
-    /// `Params[4]` figures or finding none.
+    /// `Params[4]` figures or finding none. The slot sits on its **first** target's list; when that
+    /// figure dies the chain goes on without its list of reached figures ([`super::KEPT_SLOT_LINES`]),
+    /// so the next jump starts from the caster and the count begins again.
     pub(super) fn chain(&mut self, index: u16) {
         let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
             return;
@@ -376,7 +378,9 @@ impl World {
             self.spell_done(index);
             return;
         };
-        if !self.figure(next).is_some_and(alive) {
+        // The first target is not asked whether it still lives: a chain whose target falls in the
+        // tick of the cast goes on from the corpse.
+        if self.figure(next).is_none_or(|f| f.is_free()) {
             self.spell_done(index);
             return;
         }

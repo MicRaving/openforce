@@ -27,6 +27,8 @@ expect script.machines >= 70
 key f7
 wait 2s
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 3s
 expect map.platform == 1

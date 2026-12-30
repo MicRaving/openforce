@@ -1,7 +1,9 @@
 # perf4k_rts_o5 (a 4K copy of perf_orders_o25b, OWNER-5; run with OPENFORCE_PROFILE=1 for the lap table): the retail Eloni save the owner played (udo~002_eloni.sav, copied under target\),
 # loaded through the load list's own path, then group orders by the real right click (owner row
 # O2-5). The run's stderr "slow frame" lines (update >= 100 ms, phases named) are the measurement.
+# measurement: the numbers are read from the run's log or profiler lines, not judged here.
 set covers perf
+set retired suite243, timing measurement, play it by name on a quiet machine: profiling run; guard expects only label state
 set window 3840 2160
 set speed 1
 set timeout 900
@@ -21,9 +23,14 @@ wait 2s
 # this file and perf_orders_o25b drive the same clicks.
 setup select_own
 wait 1s
+# expect: the owner's army is selected and the order sends it walking (else the run measures an
+# idle frame); source: header (owner row O2-5).
+expect selection.len >= 2
 pan_to cell 294 166
 rclick cell 294 166
-wait 6s
+wait 1s
+expect group.walking >= 1
+wait 5s
 pan_to cell 272 150
 rclick cell 272 150
 wait 6s

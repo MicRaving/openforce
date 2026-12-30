@@ -1,7 +1,8 @@
 # enemy_scout: an enemy scout that spots the hero, then a fighter that engages (UI-01-54,
 # AI-01-11/-16, AI-01-28). Spotted by a scout: yellow ring on the minimap and the lookout
-# cue (ui_lookout.wav), no fight music. Engage in fight: red ring, the warning cue (ui_alarm.wav)
-# and the fight music. No notice text.
+# cue (ui_lookout.wav), no fight music. Engage in fight: the fight music; the attack's red ring and
+# its jingle (ui_jingle_attack.wav) wait a minute after the scout's ring in the same place
+# (UI-01-85). No notice text.
 set covers sim,ui
 set window 1280 720
 set autostart on
@@ -20,23 +21,25 @@ wait 1s
 expect minimap.alerts == 0
 expect music.fight == null
 
-# An enemy scout sees the hero, and so does the hero see it. The hero's own sighting rings first
-# (neutral grey, no cue) and the engine's throttle (UI-01-85, hud-r41) drops a scout report while
-# any ping lies within 31 cells and is younger than 60 s: the scout's yellow ring and its lookout
-# cue are muted for that minute. (Before hud-r41 the report rang yellow and played ui_lookout.wav;
-# the throttle is the engine's rule, read at 0x00A2DF70, so the expectation follows it. The
-# yellow ring itself is proven by the PingLog unit tests; see the lane report's open question.)
+# An enemy scout sees the hero, and so does the hero see it. The hero's own sighting rings neutral
+# grey without a cue (ours) and holds nothing back; the scout's report is the engine's kind 3
+# (0x006CB474 -> event 0x18 -> 0x00A2DF70 with 0x13A): the yellow ring and the lookout cue
+# (SOUND-01-56).
 setup spawn 1002 189 297 0
 let m = nearest hostile
 setup scout figure $m
 speed 1
-wait 3s
-wait_until minimap.alerts >= 1 within 10s
+# The hero's own grey ring rings on the spawn tick and lives 3 s (MAP_ALERT_SECONDS, ours); wait
+# for the scout's yellow ring (kind 3, 0x00A2DF70 with 0x13A) rather than a fixed 3 s, so both
+# rings are on the map together when the capture is taken.
+wait_until minimap.alert_colours contains fad250 within 10s
 print minimap
 print sound.played
 print music
 capture scouted
 expect minimap.alert_colours contains ebebeb
+expect minimap.alert_colours contains fad250
+expect sound.played contains ui_lookout.wav
 expect music.fight == null
 expect ui.notice == ""
 
@@ -44,8 +47,8 @@ expect ui.notice == ""
 wait 4s
 expect minimap.alerts == 0
 
-# A fighter engages the hero. Its own sighting rings first, so the red engagement ring and the
-# alarm cue are throttled the same way (UI-01-85); the fight music is not part of the ping list
+# A fighter engages the hero. The scout's ring is less than a minute old and near, so the red ring
+# and the attack jingle are held back (UI-01-85); the fight music is not part of the ping list
 # and starts. Space now selects the strongest enemy in view (INPUT-02), so the hero is selected
 # by its portrait.
 setup spawn 783 191 297 0

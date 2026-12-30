@@ -22,6 +22,8 @@
 
 use std::fmt::Write as _;
 
+pub mod decomp;
+
 use sf_lua::ast55::*;
 use sf_lua::{parse55, Dialect, LuaError, LUA55_MARKER};
 
@@ -115,6 +117,25 @@ pub fn migrate_with(chunk_name: &str, src: &[u8], opts: Options) -> Result<Migra
         text: p.out,
         report: p.report,
     })
+}
+
+/// Print an already-built 5.5 syntax tree with the marker and a leading comment.
+pub(crate) fn print_ast(chunk_name: &str, chunk: &Chunk, opts: Options, what: &str) -> String {
+    let mut p = Printer {
+        out: String::new(),
+        indent: 0,
+        chunk,
+        opts,
+        report: Report::default(),
+        renames: Vec::new(),
+    };
+    let _ = writeln!(p.out, "{LUA55_MARKER}");
+    let _ = writeln!(p.out, "-- {what}: {chunk_name}");
+    if chunk.main.uses_arg {
+        p.line("local arg = table.pack(...)");
+    }
+    p.block(&chunk.main.body);
+    p.out
 }
 
 struct Printer<'a> {
@@ -357,7 +378,7 @@ impl Printer<'_> {
             }
             Stat::Break => self.line("break"),
             Stat::Goto(l) => self.line(&format!("goto {l}")),
-            Stat::Label(l) => self.line(&format!("::{l}::")),
+            Stat::Label(l, _) => self.line(&format!("::{l}::")),
             Stat::GlobalDecl(..) => {}
         }
     }

@@ -734,12 +734,15 @@ mod tests {
                 }
             }
             println!(
-                "race {race}: type {kind}, {} stem(s), {vertices} vertices, {} material(s), \
-                 offset {:?}, radius {radius:.2} cells, {} outline ring(s), radii {lo:.2}..{hi:.2}",
+                "race {race}: type {kind}, {} stem{}, {vertices} vertices, {} material{}, \
+                 offset {:?}, radius {radius:.2} cells, {} outline ring{}, radii {lo:.2}..{hi:.2}",
                 stems.len(),
+                crate::ui::widgets::plural_suffix(stems.len()),
                 scene.materials.len(),
+                crate::ui::widgets::plural_suffix(scene.materials.len()),
                 offset,
-                rings.len()
+                rings.len(),
+                crate::ui::widgets::plural_suffix(rings.len())
             );
         }
     }

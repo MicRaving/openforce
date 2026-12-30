@@ -15,7 +15,7 @@
 //! probes read the same state, so a scenario can assert what both windows show.
 
 use super::*;
-use sf_net::discover::Discovery;
+use sf_net::discover::{Discovery, Found};
 use sf_net::lobby::{Client, Host, Setup};
 use sf_net::proto::{Message, SeatByte, MAGIC, PROTOCOL_VERSION};
 use sf_net::punch::Endpoints;
@@ -39,6 +39,12 @@ const RESEND_FRAMES: u64 = 30;
 /// The join setting's keywords: the hosting run's spawned child, and LAN discovery.
 const JOIN_AUTO: &str = "auto";
 const JOIN_DISCOVER: &str = "lan";
+/// How long the Refresh scan's worker listens for a host's answer: a loaded machine's host can
+/// take a slow frame to answer, and the scan no longer blocks the window thread for it.
+const LAN_REFRESH_MS: u64 = 2000;
+/// The channel of the setup page's LAN Refresh worker: the port asked and the answers.
+pub(crate) type LanRefresh =
+    std::sync::mpsc::Receiver<(u16, Result<Vec<sf_net::discover::Found>, String>)>;
 /// Frames between two LAN discovery probes of a joiner that has no host address yet.
 const PROBE_FRAMES: u64 = 60;
 /// Frames one resolved join target gets before the next is tried: a name that answers with
@@ -51,6 +57,13 @@ const PUNCH_ROUNDS: u32 = 12;
 const PUNCH_PROBES: u32 = 2;
 /// Frames a joiner waits for any answer before it says the host is not reachable.
 const NO_ANSWER_FRAMES: u64 = 600;
+/// Datagrams one [`LobbyNet::pump`] drains from the peer sockets (auditshell76,
+/// REPORT.md:363): a flooding peer must not hold the window thread past one frame's
+/// budget. What the budget leaves waits in the socket for the next pump; the visitors
+/// are already bounded by the link (`sf_net::udp::MAX_VISITORS`).
+const PUMP_BUDGET: usize = 256;
+/// Chat log notes one pump formats before summarizing the rest into one line.
+const PUMP_CHAT_NOTES: usize = 32;
 /// Frames a joined player may be silent before the host frees its seat (NET-01-10). Ten
 /// seconds at the screen's frame rate - the threshold MP-01-22's session notice uses for "lost
 /// the connection" (the engine's own LAN host drops a client DirectPlay reported as gone).
@@ -278,6 +291,13 @@ pub(crate) struct LobbyNet {
     pub password: String,
     /// The joiner's refusal, readable (the host's reason and text).
     pub refusal: Option<String>,
+    /// The original's own sentence for the refusal, a UI string (UI-01-368): shown before ours.
+    refusal_text: Option<u16>,
+    /// The host's display name as its `Announce` gave it (for the handover file; MODREPO-01-143).
+    pub host_name: String,
+    /// The joiner chose "Join anyway" on the mod warning: further Hellos carry the override
+    /// (owner 2026-12-20).
+    pub mods_override: bool,
     /// A passing line about the network (a step in progress, an answer to what the player did).
     pub notice: Option<String>,
     /// What the internet step found.
@@ -290,6 +310,10 @@ pub(crate) struct LobbyNet {
     pub hero: Vec<u8>,
     /// What this side still has to say once joined.
     pub team_wish: u8,
+    /// The joiner's own race pick (0 = none made, FACTION-02-4).
+    pub race_wish: u8,
+    /// The start the joiner picked (FACTION-02-6), until another player turns out to hold it.
+    pub start_wish: Option<u8>,
     pub chat_wish: Option<String>,
     /// The joiner's own Ready (its button, or the unattended path's).
     pub ready_wish: bool,
@@ -395,12 +419,17 @@ impl LobbyNet {
             map_stem: String::new(),
             password: String::new(),
             refusal: None,
+            refusal_text: None,
+            host_name: String::new(),
+            mods_override: false,
             notice: None,
             facts: NetFacts::default(),
             router_refuses: None,
             firewall: None,
             hero: Vec::new(),
             team_wish: 0,
+            race_wish: 0,
+            start_wish: None,
             chat_wish: None,
             ready_wish: false,
             started: None,
@@ -674,10 +703,13 @@ impl LobbyNet {
             return;
         };
         self.link.set_peer(HOST, addr);
-        if let Some(frame) = self
-            .client
-            .hello_with(self.identity, 1, &self.name, &self.password)
-        {
+        if let Some(frame) = self.client.hello_with_override(
+            self.identity,
+            1,
+            &self.name,
+            &self.password,
+            self.mods_override,
+        ) {
             self.link.send(HOST, &frame);
         }
     }
@@ -735,13 +767,26 @@ impl LobbyNet {
         let Some(mut host) = self.host.take() else {
             return notes;
         };
-        // The players' datagrams first (they are registered by owner number).
-        while let Some((from, bytes)) = self.link.recv() {
+        // The players' datagrams first (they are registered by owner number), at most
+        // PUMP_BUDGET of them: the rest wait in the socket for the next frame.
+        let mut budget = PUMP_BUDGET;
+        let mut chat_notes = 0usize;
+        let mut chat_suppressed = 0usize;
+        while budget > 0 {
+            let Some((from, bytes)) = self.link.recv() else {
+                break;
+            };
+            budget -= 1;
             let Ok(message) = sf_net::proto::decode(&bytes) else {
                 continue;
             };
             if let Message::Chat { text, .. } = &message {
-                notes.push(format!("LAN: {}: {text}", from.0));
+                if chat_notes < PUMP_CHAT_NOTES {
+                    notes.push(format!("LAN: {}: {text}", from.0));
+                    chat_notes += 1;
+                } else {
+                    chat_suppressed += 1;
+                }
             }
             // Any word from a joined player keeps its seat (NET-01-10).
             if let Ok(player) = u8::try_from(from.0) {
@@ -752,6 +797,11 @@ impl LobbyNet {
             for (to, frame) in host.handle(from, &message) {
                 self.link.send(to, &frame);
             }
+        }
+        if chat_suppressed > 0 {
+            notes.push(format!(
+                "LAN: {chat_suppressed} more chat lines this frame (not shown)"
+            ));
         }
         // The strangers: discovery, the punch's probes, the join requests.
         let announce = self.announce(&host);
@@ -892,11 +942,14 @@ impl LobbyNet {
                     magic,
                     version,
                     map_stem,
+                    name,
                     ..
                 } if magic == MAGIC && !self.announced && Some(addr) == self.join_addr => {
                     if version == PROTOCOL_VERSION {
+                        self.host_name = name;
                         self.learn_map(&map_stem);
                     } else {
+                        self.refusal_text = Some(0x1BA8);
                         self.refusal = Some(format!(
                             "the host speaks protocol {version}, this game {PROTOCOL_VERSION}: a different version"
                         ));
@@ -910,7 +963,14 @@ impl LobbyNet {
                 _ => {}
             }
         }
-        while let Some((_, bytes)) = self.link.recv() {
+        // At most PUMP_BUDGET datagrams this pump (see `pump_host`); the rest wait in
+        // the socket for the next frame.
+        let mut budget = PUMP_BUDGET;
+        while budget > 0 {
+            let Some((_, bytes)) = self.link.recv() else {
+                break;
+            };
+            budget -= 1;
             let Ok(message) = sf_net::proto::decode(&bytes) else {
                 continue;
             };
@@ -941,6 +1001,13 @@ impl LobbyNet {
                     let line = format!("the host refused: {text} ({reason:?})");
                     notes.push(format!("LAN: {line}"));
                     self.refusal = Some(line);
+                    self.refusal_text = refusal_string(*reason, self.identity.map == 0);
+                    // The host sends its ModList with the mod warning; ask when it was lost.
+                    if *reason == sf_net::proto::Refusal::Mods && self.client.mod_list.is_none() {
+                        if let Some(frame) = self.client.request_mod_list() {
+                            self.link.send(HOST, &frame);
+                        }
+                    }
                 }
                 Message::Start { seed, .. } => self.started = Some(*seed),
                 Message::SaveOffer { .. } | Message::SaveChunk { .. } if self.rejoin => {
@@ -1013,6 +1080,7 @@ impl LobbyNet {
                     && self.internet.is_none()
                 {
                     let addr = self.join_addr.map(|a| a.to_string()).unwrap_or_default();
+                    self.refusal_text = Some(0x1B7F);
                     self.refusal = Some(format!(
                         "no answer from {addr}: the host is not running, a firewall drops UDP, or the routers do not pass the punch (a symmetric NAT); try LAN play or direct IP with a forwarded port"
                     ));
@@ -1022,23 +1090,37 @@ impl LobbyNet {
             // the world the host sends.
             Some(_) if self.rejoin => {}
             Some(me) => {
+                // A start another player holds is refused for good: the wish does not wait for it.
+                if let (Some(start), Some(setup)) = (self.start_wish, self.setup()) {
+                    let held = setup.slots.get(usize::from(start)).is_none_or(|s| {
+                        s.kind == 0
+                            && s.owner != me
+                            && setup.players.iter().any(|p| p.player == s.owner)
+                    });
+                    if held {
+                        self.start_wish = None;
+                        notes.push("LAN: another player holds that start".to_string());
+                    }
+                }
                 // What the host has not confirmed yet is said again (UDP is lossy).
-                let (hero_known, ready_known, team_known) = self
+                let (hero_known, ready_known, team_known, race_known, start_known) = self
                     .setup()
                     .map(|s| {
                         let entry = s.players.iter().find(|p| p.player == me);
-                        let team = s
-                            .slots
-                            .iter()
-                            .find(|x| x.kind == 0 && x.owner == me)
-                            .map(|x| x.team);
+                        let seat = s.slots.iter().find(|x| x.kind == 0 && x.owner == me);
                         (
                             entry.is_some_and(|p| p.hero_len != 0),
                             entry.is_some_and(|p| p.ready) == self.ready_wish,
-                            self.team_wish == 0 || team == Some(self.team_wish),
+                            self.team_wish == 0 || seat.map(|x| x.team) == Some(self.team_wish),
+                            self.race_wish == 0 || seat.map(|x| x.race) == Some(self.race_wish),
+                            self.start_wish.is_none_or(|to| {
+                                s.slots
+                                    .get(usize::from(to))
+                                    .is_some_and(|x| x.kind == 0 && x.owner == me)
+                            }),
                         )
                     })
-                    .unwrap_or((false, false, false));
+                    .unwrap_or((false, false, false, false, false));
                 let first = self.frames % RESEND_FRAMES == 1 || due;
                 if !hero_known && first {
                     let mut out = Vec::new();
@@ -1053,7 +1135,20 @@ impl LobbyNet {
                         team: self.team_wish,
                     });
                 }
-                if hero_known && team_known && !ready_known && first {
+                if !race_known && first {
+                    self.send(&Message::Race {
+                        player: me,
+                        race: self.race_wish,
+                    });
+                }
+                if let (false, true, Some(start)) = (start_known, first, self.start_wish) {
+                    self.send(&Message::StartPoint { player: me, start });
+                }
+                // Say it every resend tick until the host's setup lists it: a single lost
+                // datagram or a missed setup broadcast must not leave the joiner thinking the
+                // host already knows (the host waits for it, the joiner waits for the broadcast).
+                // The host's own start check still waits for every hero (Host::maybe_auto_start).
+                if !ready_known && first {
                     self.send(&Message::Ready {
                         player: me,
                         ready: self.ready_wish,
@@ -1141,12 +1236,77 @@ impl LobbyNet {
         }
     }
 
+    /// The host's team limit from the stage's box (MAP-01-15, `0x00994120` case 1): the host's
+    /// state machine rebuilds the seats from the map's section for the new limit and broadcasts
+    /// the setup. A limit the map has no section for, or whose section cannot seat every player
+    /// and computer now in the lobby, is refused with a notice (nothing is lost).
+    pub fn set_team_limit(&mut self, limit: u8) {
+        let Some(host) = self.host.as_mut() else {
+            return;
+        };
+        let before = host.setup.team_limit;
+        let out = host.set_team_limit(limit);
+        if host.setup.team_limit == before && limit.min(sf_net::lobby::MAX_TEAMS) != before {
+            self.notice = Some(format!(
+                "team limit {limit} not taken: this map has no section for it that seats every player"
+            ));
+        }
+        self.send_all(out);
+    }
+
+    /// The host's player limit (`0x19C1`): the joiner has no copy of it.
+    pub fn player_limit(&self) -> u8 {
+        self.host
+            .as_ref()
+            .and_then(|h| h.player_limit())
+            .unwrap_or(0)
+    }
+
     /// A computer seat's difficulty from the host's screen.
     pub fn set_level(&mut self, seat: usize, level: u8) {
         if let Some(host) = self.host.as_mut() {
             let out = host.set_seat_level(seat, level);
             self.send_all(out);
         }
+    }
+
+    /// A seat's race from the screen (FACTION-02-4): the host sets it, a joiner asks for its own
+    /// seat's; the setup's seat byte carries it to every peer.
+    pub fn set_race(&mut self, seat: usize, race: u8) {
+        match self.role {
+            Role::Host => {
+                if let Some(host) = self.host.as_mut() {
+                    let out = host.set_seat_race(seat, race);
+                    self.send_all(out);
+                }
+            }
+            Role::Join => {
+                self.race_wish = race;
+                if let Some(me) = self.client.player() {
+                    self.send(&Message::Race { player: me, race });
+                }
+            }
+        }
+    }
+
+    /// A start from the screen (FACTION-02-6): the host moves its own or a computer's seat, a
+    /// joiner asks for its own. The reason when it cannot.
+    pub fn set_start(&mut self, seat: usize, to: usize) -> Result<(), String> {
+        match self.role {
+            Role::Host => {
+                let host = self.host.as_mut().ok_or("no lobby")?;
+                let out = host.set_seat_start(seat, to)?;
+                self.send_all(out);
+            }
+            Role::Join => {
+                let start = u8::try_from(to).map_err(|e| e.to_string())?;
+                self.start_wish = Some(start);
+                if let Some(me) = self.client.player() {
+                    self.send(&Message::StartPoint { player: me, start });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The host's seat kind from the screen (the reason when it cannot change).
@@ -1317,6 +1477,18 @@ impl LobbyNet {
     }
 }
 
+impl LobbyNet {
+    /// Join anyway (owner 2026-12-20): the player saw the mod warning and accepts that the game
+    /// may go out of sync. Sends a Hello with the override; the host admits it.
+    pub fn join_anyway(&mut self) {
+        self.mods_override = true;
+        self.refusal = None;
+        self.refusal_text = None;
+        self.notice = None;
+        self.say_hello();
+    }
+}
+
 /// The join addresses the lobby screen shows: the first two that a joiner can type as they
 /// are. An IPv6 link-local address (`fe80::`, with an interface scope that means something on
 /// this machine only) is left to the log, unless nothing else exists.
@@ -1332,6 +1504,65 @@ fn screen_addresses(all: &[String]) -> Vec<String> {
         typable
     };
     shown.into_iter().take(2).map(str::to_string).collect()
+}
+
+/// The original's sentence for a refused join (0x00A173F0's table from the session's error codes
+/// to UI strings; a map this side does not have is answered before the join, 0x00993460). `None`:
+/// a check of ours the original has no words for.
+fn refusal_string(reason: sf_net::proto::Refusal, no_map: bool) -> Option<u16> {
+    use sf_net::proto::Refusal as R;
+    match reason {
+        R::Version => Some(0x1BA8),
+        R::Map if no_map => Some(0x1BB7),
+        R::Map => Some(0x1B7B),
+        R::Full => Some(0x1B74),
+        R::Password => Some(0x1B2F),
+        R::Exe => Some(0x1BB2),
+        R::Gamedata => Some(0x1BB3),
+        R::Jobdata => Some(0x1BB4),
+        R::SyncCheck | R::SyncCheckSteps => Some(0x1B8D),
+        R::Rules | R::Seats | R::Other | R::Mods => None,
+    }
+}
+
+/// Why the game cannot start yet, in the original's words (0x0098EC60, its table 0x00BFD978):
+/// too few players, no avatar chosen on this side, someone not ready. The original's other
+/// reasons cannot arise here: a seat always has its start, a start is never held twice, and a
+/// team has no limit of its own.
+fn waiting_string(setup: &Setup, me: u8) -> Option<u16> {
+    let open = setup.slots.iter().filter(|s| s.kind == 0).count();
+    if setup.players.len() < open {
+        return Some(0x19D0);
+    }
+    if setup
+        .players
+        .iter()
+        .any(|p| p.player == me && p.hero_len == 0)
+    {
+        return Some(0x19CA);
+    }
+    setup
+        .players
+        .iter()
+        .any(|p| !p.ready || p.hero_len == 0)
+        .then_some(0x19CD)
+}
+
+/// The original's sentence `id` with our own detail behind it; ours alone without one.
+fn original_first(strings: Option<&sf_ui::UiStrings>, id: Option<u16>, ours: &str) -> String {
+    match id.zip(strings).and_then(|(id, s)| s.resolve(id)) {
+        Some(text) if !text.trim().is_empty() => format!("{} ({ours})", text.trim()),
+        _ => ours.to_string(),
+    }
+}
+
+/// The waiting line (English: [`waiting_of`], `Host::waiting`) in the player's language.
+fn waiting_text(line: &str) -> String {
+    use sf_ui::freegame::{WAIT_FOR, WAIT_SEAT};
+    match line.strip_prefix("waiting for ") {
+        Some(name) if line != WAIT_SEAT => sf_ui::own_text::tr_with(WAIT_FOR, name),
+        _ => tr(line),
+    }
 }
 
 /// The `waiting for` line from a setup (the joiner's view of the host's rule,
@@ -1496,22 +1727,111 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
     Err(format!("the clipboard: {reason}"))
 }
 
+/// The most clipboard bytes a paste reads (auditshell76, REPORT.md:378): the consumer
+/// keeps only the first line, so a huge clipboard is cut at the cap (or the first
+/// newline) instead of being read whole on the UI thread.
+const PASTE_MAX_BYTES: usize = 64 * 1024;
+/// How long one clipboard tool may take before it is killed: a hung tool must not
+/// freeze the lobby screen.
+const PASTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The clipboard's text from the first tool that answers (empty when there is none, or no tool
 /// is installed to read it).
 fn paste_from_clipboard() -> String {
-    for (program, args) in PASTE_TOOLS {
-        let Ok(out) = std::process::Command::new(program)
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
-        else {
-            continue;
-        };
-        if out.status.success() {
-            return String::from_utf8_lossy(&out.stdout).into_owned();
+    paste_from_tools(&PASTE_TOOLS, PASTE_TIMEOUT)
+}
+
+fn paste_from_tools(tools: &[(&str, &[&str])], timeout: std::time::Duration) -> String {
+    for &(program, args) in tools {
+        if let Some(text) = paste_with_tool(program, args, timeout) {
+            return text;
         }
     }
     String::new()
+}
+
+/// One clipboard tool's text: read on a side thread up to the first newline or
+/// [`PASTE_MAX_BYTES`], waited on only `timeout`. `None` when the tool is
+/// missing, fails, or overruns (it is killed then).
+fn paste_with_tool(program: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Whether the reader stopped at the newline/cap (`true`: the bytes are the
+    // clipboard's first line already) or at the tool's end of output.
+    std::thread::spawn(move || {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut early = false;
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let Some(piece) = chunk.get(..n) else {
+                        break;
+                    };
+                    if let Some(at) = piece.iter().position(|b| *b == b'\n') {
+                        if let Some(line) = piece.get(..at) {
+                            buf.extend_from_slice(line);
+                        }
+                        early = true;
+                        break;
+                    }
+                    buf.extend_from_slice(piece);
+                    if buf.len() >= PASTE_MAX_BYTES {
+                        buf.truncate(PASTE_MAX_BYTES);
+                        early = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = tx.send((early, buf));
+    });
+    let (early, bytes) = match rx.recv_timeout(timeout) {
+        Ok(got) => got,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
+    if early {
+        // The first line (or the cap) is in hand; the tool has nothing more we want.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    // End of output: the tool is exiting; give its exit a short grace, then judge it
+    // by the status the old `.output()` call judged by.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => break None,
+        }
+    };
+    match status {
+        Some(status) if status.success() => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        other => {
+            // A tool that closed its output but will not exit is killed, not waited on.
+            if other.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            None
+        }
+    }
 }
 
 impl Shell {
@@ -1579,6 +1899,7 @@ impl Shell {
             slots: seats_to_slots(&setup, me),
             difficulty: setup.difficulty,
             levels: setup.levels.clone(),
+            races: setup.slots.iter().map(|s| s.race).collect(),
             template,
         };
         self.note(format!(
@@ -1592,6 +1913,8 @@ impl Shell {
             clans,
             heroes,
             order_stagger: setup.order_stagger,
+            formation_fight: setup.formation_fight,
+            team_limit: setup.team_limit,
         };
         self.start_free_game_with(free, Some(mp));
     }
@@ -1759,6 +2082,11 @@ impl Shell {
         // not one are taken as the save alone.
         let blob = match crate::play::mp::unpack_checkpoint(&container) {
             Some((save, cards)) => {
+                // The cards name the players of the world in the checkpoint: one that had left it
+                // before (MP-01-34) is not waited for, whatever the lobby's setup says.
+                if cards.contains_key(&parts.me) {
+                    parts.players = cards.keys().copied().collect();
+                }
                 parts.cards = cards;
                 save.to_vec()
             }
@@ -1987,6 +2315,8 @@ impl Shell {
             exe,
             gamedata: data.0,
             jobdata: data.1,
+            // MODREPO-01-138, -160: only the mods that change gameplay.
+            mods: self.mods_gameplay_identity(),
         }
     }
 
@@ -2042,37 +2372,106 @@ impl Shell {
         if self.lobby.is_some() {
             return;
         }
+        // The name this host announces (and is listed under). 0x00994C60 cases 5 and 6 refuse
+        // a game whose name is already in the list they show (box 0x1B78 "A game with this name
+        // already exists"): no lobby opens and the screen says so. Our list is the LAN search's
+        // answer, so a game over the internet, which nobody lists, is not compared.
+        // The name the lobby announces (UI-01-374, UI-01-375): the name field's text when not
+        // blank (stored as `Net.PlayerName`), else the stored setting, `OPENFORCE_MP_NAME` or
+        // the machine's user name; the scenario's `mp_name` override still wins.
+        let (name, remember) = self.lobby_announced_name();
+        if let Some(remember) = remember {
+            self.settings.set_str("Net", "PlayerName", &remember);
+        }
+        let duplicate = !internet
+            && self
+                .free_ui
+                .as_mut()
+                .is_some_and(|ui| ui.panel.refuse_duplicate_name(&name));
+        if duplicate {
+            self.note(format!("LAN: a game named '{name}' is already in the list"));
+            return;
+        }
         let Some(ui) = self.free_ui.as_mut() else {
             self.note("LAN: the lobby opens on the free-game screen");
             return;
         };
+        // The host page's limits (0x19C1 / 0x19C2) before the page turns to the stage.
+        let panel_limit = ui.panel.team_limit();
+        let panel_players = ui.panel.player_limit();
         let _ = ui.panel.act(sf_ui::FreeGameAction::Accept);
         let Some(setup) = ui.panel.setup() else {
             self.note("LAN: no map to host");
             return;
         };
-        let races: Vec<u8> = ui
-            .panel
-            .maps()
-            .get(ui.panel.selected())
-            .map(|m| m.seats.iter().map(|s| s.race).collect())
-            .unwrap_or_default();
-        let seats: Vec<SeatByte> = (0..setup.slots.len())
-            .map(|i| SeatByte {
-                kind: kinds.get(i).copied().unwrap_or(0),
-                owner: 0,
-                race: races.get(i).copied().unwrap_or(1),
-                team: teams.get(i).copied().unwrap_or(0),
+        // The host's team limit: the host page's box (default two teams, 0x00994120), raised by
+        // a scenario's team list to its highest team; the engine's four at most (0x00994C60).
+        // The map's section for that limit seats the lobby (MAP-01-15, 0x0098FD20): every start
+        // point of the section, team after team.
+        let want_limit = panel_limit
+            .max(teams.iter().copied().max().unwrap_or(0))
+            .clamp(2, sf_net::lobby::MAX_TEAMS);
+        let map = ui.panel.maps().get(ui.panel.selected()).cloned();
+        let (team_limit, lobby_seats) = match map.as_ref() {
+            Some(m) => {
+                let limit = m
+                    .lobby_team_limit(want_limit)
+                    .clamp(2, sf_net::lobby::MAX_TEAMS);
+                let seats = m.seats_for(limit).unwrap_or_else(|| m.seats.clone());
+                (limit, seats)
+            }
+            None => (2, Vec::new()),
+        };
+        // The map's versus sections (MAP-01-15): a team-limit change in the running lobby
+        // rebuilds the seats from the section of the new limit (`Host::set_team_limit`).
+        let sections: [Vec<sf_net::lobby::StartSeat>; 3] = match map.as_ref() {
+            Some(m) => std::array::from_fn(|i| {
+                m.teams
+                    .get(i)
+                    .map(|teams| {
+                        teams
+                            .iter()
+                            .flatten()
+                            .map(|s| sf_net::lobby::StartSeat {
+                                team: s.team,
+                                race: s.race,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }),
+            None => Default::default(),
+        };
+        // Each seat's race as the stage chose it (FACTION-02-4; the seat's own by default).
+        let own_races: Vec<u8> = lobby_seats.iter().map(|s| s.race).collect();
+        let races: Vec<u8> = if own_races.len() == setup.races.len() {
+            setup.races.clone()
+        } else {
+            own_races.clone()
+        };
+        let seats: Vec<SeatByte> = (0..lobby_seats.len())
+            .map(|i| {
+                let kind = kinds.get(i).copied().unwrap_or(0);
+                // A versus section's seat plays in its start's team (the engine's cbTeamColor
+                // lists that team; MAP-01-15); a free game map keeps the scenario's teams.
+                let team = match lobby_seats.get(i).filter(|s| s.team >= 1) {
+                    Some(seat) => {
+                        if kind == 2 {
+                            0
+                        } else {
+                            seat.team
+                        }
+                    }
+                    None => teams.get(i).copied().unwrap_or(0),
+                };
+                SeatByte {
+                    kind,
+                    owner: 0,
+                    race: races.get(i).copied().unwrap_or(1),
+                    team,
+                }
             })
             .collect();
-        // The host's team limit: two teams by default (the 2v2), the engine's four at most
-        // (0x00994C60); a scenario's team list raises it to its highest team.
-        let team_limit = teams
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(0)
-            .clamp(2, sf_net::lobby::MAX_TEAMS);
         let wire_setup = Setup {
             map_stem: setup.map_stem.clone(),
             levels: setup.levels.clone(),
@@ -2085,6 +2484,7 @@ impl Shell {
             // The host's order-stagger switch (ours, PERF-01-STAGGER-18, owner 11-24): every
             // peer builds its world with the host's value.
             order_stagger: self.settings.int("Game", "OrderStagger", 0) != 0,
+            formation_fight: self.settings.int("Game", "FormationFight", 0) != 0,
         };
         let port = self.mp_port();
         // The handshake's identity (NET-01-01): the rules, this install's executable and data
@@ -2105,20 +2505,22 @@ impl Shell {
         )
         .unwrap_or(1)
         .max(1);
-        let name = self
-            .options
-            .mp
-            .name
-            .clone()
-            .unwrap_or_else(lobby_player_name);
         let hero = self.own_hero_blob();
         match LobbyNet::host(wire_setup, &name, port, identity, seed) {
             Ok(mut net) => {
+                let mod_list = self.mod_list_data();
                 if let Some(host) = net.host.as_mut() {
+                    if lobby_seats.iter().any(|s| s.team >= 1) {
+                        host.set_seat_teams(lobby_seats.iter().map(|s| s.team).collect());
+                    }
+                    host.set_seat_sections(sections);
+                    host.set_player_limit(Some(panel_players));
                     if !password.is_empty() {
                         host.set_password(&password);
                     }
                     let _ = host.set_own_hero(hero.clone());
+                    host.set_mod_list(Some(mod_list));
+                    host.set_own_races(&own_races);
                 }
                 net.hero = hero;
                 net.chat_wish = self.options.mp.chat.clone();
@@ -2229,12 +2631,10 @@ impl Shell {
             }
             None => None,
         };
-        let name = self
-            .options
-            .mp
-            .name
-            .clone()
-            .unwrap_or_else(lobby_player_name);
+        let (name, remember) = self.lobby_announced_name();
+        if let Some(remember) = remember {
+            self.settings.set_str("Net", "PlayerName", &remember);
+        }
         let hero = self.own_hero_blob();
         // The handshake's identity (NET-01-01): the rules, this install's executable and data
         // files; the map's hash is filled in once the host's `Announce` names it.
@@ -2279,19 +2679,44 @@ impl Shell {
     }
 
     /// The setup page's Refresh: a LAN search over IPv4 broadcast and IPv6 link-local
-    /// multicast (MP-01-23), the found games into the list, a readable line when none answers.
+    /// multicast (MP-01-23) on a worker thread, so a loaded machine never freezes the window and
+    /// a host that takes more than a couple of frames to answer is still listed.
     fn lobby_refresh(&mut self) {
         let port = self.mp_port();
-        let name = lobby_player_name();
-        let mut found = Vec::new();
-        let mut failure = None;
-        match Discovery::new() {
-            Ok(mut probe) => match probe.probe_lan(port, 200, &name) {
-                Ok(games) => found = games,
-                Err(e) => failure = Some(e.to_string()),
-            },
-            Err(e) => failure = Some(e.to_string()),
+        let name = self.lobby_announced_name().0;
+        let (tx, rx) = std::sync::mpsc::channel();
+        // A click while a scan runs starts the newer scan; the old thread's send finds its
+        // receiver gone and ends quietly.
+        self.lan_refresh = Some(rx);
+        std::thread::spawn(move || {
+            let result = match Discovery::new() {
+                Ok(mut probe) => probe
+                    .probe_lan(port, LAN_REFRESH_MS, &name)
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send((port, result));
+        });
+    }
+
+    /// Take a finished LAN refresh scan, if its worker has answered.
+    pub(super) fn poll_lan_refresh(&mut self) {
+        let Some(rx) = self.lan_refresh.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((port, result)) => {
+                self.lan_refresh = None;
+                self.lan_refresh_finished(port, result);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.lan_refresh = None,
         }
+    }
+
+    fn lan_refresh_finished(&mut self, port: u16, result: Result<Vec<Found>, String>) {
+        let failure = result.as_ref().err().cloned();
+        let found = result.unwrap_or_default();
         // A host that answers on both families is one game in the list: the first address (the
         // IPv4 one, or the only one) is kept, so a click on row 0 joins the same game it names.
         // The free-game browser lists a host only below Extreme difficulty (UI-01-292: the
@@ -2338,6 +2763,40 @@ impl Shell {
         }
     }
 
+    /// `setup lan_games <n>`: a search's answer of `n` made-up games, in no order; every third
+    /// has a password, every fifth speaks another version, every seventh is full.
+    pub(crate) fn lan_games_fixture(&mut self, n: usize) -> Result<String, String> {
+        const HOSTS: [&str; 6] = ["Rohen", "brannigan", "Lea", "Craig", "darius", "Sartarius"];
+        const MAPS: [&str; 4] = ["The_Pit", "Greyfell", "Frostmarsh", "Eloni"];
+        let ui = self
+            .free_ui
+            .as_mut()
+            .ok_or("the free-game screen is shut")?;
+        let games = (0..n.min(200))
+            .map(|i| {
+                let low = u8::try_from(i % 3).unwrap_or(0);
+                let total = 2 + low;
+                sf_ui::freegame::FoundGame {
+                    name: format!(
+                        "{} {:02}",
+                        HOSTS.get(i % HOSTS.len()).copied().unwrap_or_default(),
+                        i + 1
+                    ),
+                    map_stem: MAPS.get(i % MAPS.len()).copied().unwrap_or_default().into(),
+                    seats_used: if i % 7 == 6 { total } else { 1 },
+                    seats_total: total,
+                    password: i % 3 == 1,
+                    difficulty: low,
+                    ping_ms: u32::try_from(3 + i * 11 % 140).unwrap_or(0),
+                    compatible: i % 5 != 4,
+                    addr: format!("10.0.0.{}:25442", i + 1),
+                }
+            })
+            .collect();
+        ui.panel.set_found(games);
+        Ok(format!("{n} made-up LAN games"))
+    }
+
     /// The screen's lobby events (MP-01-19); `false` for an event that is not the lobby's.
     pub(crate) fn lobby_event(&mut self, event: &FreeGameEvent) -> bool {
         match event {
@@ -2370,6 +2829,12 @@ impl Shell {
             FreeGameEvent::Join { target, password } => self.join_lobby(target, password),
             FreeGameEvent::Refresh => self.lobby_refresh(),
             FreeGameEvent::Network(mode) => self.free_game_network(*mode),
+            FreeGameEvent::PlayerLimit(_) => {}
+            FreeGameEvent::TeamLimit(limit) => {
+                if let Some(lobby) = self.lobby.as_mut() {
+                    lobby.set_team_limit(*limit);
+                }
+            }
             FreeGameEvent::Team { seat, team } => {
                 if let Some(lobby) = self.lobby.as_mut() {
                     lobby.set_team(*seat, *team);
@@ -2378,6 +2843,20 @@ impl Shell {
             FreeGameEvent::SeatLevel { seat, level } => {
                 if let Some(lobby) = self.lobby.as_mut() {
                     lobby.set_level(*seat, *level);
+                }
+            }
+            FreeGameEvent::SeatRace { seat, race } => {
+                if let Some(lobby) = self.lobby.as_mut() {
+                    lobby.set_race(*seat, *race);
+                }
+            }
+            FreeGameEvent::SeatStart { seat, to } => {
+                let refused = self
+                    .lobby
+                    .as_mut()
+                    .and_then(|l| l.set_start(*seat, *to).err());
+                if let Some(reason) = refused {
+                    self.note(format!("LAN: {reason}"));
                 }
             }
             FreeGameEvent::SeatKind { seat, kind } => {
@@ -2600,6 +3079,7 @@ impl Shell {
                 child_exit: None,
                 go_pending: std::collections::BTreeSet::new(),
                 rejoins: 0,
+                leaving: std::collections::BTreeSet::new(),
             };
             self.begin_mp_resume(parts, epoch, tick, blob);
             return;
@@ -2632,8 +3112,16 @@ impl Shell {
             players: Vec::new(),
             password: false,
             order_stagger: false,
+            formation_fight: false,
         });
         let me = lobby.me();
+        let strings = self.boot.as_ref().map(|b| &b.strings);
+        let mut net = lobby.net_box();
+        if lobby.refusal.is_some() {
+            net.warning = net
+                .warning
+                .map(|ours| original_first(strings, lobby.refusal_text, &ours));
+        }
         let name_of = |owner: u8| {
             setup
                 .players
@@ -2663,20 +3151,29 @@ impl Shell {
                 .collect(),
             teams: setup.slots.iter().map(|s| s.team).collect(),
             team_limit: setup.team_limit,
-            net: lobby.net_box(),
+            player_limit: lobby.player_limit(),
+            net,
             chat: lobby
                 .chat
                 .iter()
                 .map(|(p, t)| format!("{}: {t}", name_of(*p)))
                 .collect(),
             waiting: if setup.slots.is_empty() {
-                Some("joining ...".to_string())
+                Some(
+                    strings
+                        .and_then(|s| s.resolve(0x1B1D))
+                        .unwrap_or("joining ...")
+                        .to_string(),
+                )
             } else {
-                lobby.waiting.clone()
+                lobby.waiting.as_deref().map(|ours| {
+                    original_first(strings, waiting_string(&setup, me), &waiting_text(ours))
+                })
             },
             map_stem: Some(setup.map_stem.clone()).filter(|s| !s.is_empty()),
             kinds: setup.slots.iter().map(|s| s.kind).collect(),
             levels: setup.levels.clone(),
+            races: setup.slots.iter().map(|s| s.race).collect(),
             code: lobby.code.clone(),
             ready_me: lobby.ready_wish,
         };
@@ -2723,6 +3220,17 @@ pub(crate) fn probe<'a>(
             return Some(json!(panel
                 .and_then(|p| p.picked())
                 .map_or(-1, |n| i64::try_from(n).unwrap_or(-1))))
+        }
+        // The browser's first shown row, and the names in the list's order.
+        Some("first") => return Some(json!(panel.map_or(0, |p| p.browse_first()))),
+        Some("names") => {
+            let names: Vec<&str> = panel
+                .map(|p| p.found().iter().map(|g| g.name.as_str()).collect())
+                .unwrap_or_default();
+            return match parts.next() {
+                Some(n) => names.get(n.parse::<usize>().ok()?).map(|s| json!(s)),
+                None => Some(json!(names)),
+            };
         }
         Some("net") => {
             return Some(json!(match panel.map(|p| p.net_mode()) {
@@ -2795,6 +3303,15 @@ pub(crate) fn probe<'a>(
             "exe {:016x} gamedata {:016x} jobdata {:016x}",
             lobby.identity.exe, lobby.identity.gamedata, lobby.identity.jobdata
         ))),
+        // MODREPO-01-138: the gameplay mod-set identity the handshake carries, and the host's
+        // ModList once it arrived (count).
+        Some("mods_identity") => Some(json!(format!("{:016x}", lobby.identity.mods))),
+        Some("mod_list") => Some(json!(lobby.client.mod_list.as_ref().map_or(0, |l| l.entries.len()))),
+        Some("mod_warning") => Some(json!(matches!(
+            lobby.client.refusal,
+            Some((sf_net::proto::Refusal::Mods, _))
+        ))),
+        Some("host_name") => Some(json!(lobby.host_name)),
         Some("started") => Some(json!(lobby.started)),
         Some("port") => Some(json!(lobby.link.local_addr().port())),
         // The typable host address(es), IPv4 plain and IPv6 bracketed with its scope
@@ -2964,20 +3481,100 @@ fn session_probe<'a>(
     }
 }
 
-/// The shown player name (`OPENFORCE_MP_NAME`, else the machine's user name).
-fn lobby_player_name() -> String {
-    std::env::var("OPENFORCE_MP_NAME")
-        .unwrap_or_else(|_| {
-            crate::scenario::screenpin::machine_user(
-                crate::scenario::screenpin::pinned(),
-                std::env::var("USERNAME")
-                    .or_else(|_| std::env::var("USER"))
-                    .ok(),
-            )
-        })
-        .chars()
-        .take(32)
-        .collect()
+impl Shell {
+    /// The text of the LAN lobby's name field, trimmed (empty when the screen is not built).
+    fn lobby_name_field(&self) -> String {
+        self.free_ui
+            .as_ref()
+            .map(|ui| {
+                ui.panel
+                    .field(sf_ui::freegame::Field::Name)
+                    .trim()
+                    .to_string()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The name this side announces in a lobby and, when the name field holds one, the value to
+    /// store as `Net.PlayerName`: the scenario's `mp_name` override, else the field's text when
+    /// not blank, else [`lobby_player_name`] (the stored setting, `OPENFORCE_MP_NAME`, the
+    /// machine's user name). Cut to the lobby wire's 64 bytes.
+    fn lobby_announced_name(&self) -> (String, Option<String>) {
+        if let Some(over) = self.options.mp.name.as_deref() {
+            return (clip_lobby_name(over), None);
+        }
+        let field = self.lobby_name_field();
+        if !field.is_empty() {
+            return (clip_lobby_name(&field), Some(field));
+        }
+        (lobby_player_name(&self.settings), None)
+    }
+
+    /// The name a freshly opened free-game screen shows in its name field: the scenario's
+    /// `mp_name` override, else [`lobby_player_name`] - the stored `Net.PlayerName`, else
+    /// `OPENFORCE_MP_NAME`, else the machine's user name (`player` under a scenario pin).
+    pub(crate) fn lobby_default_name(&self) -> String {
+        if let Some(over) = self.options.mp.name.as_deref() {
+            return clip_lobby_name(over);
+        }
+        lobby_player_name(&self.settings)
+    }
+}
+
+/// Cuts `name` to the lobby wire's player-name bound (`sf_net::lobby::MAX_NAME`, 64 bytes) on a
+/// character boundary - the same clip the lobby setup uses (`clip_name`).
+fn clip_lobby_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.len() + c.len_utf8() > sf_net::lobby::MAX_NAME {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The name a lobby announces from its inputs, cut to the wire's 64 bytes: the configured name
+/// (the name field's text or the stored setting) when not blank, else `OPENFORCE_MP_NAME`, else
+/// the machine's user name (`player` when nothing names the machine).
+fn resolve_lobby_name(
+    configured: Option<&str>,
+    env: Option<&str>,
+    machine: Option<&str>,
+) -> String {
+    fn nonblank(s: &str) -> Option<&str> {
+        let t = s.trim();
+        (!t.is_empty()).then_some(t)
+    }
+    let chosen = configured
+        .and_then(nonblank)
+        .or_else(|| env.and_then(nonblank))
+        .unwrap_or_else(|| machine.and_then(nonblank).unwrap_or("player"));
+    clip_lobby_name(chosen)
+}
+
+/// The machine's user name the lobby announces when nothing is configured (`player` under a
+/// scenario run's pin, docs/TESTING.md).
+fn lobby_machine_user() -> Option<String> {
+    crate::scenario::screenpin::machine_user(
+        crate::scenario::screenpin::pinned(),
+        std::env::var("USERNAME")
+            .or_else(|_| std::env::var("USER"))
+            .ok(),
+    )
+    .into()
+}
+
+/// The shown player name: the stored `Net.PlayerName` (the LAN lobby's name field) when not
+/// blank, else `OPENFORCE_MP_NAME`, else the machine's user name; cut to the wire's 64 bytes.
+fn lobby_player_name(settings: &sf_ui::Settings) -> String {
+    let env = std::env::var("OPENFORCE_MP_NAME").ok();
+    let machine = lobby_machine_user();
+    resolve_lobby_name(
+        settings.get_str("Net", "PlayerName"),
+        env.as_deref(),
+        machine.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -3006,7 +3603,67 @@ mod tests {
             players: Vec::new(),
             password: false,
             order_stagger: false,
+            formation_fight: false,
         }
+    }
+
+    /// UI-01-375: with no name configured the lobby announces the machine's user
+    /// name (OPENFORCE_MP_NAME first, `player` under a scenario pin); the stored
+    /// Net.PlayerName - what the name field sets - wins over both.
+    #[test]
+    fn the_lobby_name_defaults_to_the_machine_user_when_no_name_is_set() {
+        let settings = sf_ui::Settings::default();
+        let machine = crate::scenario::screenpin::machine_user(
+            crate::scenario::screenpin::pinned(),
+            std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .ok(),
+        );
+        let from_env = std::env::var("OPENFORCE_MP_NAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let want = clip_lobby_name(from_env.as_deref().unwrap_or(machine.as_str()));
+        assert_eq!(
+            lobby_player_name(&settings),
+            want,
+            "empty setting: OPENFORCE_MP_NAME, else the machine's user name"
+        );
+        let mut stored = sf_ui::Settings::default();
+        stored.set_str("Net", "PlayerName", "Alicia");
+        assert_eq!(
+            lobby_player_name(&stored),
+            "Alicia",
+            "the field's setting wins"
+        );
+        stored.set_str("Net", "PlayerName", "  ");
+        assert_eq!(
+            lobby_player_name(&stored),
+            want,
+            "a blank setting is no name"
+        );
+    }
+
+    /// UI-01-375: the name's sources in order and the wire's 64-byte bound.
+    #[test]
+    fn the_lobby_name_resolution_order_and_the_wire_bound() {
+        assert_eq!(
+            resolve_lobby_name(Some(" Alicia "), Some("env"), Some("pc")),
+            "Alicia"
+        );
+        assert_eq!(resolve_lobby_name(None, Some(" env "), Some("pc")), "env");
+        assert_eq!(resolve_lobby_name(Some("  "), Some(""), Some("pc")), "pc");
+        assert_eq!(resolve_lobby_name(None, None, None), "player");
+        let long = "abcdefghij".repeat(8);
+        assert_eq!(
+            resolve_lobby_name(Some(&long), None, None).len(),
+            sf_net::lobby::MAX_NAME
+        );
+        let wide = "\u{e9}".repeat(40);
+        assert_eq!(
+            resolve_lobby_name(Some(&wide), None, None),
+            "\u{e9}".repeat(32),
+            "64 bytes, never half a character"
+        );
     }
 
     /// NET-01-34: two peers that apply the seat fixture to the same world get the same
@@ -3066,6 +3723,7 @@ mod tests {
             exe: 0xE1,
             gamedata: 0xDA7A,
             jobdata: 0x10B,
+            mods: 0,
         }
     }
 
@@ -3090,6 +3748,8 @@ mod tests {
         joiner.identity.map = 0;
         joiner.password = "pw".into();
         joiner.team_wish = 1;
+        joiner.race_wish = 7;
+        joiner.start_wish = Some(3);
         joiner.ready_wish = true;
         joiner.map_hasher = Some(Box::new(|stem: &str| if stem == "The_Pit" { 9 } else { 0 }));
         joiner.hero = hero_blob(None, None, None);
@@ -3119,8 +3779,13 @@ mod tests {
                 .iter()
                 .map(|s| s.team)
                 .collect::<Vec<_>>(),
-            vec![1, 1, 2, 2],
-            "the joiner's own team pick is in both tables"
+            vec![1, 2, 2, 1],
+            "the joiner's own team pick is in both tables, on the start it picked (FACTION-02-6)"
+        );
+        assert_eq!(
+            host.seat_table().get(3).map(|s| (s.kind, s.owner, s.race)),
+            Some((0, 2, 7)),
+            "the joiner's own race pick is in both tables (FACTION-02-4)"
         );
         assert_eq!(
             joiner.setup().map(|s| s.players),
@@ -3618,5 +4283,184 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(other.me(), 2, "the freed seat is the one taken");
+    }
+
+    /// `LobbyNet` is not `Send` (its map hasher is a plain `Fn` trait object); these
+    /// tests only move it to the pump thread and never share it, and leave the hasher
+    /// unset, so the move is sound here.
+    struct PumpOnThread(LobbyNet);
+    unsafe impl Send for PumpOnThread {}
+    impl PumpOnThread {
+        fn pump(&mut self) -> Vec<String> {
+            self.0.pump()
+        }
+    }
+
+    /// auditshell76 (REPORT.md:363): a peer flooding the host socket must not hold one
+    /// `pump` (hence the window thread) past a fixed per-frame budget. The flood runs on
+    /// its own thread until the test stops it; one pump on another thread must return
+    /// while the flood is still running.
+    #[test]
+    #[allow(clippy::panic)]
+    fn a_flooding_peer_does_not_hold_the_hosts_pump() {
+        let Ok(mut host) = LobbyNet::host(pit_setup(), "host", 0, test_identity(), 5) else {
+            return;
+        };
+        let Ok(raw) = std::net::UdpSocket::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(raw_addr) = raw.local_addr() else {
+            return;
+        };
+        host.link.set_peer(PeerId(2), raw_addr);
+        let target = SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            host.link.local_addr().port(),
+        );
+        let Ok(frame) = sf_net::proto::encode_message(&Message::Chat {
+            player: 2,
+            to: 0,
+            text: "flood".into(),
+        }) else {
+            return;
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flood_stop = stop.clone();
+        let flooder = std::thread::spawn(move || {
+            while !flood_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = raw.send_to(&frame, target);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut host = PumpOnThread(host);
+        std::thread::spawn(move || {
+            let notes = host.pump();
+            let _ = tx.send(notes.len());
+        });
+        let done = rx.recv_timeout(std::time::Duration::from_millis(1500));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = flooder.join();
+        match done {
+            Ok(count) => assert!(
+                count <= 300,
+                "one pump made {count} notes: the flood was drained without a per-frame bound"
+            ),
+            Err(e) => {
+                let drained = rx.recv_timeout(std::time::Duration::from_secs(10));
+                panic!(
+                    "one pump did not return under the flood ({e}); after it stopped: {drained:?}"
+                );
+            }
+        }
+    }
+
+    /// auditshell76 (REPORT.md:363): the same bound on the joiner's pump.
+    #[test]
+    #[allow(clippy::panic)]
+    fn a_flooding_peer_does_not_hold_the_joiners_pump() {
+        let Ok(mut joiner) = LobbyNet::join("joiner") else {
+            return;
+        };
+        let Ok(raw) = std::net::UdpSocket::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(raw_addr) = raw.local_addr() else {
+            return;
+        };
+        joiner.link.set_peer(HOST, raw_addr);
+        let target = SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            joiner.link.local_addr().port(),
+        );
+        let Ok(frame) = sf_net::proto::encode_message(&Message::Ping { nonce: 7 }) else {
+            return;
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flood_stop = stop.clone();
+        let flooder = std::thread::spawn(move || {
+            while !flood_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = raw.send_to(&frame, target);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut joiner = PumpOnThread(joiner);
+        std::thread::spawn(move || {
+            let notes = joiner.pump();
+            let _ = tx.send(notes.len());
+        });
+        let done = rx.recv_timeout(std::time::Duration::from_millis(1500));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = flooder.join();
+        match done {
+            Ok(count) => assert!(count <= 300, "one pump made {count} notes under the flood"),
+            Err(e) => {
+                let drained = rx.recv_timeout(std::time::Duration::from_secs(10));
+                panic!(
+                    "one pump did not return under the flood ({e}); after it stopped: {drained:?}"
+                );
+            }
+        }
+    }
+
+    /// auditshell76 (REPORT.md:378): a clipboard tool that never answers is killed at
+    /// the timeout instead of freezing the UI thread. The stub is a real PowerShell
+    /// sleeping past any bound (Windows ships it; the tool list above names it too).
+    #[cfg(windows)]
+    #[test]
+    fn a_hung_clipboard_tool_is_killed_at_the_timeout() {
+        let tools: [(&str, &[&str]); 1] = [(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ],
+        )];
+        let started = std::time::Instant::now();
+        let text = paste_from_tools(&tools, PASTE_TIMEOUT);
+        assert_eq!(text, "", "a hung tool pastes nothing");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "the paste waited {:?} for a hung tool",
+            started.elapsed()
+        );
+    }
+
+    /// auditshell76 (REPORT.md:378): a huge clipboard yields at most the byte cap (the
+    /// consumer keeps the first line; a first line past the cap is cut there), and a
+    /// small two-line clipboard yields its first line.
+    #[cfg(windows)]
+    #[test]
+    fn a_huge_clipboard_is_capped_at_the_first_line() {
+        let huge: [(&str, &[&str]); 1] = [(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write(('x' * 1000000) + \"`nsecond\")",
+            ],
+        )];
+        // Not the game's bound: PowerShell alone took 11 s to start on a fully loaded machine.
+        let patient = std::time::Duration::from_secs(120);
+        let text = paste_from_tools(&huge, patient);
+        assert!(
+            !text.is_empty() && text.len() <= PASTE_MAX_BYTES && text.bytes().all(|b| b == b'x'),
+            "the paste read {} bytes of a 1 MB first line",
+            text.len()
+        );
+        let small: [(&str, &[&str]); 1] = [(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write(\"first line`nsecond line\")",
+            ],
+        )];
+        assert_eq!(paste_from_tools(&small, patient), "first line");
     }
 }

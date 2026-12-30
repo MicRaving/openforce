@@ -18,7 +18,7 @@ use super::{
 };
 use crate::effects::{kind as fx, EffectAt};
 use crate::figure::{figure_flags, Cell, Figure};
-use crate::handlers::{GameEvent, IdleExit};
+use crate::handlers::GameEvent;
 use crate::job::JobId;
 use crate::stats::{Attribute, AttributeId};
 use crate::world::World;
@@ -56,6 +56,13 @@ pub(crate) fn clamp_gain(buff: i8, amount: u32) -> i8 {
     }
 }
 
+/// The job of the Charisma blessing (0x00731BF0).
+const CHARISMA_JOB: u16 = 89;
+
+/// The story figures (npc ids) and the spell line Tower Extinct spares (0x00738A50).
+const EXTINCT_SPARES: [u32; 3] = [0xE12, 0x1051, 0x2B3E];
+const EXTINCT_WARD_LINE: u16 = 0xA4;
+
 /// The least ticks a missile's hit record shows (the authored hit cues run 0.5 to 1 s).
 const MISSILE_CUE_TICKS: u32 = 10;
 
@@ -76,6 +83,8 @@ impl World {
             Kind::Modifier(m) => self.modifier(index, m),
             Kind::AreaModifier(m) => self.area_modifier(index, m),
             Kind::AreaStrike(s) => self.area_strike(index, s),
+            Kind::TowerExtinct => self.tower_extinct(index),
+            Kind::FireWard => self.fire_ward(index),
             Kind::AcidCloud => self.acid_cloud(index),
             Kind::Rain(r) => self.rain(index, r),
             Kind::Missile { sub_spell } => self.missile(index, sub_spell),
@@ -164,16 +173,7 @@ impl World {
             return;
         };
         match kind {
-            Kind::Modifier(m) => {
-                if slot.get(key::AUX_TICKS) != 0 {
-                    if let Some(t) = slot.target.figure_index() {
-                        let row = self.handlers.spells.row(slot.spell).cloned();
-                        if let Some(row) = row {
-                            self.undo_modifier(&slot, &row, t, &m);
-                        }
-                    }
-                }
-            }
+            Kind::Modifier(_) | Kind::Leech | Kind::Mutation => self.undo_change(index),
             Kind::AreaModifier(m) => {
                 if slot.get(key::AUX_TICKS) != 0 {
                     self.undo_area_modifier(index, &slot, &m);
@@ -212,18 +212,15 @@ impl World {
                 self.restore_clay(index, amount);
                 self.release_area_holders(index, false);
             }
-            Kind::Leech | Kind::Sanctify | Kind::Mutation => {
-                if slot.get(key::AUX_TICKS) != 0 {
-                    if let (Some(t), Some(row)) = (
-                        slot.target.figure_index(),
-                        self.handlers.spells.row(slot.spell).cloned(),
-                    ) {
-                        match kind {
-                            Kind::Leech => self.undo_leech(&row, t),
-                            Kind::Sanctify => self.undo_sanctify(&row, t),
-                            _ => self.undo_mutation(&slot, t),
-                        }
-                    }
+            Kind::Sanctify => {
+                self.undo_change(index);
+                if let Some(t) = slot.target.figure_index() {
+                    self.let_go(
+                        index,
+                        t,
+                        slot_flags::CHECK_SPELLS_BEFORE_JOB2
+                            | slot_flags::CHECK_SPELLS_BEFORE_CHECK_BATTLE,
+                    );
                 }
             }
             Kind::Control(_) | Kind::Illusion { .. } => self.stop_slot_glow(&slot),
@@ -381,15 +378,30 @@ impl World {
         }
     }
 
-    /// A warrior in an interruptible job lets go of it (0x005C1510, 0x006E3A40, 0x006F0EF0).
+    /// A warrior in an interruptible job lets go of it (0x005C1510 answers kinds 9 to 12,
+    /// 0x006E3A40, 0x006F0EF0); a worker is only held.
     pub(super) fn interrupt(&mut self, target: u16) {
         let interrupt = self.figure(target).is_some_and(|f| {
             f.unit_id != 0x785
+                && !crate::rts::is_civilian(f.job.task)
                 && !matches!(f.job.id.0, 7 | 0x8A | 0x4A | 0x44 | 0x45 | 0x51 | 0x0E)
                 && f.job.id != JobId::WARRIOR_NOTHING
         });
         if interrupt {
-            self.set_idle(target, IdleExit::Finished);
+            self.stop_cast(target);
+        }
+    }
+
+    /// A hypnosis stops any figure in an interruptible job (0x0073C980, 0x0073D3F0, 0x0073CD90:
+    /// no kind test, and the teardown is on): a worker leaves its building with it.
+    pub(super) fn stop_hypnotized(&mut self, target: u16) {
+        let worker = self.figure(target).is_some_and(|f| {
+            crate::rts::is_civilian(f.job.task) && crate::world::stop_job_allowed(f.job.id)
+        });
+        if worker {
+            self.idle_worker(target);
+        } else {
+            self.interrupt(target);
         }
     }
 
@@ -435,7 +447,12 @@ impl World {
         let life_before = self
             .figure(target)
             .map_or(0, |f| f.stats.life.current().max(0) as u32);
-        self.deal_cast_damage(caster, target, damage);
+        let damage = if b.set_roll {
+            self.deal_cast_damage(index, caster, target, damage)
+        } else {
+            self.deal_spell_damage(caster, target, damage, false);
+            damage
+        };
         if let Some(i) = b.self_damage {
             let own = row.param16(usize::from(i));
             self.note(&slot, caster, "self damage", i64::from(own), param_name(i));
@@ -448,7 +465,7 @@ impl World {
                 caster,
                 "life drained",
                 i64::from(gain),
-                "min(Params[0], target life)",
+                "min(damage dealt, target life)",
             );
             self.heal(caster, caster, gain);
         }
@@ -499,7 +516,7 @@ impl World {
                 param_name(b.interval),
             );
             self.push_resolved(caster, target, slot.spell, false, damage);
-            self.deal_cast_damage(caster, target, damage);
+            self.deal_cast_damage(index, caster, target, damage);
             return;
         }
         self.spell_effect(fx::SPELL_DOT_HIT_TARGET, &slot, target, 25);
@@ -559,7 +576,7 @@ impl World {
             "Params[0] ms",
         );
         self.push_resolved(caster, target, slot.spell, false, damage);
-        self.deal_cast_damage(caster, target, damage);
+        self.deal_spell_damage(caster, target, damage, false);
         if self.figure(target).is_some_and(alive) {
             if let Some(f) = self.figure_mut(target) {
                 f.flags |= figure_flags::FREEZED | HAS_SPELLS;
@@ -577,7 +594,9 @@ impl World {
 
     /// Healing (0x0073C070), Suicide Heal (0x007497A0), Healing Aura's heal (0x0073C770), Holy
     /// Touch (0x0073C8C0): unless the target carries Remediless (line 0x29), a hit record of 35
-    /// ticks and the heal.
+    /// ticks and the heal. The healing set is asked by the two heals of the caster's power only
+    /// (one draw for a wearer), and of those only Healing stops at 0x7FFE; the aura's heal and
+    /// Holy Touch give their number as it is and draw nothing.
     fn heal_one(&mut self, index: u16, h: Heal) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -601,10 +620,18 @@ impl World {
                     "the target's missing life",
                 ),
             };
-            let amount = self
-                .set_double(caster, crate::items::set_effect::HEALING, amount)
-                .min(HEAL_CAP);
             self.spell_effect(fx::SPELL_HIT_TARGET, &slot, target, 35);
+            let amount = match h.amount {
+                HealAmount::Charisma(_) => {
+                    let power = self.set_double(caster, crate::items::set_effect::HEALING, amount);
+                    if h.sacrifice {
+                        power
+                    } else {
+                        power.min(HEAL_CAP)
+                    }
+                }
+                HealAmount::Param(_) | HealAmount::Full => amount,
+            };
             self.note(&slot, target, "heal", i64::from(amount), source);
             self.heal(caster, target, amount);
             if h.sacrifice {
@@ -631,7 +658,11 @@ impl World {
             return;
         };
         let caster = Self::caster_of(&slot);
+        // One roll of the healing set for the whole cast, before anyone is healed.
         let power = self.power(caster, &row, 1);
+        let amount = self
+            .set_double(caster, crate::items::set_effect::HEALING, power)
+            .min(HEAL_CAP);
         let radius = row.param16(0);
         self.cell_effect(fx::SPELL_HIT_TARGET, &slot, at, 25);
         for f in self.figures_within(at, radius) {
@@ -645,9 +676,6 @@ impl World {
             if self.has_spell_line(f, super::REMEDILESS_LINE) {
                 self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, f, 10);
             } else {
-                let amount = self
-                    .set_double(caster, crate::items::set_effect::HEALING, power)
-                    .min(HEAL_CAP);
                 self.spell_effect(fx::SPELL_HIT_TARGET, &slot, f, 25);
                 self.note(
                     &slot,
@@ -663,8 +691,8 @@ impl World {
     }
 
     /// Sentinel Healing (0x00746AB0): the hurt friends within `Params[0]` of the position (at
-    /// most 50), the most hurt first (by life percent), each healed by the caster's power of
-    /// `Params[1 + rank]`.
+    /// most 50), the **least** hurt first (by life percent), each healed by the caster's power of
+    /// `Params[1 + rank]`; one roll of the healing set, made when anyone is hurt, doubles all.
     fn sentinel_healing(&mut self, index: u16) {
         let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
             return;
@@ -694,13 +722,27 @@ impl World {
                 hurt.push((f, percent));
             }
         }
-        // A stable sort by life percent, lowest first, as the engine's exchange sort leaves them.
-        hurt.sort_by_key(|(_, p)| *p);
+        // The engine's exchange sort: a later figure trades places with an earlier one whenever
+        // its life percent is higher, so the least hurt comes first.
+        for i in 0..hurt.len() {
+            for j in i + 1..hurt.len() {
+                let higher = matches!((hurt.get(i), hurt.get(j)), (Some(a), Some(b)) if b.1 > a.1);
+                if higher {
+                    hurt.swap(i, j);
+                }
+            }
+        }
+        // `set_double` of 1 answers 2 on the roll and 1 otherwise.
+        let factor = if hurt.is_empty() {
+            1
+        } else {
+            self.set_double(caster, crate::items::set_effect::HEALING, 1)
+        };
         for (rank, (f, _)) in hurt.into_iter().enumerate() {
             let Some(i) = u8::try_from(rank + 1).ok().filter(|i| *i < 10) else {
                 break;
             };
-            let amount = self.power(caster, &row, i);
+            let amount = self.power(caster, &row, i).wrapping_mul(factor);
             self.spell_effect(fx::SPELL_HIT_TARGET, &slot, f, 25);
             self.note(
                 &slot,
@@ -826,17 +868,27 @@ impl World {
             return;
         };
         let caster = Self::caster_of(&slot);
+        // Charisma (0x00731BF0) works only on the caster itself.
+        if slot.job == CHARISMA_JOB && caster != target {
+            self.spell_done(index);
+            return;
+        }
         if slot.get(key::AUX_TICKS) != 0 {
+            if m.provoke == Provoke::EveryRun {
+                self.spell_aggro(caster, target);
+            }
             self.undo_modifier(&slot, &row, target, &m);
             self.spell_done(index);
             return;
         }
-        if m.provoke == Provoke::First {
+        if matches!(m.provoke, Provoke::First | Provoke::EveryRun) {
             self.spell_aggro(caster, target);
         }
         if let Some(resisted_fx) = m.resist {
             if self.resist_roll(&slot, target) {
-                self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, target, resisted_fx);
+                if resisted_fx != 0 {
+                    self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, target, resisted_fx);
+                }
                 self.push_resolved(caster, target, slot.spell, true, 0);
                 self.spell_done(index);
                 return;
@@ -903,6 +955,43 @@ impl World {
         }
     }
 
+    /// The undo of a lasting change by its spell **line** (0x0072B310), for a spell that ends
+    /// before its time: replaced by Refresh, or its figure dies. The handlers' own second run does
+    /// not come here, and three things differ from it:
+    /// - Dark Banishing (0x24) and Guard (0x36) have no case: the change stays on the figure;
+    /// - Fast Fighting (0x76) takes back the row's plain `Params[0]`, not the gain it kept;
+    /// - nothing asks whether the spell had taken hold: of two curses of one line that arrive in
+    ///   the same tick, the first to run takes back what the other never did.
+    ///
+    /// The engine first asks whether the figure carries the line (0x006FE4EA). Both callers found
+    /// the slot on that figure's own list, so the answer is always yes.
+    pub(super) fn undo_change(&mut self, index: u16) {
+        const DARK_BANISHING: u16 = 0x24;
+        const GUARD: u16 = 0x36;
+        const FAST_FIGHTING: u16 = 0x76;
+        let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
+            return;
+        };
+        let (Some(t), Some(row)) = (
+            slot.target.figure_index(),
+            self.handlers.spells.row(slot.spell).cloned(),
+        ) else {
+            return;
+        };
+        match super::handler_kind(slot.job) {
+            Some(Kind::Modifier(_)) if matches!(slot.line, DARK_BANISHING | GUARD) => {}
+            Some(Kind::Modifier(_)) if slot.line == FAST_FIGHTING => {
+                let plain = i32::from((row.param(0) & 0xFF) as u8 as i8);
+                self.stat_change(t, AttributeId::FightSpeed, -plain);
+            }
+            Some(Kind::Modifier(m)) => self.undo_modifier(&slot, &row, t, &m),
+            Some(Kind::Leech) => self.undo_leech(&row, t),
+            Some(Kind::Sanctify) => self.undo_sanctify(&row, t),
+            Some(Kind::Mutation) => self.undo_mutation(&slot, t),
+            _ => {}
+        }
+    }
+
     pub(super) fn undo_modifier(
         &mut self,
         slot: &SpellSlot,
@@ -965,12 +1054,12 @@ impl World {
             if !self.alive_target(f, m.resist) {
                 continue;
             }
-            if m.friends_only {
-                let friend = match (self.figure(caster), self.figure(f)) {
-                    (Some(c), Some(t)) => self.friends(c, t),
+            if let Some(line) = m.enemies_without {
+                let enemy = match (self.figure(caster), self.figure(f)) {
+                    (Some(c), Some(t)) => self.enemies(c, t),
                     _ => false,
                 };
-                if !friend {
+                if !enemy || self.has_spell_line(f, line) {
                     continue;
                 }
             }
@@ -1022,7 +1111,96 @@ impl World {
 
     // ---- areas -----------------------------------------------------------------------------
 
-    /// Pain Area (0x00741AF0), Shockwave (0x00747580), Extinct (0x00738670, 0x00738A50): one
+    /// Fire Resistance (0x0073A3E0), cast at a position: `Params[0]` fire resistance for every
+    /// living figure of the caster's owner, wherever on the map it stands, each with a hit record
+    /// of 20 ticks; after another `Params[1]` ms every figure of that owner then living loses it,
+    /// a newcomer included. EndSpell has no arm for it, so a dispel takes nothing back.
+    fn fire_ward(&mut self, index: u16) {
+        let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
+            return;
+        };
+        let Some(row) = self
+            .handlers
+            .spells
+            .row(slot.spell)
+            .filter(|_| slot.target.kind == 5)
+            .cloned()
+        else {
+            self.spell_done(index);
+            return;
+        };
+        let owner = self.figure(Self::caster_of(&slot)).map_or(0, |c| c.owner);
+        let side: Vec<u16> = self
+            .figures()
+            .filter(|(_, f)| alive(f) && f.owner == owner)
+            .map(|(i, _)| i)
+            .collect();
+        let amount = i32::from((row.param(0) & 0xFF) as u8 as i8);
+        if slot.get(key::AUX_TICKS) == 0 {
+            let lasts = Self::duration_ticks(&row, Duration::Param(1));
+            self.set_to_do(index, lasts, true);
+            self.set_key(index, key::AUX_TICKS, 1);
+            for f in side {
+                self.add_slotted_effect(
+                    index,
+                    fx::SPELL_HIT_TARGET,
+                    slot.spell,
+                    EffectAt::Figure(Self::caster_of(&slot)),
+                    EffectAt::Figure(f),
+                    20,
+                );
+                self.stat_change(f, AttributeId::ResistFire, amount);
+            }
+            return;
+        }
+        for f in side {
+            self.stat_change(f, AttributeId::ResistFire, -amount);
+        }
+        self.spell_done(index);
+    }
+
+    /// Tower Extinct (0x00738A50): around the caster within `Params[1]`, every enemy whose life is
+    /// at most `Params[0]` dies, without a resist roll; one with more is only shown the hit. A
+    /// carrier of line 0xA4 and the three figures of [`EXTINCT_SPARES`] resist and are provoked.
+    fn tower_extinct(&mut self, index: u16) {
+        let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
+            return;
+        };
+        let caster = Self::caster_of(&slot);
+        let (Some(row), Some(centre), 1) = (
+            self.handlers.spells.row(slot.spell).cloned(),
+            self.figure(caster).map(|f| f.cell),
+            slot.target.kind,
+        ) else {
+            self.spell_done(index);
+            return;
+        };
+        self.cell_effect(fx::SPELL_HIT_TARGET, &slot, centre, 25);
+        for f in self.figures_within(centre, row.param16(1)) {
+            let Some(t) = self.figure(f) else { continue };
+            let enemy = alive(t)
+                && valid_spell_target(t)
+                && self.figure(caster).is_some_and(|c| self.enemies(c, t));
+            if !enemy {
+                continue;
+            }
+            let life = t.stats.life.current().max(0) as u16;
+            if EXTINCT_SPARES.contains(&t.npc_id) || self.has_spell_line(f, EXTINCT_WARD_LINE) {
+                self.spell_aggro(caster, f);
+                self.spell_effect(fx::SPELL_TARGET_RESISTED, &slot, f, 10);
+                self.push_resolved(caster, f, slot.spell, true, 0);
+                continue;
+            }
+            self.spell_effect(fx::SPELL_HIT_TARGET, &slot, f, 25);
+            if u32::from(life) <= row.param(0) {
+                self.push_resolved(caster, f, slot.spell, false, life);
+                self.deal_spell_damage(caster, f, life, false);
+            }
+        }
+        self.spell_done(index);
+    }
+
+    /// Pain Area (0x00741AF0), Shockwave (0x00747580), Extinct (0x00738670): one
     /// strike at every enemy of the caster around the centre, each with its own resist roll.
     fn area_strike(&mut self, index: u16, s: AreaStrike) {
         let Some(slot) = self.handlers.spell_table.get(index).cloned() else {
@@ -1105,7 +1283,12 @@ impl World {
                 },
             );
             self.push_resolved(caster, f, slot.spell, false, damage);
-            self.deal_cast_damage(caster, f, damage);
+            // Extinct (0x00738670) makes no roll for the set.
+            if s == AreaStrike::Extinct {
+                self.deal_spell_damage(caster, f, damage, false);
+            } else {
+                self.deal_cast_damage(index, caster, f, damage);
+            }
         }
         self.spell_done(index);
     }
@@ -1156,7 +1339,7 @@ impl World {
                 self.spell_effect(fx::SPELL_HIT_TARGET, &slot, f, 10);
                 let damage = row.param16(3);
                 self.note(&slot, f, "damage", i64::from(damage), "Params[3]");
-                self.deal_spell_damage(caster, f, damage, true);
+                self.deal_shown_spell_damage(caster, f, damage);
             }
         }
         let interval = Self::duration_ticks(&row, Duration::Param(1));
@@ -1707,8 +1890,9 @@ impl World {
     /// Cure Poison (0x00733560), Cure Disease (0x00733360), Remove Curse (0x007449A0): a hit
     /// record (25 ticks); the first matching spell on the target, of level L (its first
     /// requirement's level): ends when `L <= Params[0]`; when `L <= Params[1]` it ends unless
-    /// `roll(100) <= 70`; when `L <= Params[2]` unless `roll(100) <= 90`; else it stays. The
-    /// ended spell is freed without its undo (Done, as the engine does).
+    /// `roll(100) <= 70`; when `L <= Params[2]` unless `roll(100) <= 90`. The two cures pass over a
+    /// spell above that and try the next match; Remove Curse stops at it. The ended spell is freed
+    /// without its undo (Done, as the engine does).
     fn cure(&mut self, index: u16, m: CureMatch) {
         let Some((slot, row, target)) = self.slot_with_target(index, false) else {
             return;
@@ -1736,6 +1920,9 @@ impl World {
                 continue;
             }
             let level = u32::from(r.requirements[0][2]);
+            if matches!(m, CureMatch::Line(_)) && level > row.param(2) {
+                continue;
+            }
             let ends = if level <= row.param(0) {
                 true
             } else if level <= row.param(1) {
@@ -1890,8 +2077,8 @@ impl World {
     /// a valid spell target, 3: any) that do not carry the sub-spell's line yet — Healing Aura:
     /// while their carried healing power is less than their missing life; Mana Tap Aura: that
     /// have mana; Aura Light: undead without Hallow; Aura of Hypnotization: under no Hypnotize —
-    /// one by `roll(count - 1)` (the pick is cut from the decompilation; SFSF's re-implementation
-    /// draws it so), sends it the sub-spell `Params[6]` on an aura record that flies
+    /// one by `roll(count - 1)`, Healing Aura the one with the least life left in percent and no
+    /// draw (0x0072FD40, its final pick), sends it the sub-spell `Params[6]` on an aura record that flies
     /// `distance * 1400 / 4000` ticks (at least 1) and pays `Params[8]` mana.
     ///
     /// **Allied auras** (ours, the AllyAuras mod by Somka; `Rules::allied_auras`, off by
@@ -2049,9 +2236,21 @@ impl World {
         if picks.is_empty() {
             return;
         }
-        let count = u16::try_from(picks.len() - 1).unwrap_or(u16::MAX);
-        let pick = usize::from(self.rng.draw(count));
-        let Some(&target) = picks.get(pick).or(picks.first()) else {
+        // Healing Aura takes the figure with the least life left in percent, the first in visit order
+        // on a tie, and draws nothing; every other line draws (0x0072FD40, its final pick,
+        // 0x006FDEB0 -> 0x006FDD30).
+        let healing = slot.line == 0x67;
+        let target = if healing {
+            picks
+                .iter()
+                .copied()
+                .min_by_key(|&f| self.figure(f).map(|t| t.stats.life.percent_left()))
+        } else {
+            let count = u16::try_from(picks.len() - 1).unwrap_or(u16::MAX);
+            let pick = usize::from(self.rng.draw(count));
+            picks.get(pick).or(picks.first()).copied()
+        };
+        let Some(target) = target else {
             return;
         };
         let flight = match self.figure(target) {
@@ -2084,7 +2283,11 @@ impl World {
             target,
             "aura target",
             i64::from(target),
-            "roll(count - 1) of the fitting figures",
+            if healing {
+                "the least life left of the fitting figures"
+            } else {
+                "roll(count - 1) of the fitting figures"
+            },
         );
     }
 
@@ -2149,27 +2352,18 @@ impl World {
         );
     }
 
-    /// Whether a siege aura's `Params[5]` kind takes a building: 1 own or friendly (`0x006DA420`
-    /// or the owner word equal), 2 hostile (`0x006DA2C0`), 3 any. The engine's figure-vs-building
-    /// tests compare the two owner words first (each player is its own clan here) and otherwise
-    /// the caster's relation race against the building's race (`World::own_building`, the same
-    /// rule as the swing's target test).
+    /// Whether a siege aura's `Params[5]` kind takes a building: 1 friendly (the mirror gate
+    /// then the relation above 0, `0x006DA420`), 2 hostile (`0x006DA2C0`), 3 any
+    /// ([`World::building_sides`], the same tests the area scan uses).
     fn building_fits(&self, caster: u16, building: u16, kind: u32) -> bool {
         if kind >= 3 {
             return true;
         }
-        let own = self.own_building(caster, building);
-        let hostile = !own
-            && self.rts.records.get(&building).is_some_and(|rec| {
-                let race = self.figure(caster).map_or(0, |f| {
-                    crate::battle::BattleRules::relation_race(f, |m| self.master_race(m))
-                });
-                self.battle
-                    .as_ref()
-                    .is_some_and(|rules| rules.relation(race, rec.race) < 0)
-            });
+        let Some((friendly, hostile)) = self.building_sides(caster, building) else {
+            return false;
+        };
         if kind == 1 {
-            !hostile
+            friendly
         } else {
             hostile
         }
@@ -2325,6 +2519,14 @@ impl World {
                     self.factor_damage(0x57, d.source, target, u32::from(amount))
                 };
                 damage = self.landing_damage(d, target, damage);
+                // A direct landing is shared out by the target's Assistance, as a blow is.
+                if d.direct {
+                    if let Some((_, spell)) =
+                        self.slot_of_line(target, super::damage::line::ASSISTANCE)
+                    {
+                        damage = self.assist(d.source, target, damage, spell);
+                    }
+                }
                 if !d.spell_damage {
                     let Some(landed) = self.handlers.script.ranged_hit(d.source, target, damage)
                     else {

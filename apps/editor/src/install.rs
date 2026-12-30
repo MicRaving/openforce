@@ -153,6 +153,15 @@ pub fn open_art(install: &Path, db: &sf_data::Database) -> sf_render::R<sf_rende
     Ok(art)
 }
 
+/// The install's art on its own, with no map open: the New map dialog's ground names and
+/// swatches come from it (EDNAV-1). `None` without an install or when it does not open.
+pub fn install_art() -> Option<std::rc::Rc<sf_render::Art>> {
+    let install = std::path::PathBuf::from(std::env::var_os("SPELLFORCE_INSTALL")?);
+    let cff = install.join("data").join("GameData.cff");
+    let db = sf_data::Database::load(&cff).ok()?;
+    open_art(&install, &db).ok().map(std::rc::Rc::new)
+}
+
 /// Mount the install's base data into `vfs` with the game's own rule (`base.ofpak`, a loose
 /// `pak/` folder over it, `patches/*.ofpak` over both). Returns whether anything was mounted; a
 /// failure is logged and an empty mount is left, never a panic.
@@ -543,6 +552,8 @@ mod tests {
         packed_install(&root);
         std::fs::create_dir_all(root.join("texture")).unwrap();
         std::fs::write(root.join("texture/ui_frame.tga"), b"loose").unwrap();
+        // The installed mod's folder, the release layout the loader reads: the mod one folder
+        // deeper than `mods/` (the group folder), its manifest declaring the list entry's id.
         let installed = root.join("mods/mine/skin");
         std::fs::create_dir_all(installed.join("texture")).unwrap();
         std::fs::write(installed.join("texture/ui_frame.tga"), b"installed").unwrap();

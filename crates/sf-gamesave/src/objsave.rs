@@ -37,6 +37,11 @@ const ROW: usize = 21;
 /// table-2050 flags whose scripts have no OnBeginDialog (CAMPAIGN-WALK-05 3).
 const DIALOG_FLAG: u8 = 8;
 
+/// The flag byte's bit 4: the loot mark of a chest (LOOT-01-10), set when it is placed and taken
+/// off by the take that empties it. The retail level-up save has it off on its looted chests 887
+/// and 1615 and on for the others.
+const LOOT_FLAG: u8 = 4;
+
 /// The rows of the dump's table, or `None` when the dump has none this build reads.
 pub(crate) fn table(dump: &sf_save::Dump) -> Option<sf_save::SaveChunk> {
     dump.chunk(CHUNK_OBJECTS, 0)
@@ -72,6 +77,11 @@ pub fn apply(dump: &sf_save::Dump, world: &mut World) {
         }),
         header[0],
     );
+    for r in &rows {
+        world
+            .loot
+            .restore_chest_mark(r.id, r.flags & LOOT_FLAG != 0);
+    }
     // A scripted object's script id: the original's `ChangeObject` renumbers the object (its
     // gate's row id is no longer the map's), so the id by which the load kept it is lost, and
     // the row's data packet is where the engine keeps it (SAVE-01-T33). Without it a closed gate
@@ -152,6 +162,10 @@ pub(crate) fn edit(
             // The world only ever sets the mark, so a source row's bit stays when it is unmarked.
             row[12] |= DIALOG_FLAG;
         }
+        // A chest's loot mark is the world's; every other row keeps the source's bit.
+        if world.loot.chest_items(r.id).is_some() {
+            row[12] = loot_mark(row[12], world.loot.chest_marked(r.id));
+        }
         out.push((r.id, row));
     }
     for (id, (kind, cell, angle)) in &live {
@@ -202,6 +216,15 @@ pub(crate) fn edit(
         },
         dropped,
     ))
+}
+
+/// A row's flag byte with the loot mark set or cleared.
+pub(crate) fn loot_mark(flags: u8, marked: bool) -> u8 {
+    if marked {
+        flags | LOOT_FLAG
+    } else {
+        flags & !LOOT_FLAG
+    }
 }
 
 /// A new row for an object the world added after the load (a script placement, a tree grown back,

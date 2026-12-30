@@ -1,0 +1,30 @@
+# setbonus118: a hero wearing the whole of set 10 (the rune-magic set, effect 1) gains half
+# again on every word of its pieces (0x0062D250, HERO-01-11). Set 10 is requirement-free:
+# 4575 helm (slot 0), 4576 shirt (slot 2), 4577 legs (slot 5). Plain words Str 19 Sta 19
+# Agi 5 Dex 14 Int 5 Wis 8 AC 184; at 50 %: Str 28 Sta 28 Agi 7 Dex 21 Int 7 Wis 12 AC 275.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+wait 1s
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page charinfo
+wait 10f
+capture setbonus_before
+
+setup equip 0 4575
+setup equip 2 4576
+setup equip 5 4577
+wait 10f
+expect heroes.characters.0.worn.0 == 4575
+expect heroes.characters.0.worn.2 == 4576
+expect heroes.characters.0.worn.5 == 4577
+capture setbonus_set10

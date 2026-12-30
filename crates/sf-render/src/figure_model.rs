@@ -8,21 +8,25 @@
 use crate::anim::Animation;
 use crate::art::{Art, Mount, Recipe};
 use crate::error::R;
-use crate::figure_anim::ClipKind;
+use crate::figure_anim::{ClipKind, Grip};
 use crate::math::{Mat4, Vec3};
+use crate::movie_library::{self, Blow, MovieLibrary, PlayMode};
 use crate::scene::{
     Material, Mesh, Skeleton, SkinBinding, SkinVertex, SubMeshRange, TextureData, Vertex,
 };
 use crate::skinning::{SkinPose, SkinSource};
+use sf_game::handlers::SpecialBlow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 /// The angle, about the game-space vertical axis, between a mesh's forward axis and game +x.
 /// (Measured: the bind-pose toes of the hero's legs mesh point to -y.)
 pub const MESH_FORWARD_YAW: f32 = -std::f32::consts::FRAC_PI_2;
 
-/// A corpse's rest transform, applied after the clip has posed the mesh (FIG-JOB-14, ours): the
-/// body rolls onto its side about its own long axis, slides a few centimetres and is grounded so
-/// its lowest point rests on the cell's ground. The default draws the plain pose.
+/// What is laid on a figure after the clip has posed the mesh (ours). A corpse's rest: the body
+/// rolls about its own long axis and is grounded (FIG-JOB-14, no longer drawn), or slides, follows
+/// the ground's height and leans with its slope (a ragdoll, H9; the original's body by half of it,
+/// FIG-JOB-62). Any figure's own size: `grow`
+/// ([`crate::figure_look`]). The default draws the plain pose.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RestPose {
     /// The roll about the horizontal axis the drawn yaw points along, radians.
@@ -34,6 +38,11 @@ pub struct RestPose {
     /// A lift above the ground, metres, laid after the grounding: the hop of a ragdoll thrown by
     /// the killing blow (H9, ours). Zero for the plain rest pose.
     pub lift: f32,
+    /// The rise per metre along renderer x and z of the plane the body leans with, so that one on a
+    /// hillside lies on it instead of half in it. Zero stands upright.
+    pub slope: [f32; 2],
+    /// The figure's size over its model's, less 1.
+    pub grow: f32,
 }
 
 /// A bone an effect hangs on, as the engine finds it in a skeleton (EFFECT-01-08, 0x008B6930):
@@ -78,11 +87,16 @@ impl<'a> BoneLookup<'a> {
 struct Part {
     /// The mesh the part was loaded from (cloth reads which parts are robes).
     stem: String,
+    /// Where a refined part's vertices lie on the shipped file's polygons (RENDER-10).
+    file: Option<Arc<crate::cloth::FileTable>>,
     /// This part's vertices in the combined mesh.
     range: std::ops::Range<usize>,
     skin: Option<Vec<SkinVertex>>,
     skeleton: Skeleton,
     reference_inverse: Vec<Mat4>,
+    /// A rigid item whose mount bone the body lacks: drawn at the figure's own frame raised
+    /// 3.0 m up (0x007DADE0's negative-bone branch), not on a bone and not reference-scaled.
+    free: bool,
     /// The first part with the same skeleton and reference (its own index when none came
     /// before): a pose composes each rig once (ours, perf4-r40; the equipment hangs on a clone
     /// of the body's skeleton and the body parts ship identical `.bor`s).
@@ -143,6 +157,15 @@ pub struct FigureModel {
     /// ([`ClipKind::variants_for`]): variant `n >= 1` is `variants[kind][n - 1]`; variant 0 is
     /// `clips[kind]`. Only the variants that ship are kept, in the library's order.
     variants: BTreeMap<ClipKind, Vec<Animation>>,
+    /// The movies carried over from another library (ours, [`crate::carried_clip`]): further
+    /// variants after the library's own, chosen with the variety of figures on
+    /// ([`crate::figure_look::enabled`]). Shared by the library's models, empty until made.
+    carried: crate::art::CarriedClips,
+    /// The movies the figure's library registers and what its hands hold: which blow, shot, cast
+    /// or load movie it plays ([`crate::movie_library`]). `None` when the script knows no library
+    /// of the name (a bare mesh); such a model plays the clips its files are named after.
+    library: Option<Arc<MovieLibrary>>,
+    grip: Grip,
     /// The figure library the clips come from (`recipe.animset`): which `walkcycle` row applies
     /// (`figure_anim::walk_cycle`).
     animset: String,
@@ -249,6 +272,9 @@ struct FigurePlan {
     carry_parts: Vec<(u8, usize)>,
     clips: BTreeMap<ClipKind, Animation>,
     variants: BTreeMap<ClipKind, Vec<Animation>>,
+    carried: crate::art::CarriedClips,
+    library: Option<Arc<MovieLibrary>>,
+    grip: Grip,
     animset: String,
     additional_skins: bool,
 }
@@ -257,6 +283,8 @@ struct FigurePlan {
 /// its submeshes draw with.
 struct PlannedPart {
     stem: String,
+    /// [`Part::file`].
+    file: Option<Arc<crate::cloth::FileTable>>,
     mesh: Mesh,
     /// The item's chunk-2015 `WeaponMaterial` (RENDER-01-24), 0 for a body part or a good.
     weapon_material: u16,
@@ -264,10 +292,22 @@ struct PlannedPart {
     reference_inverse: Vec<Mat4>,
     rig: usize,
     materials: Vec<MsbSubmeshMaterial>,
-    /// The body bone a rigid mesh hangs on (`None` for a body part).
-    hook_bone: Option<usize>,
+    /// The body bone a rigid mesh hangs on, or that the body lacks it (`Free`; 0x007DADE0's
+    /// negative-bone branch); `None` for a body part.
+    mounting: Option<HeldMount>,
     /// The equipment item a rigid mesh is worn for ([`FigureModel::held_frames`]).
     held: Option<HeldItem>,
+}
+
+/// Where a rigid equipment mesh hangs (0x007DC5C0 / 0x007DADE0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeldMount {
+    /// The bone 0x007DC5C0 found by its name suffix.
+    Bone(usize),
+    /// No bone carries the slot's suffix (the slot's bone index stays -1): the engine takes its
+    /// negative-bone branch, drawing the item in the caller's figure matrix with the matrix's
+    /// translation Z raised by 3.0.
+    Free,
 }
 
 /// One rigid equipment mesh a model wears: its `sql_item` id, the body bone it hangs on and its
@@ -277,7 +317,7 @@ struct PlannedPart {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeldItem {
     pub item: u16,
-    bone: usize,
+    mount: HeldMount,
     scale: f32,
 }
 
@@ -298,13 +338,17 @@ impl FigurePlan {
     /// Read and parse the recipe's files (no texture is read).
     fn of(art: &Art, recipe: &Recipe) -> FigurePlan {
         let (parts, carry_parts, _) = FigurePlan::parts_of(art, recipe);
-        let (clips, variants) = FigurePlan::clips_of(art, recipe);
+        let library = art.movie_library(&recipe.animset);
+        let (clips, variants) = FigurePlan::clips_of(art, recipe, library.as_deref());
         FigurePlan {
             name: recipe.meshes.join("+"),
             parts,
             carry_parts,
             clips,
             variants,
+            carried: art.carried_clips(&recipe.animset),
+            library,
+            grip: recipe.grip,
             animset: recipe.animset.clone(),
             additional_skins: recipe.additional_skins,
         }
@@ -372,9 +416,18 @@ impl FigurePlan {
                 continue;
             };
             // The item's equipment object draws its effects in the rigid mesh's frame: the hook
-            // bone, scaled about its anchor like the mesh (lights21).
-            if let (Some(item), Some(bone)) = (item, part.hook_bone) {
-                part.held = Some(HeldItem { item, bone, scale });
+            // bone, scaled about its anchor like the mesh (lights21). A free item (a missing
+            // bone) is not reference-scaled (0x007DADE0's negative branch).
+            if let (Some(item), Some(mounting)) = (item, part.mounting) {
+                let scale = match mounting {
+                    HeldMount::Bone(_) => scale,
+                    HeldMount::Free => 1.0,
+                };
+                part.held = Some(HeldItem {
+                    item,
+                    mount: mounting,
+                    scale,
+                });
             }
             parts.push(part);
             if let Some(good) = good {
@@ -389,26 +442,59 @@ impl FigurePlan {
     fn clips_of(
         art: &Art,
         recipe: &Recipe,
+        library: Option<&MovieLibrary>,
     ) -> (
         BTreeMap<ClipKind, Animation>,
         BTreeMap<ClipKind, Vec<Animation>>,
     ) {
         // A library's `base_name` is not always its key (`figure_animal_cattle` registers its
-        // movies as `figure_animal_cattle_normal_*`), so the `_normal` set is tried too.
+        // movies as `figure_animal_cattle_normal_*`), so the `_normal` set is tried too. A
+        // recipe without an animset contributes nothing: its `_normal` namesake is a lookup
+        // with an empty figure name (`animation/_normal_work_sawmill.bob`) that no library
+        // ships (LOG-MISSES).
         let normal = format!("{}_normal", recipe.animset);
-        let mut bases: Vec<&str> = vec![recipe.animset.as_str(), normal.as_str()];
+        let mut bases: Vec<&str> = Vec::new();
+        if !recipe.animset.is_empty() {
+            bases.push(recipe.animset.as_str());
+            bases.push(normal.as_str());
+        }
         bases.extend(recipe.meshes.iter().map(String::as_str));
+        // The kinds the library's own rows answer (below).
+        let by_row = |kind: ClipKind| library.is_some() && kind.by_library();
         let mut clips = BTreeMap::new();
         for kind in ClipKind::ALL {
+            if by_row(kind) {
+                continue;
+            }
             if let Some(clip) = art.clip_for(&bases, kind, recipe.grip) {
                 clips.insert(kind, clip);
             }
+        }
+        if clips.is_empty() {
+            // LOG-MISSES: the candidate misses above are the lookup's normal answers (the
+            // engine's non-strict library candidates, most of which a set does not ship);
+            // the one line a figure owes is this one, when not one candidate shipped.
+            let named = recipe
+                .meshes
+                .first()
+                .map(String::as_str)
+                .unwrap_or(&recipe.animset);
+            crate::art::log_once(
+                &format!("clips:{named}"),
+                &format!(
+                    "sf-render: {named}: no clip ships under any of its bases ({})",
+                    bases.join(", ")
+                ),
+            );
         }
         // A movie's variants (0x008AEB10 registers each shipped name of the list as one): the
         // first base that ships any of them is the library; its first shipped variant is the
         // clip above, the others follow in the list's order.
         let mut variants = BTreeMap::new();
         for kind in ClipKind::ALL {
+            if by_row(kind) {
+                continue;
+            }
             for base in bases.iter().filter(|b| !b.is_empty()) {
                 let shipped: Vec<Animation> = art.variant_clips(base, kind);
                 if shipped.is_empty() {
@@ -418,6 +504,26 @@ impl FigurePlan {
                     variants.insert(kind, shipped.into_iter().skip(1).collect());
                 }
                 break;
+            }
+        }
+        // The blows, shots, casts, hurts and loads as the library registers them. A row it lacks is
+        // left out: the engine's lookup ends in the idle, and so does [`FigureModel::clip`].
+        if let Some(library) = library {
+            let rows = library.reachable(recipe.grip).into_iter();
+            let whole = ClipKind::ALL.into_iter().filter(|k| k.by_library());
+            for kind in rows.map(ClipKind::Movie).chain(whole) {
+                let mut movies = library
+                    .row_of(kind)
+                    .map(|row| art.row_clips(row))
+                    .unwrap_or_default()
+                    .into_iter();
+                if let Some(first) = movies.next() {
+                    clips.insert(kind, first);
+                }
+                let more: Vec<Animation> = movies.collect();
+                if !more.is_empty() {
+                    variants.insert(kind, more);
+                }
             }
         }
         (clips, variants)
@@ -436,41 +542,80 @@ impl FigurePlan {
         scale: f32,
         texture_names: &mut Vec<String>,
     ) -> Option<PlannedPart> {
-        // The bone a rigid mesh hangs on, and the body it hangs on.
+        // The bone a rigid mesh hangs on, and the body it hangs on. A rigid item whose body
+        // lacks the named bone stays in the engine's slot table with bone index -1 (0x007DC5C0
+        // leaves it; the drawable figure ctor 0x007D8530 seeds every slot with -1), and
+        // 0x007DADE0's negative branch draws it in the caller's figure matrix with the
+        // translation raised 3.0 in Z (`fStack_e0 = param_2[5] + 3.0`), without the bone frame
+        // and without the body/item reference scaling.
+        let rigid = mount.is_some();
+        enum Hook {
+            Bone {
+                bone: usize,
+                skeleton: Skeleton,
+                reference_inverse: Vec<Mat4>,
+            },
+            Free,
+        }
         let hook = match mount {
             None => None,
             Some(mount) => {
-                let body = parts.iter().find(|p| !p.skeleton.bones.is_empty())?;
                 let suffix = mount.bone_suffix().to_ascii_lowercase();
-                let bone = body
-                    .skeleton
-                    .bones
+                let found = parts
                     .iter()
-                    .position(|b| b.name.to_ascii_lowercase().ends_with(&suffix))?;
-                Some((bone, body.skeleton.clone(), body.reference_inverse.clone()))
+                    .find(|p| !p.skeleton.bones.is_empty())
+                    .and_then(|body| {
+                        let bone = body
+                            .skeleton
+                            .bones
+                            .iter()
+                            .position(|b| b.name.to_ascii_lowercase().ends_with(&suffix))?;
+                        Some(Hook::Bone {
+                            bone,
+                            skeleton: body.skeleton.clone(),
+                            reference_inverse: body.reference_inverse.clone(),
+                        })
+                    });
+                Some(found.unwrap_or(Hook::Free))
             }
         };
-        let hook_bone = hook.as_ref().map(|(bone, _, _)| *bone);
-        let msb_path = if hook.is_none() && art.exists(&format!("skinning/b20/{stem}.msb")) {
+        let mounting = match &hook {
+            Some(Hook::Bone { bone, .. }) => Some(HeldMount::Bone(*bone)),
+            Some(Hook::Free) => Some(HeldMount::Free),
+            None => None,
+        };
+        let msb_path = if !rigid && art.exists(&format!("skinning/b20/{stem}.msb")) {
             format!("skinning/b20/{stem}.msb")
         } else {
             format!("mesh/{stem}.msb")
         };
         let doc = art.msb(&msb_path)?;
+        let free_skeleton = || Skeleton {
+            bones: vec![crate::scene::SkeletonBone {
+                index: 0,
+                name: "free".to_string(),
+                id: Some(0),
+                parent: None,
+                reference_position: Vec3::ZERO,
+                reference_rotation: crate::math::Quat::IDENTITY,
+            }],
+        };
         let skeleton = match &hook {
-            Some((_, body, _)) => body.clone(),
+            Some(Hook::Bone { skeleton, .. }) => skeleton.clone(),
+            Some(Hook::Free) => free_skeleton(),
             None => art
                 .bor(&format!("animation/{stem}.bor"))
                 .map(|b| Skeleton::from_bor(&b))
                 .unwrap_or(Skeleton { bones: Vec::new() }),
         };
-        let binding = if hook.is_some() {
+        let binding = if rigid {
             None
         } else {
             art.bsi(&format!("skinning/b20/{stem}.bsi"))
                 .and_then(|b| SkinBinding::from_bsi(&b, doc.submesh_count()).ok())
         };
         // `hd_models` (ASSETS-03-9): the refined mesh when it fits, else the shipped one.
+        let mut file = None;
         let (mut part_mesh, _gap) = match (&binding, skeleton.bones.is_empty()) {
             (Some(binding), false) => {
                 if art.is_head_mesh(stem) {
@@ -481,6 +626,7 @@ impl FigurePlan {
                 } else {
                     crate::hd_models::skinned_mesh(stem, &doc, &skeleton)
                 }
+                .inspect(|_| file = crate::hd_models::file_polygons(stem).map(Arc::new))
                 .map(|m| (m, None))
                 .unwrap_or_else(|| {
                     Mesh::from_msb(&doc, stem.to_string(), Some((binding, &skeleton)))
@@ -490,35 +636,50 @@ impl FigurePlan {
                 .map(|m| (m, None))
                 .unwrap_or_else(|| Mesh::from_msb(&doc, stem.to_string(), None)),
         };
-        if let Some((bone, _, _)) = &hook {
-            // A rigid mesh is authored in its bone's frame: put it where the bone stands in
-            // the bind pose and skin every vertex wholly to that bone. The mesh-space origin
-            // is the bone's anchor, so the part's own scale (the engine scales the slot
-            // matrix's 3x3 about the anchor's translation, `0x007DADE0`) is a plain multiply
-            // here, before the bone's transform.
-            let scaled = scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > 1e-6;
-            if scaled {
-                for v in &mut part_mesh.vertices {
-                    v.position = v.position.map(|c| c * scale);
+        match &hook {
+            Some(Hook::Bone { bone, .. }) => {
+                // A rigid mesh is authored in its bone's frame: put it where the bone stands in
+                // the bind pose and skin every vertex wholly to that bone. The mesh-space origin
+                // is the bone's anchor, so the part's own scale (the engine scales the slot
+                // matrix's 3x3 about the anchor's translation, `0x007DADE0`) is a plain multiply
+                // here, before the bone's transform.
+                let scaled = scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > 1e-6;
+                if scaled {
+                    for v in &mut part_mesh.vertices {
+                        v.position = v.position.map(|c| c * scale);
+                    }
                 }
-            }
-            let at = skeleton.world_reference().get(*bone).copied();
-            if let Some(at) = at {
-                for v in &mut part_mesh.vertices {
-                    v.position = at.transform_point(Vec3::from_array(v.position)).to_array();
-                    v.normal = at
-                        .transform_vector(Vec3::from_array(v.normal))
-                        .normalize_or(Vec3::Y)
-                        .to_array();
+                let at = skeleton.world_reference().get(*bone).copied();
+                if let Some(at) = at {
+                    for v in &mut part_mesh.vertices {
+                        v.position = at.transform_point(Vec3::from_array(v.position)).to_array();
+                        v.normal = at
+                            .transform_vector(Vec3::from_array(v.normal))
+                            .normalize_or(Vec3::Y)
+                            .to_array();
+                    }
                 }
+                part_mesh.skin = Some(vec![
+                    SkinVertex {
+                        bone: [*bone as u32, 0, 0, 0],
+                        weight: [1.0, 0.0, 0.0, 0.0],
+                    };
+                    part_mesh.vertices.len()
+                ]);
             }
-            part_mesh.skin = Some(vec![
-                SkinVertex {
-                    bone: [*bone as u32, 0, 0, 0],
-                    weight: [1.0, 0.0, 0.0, 0.0],
-                };
-                part_mesh.vertices.len()
-            ]);
+            Some(Hook::Free) => {
+                // 0x007DADE0's negative-bone branch: the mesh stays in its own coordinates
+                // (no bone, no reference scaling); one synthetic bone carries the +3.0 Z lift in
+                // the pose's rig matrices (so both the CPU pose and the GPU skinning apply it).
+                part_mesh.skin = Some(vec![
+                    SkinVertex {
+                        bone: [0, 0, 0, 0],
+                        weight: [1.0, 0.0, 0.0, 0.0],
+                    };
+                    part_mesh.vertices.len()
+                ]);
+            }
+            None => {}
         }
         if let Some(mut skin) = part_mesh.skin.take() {
             // Nested layers that pass through each other when posed (layer_fix; Rohen).
@@ -540,8 +701,11 @@ impl FigurePlan {
                 raw: sm.material_raw.clone(),
             });
         }
-        let reference_inverse = match hook {
-            Some((_, _, inverse)) => inverse,
+        let reference_inverse = match &hook {
+            Some(Hook::Bone {
+                reference_inverse, ..
+            }) => reference_inverse.clone(),
+            Some(Hook::Free) => vec![Mat4::IDENTITY],
             None => skeleton
                 .world_reference()
                 .iter()
@@ -551,13 +715,14 @@ impl FigurePlan {
         let rig = rig_of_planned(parts, &skeleton, &reference_inverse);
         Some(PlannedPart {
             stem: stem.to_string(),
+            file,
             mesh: part_mesh,
             weapon_material,
             skeleton,
             reference_inverse,
             rig,
             materials,
-            hook_bone,
+            mounting,
             held: None,
         })
     }
@@ -570,6 +735,9 @@ impl FigurePlan {
             carry_parts,
             clips,
             variants,
+            carried,
+            library,
+            grip,
             animset,
             additional_skins,
         } = self;
@@ -590,13 +758,14 @@ impl FigurePlan {
         for planned in planned {
             let PlannedPart {
                 stem,
+                file,
                 mesh: part_mesh,
                 weapon_material,
                 skeleton,
                 reference_inverse,
                 rig,
                 materials: blocks,
-                hook_bone: _,
+                mounting,
                 held: worn,
             } = planned;
             // A worn equipment piece (an attachment hung on a bone) is the only figure part
@@ -617,6 +786,9 @@ impl FigurePlan {
                     material: sm.material + base_material,
                 });
             }
+            let mesh_casts = blocks
+                .iter()
+                .any(|b| crate::scene::Blend::block_in_shadow_mask(&b.raw));
             for block in &blocks {
                 let texture_name = block.texture.clone();
                 let texture = texture_name.as_deref().and_then(|name| {
@@ -629,6 +801,7 @@ impl FigurePlan {
                     Some(textures.len() - 1)
                 });
                 let mut material = Material::from_block(block.name.clone(), texture, &block.raw);
+                material.cast_with_mesh(mesh_casts);
                 material.classify(
                     weapon_material,
                     Some(stem.as_str()),
@@ -652,10 +825,12 @@ impl FigurePlan {
             }
             parts.push(Part {
                 stem,
+                file,
                 range: base_vertex..mesh.vertices.len(),
                 skin: part_mesh.skin,
                 reference_inverse,
                 skeleton,
+                free: mounting == Some(HeldMount::Free),
                 rig,
                 clip: None,
                 normal_from: None,
@@ -671,6 +846,9 @@ impl FigurePlan {
             carry_parts,
             clips,
             variants,
+            carried,
+            library,
+            grip,
             animset,
             scale: 1.0,
             facing: MESH_FORWARD_YAW,
@@ -710,6 +888,11 @@ impl FigureModel {
                     .iter()
                     .map(|m| m.inverse_rigid())
                     .collect(),
+                parents: part.skeleton.bones.iter().map(|b| b.parent).collect(),
+                unmoved: input
+                    .cut
+                    .as_ref()
+                    .and_then(|_| crate::hd_models::places(&part.stem)),
             };
             let appended = crate::face_head::append(
                 &input,
@@ -727,10 +910,12 @@ impl FigureModel {
                     // good never carried, so the model's own poses keep the shipped face.
                     let like = |stem: String, range, skin| Part {
                         stem,
+                        file: None,
                         range,
                         skin: Some(skin),
                         skeleton: part.skeleton.clone(),
                         reference_inverse: part.reference_inverse.clone(),
+                        free: false,
                         rig: part.rig,
                         clip: None,
                         normal_from: None,
@@ -778,6 +963,33 @@ impl FigureModel {
             self.scale = scale;
         }
         self
+    }
+
+    /// The model of `recipe` posed by `clip` alone, as its `kind` movie (BIRDS-01-4): a mesh whose
+    /// rig ships one clip no figure library registers (the cut bird's `figure_animal_bird_fly`).
+    /// Only the parts are read - none of the clip names [`FigureModel::load`] looks up for a
+    /// figure's animset (work, attack, hit, walk, die, ...), so a rig without them adds no misses
+    /// to the log.
+    pub(crate) fn load_with_clip(
+        art: &Art,
+        recipe: &Recipe,
+        kind: ClipKind,
+        clip: Animation,
+    ) -> R<FigureModel> {
+        let (parts, carry_parts, _) = FigurePlan::parts_of(art, recipe);
+        FigurePlan {
+            name: recipe.meshes.join("+"),
+            parts,
+            carry_parts,
+            clips: BTreeMap::from([(kind, clip)]),
+            variants: BTreeMap::new(),
+            carried: Default::default(),
+            library: None,
+            grip: recipe.grip,
+            animset: recipe.animset.clone(),
+            additional_skins: recipe.additional_skins,
+        }
+        .build(art)
     }
 
     /// The model of a **building part whose mesh ships its own clip** (OBJECT-01-01, RENDER-01-31):
@@ -927,6 +1139,7 @@ impl FigureModel {
                     material: sm.material + base_material,
                 });
             }
+            let mesh_casts = crate::scene::msb_in_shadow_mask(&doc);
             for sm in &doc.submeshes {
                 let texture_name = sm.material_texture_name();
                 let texture = texture_name.as_deref().and_then(|name| {
@@ -940,6 +1153,7 @@ impl FigureModel {
                 });
                 let mut material =
                     Material::from_block(sm.material_name(), texture, &sm.material_raw);
+                material.cast_with_mesh(mesh_casts);
                 material.classify(0, Some(stem.as_str()), texture_name.as_deref());
                 materials.push(material);
             }
@@ -964,10 +1178,12 @@ impl FigureModel {
             };
             parts.push(Part {
                 stem: stem.clone(),
+                file: None,
                 range: base_vertex..mesh.vertices.len(),
                 skin: part_mesh.skin,
                 reference_inverse,
                 skeleton,
+                free: false,
                 rig,
                 clip: part_clip,
                 normal_from,
@@ -988,6 +1204,9 @@ impl FigureModel {
             carry_parts: Vec::new(),
             clips,
             variants: BTreeMap::new(),
+            carried: Default::default(),
+            library: None,
+            grip: Grip::default(),
             animset: String::new(),
             scale: 1.0,
             facing: 0.0,
@@ -1021,13 +1240,79 @@ impl FigureModel {
     /// human's and the dwarf's forge stretch over the stroke), every other kind is the same in
     /// every library ([`crate::figure_anim::ClipKind::loops_for`]).
     pub fn clip_looped(&self, kind: ClipKind) -> bool {
-        kind.loops_for(&self.animset)
+        match self.play_mode(kind) {
+            Some(mode) => mode == PlayMode::Looped,
+            None => kind.loops_for(&self.animset),
+        }
+    }
+
+    /// The play mode of the library's row for a kind it registers one for.
+    fn play_mode(&self, kind: ClipKind) -> Option<PlayMode> {
+        Some(self.library.as_ref()?.row_of(kind)?.play)
+    }
+
+    /// Whether the library plays `kind` at its own speed from the job's start and holds the last
+    /// frame, instead of stretching it over the job: a row without a mode.
+    pub fn clip_clamped(&self, kind: ClipKind) -> bool {
+        self.play_mode(kind) == Some(PlayMode::Clamped)
+    }
+
+    /// The movie of a blow (job 40): the left hand's when `left` and the figure holds a second
+    /// weapon. The idle when the library has none, `None` when the model has no library.
+    pub fn blow_kind(
+        &self,
+        left: bool,
+        stab: bool,
+        special: Option<SpecialBlow>,
+    ) -> Option<ClipKind> {
+        let blow = Blow {
+            right: self.grip.weapon,
+            left: self.grip.left_weapon().filter(|_| left),
+            shield: self.grip.shield,
+            stab,
+            special,
+        };
+        Some(movie_library::kind_of(self.library.as_ref()?.blow(&blow)))
+    }
+
+    /// The movie of a shot's draw (`aim`) or release in one of the two shooting styles; as
+    /// [`FigureModel::blow_kind`] otherwise.
+    pub fn shot_kind(&self, aim: bool, second_style: bool) -> Option<ClipKind> {
+        let half = if aim {
+            movie_library::job::AIM
+        } else {
+            movie_library::job::SHOOT
+        };
+        self.job_kind(half, self.grip.shot_style(second_style))
+    }
+
+    /// The movie the library plays for a movie job and a modifier (the melee ability, the stoop
+    /// and the standing with a load); as [`FigureModel::blow_kind`] otherwise.
+    pub fn job_kind(&self, job: u16, sub: u16) -> Option<ClipKind> {
+        Some(movie_library::kind_of(
+            self.library.as_ref()?.find(job, sub),
+        ))
+    }
+
+    /// What a bare "attack", "aim" or "shoot" is with this figure's library and hands: the right
+    /// hand's blow, the first shooting style. The game asks for the running blow's own movie
+    /// ([`FigureModel::blow_kind`]); a tool that shows a figure asks for this one.
+    fn asked(&self, kind: ClipKind) -> ClipKind {
+        match kind {
+            ClipKind::Attack => self.blow_kind(false, false, None),
+            ClipKind::Aim => self.shot_kind(true, false),
+            ClipKind::Shoot => self.shot_kind(false, false),
+            _ => None,
+        }
+        .unwrap_or(kind)
     }
 
     /// The clip of `kind`, falling back to idle, then to none.
     pub fn clip(&self, kind: ClipKind) -> Option<(ClipKind, &Animation)> {
+        let kind = self.asked(kind);
         self.clips
             .get(&kind)
+            .or_else(|| self.carried(kind).first())
             .map(|c| (kind, c))
             .or_else(|| self.clips.get(&ClipKind::Idle).map(|c| (ClipKind::Idle, c)))
             // A model without the asked clip and without an idle clip still has to move: the
@@ -1035,8 +1320,35 @@ impl FigureModel {
             .or_else(|| self.clips.iter().next().map(|(k, c)| (*k, c)))
     }
 
+    /// The movies of `kind` carried over from another library that a figure may choose now: none
+    /// with the setting off.
+    fn carried(&self, kind: ClipKind) -> &[Animation] {
+        if crate::figure_look::enabled() {
+            self.carried_movies(kind)
+        } else {
+            &[]
+        }
+    }
+
+    /// Those movies whatever the setting says: a body keeps the death it died when it is switched.
+    fn carried_movies(&self, kind: ClipKind) -> &[Animation] {
+        self.carried
+            .get()
+            .and_then(|movies| movies.get(&kind))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// How many variants of `kind` the library itself ships.
+    fn own_variants(&self, kind: ClipKind) -> usize {
+        if !self.clips.contains_key(&kind) {
+            return 0;
+        }
+        1 + self.variants.get(&kind).map_or(0, Vec::len)
+    }
+
     /// The variant `variant` of the movie `kind` ([`ClipKind::variants_for`]): 0 is
-    /// [`FigureModel::clip`]; a variant the library does not ship is variant 0.
+    /// [`FigureModel::clip`]; the carried movies follow the library's own; a variant that is
+    /// neither is variant 0.
     pub fn clip_variant(&self, kind: ClipKind, variant: u8) -> Option<(ClipKind, &Animation)> {
         if variant > 0 {
             if let Some(a) = self
@@ -1046,16 +1358,18 @@ impl FigureModel {
             {
                 return Some((kind, a));
             }
+            let carried = usize::from(variant).checked_sub(self.own_variants(kind));
+            if let Some(a) = carried.and_then(|n| self.carried_movies(kind).get(n)) {
+                return Some((kind, a));
+            }
         }
         self.clip(kind)
     }
 
-    /// How many variants of `kind` ship (1 for a movie of one, 0 when none ships).
+    /// How many variants of `kind` there are to choose from: the shipped ones (1 for a movie of one,
+    /// 0 when none ships), then the carried ones while the setting is on.
     pub fn variant_count(&self, kind: ClipKind) -> usize {
-        if !self.clips.contains_key(&kind) {
-            return 0;
-        }
-        1 + self.variants.get(&kind).map_or(0, Vec::len)
+        self.own_variants(kind) + self.carried(kind).len()
     }
 
     /// The length of the variant `variant` of `kind`, 0 when none ships.
@@ -1088,7 +1402,7 @@ impl FigureModel {
 
     /// The length of the clip of `kind` (`None` when it does not ship).
     pub fn clip_duration(&self, kind: ClipKind) -> Option<f32> {
-        self.clips.get(&kind).map(|a| a.duration)
+        self.clips.get(&self.asked(kind)).map(|a| a.duration)
     }
 
     /// [`FigureModel::pose`] mid-crossfade: the clip `to` at its time, mixed with the outgoing
@@ -1326,9 +1640,22 @@ impl FigureModel {
         // part's time wraps over its own clip length while the still parts keep their bind pose.
         let seconds = to.map_or(0.0, |(_, _, s)| s);
         let mut by_rig: Vec<Option<std::rc::Rc<Vec<Mat4>>>> = vec![None; self.parts.len()];
+        let scale = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
         self.parts
             .iter()
             .map(|part| {
+                // 0x007DADE0's negative-bone branch: the item is drawn in the caller's figure
+                // matrix with its translation Z raised 3.0 (world metres, not scaled by the
+                // record size), and with no reference scale. The pose applies the model scale
+                // and up-axis swap after these matrices, so the lift is 3.0 / scale in mesh Z.
+                if part.free {
+                    let lift = Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0 / scale));
+                    return Some(std::rc::Rc::new(vec![lift]));
+                }
                 part.skin.as_ref()?;
                 let own = part.clip.as_ref().map(|a| {
                     let t = if a.duration > 0.0 {
@@ -1384,6 +1711,7 @@ impl FigureModel {
                     .map(|p| crate::cloth::PartInput {
                         stem: &p.stem,
                         range: p.range.clone(),
+                        file: p.file.as_deref(),
                         skin: p.skin.as_deref(),
                         skeleton: &p.skeleton,
                     })
@@ -1485,8 +1813,10 @@ impl FigureModel {
 
     /// [`FigureModel::pose_blended_carry_rest`] for the GPU (ours, perf4-r40,
     /// [`crate::skinning`]): the bone palette, the parts' modes, the turn and the size instead of
-    /// the vertices. `None` with a corpse's rest transform (its grounding reads every posed
-    /// vertex; that pose is skinned on the CPU) or a model of more than 65535 parts.
+    /// the vertices. A slide, a lift, a lean and a size are laid on the palette. `None` for a rest
+    /// that rolls or grounds the body (the grounding reads every posed vertex; that pose is skinned
+    /// on the CPU), for one of a model with a part no bone moves, and for a model of more than
+    /// 65535 parts.
     pub fn skin_pose(
         &self,
         to: Option<(ClipKind, f32)>,
@@ -1514,10 +1844,14 @@ impl FigureModel {
         carry: Option<u8>,
         rest: RestPose,
     ) -> Option<SkinPose> {
-        if rest != RestPose::default() || self.parts.len() >= usize::from(u16::MAX) {
+        if rest.ground || rest.roll != 0.0 || self.parts.len() >= usize::from(u16::MAX) {
             return None;
         }
         let rigs = self.rig_matrices_variant(to, from);
+        let turn = (yaw - self.facing).sin_cos();
+        let scale = self.scale * (1.0 + rest.grow);
+        let moved = (rest.slide != [0.0; 2] || rest.lift != 0.0 || rest.slope != [0.0; 2])
+            .then(|| rest_in_mesh_space(rest, yaw, turn, scale));
         let mut palette: Vec<Mat4> = Vec::new();
         let mut placed: Vec<(*const Vec<Mat4>, u32)> = Vec::new();
         let mut parts = Vec::with_capacity(self.parts.len());
@@ -1549,14 +1883,22 @@ impl FigureModel {
             if carried {
                 entry.mode |= crate::skinning::PART_COLLAPSED;
             }
+            if entry.mode == 0 && moved.is_some() {
+                return None;
+            }
             parts.push(entry);
+        }
+        if let Some(moved) = moved {
+            for m in &mut palette {
+                *m = moved * *m;
+            }
         }
         Some(SkinPose {
             source: self.skin_source(),
             palette,
             parts,
-            turn: (yaw - self.facing).sin_cos(),
-            scale: self.scale,
+            turn,
+            scale,
             cloth: if crate::cloth::enabled() {
                 self.cloth_source()
             } else {
@@ -1577,11 +1919,26 @@ impl FigureModel {
         seconds: f32,
         lookups: &[BoneLookup<'_>],
     ) -> Vec<Option<[f32; 3]>> {
-        let Some(part) = self.parts.iter().find(|p| p.skeleton.bone_count() > 0) else {
+        self.bone_points_variant(kind.map(|k| (k, 0)), seconds, lookups)
+    }
+
+    /// [`FigureModel::bone_points`] in a chosen variant of the movie: a corpse's light hangs on the
+    /// death it died.
+    pub fn bone_points_variant(
+        &self,
+        movie: Option<(ClipKind, u8)>,
+        seconds: f32,
+        lookups: &[BoneLookup<'_>],
+    ) -> Vec<Option<[f32; 3]>> {
+        let Some(part) = self
+            .parts
+            .iter()
+            .find(|p| !p.free && p.skeleton.bone_count() > 0)
+        else {
             return vec![None; lookups.len()];
         };
-        let animation = kind
-            .and_then(|k| self.clip(k))
+        let animation = movie
+            .and_then(|(k, v)| self.clip_variant(k, v))
             .map(|(_, a)| a)
             .filter(|a| crate::anim::clip_fits(a.track_count(), part.skeleton.bone_count()));
         let bones = &part.skeleton.bones;
@@ -1615,6 +1972,83 @@ impl FigureModel {
             .collect()
     }
 
+    /// For each bind-pose vertex, the vertex's index in `self.mesh.vertices` and the name of the
+    /// bone that carries the most weight on it (the first bone of the skeleton on ties): for
+    /// tools that pick a foot the skeleton names no foot bone for (`examples/feet_review.rs`).
+    pub fn bind_vertex_bones(&self) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        for part in &self.parts {
+            let Some(skin) = part.skin.as_ref().filter(|_| part.clip.is_none()) else {
+                continue;
+            };
+            let bones = part.skeleton.bone_count();
+            for (k, sv) in skin.iter().enumerate() {
+                let vertex = part.range.start + k;
+                if vertex >= self.mesh.vertices.len() {
+                    continue;
+                }
+                let mut best: Option<(usize, f32)> = None;
+                for (b, w) in sv.bone.iter().zip(sv.weight) {
+                    let b = *b as usize;
+                    if w <= 0.0 || b >= bones {
+                        continue;
+                    }
+                    if best.is_none_or(|(_, bw)| w > bw) {
+                        best = Some((b, w));
+                    }
+                }
+                let Some((b, _)) = best else { continue };
+                if let Some(bone) = part.skeleton.bones.get(b) {
+                    out.push((vertex as u32, bone.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The indices into `self.mesh.vertices` of the bind-pose vertices skinned to any of
+    /// `lookups`' bones with at least `share` of their weight: the limb's own mesh as authored,
+    /// for tools that draw a foot alone with its texture (`examples/feet_review.rs`).
+    pub fn bind_limb_vertex_ids(&self, lookups: &[BoneLookup<'_>], share: f32) -> Vec<u32> {
+        let mut ids = Vec::new();
+        for part in &self.parts {
+            let Some(skin) = part.skin.as_ref().filter(|_| part.clip.is_none()) else {
+                continue;
+            };
+            let wanted: Vec<usize> = lookups
+                .iter()
+                .filter_map(|l| l.index_in(part.skeleton.bones.iter().map(|b| b.name.as_str())))
+                .collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            let bones = part.skeleton.bone_count().min(part.reference_inverse.len());
+            for (k, sv) in skin.iter().enumerate() {
+                let vertex = part.range.start + k;
+                if vertex >= self.mesh.vertices.len() {
+                    continue;
+                }
+                let total = sv.total_weight();
+                if !total.is_finite() || total <= 1e-6 {
+                    continue;
+                }
+                let on: f32 = sv
+                    .bone
+                    .iter()
+                    .zip(sv.weight)
+                    .filter(|(b, w)| {
+                        *w > 0.0 && (**b as usize) < bones && wanted.contains(&(**b as usize))
+                    })
+                    .map(|(_, w)| w)
+                    .sum();
+                if on / total >= share {
+                    ids.push(vertex as u32);
+                }
+            }
+        }
+        ids
+    }
+
     /// The equipment items the model wears as rigid meshes.
     pub fn held(&self) -> &[HeldItem] {
         &self.held
@@ -1631,32 +2065,70 @@ impl FigureModel {
         kind: Option<ClipKind>,
         seconds: f32,
     ) -> Vec<(u16, [f32; 3], [[f32; 3]; 3])> {
+        self.held_frames_variant(kind.map(|k| (k, 0)), seconds)
+    }
+
+    /// [`FigureModel::held_frames`] in a chosen variant of the movie.
+    pub fn held_frames_variant(
+        &self,
+        movie: Option<(ClipKind, u8)>,
+        seconds: f32,
+    ) -> Vec<(u16, [f32; 3], [[f32; 3]; 3])> {
         if self.held.is_empty() {
             return Vec::new();
         }
-        let Some(part) = self.parts.iter().find(|p| p.skeleton.bone_count() > 0) else {
-            return Vec::new();
+        let body = self
+            .parts
+            .iter()
+            .find(|p| !p.free && p.skeleton.bone_count() > 0);
+        let want_bones = body.is_some();
+        let animation = body
+            .zip(
+                movie
+                    .and_then(|(k, v)| self.clip_variant(k, v))
+                    .map(|(_, a)| a),
+            )
+            .filter(|(p, a)| crate::anim::clip_fits(a.track_count(), p.skeleton.bone_count()))
+            .map(|(_, a)| a);
+        let wanted: Vec<usize> = if want_bones {
+            self.held
+                .iter()
+                .filter_map(|h| match h.mount {
+                    HeldMount::Bone(b) => Some(b),
+                    HeldMount::Free => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
-        let animation = kind
-            .and_then(|k| self.clip(k))
-            .map(|(_, a)| a)
-            .filter(|a| crate::anim::clip_fits(a.track_count(), part.skeleton.bone_count()));
-        let wanted = self.held.iter().map(|h| h.bone);
-        let world = match animation {
-            Some(a) => part.skeleton.world_of_bones(wanted, |b| {
-                a.tracks
-                    .get(b)
-                    .map_or_else(|| part.skeleton.reference_local(b), |t| t.sample(seconds))
-            }),
-            None => part
-                .skeleton
-                .world_of_bones(wanted, |b| part.skeleton.reference_local(b)),
+        let world = match (body, animation) {
+            (Some(part), Some(a)) => {
+                Some(part.skeleton.world_of_bones(wanted.iter().copied(), |b| {
+                    a.tracks
+                        .get(b)
+                        .map_or_else(|| part.skeleton.reference_local(b), |t| t.sample(seconds))
+                }))
+            }
+            (Some(part), None) => Some(
+                part.skeleton
+                    .world_of_bones(wanted.iter().copied(), |b| part.skeleton.reference_local(b)),
+            ),
+            (None, _) => None,
         };
         self.held
             .iter()
             .filter_map(|h| {
-                let m = (*world.get(h.bone)?)?.0;
                 let s = self.scale;
+                let HeldMount::Bone(bone) = h.mount else {
+                    // The negative-bone frame: the figure's own frame plus 3.0 m up, in the
+                    // already-scaled mesh space the caller expects (z up, not turned).
+                    return Some((
+                        h.item,
+                        [0.0, 0.0, 3.0],
+                        [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]],
+                    ));
+                };
+                let m = (*world.as_ref()?.get(bone)?)?.0;
                 let k = s * h.scale;
                 // Column-major: column c, row r is m[c][r]; a frame row r is (m[0][r], m[1][r],
                 // m[2][r]).
@@ -1691,6 +2163,31 @@ impl FigureModel {
             let span = b.x.max(b.y) - a.x.min(a.y);
             (2.0 * span * span + (b.z - a.z) * (b.z - a.z)).sqrt()
         })
+    }
+
+    /// A skin box's pick box (RENDER-06-D21, 0x008B36D0): each axis doubled about its pair's
+    /// centre (`(v - centre) * 2 + centre`), then the x and y footprint squared - both minima
+    /// the smaller, both maxima the larger. The figure ray test's broad phase reads this box
+    /// (0x008AC690, inline the same doubling); the plain squared box is [`Self::size`]'s.
+    pub fn pick_box(lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+        let doubled = |v: f32, a: f32, b: f32| {
+            let centre = (a + b) * 0.5;
+            (v - centre) * 2.0 + centre
+        };
+        let (lo, hi) = (
+            Vec3::new(
+                doubled(lo.x, lo.x, hi.x),
+                doubled(lo.y, lo.y, hi.y),
+                doubled(lo.z, lo.z, hi.z),
+            ),
+            Vec3::new(
+                doubled(hi.x, lo.x, hi.x),
+                doubled(hi.y, lo.y, hi.y),
+                doubled(hi.z, lo.z, hi.z),
+            ),
+        );
+        let (min_x, max_x) = (lo.x.min(lo.y), hi.x.max(hi.y));
+        (Vec3::new(min_x, min_x, lo.z), Vec3::new(max_x, max_x, hi.z))
     }
 
     /// The bind mesh's box ([`Mesh::bounds`]), measured on the first call.
@@ -1766,11 +2263,12 @@ fn object_skeleton(art: &Art, stem: &str) -> Option<(Skeleton, Vec<SkinVertex>)>
 /// and lift the lowest point onto the ground (FIG-JOB-14). Rotating a lying body about that axis
 /// through its feet tips it onto its side without moving it off its cell.
 fn apply_rest(vertices: &mut [Vertex], yaw: f32, rest: RestPose) {
-    if rest.roll == 0.0 && rest.slide == [0.0, 0.0] && !rest.ground && rest.lift == 0.0 {
+    if rest == RestPose::default() {
         return;
     }
+    let laid = RestPose { lift: 0.0, ..rest };
     for v in vertices.iter_mut() {
-        v.position = rest_point(v.position, yaw, rest);
+        v.position = rest_point(v.position, yaw, laid);
         v.normal = rest_direction(v.normal, yaw, rest);
     }
     if rest.ground {
@@ -1796,12 +2294,56 @@ fn apply_rest(vertices: &mut [Vertex], yaw: f32, rest: RestPose) {
 /// slide. The effect anchors (a corpse's loot shimmer) use it so a bone lands on the body the
 /// scene actually draws (FIG-JOB-14).
 pub fn rest_point(p: [f32; 3], yaw: f32, rest: RestPose) -> [f32; 3] {
-    let d = rest_direction(p, yaw, rest);
+    let d = rest_direction(p, yaw, rest).map(|c| c * (1.0 + rest.grow));
     [d[0] + rest.slide[0], d[1] + rest.lift, d[2] + rest.slide[1]]
 }
 
-/// The rotation part of the rest transform (no slide), for a point or a direction.
+/// The slide, lift and lean of `rest` as a matrix in mesh space, to lay on a bone palette whose
+/// pose is then turned by `turn` (its sine and cosine), swapped to y up and scaled by `scale`: the
+/// same points as [`rest_point`] on the turned mesh.
+fn rest_in_mesh_space(rest: RestPose, yaw: f32, turn: (f32, f32), scale: f32) -> Mat4 {
+    let (sin, cos) = turn;
+    let there = |a: [f32; 3]| [a[0] * cos - a[1] * sin, a[2], a[0] * sin + a[1] * cos];
+    let back = |b: [f32; 3]| [b[0] * cos + b[2] * sin, b[2] * cos - b[0] * sin, b[1]];
+    let column = |a: [f32; 3]| {
+        let [x, y, z] = back(rest_direction(there(a), yaw, rest));
+        [x, y, z, 0.0]
+    };
+    let [x, y, z] = back([rest.slide[0], rest.lift, rest.slide[1]]).map(|c| c / scale.max(1e-6));
+    Mat4([
+        column([1.0, 0.0, 0.0]),
+        column([0.0, 1.0, 0.0]),
+        column([0.0, 0.0, 1.0]),
+        [x, y, z, 1.0],
+    ])
+}
+
+/// The rotation part of the rest transform (no slide), for a point or a direction: the roll, then
+/// the lean.
 fn rest_direction(p: [f32; 3], yaw: f32, rest: RestPose) -> [f32; 3] {
+    leaned(rolled(p, yaw, rest), rest.slope)
+}
+
+/// `p` turned by the shortest way that takes the vertical to the ground's normal.
+fn leaned(p: [f32; 3], slope: [f32; 2]) -> [f32; 3] {
+    if slope == [0.0; 2] {
+        return p;
+    }
+    let up = 1.0 / (1.0 + slope[0] * slope[0] + slope[1] * slope[1]).sqrt();
+    // The normal is (-slope x, 1, -slope z) * up; the axis y x n = (nz, 0, -nx), its length the
+    // turn's sine and `up` its cosine.
+    let (ax, az) = (-slope[1] * up, slope[0] * up);
+    let [x, y, z] = p;
+    let along = (ax * x + az * z) / (1.0 + up);
+    [
+        x * up - az * y + ax * along,
+        y * up + az * x - ax * z,
+        z * up + ax * y + az * along,
+    ]
+}
+
+/// `p` rolled about the body's long axis.
+fn rolled(p: [f32; 3], yaw: f32, rest: RestPose) -> [f32; 3] {
     if rest.roll == 0.0 {
         return p;
     }
@@ -1830,6 +2372,15 @@ fn rest_direction(p: [f32; 3], yaw: f32, rest: RestPose) -> [f32; 3] {
 mod tests {
     use super::*;
     use crate::scene::Mesh;
+
+    #[test]
+    fn the_pick_box_doubles_each_axis_and_squares_the_footprint() {
+        // RENDER-06-D21 (0x008B36D0): box x 0..2, y 0..1, z 0..3 doubles to x -1..3, y -0.5..1.5,
+        // z -1.5..4.5, then the footprint squares over both spans: x and y both -1..3.
+        let (lo, hi) = FigureModel::pick_box(Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 3.0));
+        assert_eq!(lo, Vec3::new(-1.0, -1.0, -1.5));
+        assert_eq!(hi, Vec3::new(3.0, 3.0, 4.5));
+    }
 
     fn vertex(x: f32, y: f32, z: f32) -> Vertex {
         Vertex {
@@ -1867,6 +2418,9 @@ mod tests {
             carry_parts: Vec::new(),
             clips: std::collections::BTreeMap::new(),
             variants: std::collections::BTreeMap::new(),
+            carried: Default::default(),
+            library: None,
+            grip: Grip::default(),
             animset: "figure_human".to_string(),
             scale: 1.0,
             facing: MESH_FORWARD_YAW,
@@ -1877,6 +2431,76 @@ mod tests {
             additional_skins: false,
             held: Vec::new(),
         }
+    }
+
+    fn free_item_body() -> FigureModel {
+        let mut model = body();
+        model.mesh.vertices = vec![vertex(0.0, 0.0, 0.0), vertex(1.0, 0.0, 0.0)];
+        let skeleton = Skeleton {
+            bones: vec![crate::scene::SkeletonBone {
+                index: 0,
+                name: "free".to_string(),
+                id: Some(0),
+                parent: None,
+                reference_position: Vec3::ZERO,
+                reference_rotation: crate::math::Quat::IDENTITY,
+            }],
+        };
+        let skin = vec![
+            SkinVertex {
+                bone: [0, 0, 0, 0],
+                weight: [1.0, 0.0, 0.0, 0.0],
+            };
+            2
+        ];
+        model.parts = vec![Part {
+            stem: "equipment_weapon_orc_dagger".to_string(),
+            file: None,
+            range: 0..2,
+            skin: Some(skin),
+            skeleton,
+            reference_inverse: vec![Mat4::IDENTITY],
+            free: true,
+            rig: 0,
+            clip: None,
+            normal_from: None,
+        }];
+        model.held = vec![HeldItem {
+            item: 1128,
+            mount: HeldMount::Free,
+            scale: 1.0,
+        }];
+        model
+    }
+
+    /// PICTURE-SMALL / 0x007DADE0: a rigid item whose slot bone index is negative (the body
+    /// lacks the bone) takes the caller's figure frame with its translation raised 3.0 in Z,
+    /// unscaled by the body/item reference ratio; the record scale still applies to the mesh.
+    #[test]
+    fn a_rigid_item_with_no_bone_is_drawn_at_the_figure_frame_raised_three_metres() {
+        let model = free_item_body();
+        let posed = model.pose(None, 0.0, MESH_FORWARD_YAW);
+        assert_eq!(posed[0].position, [0.0, 3.0, 0.0]);
+        assert_eq!(posed[1].position, [1.0, 3.0, 0.0]);
+        let frames = model.held_frames(None, 0.0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, 1128);
+        assert_eq!(frames[0].1, [0.0, 0.0, 3.0]);
+        assert_eq!(
+            frames[0].2,
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
+
+        let scaled = free_item_body().with_scale(0.5);
+        let posed = scaled.pose(None, 0.0, MESH_FORWARD_YAW);
+        assert_eq!(posed[0].position, [0.0, 3.0, 0.0]);
+        assert_eq!(posed[1].position, [0.5, 3.0, 0.0]);
+        let frames = scaled.held_frames(None, 0.0);
+        assert_eq!(frames[0].1, [0.0, 0.0, 3.0]);
+        assert_eq!(
+            frames[0].2,
+            [[0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.5]]
+        );
     }
 
     fn low(vertices: &[Vertex]) -> f32 {
@@ -1893,6 +2517,27 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
+    /// The body's death is chosen once; the setting is off in a test process, so this is a body
+    /// that died with it on.
+    #[test]
+    fn a_body_keeps_its_carried_death_with_the_setting_off() {
+        let movie = |duration| Animation {
+            tracks: Default::default(),
+            duration,
+        };
+        let mut model = body();
+        model.clips.insert(ClipKind::Die, movie(2.0));
+        assert_eq!(
+            model.variant_duration(ClipKind::Die, 1),
+            2.0,
+            "none is made"
+        );
+        let made = BTreeMap::from([(ClipKind::Die, vec![movie(3.0)])]);
+        assert!(model.carried.set(made).is_ok());
+        assert_eq!(model.variant_duration(ClipKind::Die, 1), 3.0);
+        assert_eq!(model.variant_count(ClipKind::Die), 1, "none to choose");
+    }
+
     #[test]
     fn a_rest_pose_grounds_the_lowest_vertex_and_slides_in_renderer_space() {
         let model = body();
@@ -1902,7 +2547,7 @@ mod tests {
             roll: 30f32.to_radians(),
             slide: [0.05, -0.02],
             ground: true,
-            lift: 0.0,
+            ..RestPose::default()
         };
         let posed = model.pose_blended_carry_rest(None, None, 0.0, None, rest);
         assert!(
@@ -1933,6 +2578,55 @@ mod tests {
     }
 
     #[test]
+    fn a_body_on_a_slope_lies_along_it_and_keeps_its_shape() {
+        // Ground rising 0.5 m per metre of x and falling 0.2 per metre of z: a point flat on the
+        // level lands on the plane, the vertical on its normal, and no length changes.
+        let slope = [0.5, -0.2];
+        let len = |p: [f32; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        for p in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 0.0, -0.8]] {
+            let q = leaned(p, slope);
+            assert!(
+                (q[1] - (slope[0] * q[0] + slope[1] * q[2])).abs() < 1e-5,
+                "{q:?}"
+            );
+            assert!((len(q) - 1.0).abs() < 1e-5);
+        }
+        let up = leaned([0.0, 1.0, 0.0], slope);
+        assert!((up[0] / up[1] + 0.5).abs() < 1e-5 && (up[2] / up[1] - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_rest_on_the_palette_is_the_rest_on_the_vertices() {
+        // A mesh-space point through the palette's matrix, then the turn, the swap and the size,
+        // against the same point turned first and laid down after.
+        let rest = RestPose {
+            slide: [0.7, -0.3],
+            lift: -0.15,
+            slope: [0.3, 0.1],
+            grow: 0.03,
+            ..RestPose::default()
+        };
+        let (yaw, base) = (0.8f32, 1.1f32);
+        let turn = (yaw - MESH_FORWARD_YAW).sin_cos();
+        let grown = base * (1.0 + rest.grow);
+        let turned = |p: Vec3, size: f32| {
+            [
+                (p.x * turn.1 - p.y * turn.0) * size,
+                p.z * size,
+                (p.x * turn.0 + p.y * turn.1) * size,
+            ]
+        };
+        let m = rest_in_mesh_space(rest, yaw, turn, grown);
+        for p in [Vec3::new(0.2, -0.4, 1.6), Vec3::new(-1.0, 0.3, 0.0)] {
+            let gpu = turned(m.transform_point(p), grown);
+            let cpu = rest_point(turned(p, base), yaw, rest);
+            for (a, b) in gpu.iter().zip(cpu) {
+                assert!((a - b).abs() < 1e-5, "{gpu:?} {cpu:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_roll_axis_is_the_drawn_bearing() {
         let model = body();
         // Facing +z (yaw = 90 degrees): the body tips about the z axis, so it falls sideways in
@@ -1942,7 +2636,7 @@ mod tests {
             roll: 30f32.to_radians(),
             slide: [0.0, 0.0],
             ground: false,
-            lift: 0.0,
+            ..RestPose::default()
         };
         let posed = model.pose_blended_carry_rest(None, None, yaw, None, rest);
         // The head (plain y = 1, renderer) moved; the feet stayed. No point went lower than the

@@ -1,0 +1,36 @@
+# load_then_build: a building placed after a load has its textures (PERF-01-SCENE-47). The load takes
+# the running renderer's textures over; a file the new building brings once more was skipped as
+# already there, and the building stood black (owner release check 12-30).
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+wait_until cutscene == true within 120s
+setup select_hero
+key space
+wait_until cutscene == false within 240s
+wait 1s
+setup peace
+setup reveal all
+key f7
+wait 5f
+key f9
+wait 2f
+click rts Confirm(OK)
+wait_until phase == InGame within 600s
+wait 2s
+setup reveal all
+setup hero_at 66 268
+setup building 13 72 262 complete
+wait 1s
+pan_to cell 72 262
+wait 2s
+capture tower
+setup hero_at 190 297
+setup building 4 200 288 complete
+setup building 1 180 290 complete
+wait 1s
+pan_to cell 196 288
+wait 2s
+capture greyfell

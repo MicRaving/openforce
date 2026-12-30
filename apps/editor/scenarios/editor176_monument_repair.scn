@@ -1,0 +1,86 @@
+# apps/editor/scenarios/editor176_monument_repair.scn - FACTION-01-6's repair, clicked in the dock.
+#
+# The fixture mod is built at run time from the install and the corpus (never committed: its Lua
+# rows, its data rows and its texts are the game's) by the generator
+#
+#   cargo test -p editor --bin editor generate_legacy_faction_fixture -- --ignored --nocapture
+#
+# which writes target/editor176/legacy-faction/undead (the committed Undead example mod with its
+# monument moved back to the shipped object-library row 0x400 - the water reed's row - the way
+# the old editor's first mod range left it: the mod's own sql_object.lua carries the monument's
+# meshes at [1024] and nothing at 0x1000) and target/editor176/legacy-faction/reed/reeds.map (a
+# shipped map's copy that places the reed's kind, outside the mod). The Faction rule names the
+# overwritten row (the dock's row, one Source::Faction finding), the scenario presses that row's
+# Fix, the confirmation's Move, and the maps, the mod's sql_object.lua and the data move
+# together (the reed map, which the repair does not write, stays open throughout: a map that is
+# not the repair's to write does not stand in the way - a map of the mod that is open refuses,
+# unit-tested in faction::repair::tests). The Map tab's object library is the install's scripts
+# with the project mod's own sql_object.lua rows over them (the game's mount rule, docs/MODS.md
+# 3a), so the reed map draws the reed's cell as the monument before the repair; after the repair
+# the library is read again off the UI thread (the repair starts that job) and the scene is built
+# with it, so the same map draws the reed as the reed again - without the project being reopened.
+#
+# The window run keeps to the repair itself: the reopen after the repair (the library's rows
+# from disk) is the slow part - ten minutes of rebuild - and the written files are already
+# proved byte for byte by faction::repair::tests::the_monument_moves_off_the_library_row_in_
+# one_operation (the sql_object.lua keys, the data rows, the map's kinds, and a reopened
+# project whose rule passes), so the scenario ends at the repaired captures and probes.
+#
+# Run: cargo xtask editor-scenarios --only editor176_monument_repair --profile dev --no-golden
+# Reference: golden/editor176_monument_repair/ (PENDING until somebody has looked at the captures).
+
+set window 1280 800
+set timeout 600s
+
+open:target/editor176/legacy-faction/undead/undead.sfedit
+confirm
+wait 30s
+faction:race=7
+wait 3s
+
+# The dock's row, with the Fix button on it (the capture shows the legacy kind's finding).
+dock:problems
+wait 2s
+capture monument_repair_row
+probe problems.fix
+
+# The monument drawn on the mod's own map: through the overwritten [1024] (before the repair).
+# (An `expect` line re-probes and checks its own print, so the meshes are named by the expects
+# alone; a `probe` line of the same key before one would shift the pairing.)
+map:target/editor176/legacy-faction/undead/maps/legacy_monument.map
+wait 8s
+place:select:246,422
+place:focus:246,422
+zoom:0.2
+wait 2s
+capture monument_map_before
+expect place.meshes contains monument
+
+# A shipped map's reed: the mod's file shadows the shipped row, so the reed draws as the
+# monument (the bug, on a map that is not the mod's own).
+map:target/editor176/legacy-faction/reed/reeds.map
+wait 8s
+place:select:246,422
+place:focus:246,422
+zoom:0.2
+wait 2s
+capture reed_before
+expect place.meshes contains monument
+
+# The Fix: the confirmation names the move (the monument of race 7), the maps, and that Undo
+# does not cover it.
+problems:fix=faction,0
+wait 2s
+capture monument_repair_confirm
+confirm
+
+# The library the Map tab draws from is read again off the UI thread (the repair's job: the
+# install's art opens on its own thread, then the mod's rows go over it), and the scene is
+# built with it: the same map, same cell, draws the reed again.
+wait 60s
+capture reed_repaired
+expect place.meshes contains reed
+
+# The rule passes on the repaired document, and the race row names a free 0x1000.. kind.
+expect problems.faction == 0
+expect faction.monument-kind == 0x1000

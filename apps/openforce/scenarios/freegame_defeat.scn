@@ -39,13 +39,18 @@ wait_until phase == InGame within 300s
 wait 2s
 
 # The human's side at the start is the avatar alone, and the free game's bind point is the hero
-# block's (no 0x301 stone of its own), so its death is the defeat. Coop_02_light's human seat is
-# (145, 384) (the run prints bind.last (146, 385) - the stone-free start's own cell).
+# block's (no 0x301 stone of its own). The start placement hands the free bindstone on the start
+# point to the player (0x00628320 -> 0xFF0, CAMPAIGN-01-16b), so the avatar's death alone is no
+# defeat (`0x0096780E`, FREEGAME-01-07): the scenario gives the stone up first, as the release
+# button does (`0xFCA`, UI-01-118), leaving the seat's start bound with no stone. Coop_02_light's
+# human seat is (145, 384) (the run prints bind.last (146, 385) - the stone-free start's own cell).
 expect map.free_game == true
 expect map.outcome == null
 expect bind.count >= 1
 print bind.last
+print bindstone.list
 print hero.cell
+setup release 2304 for 1
 setup one_hit hero
 setup spawn 161 145 384 0 3
 wait_until map.outcome == lost within 60s

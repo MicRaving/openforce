@@ -16,6 +16,7 @@
 
 pub mod export;
 pub mod install;
+pub mod publish;
 pub mod steps;
 pub mod unpack;
 pub mod validate;

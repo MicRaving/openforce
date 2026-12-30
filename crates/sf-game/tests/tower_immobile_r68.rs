@@ -182,6 +182,14 @@ fn a_forced_order_damages_an_own_and_an_allied_building() {
     // The player's goblin beside its own tower: a race hostile to the tower's, owned by the
     // player. Unforced, the order is refused (the deviation).
     let goblin = spawn_near(&mut world, GOBLIN, offset(TOWER_AT, -3, 3), PLAYER).unwrap();
+    // A second goblin, forced onto the ally's building by the player's own figure. The ally
+    // building takes the goblin's race so the unforced order is refused by the race relation
+    // (the engine's 0x006DA2C0: a team-mate's building of a hostile race is a plain target,
+    // MP-02-02; this test's guard is the forced byte on a friendly-race ally building).
+    let goblin_race = world.figure(goblin).unwrap().race;
+    if let Some(rec) = world.rts.records.get_mut(&ally) {
+        rec.race = goblin_race;
+    }
     assert!(
         !world.order_attack_building(goblin, own),
         "an unforced order on an own building stays refused"
@@ -382,7 +390,9 @@ fn the_tower_shooter_never_moves_in_a_busy_battle() {
         }
         world.step(&mut GridPlanner);
         let f = world.figure(crew).expect("the shooter stays in the world");
-        if f.job.id.0 == 103 && last_job != 103 {
+        // One shot is one entry into the cast (43); the direct in-band path can run PreCast
+        // (103) into it within the same pass, so 103 is not always seen at a tick's end.
+        if f.job.id.0 == 43 && last_job != 43 {
             shots += 1;
         }
         last_job = f.job.id.0;

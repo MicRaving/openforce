@@ -332,7 +332,7 @@ fn worker(art: &Art, race: u8) -> Option<FigureModel> {
         ..Figure::default()
     };
     f.job.task = 3;
-    sf_game::rts::workers::dress_worker(&mut f, race, true);
+    sf_game::rts::workers::dress_worker(&mut f, sf_game::rts::workers::worker_body(race), true);
     let recipe = art.dress(&f, HeroLook::default())?;
     FigureModel::load(art, &recipe).ok()
 }

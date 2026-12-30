@@ -37,6 +37,7 @@ now** when that is off, and any setup stages the release changed.
 | install | records where the game and the converted folder are (the settings file) |
 | textures | converts the textures to BC7/KTX2 and, with an upscale factor, builds sharper HD versions (`--upscale 2` is the default; `4`, `8`, `4/2`, `8/2` or `--no-upscale`) |
 | HD models | subdivides the figure and object meshes into smoother HD models (`--no-models` to skip) |
+| faces | converts the speech tracks and fits the speaking faces onto the HD models, then inserts the speakers |
 | audio | converts sounds and music to Ogg Opus at the highest quality setting (`--no-audio`) |
 | videos | converts the cutscenes to H.264 + Opus, with the black bars cropped (`--no-videos`) |
 
@@ -99,6 +100,7 @@ marked "next start" only takes effect when the game starts again.
 | General volume | `Sound.VolumeMaster` | 0 … 100 (100*; 0 is off) |
 | Music, effects, ambient, speech volume | `Sound.VolumeMusic`, `Sound.VolumeSFX`, `Sound.VolumeEnv`, `Sound.VolumeSpeech` | 0 … 100 (100*) |
 | Speaker type | `Sound.SpeakerType` | 2 speakers / headphones* / surround / 4 speakers |
+| Varied sounds | `Sound.Variety` | off / on* (steps by ground, layered collapses and fires, more animal cries, slight pitch changes of blows and work; flock calls when the birds are on) |
 
 The text language changes every text at once, in a running game too. Russian and Polish draw with
 their own font sheets (`font_fonttable_ru_*`, `_pl_*`); without them the entries are greyed
@@ -133,7 +135,10 @@ cutscene timing always follows the install's recordings, so every language plays
 | HDR output | `Graphic.Hdr` | off / on* (on = HDR wherever the display offers it; next start) |
 | Classic water | `Graphic.ClassicWater` | off* / on (the original's water) |
 | Classic sky | `Graphic.ClassicSky` | off* / on (the original's sky and weather) |
-| Building destruction | `Graphic.BuildingCollapse` | off = the original's building sinks / on* = it breaks into pieces |
+| Dynamic buildings | `Graphic.BuildingCollapse` | on* = buildings are put together part by part while they are built and break into debris when they fall / off = they rise from the ground and sink into it, as in the original |
+| Birds in the sky (restored) | `Graphic.Birds` | off* / on (restored content: the original's cut bird flies in flocks over the map; drawing only, applied at once) |
+| Traces on the ground | `Graphic.GroundTraces` | off* / on (footprints in snow, sand and mud, scorch marks of fire, blood; drawing only, applied at once) |
+| More varied figures | `Graphic.FigureVariety` | off* / on (figures of one kind differ a little in size, monsters and creatures also in shade and wear; many units have a second way to fall, trolls gesture when they talk; drawing only, applied at once) |
 
 HDR adds no bloom by itself: the picture keeps the original's look with brighter highlights (the
 "Next start" rows read their new value when the game starts again). The high texture and model
@@ -152,6 +157,7 @@ shipped look (the **Expert...** button in the column's first place opens the lig
 | Bloom | `Graphic.Bloom` | off* / on (only the light well above white glows: fires, spells, highlights) — next start |
 | Foliage backlight | `Graphic.FoliageBacklight` | off* / on (the crowns glow from within when the sun stands behind them) |
 | Snow detail on objects | `Graphic.ObjectSnowDetail` | off* / on (a detailed snow cover on the still objects: a ragged edge, the stone showing through) |
+| Surface relief | `Graphic.NormalMaps` | off* / low / medium / high (relief the generated normal maps give the ground, buildings, worn equipment and rocks; the maps must be in the HD tier, and a change lands on the next map) |
 
 The optional bloom is a separate, cautious glow that only shows on light well above white; the
 ambient occlusion adds a thin contact darkening where an object meets the ground, in a
@@ -187,6 +193,8 @@ at night. The wind-blown leaves-and-dust setting that stood in this column is go
 | Units answer attack orders | `Game.AttackVoices` | off* / on |
 | Friendly auras on allies | `Game.AlliedAuras` | off* / on (changes the rules; a save keeps the value it was made with) |
 | Spread large group orders over ticks | `Game.OrderStagger` | off* / on (a big order's figures plan over several ticks; off is the original's rule) |
+| Formations fight on the way | `Game.FormationFight` | off* / on (a group attack-move that keeps its formation lets members fight what they meet on the way and return to their slots; off is the original's rule that breaks the formation) |
+| Extra hints | `Game.ExtraHints` | on* / off (OpenForce's own information lines in tooltips, the quest page and the travel window: next worker time, where a gatherer carries its load, on which map a quest's next step continues; display only) |
 
 The avatar's auto-attack row starts at **off**, as the original's avatar behaves: it stands when
 shot from beyond its reach and still hits back at an enemy that comes into its own reach (the
@@ -216,6 +224,21 @@ order's tick. The later figures plan from where they stand on their own tick, so
 differ from the original's; a multiplayer game uses the host's value. The setting rides in the
 world and the save, so a save taken while figures waited finishes their plans after the load.
 
+`Game.FormationFight` is off, because the original's walking formation does not fight and any
+attack-move breaks it figure by figure. On, an attack-move that is one whole formation (the command
+tool or Ctrl + right click) keeps the formation: a member that sees an enemy fights it, the leader
+waits while a member fights or is more than three cells from its slot, and the member walks back to
+its slot when the fight ends. A plain walk still ends a fighting march, patrol and other
+attack-moves behave as before, and a network game uses the host's value. The setting is part of
+the world and the save.
+
+`Game.ExtraHints` is on and only adds lines of information; it changes no rule and no simulation.
+It can be switched off in a running game. The lines are: how long the next worker takes and why
+the wait grows, how many steps an own gatherer's load is carried, and on which maps the next step
+of an open quest continues (in the quest page and on the matching bind points in the travel
+window). Nothing is guessed: a quest line appears only when at most three maps answer and all of
+them are known.
+
 ### Controls
 
 The Controls tab lists every game action with its mouse and keyboard bindings; click a binding and
@@ -225,7 +248,11 @@ press the new key. The file stores them as text, one line per action you changed
 Keys.Quicksave = "F7"
 ```
 
-The binding names and their defaults are the tab's list.
+The binding names and their defaults are the tab's list. A few defaults worth knowing: **B** opens
+the build menu, and **Numpad -** / **Numpad +** / **Numpad \*** choose the game speed - 0.5x, 0.75x,
+1x, 1.5x, 2x or 3x - in a single-player game (a network game refuses them with a notice, and every
+new game starts at 1x; a note under the top bar shows a speed other than 1x). **Dissolve formation**
+has no default key. All of these can be rebound on the tab.
 
 ### Mods
 
@@ -249,7 +276,7 @@ table, so it names every key the dialog writes, its default and whether it acts 
 
 <!-- options-table:begin (generated; do not edit) -->
 
-All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods tab also lists the rows each loaded mod offers.
+All 61 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods tab also lists the rows each loaded mod offers.
 
 | page | row | key | control | default | acts |
 |---|---|---|---|---|---|
@@ -268,6 +295,7 @@ All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | General | 12 | `Sound.VolumeEnv` | slider 0..100 | 100 | at once |
 | General | 13 | `Sound.VolumeSpeech` | slider 0..100 | 100 | at once |
 | General | 14 | `Sound.SpeakerType` | choice (Speakers) | 1 | at once |
+| General | 15 | `Sound.Variety` | checkbox | 1 | at once |
 | Graphics | 0 | `Graphic.ScreenResolution` | choice (Resolution) | 0 | at once |
 | Graphics | 1 | `Graphic.WindowMode` | choice (WindowMode) | 1 | at once |
 | Graphics | 2 | `Graphic.VSync` | off / on | 1 | at once |
@@ -284,6 +312,7 @@ All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Graphics | 13 | `Graphic.ClassicWater` | checkbox | 0 | at once |
 | Graphics | 14 | `Graphic.ClassicSky` | checkbox | 0 | at once |
 | Graphics | 15 | `Graphic.BuildingCollapse` | checkbox | 1 | at once |
+| Graphics | 16 | `Graphic.ExpertPage` | Kind::Page(crate::options_expert::MODE as u8) | 0 | at once |
 | Graphics | 17 | `Graphic.PostAA` | choice (PostAa) | 0 | at once |
 | Graphics | 18 | `Graphic.Sharpness` | choice (Sharpness) | 0 | at once |
 | Graphics | 19 | `Graphic.Ao` | checkbox | 0 | at once |
@@ -291,6 +320,9 @@ All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Graphics | 21 | `Graphic.FoliageBacklight` | checkbox | 0 | at once |
 | Graphics | 22 | `Graphic.ObjectSnowDetail` | checkbox | 0 | at once |
 | Graphics | 23 | `Graphic.NormalMaps` | choice (NormalMaps) | 0 | at once |
+| Graphics | 24 | `Graphic.Birds` | checkbox | 0 | at once |
+| Graphics | 25 | `Graphic.GroundTraces` | checkbox | 0 | at once |
+| Graphics | 26 | `Graphic.FigureVariety` | checkbox | 0 | at once |
 | Game | 0 | `UserInterface.GameMode` | choice (Difficulty) | 0 | at once |
 | Game | 1 | `Game.AiKnowledge` | choice (AiKnowledge) | 0 | next start |
 | Game | 2 | `Game.AvatarAutoAttack` | choice (AutoAttack) | 0 | at once |
@@ -306,6 +338,8 @@ All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Game | 12 | `Game.ScoutVoices` | off / on | 0 | at once |
 | Game | 13 | `Game.AttackVoices` | off / on | 0 | at once |
 | Game | 14 | `Game.AlliedAuras` | checkbox | 0 | at once |
+| Game | 15 | `Game.FormationFight` | checkbox | 0 | at once |
+| Game | 16 | `Game.ExtraHints` | checkbox | 1 | at once |
 | Mods | 0 | `Graphic.Ragdolls` | off / on | 0 | at once |
 
 <!-- options-table:end -->
@@ -329,6 +363,14 @@ install** keeps them beside the game instead: create a folder named `saves` next
 A save records which mods it was played with. Loading it under another mod set shows a warning;
 the load still goes ahead.
 
+**Older saves.** Saves from 0.2.5 and earlier load in 0.3.0. A base stored by an older save (one
+from 0.2.5 or earlier) still stands for one more visit to its map and is removed the next time
+you leave that map; after that the map's original base is back. An older save's empty chests clear
+their loot mark when loaded, and an active bind point from a save older than this version falls
+back to the last entry of its list. Other differences of older saves are filled with their
+neutral value (for example Formations fight on the way is off). Maps saved by the original game
+still load and resume running spells, effects, fallen buildings, selection and groups.
+
 ## 6. Mods
 
 A mod is a folder, or a packed `.ofpak` file, that overrides game data, scripts, textures, models,
@@ -350,6 +392,15 @@ Without `mods.json` you get the plain game. At startup the game prints the mods 
 combined hash. Mods are made with the editor (`openforce-editor`), which can also install a
 packaged mod for you. [`MODS.md`](MODS.md) has the full rules.
 To make a mod, read the [editor guide](EDITOR-GUIDE.md).
+
+**A mod you unpack yourself works too.** Unpack a download into its own folder under `mods\` -
+Resurrection's `SpellForce Resurrection 3.0\` folder inside `mods\resurrection\` is fine, the
+wrapper folder is looked through. The game finds it without an `sfmod.json`, gives it a "not
+converted" badge and lists it where it belongs: an overhaul (a new `GameData.cff` or campaign maps)
+on Custom Campaigns, a map pack in the map lists, anything else (textures, scripts, sounds) as a
+mod that loads switched on. It uses its original files; convert it in the setup (**Convert** on
+its row) for HD textures and faster loading. One mod in several versions stays one entry: a
+converted package wins over the unpacked folder, then the higher version.
 
 ### The Mods page
 
@@ -381,8 +432,10 @@ list every reason. *compatible*: everything in it is something OpenForce loads. 
 works (for example files OpenForce cannot read are ignored, or script conditions OpenForce does not
 implement yet). *incompatible*: it cannot work here (native code, a `GameData.cff` OpenForce cannot
 read, screens built with the original's Lua UI). *not needed*: OpenForce already has what the mod
-adds - for the Workshop item "Time Control Keys" the game speed: press **Ctrl+Insert** in a game for
-the developer menu and change **Game speed** (0.25x to 8x). Ticking an incompatible mod asks first.
+adds - for the Workshop item "Time Control Keys" the game speed: the game has its own speed keys
+(**Numpad - / + / \***, 0.5x to 3x in a single-player game; see Controls), and pressing
+**Ctrl+Insert** in a game opens the developer menu with a separate game-speed factor (0.25x to 8x)
+on top. Ticking an incompatible mod asks first.
 An **overhaul** (it replaces `GameData.cff` and/or the original campaign maps, such as
 "SpellForce Resurrection") or a **custom campaign** is recognised and imported the same way; for
 now it loads like any other mod, and it is meant to be mounted only for that variant once the

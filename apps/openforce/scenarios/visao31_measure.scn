@@ -12,6 +12,7 @@
 #   3 ao off, bloom on    - the bloom's cost
 #   4 ao on,  bloom on    - both
 set covers perf
+set retired suite243, timing measurement, play it by name on a quiet machine: declared measurement header L1-13; no expects and only pending goldens; belongs separate perf run
 set window 1920 1080
 set autostart on
 set scripts off

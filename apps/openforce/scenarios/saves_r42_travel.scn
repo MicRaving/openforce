@@ -57,6 +57,8 @@ key f7
 wait 0.5s
 expect ui.notice contains "Quicksaved"
 key f9
+wait 2f
+click rts Confirm(OK)
 wait_until phase == InGame within 600s
 wait 2s
 expect map.stem == "001_liannon"

@@ -17,10 +17,11 @@
 //!   a material's texture name has to have the stem; a script has to carry the stem as a whole
 //!   word (case-insensitive, not part of a longer identifier). A line that merely contains the
 //!   letters is not a use.
-//! * **Bounded.** A scan reads at most [`MAX_TOTAL_BYTES`] and lists at most [`MAX_HITS`] places;
-//!   the totals line says what it scanned and whether it stopped at a cap. An install with ten
-//!   thousand scripts or five thousand meshes cannot freeze the window, and the panel never
-//!   claims to be complete when it was cut short (`capped`).
+//! * **Complete.** A scan reads every script root and every mesh (EDAUD-24): the answer is the
+//!   whole answer, not a capped one. The one guard is the total byte budget
+//!   ([`MAX_TOTAL_BYTES`], one file at most [`MAX_FILE_BYTES`]) against a pathological file,
+//!   and the panel says when it tripped (`capped`). The scan runs off the UI thread
+//!   ([`Worker`]); the window keeps drawing while ten thousand scripts are read.
 //! * **Once per asset.** The answer is cached by asset name until the catalogue is read again
 //!   ([`super::AssetsState::ensure_usages`]); a second selection of the same tile is free.
 //! * **Off the UI thread.** [`Worker`] scans on its own thread and hands the answer back through
@@ -39,16 +40,9 @@ use crate::assets::{Asset, Category};
 use crate::cinematic::audio::Source;
 use crate::dbedit::model::TableDoc;
 
-/// The most places one asset's panel lists.
-pub const MAX_HITS: usize = 24;
-/// The most meshes one picture's scan reads.
-pub const MAX_MESH_FILES: usize = 6000;
-/// The most script files one scan reads (sorted, the mod's first): the shipped tree holds ten
-/// thousand map scripts, and a scan that opened every one would hold the answer back by ten
-/// seconds. The panel says when the scan stopped at this cap.
-pub const MAX_SCRIPT_FILES: usize = 2500;
-/// The most bytes one scan reads, all files together.
-pub const MAX_TOTAL_BYTES: u64 = 320 * 1024 * 1024;
+/// The most bytes one scan reads, all files together (a guard against a pathological tree, not
+/// a cap a real install reaches: the whole script and mesh corpus is far below it).
+pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// The most bytes one file may be and still be read (a script or a mesh).
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// How many script roots are walked (the mod's, the install's, the official text, the corpus's).
@@ -148,12 +142,22 @@ impl UsageSet {
         self.items.is_empty()
     }
 
-    /// The totals line: `12 place(s) in 812 file(s)` or that the scan stopped at a cap.
+    /// The totals line: `12 places in 812 files` or that the scan stopped at a cap.
     pub fn totals(&self) -> String {
         if self.scanning {
-            return format!("scanning… {} file(s) read so far", self.files);
+            return format!(
+                "scanning… {} file{} read so far",
+                self.files,
+                crate::ui::widgets::plural_suffix(self.files)
+            );
         }
-        let places = format!("{} place(s) in {} file(s)", self.items.len(), self.files);
+        let places = format!(
+            "{} place{} in {} file{}",
+            self.items.len(),
+            crate::ui::widgets::plural_suffix(self.items.len()),
+            self.files,
+            crate::ui::widgets::plural_suffix(self.files)
+        );
         if self.capped {
             format!("{places} — stopped at the scan's limit, there may be more")
         } else {
@@ -224,7 +228,7 @@ pub fn scan_database(doc: &TableDoc, asset: &Asset) -> Vec<Usage> {
     }
     let mut out = Vec::new();
     for chunk in doc.chunks() {
-        if chunk == 2016 || out.len() >= MAX_HITS {
+        if chunk == 2016 {
             continue;
         }
         let fields: Vec<&'static str> = doc
@@ -259,9 +263,6 @@ pub fn scan_database(doc: &TableDoc, asset: &Asset) -> Vec<Usage> {
                     detail: format!("table {chunk}, row {key} · {field}"),
                     jump: Some(Jump::GameData { chunk, key }),
                 });
-                if out.len() >= MAX_HITS {
-                    break;
-                }
             }
         }
     }
@@ -327,12 +328,12 @@ pub fn script_roots(install: Option<&Path>, mod_dir: Option<&Path>) -> Vec<PathB
     roots
 }
 
-/// Every Lua file below `root`, with its label (the path under the root), sorted and bounded.
-fn lua_files(root: &Path, cap: usize) -> Vec<(PathBuf, String)> {
+/// Every Lua file below `root`, with its label (the path under the root), sorted.
+fn lua_files(root: &Path) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = stack.pop() {
-        if files.len() >= cap || depth > 8 {
+        if depth > 8 {
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -341,9 +342,6 @@ fn lua_files(root: &Path, cap: usize) -> Vec<(PathBuf, String)> {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
         paths.sort();
         for path in paths {
-            if files.len() >= cap {
-                break;
-            }
             let hidden = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -408,7 +406,8 @@ impl Budget {
 }
 
 /// Every place the game's files name `asset`: the sound table, the scripts, and — for a picture —
-/// the meshes whose materials use it. Runs on the usage thread; bounded by the module's caps.
+/// the meshes whose materials use it. Runs on the usage thread; complete except for the byte
+/// budget's guard (EDAUD-24).
 pub fn scan_files(
     install: Option<&Path>,
     mod_dir: Option<&Path>,
@@ -455,19 +454,12 @@ pub fn scan_files(
         }
     }
 
-    // 2. Scripts: the stem as a whole word in a Lua source.
+    // 2. Scripts: the stem as a whole word in a Lua source. Every root is read to the end
+    // (EDAUD-24): the scan runs off the UI thread, so the ten thousand map scripts cost time,
+    // never a freeze, and the answer is the whole answer.
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut scripts = 0usize;
     'roots: for root in &roots {
-        for (path, label) in lua_files(root, MAX_SCRIPT_FILES) {
-            if scripts >= MAX_SCRIPT_FILES {
-                set.capped = true;
-                break 'roots;
-            }
-            if set.items.len() >= MAX_HITS {
-                set.capped = true;
-                break 'roots;
-            }
+        for (path, label) in lua_files(root) {
             if !seen.insert(label.to_ascii_lowercase()) {
                 continue;
             }
@@ -480,7 +472,6 @@ pub fn scan_files(
                 }
                 continue;
             }
-            scripts += 1;
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
@@ -501,12 +492,8 @@ pub fn scan_files(
     // reads through the media library's source.
     if asset.category == Category::Pictures {
         if let Some(source) = source {
-            let names = source.names_under("mesh/", MAX_MESH_FILES);
+            let names = source.names_under("mesh/", usize::MAX);
             for name in names {
-                if set.items.len() >= MAX_HITS {
-                    set.capped = true;
-                    break;
-                }
                 if !(name.ends_with(".msb") || name.ends_with(".msh")) {
                     continue;
                 }
@@ -644,10 +631,12 @@ pub fn scan_on_thread(request: Request) -> Option<Receiver<Answer>> {
                 request.source.as_deref(),
             );
             eprintln!(
-                "editor: assets: {} named in {} place(s), {} file(s) read in {:.2} s{}",
+                "editor: assets: {} named in {} place{}, {} file{} read in {:.2} s{}",
                 request.key,
                 set.items.len(),
+                crate::ui::widgets::plural_suffix(set.items.len()),
                 set.files,
+                crate::ui::widgets::plural_suffix(set.files),
                 started.elapsed().as_secs_f64(),
                 if set.capped {
                     " (at the scan's limit)"
@@ -853,17 +842,12 @@ mod tests {
             println!("skip: no thread on this platform");
             return;
         };
-        let mut answers = Vec::new();
-        for _ in 0..1000 {
-            let (mut got, ended) = poll(&rx);
-            answers.append(&mut got);
-            if !answers.is_empty() || ended {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert_eq!(answers.len(), 1, "the thread answered");
-        assert_eq!(answers[0].key, "sound/none.wav");
+        // The wait is event-based: the answer arrives when the thread has read (a loaded
+        // machine reads slowly, and a fixed loop would give up first).
+        let answer = rx
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the thread answered");
+        assert_eq!(answer.key, "sound/none.wav");
     }
 
     /// The shipped corpus: a landscape texture is named by the meshes' materials. Heavy: it reads

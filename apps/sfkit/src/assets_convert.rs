@@ -1321,7 +1321,7 @@ pub(crate) fn encode_hd_repair(
     source_bytes: &[u8],
     reference: &[u8],
 ) -> R<EncodedHd> {
-    let converted = convert_hd_rgba(
+    let mut converted = convert_hd_rgba(
         stem,
         rgba,
         w,
@@ -1330,6 +1330,9 @@ pub(crate) fn encode_hd_repair(
         source_bytes.len() as u64,
         Some(reference),
     )?;
+    // An edge clean-up made from the source picture is stamped with EDGE_RULE (repair used to
+    // leave it 0, so a repaired output still read as outdated).
+    converted.entry.edge_rule = EDGE_RULE;
     Ok((converted.entry, converted.files))
 }
 
@@ -2083,7 +2086,7 @@ pub fn cmd_assets_convert_with(
     // `dry`: report what a run would do and write nothing (the setup's `--dry-run`).
     let dry = params.get("dry").and_then(Value::as_bool).unwrap_or(false);
     // `normal_maps`: generate the tangent-space normal maps of the ground and building textures
-    // from their HD colour (ours, RENDER-01-R26-visnorm31-2). `filter` narrows the stems.
+    // from their HD colour (ours, RENDER-01-90). `filter` narrows the stems.
     let normal_maps = params
         .get("normal_maps")
         .and_then(Value::as_bool)
@@ -3214,7 +3217,7 @@ pub fn cmd_assets_convert_with(
         pack_failed = pack_totals.failed.len();
     }
     let psnr_stats = psnr_summary(&manifest);
-    // The generated normal maps (ours, RENDER-01-R26-visnorm31-2): `normal_maps` runs the pass
+    // The generated normal maps (ours, RENDER-01-90): `normal_maps` runs the pass
     // over the HD tier's ground and building colours; `filter` narrows it. The run reports what
     // it wrote and why a texture was skipped (painted lighting, flat, not a ground/building).
     let normal_report = if normal_maps {

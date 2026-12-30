@@ -8,6 +8,8 @@
 #   monument     - the bindstone plaza: a building's shadow and the cobble path's ground;
 #   deadtree     - the meadow's dead tree close up: its shadow on open grass (the shadow lift);
 #   lake         - the largest lake at RPG pitch: the water's tone and the sky.
+# owner-review: ground and water tone and the ground shadows against the original
+# no check: a texture or lighting artefact of the picture; no probe reads pixels.
 set windowmode borderless
 set covers render
 set autostart on

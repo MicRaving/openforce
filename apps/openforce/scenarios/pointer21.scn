@@ -26,41 +26,43 @@ wait 4s
 pan_to figure 7
 wait 2s
 
-# (a) default pitch: the rows overlap on screen, so each figure is clicked at its head, the
-# part its front neighbour leaves uncovered.
-click figure 7 at 0 -16
+# (a) default pitch: the rows overlap on screen. A figure's idle movie is now its job's own
+# special (FIG-JOB-T4 rule 6, ada896c9f / 18c6989af: job 42 is in the idle class): the standing
+# poses differ by figure, so no fixed head offset above the centre stays on every figure's drawn
+# body. The figure target itself resolves a pixel the game's pick names for that figure.
+click figure 7
 wait 2f
 expect figure.7.selected == true
 expect selection.len == 1
-click figure 14 at 0 -16
+click figure 14
 wait 2f
 expect figure.14.selected == true
 expect selection.len == 1
-click figure 15 at 0 -16
+click figure 15
 wait 2f
 expect figure.15.selected == true
 expect selection.len == 1
-click figure 16 at 0 -16
+click figure 16
 wait 2f
 expect figure.16.selected == true
 expect selection.len == 1
-click figure 18 at 0 -16
+click figure 18
 wait 2f
 expect figure.18.selected == true
 expect selection.len == 1
-click figure 24 at 0 -16
+click figure 24
 wait 2f
 expect figure.24.selected == true
 expect selection.len == 1
-click figure 53 at 0 -16
+click figure 53
 wait 2f
 expect figure.53.selected == true
 expect selection.len == 1
-click figure 55 at 0 -16
+click figure 55
 wait 2f
 expect figure.55.selected == true
 expect selection.len == 1
-click figure 56 at 0 -16
+click figure 56
 wait 2f
 expect figure.56.selected == true
 expect selection.len == 1

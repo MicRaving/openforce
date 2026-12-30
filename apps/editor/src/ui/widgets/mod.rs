@@ -13,7 +13,8 @@ pub mod property;
 #[allow(unused_imports)]
 pub use controls::{
     badge, badge_colors, browse_button, button, checkbox, chip, combo, icon_button, line_edit,
-    segmented, swatch, tabs, toggle, BadgeTone, ButtonKind, ComboWidth, TabItem,
+    plural, plural_es, plural_suffix, search_field, search_matches, section_header, segmented,
+    swatch, tabs, toggle, BadgeTone, ButtonKind, ComboWidth, TabItem,
 };
 #[allow(unused_imports)]
 pub use pane::{list_row, pane, pane_header, ListRow, PaneSide};

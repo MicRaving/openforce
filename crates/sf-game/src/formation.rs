@@ -32,6 +32,7 @@
 //! plan is a leg toward the centre of the route's third node, and the route is consumed as the
 //! leader's leaf passes its nodes (0x00721B30 / 0x007218E0, FORMATION-01-06).
 
+pub mod assault;
 pub mod shapes;
 mod trigger;
 

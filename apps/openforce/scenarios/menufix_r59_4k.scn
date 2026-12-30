@@ -1,4 +1,4 @@
-# menufix_r59_4k.scn (menufix-r59): the in-game settings page at 4K, looked at: the page, a mode switch and a hover. Captures only; not a golden.
+# menufix_r59_4k.scn (menufix-r59): the in-game settings page at 4K, looked at: the page, a mode switch and a hover. Four captures compared as active goldens (settings_4k, settings_mode1_4k, settings_mode3_4k, menu_page_4k).
 set covers ui
 set window 3840 2160
 set autostart on

@@ -6,6 +6,7 @@
 # (LightingLevel 2; ShadowLevel 2 is the default High) and `OPENFORCE_GAMEDATA` naming the
 # converted folder, read-only, for the HD textures and models. A review, no golden.
 set covers render
+set retired suite243, viewing only, its pictures cannot be compared: only expect camera.third_person==true
 set map map/campaign/000_Greyfell.map
 set window 2560 1440
 set autostart on

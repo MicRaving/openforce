@@ -124,7 +124,15 @@ fn a_fighter_hangs_helmet_sword_and_shield_on_their_bones() {
     assert!(recipe.meshes[1].contains("_legs_leather"));
     // The shield changes the blow: the sword-and-shield movie ships for the hero set.
     let model = FigureModel::load(&art, &recipe).unwrap();
-    assert!(model.clip_kinds().contains(&ClipKind::Attack));
+    // The library answers a blow alone: the row it plays is loaded, no clip found by name beside
+    // it, and asking for "the attack" gives that row.
+    let strike = model.blow_kind(false, false, None).unwrap();
+    assert!(matches!(strike, ClipKind::Movie(_)), "{strike:?}");
+    assert!(model.clip_kinds().contains(&strike));
+    for by_name in [ClipKind::Attack, ClipKind::Aim, ClipKind::Shoot] {
+        assert!(!model.clip_kinds().contains(&by_name), "{by_name:?}");
+    }
+    assert_eq!(model.clip(ClipKind::Attack).unwrap().0, strike);
     let bare = avatar(&[(1, 31), (2, 385), (5, 528)], 4);
     let bare_recipe = art.dress(&bare, HeroLook::default()).unwrap();
     assert!(!bare_recipe.grip.shield);
@@ -245,4 +253,81 @@ fn an_avatar_in_a_whole_figure_body_is_that_body_alone() {
         assert!((-0.3..0.3).contains(&low), "lowest point {low}");
         assert!(high > 1.5, "highest point {high}");
     }
+}
+
+/// FIG-STAT-T4 8d: a garment whose row names no woman's mesh (3310, legs 3314), or the man's again
+/// (3390), dresses a woman in the woman's mesh the install ships; a man keeps the row's.
+#[test]
+fn a_garment_without_a_womans_row_wears_the_womans_mesh() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    for (chest, legs, garment, trousers) in [
+        (
+            3310,
+            3314,
+            "chest_chain_plate_dirt_bronze",
+            "legs_plate_evil_rusty",
+        ),
+        (
+            3390,
+            3389,
+            "chest_cloth_padded_lightbrown",
+            "legs_cloth_garments_blue",
+        ),
+    ] {
+        let dressed = avatar(&[(2, chest), (5, legs)], 0);
+        for (female, sex) in [(true, "female"), (false, "male")] {
+            let meshes = art
+                .dress(&dressed, HeroLook { head: 1, female })
+                .unwrap()
+                .meshes;
+            assert_eq!(
+                meshes[..2],
+                [
+                    format!("figure_hero_{sex}_{garment}"),
+                    format!("figure_hero_{sex}_{trousers}")
+                ]
+            );
+        }
+    }
+}
+
+/// PICTURE-SMALL / 0x007DADE0: the shipped unit 22 (Merchant Donotbeg, creature 25) wears the
+/// orc dagger (item 1128) on its `figure_npc_golem_lava` body (item 446), whose 43-bone rig has
+/// no `R Hand weapon` bone. The engine leaves the slot's bone index -1 and draws the dagger in
+/// the figure frame raised 3.0 m (the negative-bone branch), not dropped.
+#[test]
+fn the_lava_golem_merchants_dagger_has_no_hand_bone_and_stands_three_metres_up() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let merchant = Figure {
+        unit_id: 22,
+        ..Figure::default()
+    };
+    let recipe = art.dress(&merchant, HeroLook::default()).unwrap();
+    assert!(
+        recipe
+            .attachments
+            .iter()
+            .any(|a| a.item == 1128 && a.mesh == "equipment_weapon_orc_dagger"),
+        "unit 22 wears item 1128: {:?}",
+        recipe.attachments
+    );
+    let model = FigureModel::load(&art, &recipe).unwrap();
+    assert!(model.held().iter().any(|h| h.item == 1128));
+    let frames = model.held_frames(None, 0.0);
+    let (_, origin, rows) = frames
+        .iter()
+        .find(|f| f.0 == 1128)
+        .expect("the dagger's frame");
+    assert_eq!(
+        origin[2], 3.0,
+        "the negative-bone branch lifts the frame 3.0 m"
+    );
+    assert_eq!(rows[0][0], rows[1][1]);
+    assert_eq!(rows[0][0], rows[2][2]);
 }

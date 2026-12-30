@@ -30,6 +30,273 @@ fn a_stall_is_clamped_to_the_lag_limit() {
     assert!(f.alpha() < 1.0);
 }
 
+/// SLOT-BODY: a new owner of a slot (another unit, a shape change) gets a node that is not in
+/// the renderer's scene until the hand-over. Between the change and the hand-over the live scene
+/// holds no body for that slot - not the last owner's mesh from a reused node, nor the bind pose
+/// of a new mesh - it is neither drawn, picked nor hovered, while other figures stay visible.
+#[test]
+fn a_figure_that_takes_a_slot_stays_hidden_until_the_scene_is_handed_over() {
+    use sf_game::Cell;
+    let mut world = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+    world.insert(
+        1,
+        Figure {
+            owner: 1,
+            cell: Cell::new(10, 10),
+            ..Figure::default()
+        },
+    );
+    world.insert(
+        2,
+        Figure {
+            owner: 5,
+            unit_id: 349,
+            cell: Cell::new(12, 10),
+            ..Figure::default()
+        },
+    );
+    let live = build_live_scene(&world, Some(1)).unwrap();
+    let mut game = Game::new(world, live, 1, false);
+    let hero_node = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 1)
+        .unwrap()
+        .node;
+    let old_node = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 2)
+        .unwrap()
+        .node;
+    // The slot's owner vanishes and another unit takes the same slot (the renderer's scene still
+    // holds the old node and mesh).
+    game.world.insert(
+        2,
+        Figure {
+            owner: 6,
+            unit_id: 344,
+            cell: Cell::new(14, 10),
+            ..Figure::default()
+        },
+    );
+    game.sync_figures_within(std::time::Duration::MAX);
+    let hidden = sf_render::hidden_transform();
+    assert!(
+        !game.live.figures.iter().any(|f| f.index == 2),
+        "a new owner is staged, not in the drawn list"
+    );
+    assert!(
+        !game.drawn(2, game.world.figure(2).unwrap()),
+        "a hidden figure is not drawn, picked or hovered"
+    );
+    // The pick and the hover walk the drawn figures: the hidden new owner at its spawn cell is
+    // neither under the cursor nor hovered.
+    game.frame(VIEWPORT);
+    if let Some(at) = game.screen_of(2, VIEWPORT) {
+        assert_ne!(
+            game.figure_under(at, VIEWPORT),
+            Some(2),
+            "the hidden new owner is not picked at its cell"
+        );
+        game.cursor = Some(at);
+        assert_ne!(
+            game.hover_target(VIEWPORT),
+            Some(2),
+            "the hidden new owner is not hovered at its cell"
+        );
+    }
+    for _ in 0..4 {
+        let frame = game.frame(VIEWPORT);
+        assert_eq!(
+            frame.transforms[old_node], hidden,
+            "the taken slot draws nothing before the scene hand-over"
+        );
+        assert_ne!(
+            frame.transforms[hero_node], hidden,
+            "the other figures stay drawn (no flicker)"
+        );
+    }
+    // The hand-over ships the new node and mesh: the figure enters the drawn list visible.
+    game.world.tick += 6;
+    let scene = game.take_scene_growth().expect("the scene hand-over");
+    assert!(scene.nodes.len() >= 3);
+    assert!(game.live.figures.iter().any(|f| f.index == 2));
+    assert!(game.drawn(2, game.world.figure(2).unwrap()));
+    let node = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 2)
+        .unwrap()
+        .node;
+    let frame = game.frame(VIEWPORT);
+    assert_ne!(
+        frame.transforms[node], hidden,
+        "the new owner draws once the renderer has its node"
+    );
+    assert_ne!(frame.transforms[hero_node], hidden);
+}
+
+/// A figure of the same unit whose outfit changes keeps its old body (node, mesh, model), posed
+/// and moving, until the hand-over: it never leaves the drawn list and the staged replacement
+/// cannot take its node or mesh (SLOT-BODY). A shape change (another unit id on a living figure)
+/// hides the old body at once like a new owner.
+#[test]
+fn an_outfit_change_keeps_the_old_body_until_the_hand_over() {
+    use sf_game::Cell;
+    let mut world = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+    world.insert(
+        1,
+        Figure {
+            owner: 1,
+            unit_id: 475,
+            cell: Cell::new(10, 10),
+            ..Figure::default()
+        },
+    );
+    world.insert(
+        2,
+        Figure {
+            owner: 5,
+            unit_id: 349,
+            cell: Cell::new(12, 10),
+            ..Figure::default()
+        },
+    );
+    world.insert(
+        3,
+        Figure {
+            owner: 1,
+            unit_id: 475,
+            cell: Cell::new(10, 12),
+            ..Figure::default()
+        },
+    );
+    let live = build_live_scene(&world, Some(1)).unwrap();
+    let mut game = Game::new(world, live, 1, false);
+    let before = *game.live.figures.iter().find(|f| f.index == 1).unwrap();
+    let second_before = *game.live.figures.iter().find(|f| f.index == 2).unwrap();
+    let third_before = *game.live.figures.iter().find(|f| f.index == 3).unwrap();
+    // Slot 2 takes a new owner and slot 1 a new chest item, in the same tick.
+    game.world.insert(
+        2,
+        Figure {
+            owner: 6,
+            unit_id: 344,
+            cell: Cell::new(14, 10),
+            ..Figure::default()
+        },
+    );
+    if let Some(f) = game.world.figure_mut(1) {
+        f.equipment[2] = 385;
+    }
+    game.sync_figures_within(std::time::Duration::MAX);
+    let hidden = sf_render::hidden_transform();
+    // The redressed figure is the same drawn body, visible, before the hand-over.
+    assert!(game.drawn(1, game.world.figure(1).unwrap()));
+    let old = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 1)
+        .copied()
+        .expect("the old body stays in the drawn list");
+    assert_eq!(
+        (old.node, old.mesh, old.model),
+        (before.node, before.mesh, before.model),
+        "the old body keeps its own node, mesh and model"
+    );
+    assert!(game.live.has_pending_figure(1));
+    assert!(game.live.has_pending_figure(2));
+    // The other slot's staged figure did not take the kept node or mesh.
+    assert!(
+        !game.live.figures.iter().any(|f| f.index == 2),
+        "the new owner of slot 2 is still hidden"
+    );
+    for _ in 0..4 {
+        let frame = game.frame(VIEWPORT);
+        assert_ne!(
+            frame.transforms[before.node], hidden,
+            "the old outfit body is drawn every frame before the hand-over"
+        );
+        assert_ne!(
+            frame.transforms[third_before.node], hidden,
+            "the other figures stay drawn (no flicker)"
+        );
+        assert_eq!(
+            frame.transforms[second_before.node], hidden,
+            "a new owner's old body is hidden at once"
+        );
+    }
+    // The hand-over swaps the outfit body and the new owner in, no empty frame after it.
+    game.world.tick += 6;
+    let _ = game.take_scene_growth().expect("the scene hand-over");
+    let now = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 1)
+        .copied()
+        .expect("the new outfit body");
+    assert_ne!(now.node, before.node, "the replacement has its own node");
+    assert!(game.live.figures.iter().any(|f| f.index == 2));
+    assert!(game.drawn(1, game.world.figure(1).unwrap()));
+    assert!(game.drawn(2, game.world.figure(2).unwrap()));
+    let frame = game.frame(VIEWPORT);
+    assert_ne!(frame.transforms[now.node], hidden);
+    // A shape change on a living figure (another unit id) hides it until the hand-over.
+    let old_hero = now;
+    if let Some(f) = game.world.figure_mut(1) {
+        f.unit_id = 454;
+    }
+    game.sync_figures_within(std::time::Duration::MAX);
+    assert!(
+        !game.drawn(1, game.world.figure(1).unwrap()),
+        "the old shape is hidden at once"
+    );
+    assert!(game.live.has_pending_figure(1));
+    let frame = game.frame(VIEWPORT);
+    assert_eq!(
+        frame.transforms[old_hero.node], hidden,
+        "the old shape draws nothing until the hand-over"
+    );
+    game.world.tick += 6;
+    let _ = game.take_scene_growth().expect("the scene hand-over");
+    let changed = game
+        .live
+        .figures
+        .iter()
+        .find(|f| f.index == 1)
+        .copied()
+        .expect("the changed shape");
+    assert!(game.drawn(1, game.world.figure(1).unwrap()));
+    let frame = game.frame(VIEWPORT);
+    assert_ne!(
+        frame.transforms[changed.node], hidden,
+        "the changed shape draws once the renderer has its node"
+    );
+}
+
+/// The developer's live view (`play --map`, `play::run`) attaches no script host and builds no
+/// HUD: the map's startup scripts never run and nothing of the game's interface is drawn. The
+/// full game's start (`--start-map`, the shell) attaches both (`shell/loading.rs`), so this is
+/// the difference the editor's Play moved from.
+#[test]
+fn the_live_view_has_no_script_host_and_no_hud() {
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let game = Game::new(world, live, hero, false);
+    assert!(
+        game.script().is_none(),
+        "play --map attaches no script host"
+    );
+    assert!(game.ui().is_none(), "play --map builds no HUD");
+}
+
 #[test]
 fn a_bind_point_teleports_on_its_map_or_asks_for_the_change() {
     let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
@@ -43,11 +310,20 @@ fn a_bind_point_teleports_on_its_map_or_asks_for_the_change() {
     game.travel_to_bind_point(63, 20, 20);
     assert_eq!(game.world().figure(hero).unwrap().cell, Cell::new(20, 20));
     assert!(game.take_bind_travel().is_none());
+    // The teleport leaves the active bind point alone (0xFF8).
+    game.world_for_script()
+        .set_active_bind_point_for(1, sf_game::BindPoint::at(63, Cell::new(20, 20)));
+    assert_eq!(game.world().active_bind_point().unwrap().platform, 63);
     // A point of another map: the shell gets the request, the avatar stays.
     game.travel_to_bind_point(1, 30, 30);
     assert_eq!(game.world().figure(hero).unwrap().cell, Cell::new(20, 20));
     assert_eq!(
         game.take_bind_travel(),
+        Some(sf_game::BindPoint::at(1, Cell::new(30, 30)))
+    );
+    // The journey makes its point the active one (0x0062C140).
+    assert_eq!(
+        game.world().active_bind_point(),
         Some(sf_game::BindPoint::at(1, Cell::new(30, 30)))
     );
     // An entry that is not in the list is ignored (0x1FBA).
@@ -138,21 +414,36 @@ fn a_campaign_map_binds_its_player_to_the_first_bindstone() {
         .collect();
     assert_eq!(stones, vec![Cell::new(47, 66)], "the initial bind point");
     assert_eq!(world.map_start, Some(Cell::new(47, 66)));
-    // The avatar dies on the road start and is brought back beside that stone, not 400 cells
-    // away at (34,431).
+    // The avatar dies on the road start and enters the start bindstone (47,66): it waits there
+    // (CAMPAIGN-01-16c) and steps out beside that stone, not 400 cells away at (34,431).
     let hero = choose_hero(&mut world, None, Some(Cell::new(37, 54)), loaded.avatar).unwrap();
     world.deal_damage(0, hero, 0x7FFF);
     assert!(world.request_respawn(1));
     world.step(&mut sf_game::GridPlanner);
-    let cell = world.figure(hero).map(|f| f.cell).unwrap();
-    assert!(
-        cell.x.abs_diff(47) <= 10 && cell.y.abs_diff(66) <= 10,
-        "the avatar came back at {cell:?}, not beside the start bindstone (47,66)"
+    let (_, stone) = world
+        .avatar_waits_in(1)
+        .expect("the dead avatar waits inside the start bindstone");
+    assert_eq!(
+        stone,
+        Cell::new(47, 66),
+        "the avatar entered the start bindstone, not the road start"
     );
     assert!(!world
         .figure(hero)
         .unwrap()
         .has_flag(sf_game::figure::figure_flags::DEAD));
+    for _ in 0..600 {
+        world.monument_pass();
+    }
+    let f = world.figure(hero).unwrap();
+    assert!(!f.has_flag(
+        sf_game::figure::figure_flags::DEAD | sf_game::figure::figure_flags::RESERVED_ONLY
+    ));
+    let cell = f.cell;
+    assert!(
+        cell.x.abs_diff(47) <= 10 && cell.y.abs_diff(66) <= 10,
+        "the avatar came back at {cell:?}, not beside the start bindstone (47,66)"
+    );
 }
 
 /// The whole non-window path on the real map: footprints, job table, placements, a hero, a
@@ -391,9 +682,14 @@ fn a_position_spell_is_cast_at_the_ground_cell_under_the_click() {
     let px = ground(&game, Cell::new(40, 32));
     assert_eq!(game.figure_under(px, VIEWPORT), None, "empty ground");
     at(&mut game, px);
+    let _ = heard(&mut game);
     click(&mut game, LiveButton::Left);
     assert_eq!(game.armed_spell(), None, "the click cast it");
     game.step_once();
+    assert!(
+        heard(&mut game).is_empty(),
+        "an accepted cast has no sample of its own, and it is no walk (SOUND-01-56)"
+    );
     // The first tick runs the cast order's walk step: the position is in range, so job 103 takes
     // the order with its cell (SPELL-01-05).
     let job = game.world().figure(1).unwrap().job;
@@ -418,6 +714,29 @@ fn a_position_spell_is_cast_at_the_ground_cell_under_the_click() {
         80,
         "the cast paid its 20 mana"
     );
+}
+
+/// SOUND-01-56: a cast on the ground the test refuses is answered once, by the command's answer
+/// (0x00A364F0 plays 0x140), and with nothing at the click.
+#[test]
+fn a_refused_cast_on_the_ground_is_answered_once() {
+    let mut game = area_heal_game();
+    game.arm_spell(0);
+    // No mana: the cast test refuses.
+    let stats = &mut game.world_for_script().figure_mut(1).unwrap().stats;
+    stats.mana.used = stats.mana.max();
+    let _ = heard(&mut game);
+    let _ = game.cast_at_ground(Cell::new(40, 32));
+    // A single-player `queue` applies the order and absorbs its answer at once: the refused
+    // command's answer is the one sample (0x00A364F0 plays 0x140 once; the tool's click is no
+    // walk click, SOUND-01-56).
+    assert_eq!(
+        heard(&mut game),
+        [sf_sound::UiCue::CastSpellFailed],
+        "the command's answer once, no walk click"
+    );
+    game.step_once();
+    assert!(heard(&mut game).is_empty(), "once");
 }
 
 #[test]
@@ -548,6 +867,43 @@ fn the_avatar_leads_a_selection_it_joined_late() {
     game.select_many(vec![2, 1]);
     assert_eq!(game.selection(), [1, 2], "the avatar moves to the front");
     assert_eq!(game.selected(), Some(1));
+}
+
+#[test]
+fn a_selection_is_ordered_as_the_originals_portrait_list_is() {
+    // UI-01-34b, 0x00A29A40: every portrait record takes an order key - the avatar 0xFFFF, a
+    // rune hero 0xFFFE, any other figure its unit id (0 for a worker, 1 for another unit-less
+    // one) - and 0x00A270C0 sorts the list with std::greater, so the order is descending. The
+    // avatar leads, the heroes follow, the units go by unit id and the worker runes end it.
+    let mut game = drill_group();
+    for (slot, cell) in [
+        (4u16, Cell::new(40, 32)),
+        (5, Cell::new(41, 32)),
+        (6, Cell::new(42, 32)),
+        (7, Cell::new(43, 32)),
+    ] {
+        game.world_for_script().insert(
+            slot,
+            Figure {
+                owner: 1,
+                cell,
+                ..Figure::default()
+            },
+        );
+    }
+    let world = game.world_for_script();
+    world.figure_mut(1).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+    world.figure_mut(2).unwrap().job.task = sf_game::heroes::KIND_HERO;
+    world.figure_mut(4).unwrap().unit_id = 100;
+    world.figure_mut(5).unwrap().unit_id = 200;
+    world.figure_mut(6).unwrap().job.task = 2; // a worker: unit id 0
+    world.figure_mut(7).unwrap().unit_id = 100;
+    game.select_many(vec![6, 4, 2, 5, 1]);
+    assert_eq!(game.selection(), [1, 2, 5, 4, 6]);
+    assert_eq!(game.selected(), Some(1), "the first portrait is the avatar");
+    // Equal keys keep the order they were given in (the sort is stable).
+    game.select_many(vec![7, 4]);
+    assert_eq!(game.selection(), [7, 4]);
 }
 
 #[test]
@@ -756,6 +1112,23 @@ fn the_wheel_zooms_in_to_third_person_and_out_again() {
     assert_eq!(game.camera.target, [32.0 * 1.4, 32.0 * 1.4]);
 }
 
+/// T and Home turn the standard camera north; in the close-up view, where the heading is also the
+/// avatar's walk direction, they do nothing (`0x0099FEA0` case 0x13/0x77 asks the camera's mode).
+#[test]
+fn the_north_key_turns_only_the_standard_camera() {
+    let mut game = drill();
+    game.camera.yaw = 0.6;
+    game.key_action(sf_ui::Action::CameraNorth);
+    assert_eq!(game.camera.yaw, 0.0, "the standard view turns north");
+    for _ in 0..3 {
+        send(&mut game, LiveEvent::Wheel(1.0));
+    }
+    assert!(game.camera.third_person, "the wheel hands over");
+    game.camera.yaw = 0.6;
+    game.key_action(sf_ui::Action::CameraNorth);
+    assert_eq!(game.camera.yaw, 0.6, "the close-up view keeps its heading");
+}
+
 #[test]
 fn the_hand_over_needs_the_hero_within_eight_units_of_the_target() {
     let mut game = drill();
@@ -927,6 +1300,54 @@ fn a_plan_whose_requirement_does_not_stand_says_so_instead_of_arming() {
     // The plan whose requirement stands is armed as before.
     game.choose_build(2);
     assert_eq!(game.rts_placing(), Some(2), "the woodcutter arms");
+}
+
+/// UI-01-98 (tips213): the start turn holds the building's `AngleOffset` once, and the finished
+/// record keeps the very angle of the preview. Kind 5 has the offset 300 (chunk 2029).
+#[test]
+fn a_placed_building_keeps_the_previews_angle_with_its_angle_offset_in_it_once() {
+    use sf_game::rts::plans::{PlanItem, PlanTarget};
+    use sf_game::rts::{BuildingDef, PlanKit, PlanTable, RtsCatalog};
+    const OFFSET: u16 = 300;
+    let mut game = drill();
+    let mut catalog = RtsCatalog::default();
+    catalog.buildings.insert(
+        5,
+        BuildingDef {
+            id: 5,
+            angle_offset: OFFSET,
+            ..BuildingDef::default()
+        },
+    );
+    let mut plans = PlanTable::default();
+    plans.items.insert(
+        300,
+        PlanItem {
+            target: PlanTarget::Building(5),
+            kind: sf_game::rts::plans::item_kind::BUILDING_BOARD,
+            race: 1,
+        },
+    );
+    catalog.plans = plans;
+    game.world_for_script().rts.catalog = Some(std::sync::Arc::new(catalog));
+    game.world_for_script().apply_plan_kit(
+        1,
+        &PlanKit {
+            buildings: vec![(0, vec![300])],
+            units: Vec::new(),
+        },
+    );
+    game.choose_build(5);
+    assert_eq!(game.rts_placing(), Some(5), "the plan is armed");
+    let angle = game.placing_angle();
+    // (rand() % 40 + 340 + AngleOffset) mod 360: from 20 degrees short of the offset to 19 past it.
+    let off = (i32::from(angle) - i32::from(OFFSET) + 180).rem_euclid(360) - 180;
+    assert!((-20..20).contains(&off), "{angle} lies around {OFFSET}");
+    let site = game
+        .world_for_script()
+        .place_building(1, 5, Cell::new(20, 20), angle, &[])
+        .expect("the site is free");
+    assert_eq!(game.world_ref().rts.records[&site].angle, angle);
 }
 
 #[test]
@@ -1122,72 +1543,75 @@ fn the_close_up_walk_never_stops_on_a_held_key() {
     );
 }
 
-/// walkzig29: the held-key walk's drawn pace is the walk's own, not a per-cell zig-zag. The
-/// brief's measurement had the key walk at drawn-speed sd 0.030 against a right-click walk's
-/// 0.017; re-measured on the same flat ground, the click walk's 0.017 comes from its path being a
-/// straight axis run (the planner's A* to a far cell), while any walk that follows the same
-/// slanted line - a held key, or a click on the same line - draws at sd ~0.029 whichever way it
-/// is told to go. The line's projection adds nothing to that: the drawn body's per-tick speed sd
-/// equals the sim's own curve's (0.0294 against 0.0296 here). What is left is the cell-step
-/// drawing itself: the engine walks its avatar sub-cell, this port's walk is whole-tick cell
-/// steps, so a diagonal step's 5-or-6 ticks and a straight step's 4-or-5 change the drawn pace
-/// cell by cell. That is the same for every slanted walk (not a key-walk defect); fixing it means
-/// sub-cell drawn timing, which is not this lane's file. The test pins what the held key must
-/// keep: the body moves every tick, never steps off the line, and the line adds no pace
-/// variation of its own.
+/// CAM-01-17: the close-up's avatar is drawn at an even pace whatever way it walks. Its steps take
+/// whole ticks (a diagonal 5 or 6), so the walk's own curve changes its pace from cell to cell
+/// (walkzig29: sd 0.029 cells a tick on a slanted line, 0.017 or less on a straight one); the
+/// engine moves the avatar it steers by velocity (0x00A34F20) and has no such change. The body
+/// moves every tick, stays on the view's line, and never moves on more than 1.75 times the curve.
 #[test]
-fn the_close_up_walks_drawn_pace_is_the_walks_own() {
-    // Yaw 0.4: a line no cell step draws straight, so the sim's path is a staircase and the line
-    // projection has something to do.
-    let mut game = close_up_walker(1024, Cell::new(512, 512), 0.4, &[]);
-    // The frames draw half way between two ticks (the test clock stands: no real time moves
-    // the point, and none adds a tick).
-    draw_at_phase(&mut game, 0.5);
-    forward(&mut game, true);
-    let mut last = game.drawn_point(1, game.motion_of(1).unwrap().position());
-    let mut last_curve = last;
-    let (mut drawn, mut curve) = (Vec::new(), Vec::new());
-    let mut worst_off = 0.0f32;
-    let mut stalls = 0u32;
-    for _ in 0..400 {
-        game.step_once();
-        game.frame(VIEWPORT);
-        let c = game.motion_of(1).unwrap().position();
-        let d = game.drawn_point(1, c);
-        if (d[0] - last[0]).hypot(d[1] - last[1]) < 1e-4 {
-            stalls += 1;
-        }
-        drawn.push((d[0] - last[0]).hypot(d[1] - last[1]));
-        curve.push((c[0] - last_curve[0]).hypot(c[1] - last_curve[1]));
-        worst_off = worst_off.max(game.walk_off_line().unwrap_or(1.0));
-        last = d;
-        last_curve = c;
-    }
-    assert_eq!(
-        stalls, 0,
-        "a held key left the drawn body standing on open ground"
-    );
-    assert!(
-        worst_off < 1e-3,
-        "the drawn body stepped off the line: {worst_off}"
-    );
+fn the_close_up_walk_is_drawn_at_an_even_pace_at_every_angle() {
+    use std::f32::consts::FRAC_PI_4;
     let sd = |v: &[f32]| {
         let m = v.iter().sum::<f32>() / v.len() as f32;
         (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt()
     };
-    let (sd_drawn, sd_curve) = (sd(&drawn), sd(&curve));
-    println!(
-        "walkzig29: drawn sd {sd_drawn:.4}, curve sd {sd_curve:.4}, worst_off {worst_off:.2e}"
-    );
-    // The drawn pace is the walk's own cell-step pace (measured ~0.030-0.034 cells/tick for a
-    // run over a staircase; a right-click walk over the *same* line draws the same curve, so this
-    // is not the held key's own zig-zag). A regression that added a per-cell sideways step or a
-    // pace spike would push this well past the bound.
-    assert!(
-        sd_drawn < 0.04,
-        "the held-key drawn pace regressed past the walk's own cell-step pace: drawn {sd_drawn:.4} \
-         (curve {sd_curve:.4})"
-    );
+    let mut spreads = Vec::new();
+    // The view's yaw, and how much it turns each tick (a curved walk).
+    for (name, yaw, turn) in [
+        ("straight", 0.0, 0.0),
+        ("slanted", 0.4, 0.0),
+        ("diagonal", FRAC_PI_4, 0.0),
+        ("curve", 0.4, 0.004),
+    ] {
+        let mut game = close_up_walker(1024, Cell::new(512, 512), yaw, &[]);
+        // The frames draw half way between two ticks (the test clock stands: no real time moves
+        // the point, and none adds a tick).
+        draw_at_phase(&mut game, 0.5);
+        forward(&mut game, true);
+        let mut last_curve = game.motion_of(1).unwrap().position();
+        let mut last = game.drawn_point(1, last_curve);
+        let (mut drawn, mut curve) = (Vec::new(), Vec::new());
+        for tick in 0..400 {
+            game.camera.yaw += turn;
+            game.step_once();
+            game.frame(VIEWPORT);
+            let c = game.motion_of(1).unwrap().position();
+            let d = game.drawn_point(1, c);
+            let step = (d[0] - last[0]).hypot(d[1] - last[1]);
+            let walked = (c[0] - last_curve[0]).hypot(c[1] - last_curve[1]);
+            assert!(step > 1e-4, "{name}: the body stood still at tick {tick}");
+            assert!(
+                step <= 1.75 * walked + 1e-3,
+                "{name}: the body jumped {step} at tick {tick}, the walk {walked}"
+            );
+            if turn == 0.0 {
+                let off = game.walk_off_line().unwrap_or(1.0);
+                assert!(off < 1e-3, "{name}: the body stepped off the line: {off}");
+            }
+            drawn.push(step);
+            curve.push(walked);
+            (last, last_curve) = (d, c);
+        }
+        // The first steps set the pace.
+        let (sd_drawn, sd_curve) = (sd(&drawn[60..]), sd(&curve[60..]));
+        println!("subcell29 {name}: drawn sd {sd_drawn:.4}, curve sd {sd_curve:.4}");
+        if turn == 0.0 {
+            spreads.push((name, sd_drawn));
+        } else {
+            // The walk's mean pace itself changes with the line's angle.
+            assert!(
+                sd_drawn < sd_curve * 0.5,
+                "{name}: {sd_curve} -> {sd_drawn}"
+            );
+        }
+    }
+    let straight = spreads[0].1;
+    for (name, spread) in spreads {
+        assert!(
+            (spread - straight).abs() < 0.005,
+            "{name}: sd {spread:.4}, straight {straight:.4}"
+        );
+    }
 }
 
 /// Releasing the walk key stands the avatar down at once (the owner's round-35 finding): the leg
@@ -2474,6 +2898,105 @@ fn the_apps_scene_keeps_the_scattered_ground_foliage() {
     assert_eq!(drawn, placed, "kinds placed but not drawn");
 }
 
+/// BUILD-DOUBLE: after a load every building is drawn by one body, whatever its state, and one
+/// that changes hands keeps one (RTS-01-22). A finished building of the player used to stand in
+/// the scene twice: once from the map's placements, once from its construction.
+#[test]
+fn every_loaded_building_is_drawn_once() {
+    use sf_game::rts::construction::{building_flags, BuildingRecord};
+    let (Some(install), Some(map)) = (
+        std::env::var_os("SPELLFORCE_INSTALL")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+        greyfell(),
+    ) else {
+        eprintln!("skipped: SPELLFORCE_INSTALL / SPELLFORCE_CORPUS absent");
+        return;
+    };
+    let mut loaded = load_world(&map, Some(&install)).unwrap();
+    // What a save brings back, the hut (kind 4) and the smelting works with its moving part (15):
+    // finished, half built, damaged; and one nobody owns yet.
+    let states = [
+        (4u8, 1u16, 0u16, 100u16),
+        (4, 1, 30, 100),
+        (4, 1, 0, 20),
+        (4, 0, 0, 100),
+        (15, 1, 0, 100),
+    ];
+    let mut ours = Vec::new();
+    for (n, (kind, owner, build_up, health)) in states.into_iter().enumerate() {
+        let index = 900 + n as u16;
+        let cell = Cell::new(186 + 6 * n as u16, 262);
+        loaded
+            .world
+            .buildings
+            .insert(index, sf_game::buildings::Building { cell, owner, kind });
+        loaded.world.rts.records.insert(
+            index,
+            BuildingRecord {
+                cell,
+                owner,
+                kind,
+                health,
+                build_up,
+                build_max: 60,
+                flags: if build_up == 0 {
+                    building_flags::COMPLETE
+                } else {
+                    0
+                },
+                ..BuildingRecord::default()
+            },
+        );
+        ours.push((index, kind, cell));
+    }
+    let (art, doc) = open_art(&map, Some(&install));
+    let (art, doc) = (art.expect("art opens"), doc.unwrap());
+    let live_art =
+        LiveArt::from_map(&art, &doc).with_world_placements(render_placements(&loaded.world), &doc);
+    let hero = choose_hero(&mut loaded.world, None, loaded.start_point, loaded.avatar).unwrap();
+    let live = build_live_scene_with(&loaded.world, Some(hero), Some(&live_art)).unwrap();
+    let mut game = Game::new(loaded.world, live, hero, false);
+    game.attach_art(Some(art), sf_render::HeroLook::default());
+    sf_render::collapse::set_pieces(true);
+    let drawn = |game: &Game, kind: u8, cell: Cell| {
+        let label = format!("building {kind} at {},{}", cell.x, cell.y);
+        let shown = |n: usize| {
+            let node = &game.live.scene.nodes[n];
+            // A hidden node's transform has a zero first row. The shadow maps draw these same
+            // nodes, so one shown body is one shadow.
+            let t = game.live.base_transforms[n].0;
+            t[0][0] != 0.0
+                && (node.label == label
+                    || node.label.starts_with("buildup ")
+                        && (t[3][0] / 1.4 - f32::from(cell.x)).abs() < 3.0)
+        };
+        let nodes = game.live.scene.nodes.len();
+        let labelled = game.live.scene.nodes.iter().filter(|n| n.label == label);
+        ((0..nodes).filter(|n| shown(*n)).count(), labelled.count())
+    };
+    game.warm_first_buildings();
+    game.step_once();
+    for (index, kind, cell) in &ours {
+        assert_eq!(drawn(&game, *kind, *cell), (1, 1), "building {index}");
+        // One click target of the drawn body's height, whatever the parts look has hidden.
+        let owned = game.world.rts.records[index].owner != sf_game::buildings::NO_OWNER;
+        assert_eq!(
+            game.building_at(*cell),
+            owned.then_some(*index),
+            "picked at building {index}"
+        );
+        assert!(game.building_height(*kind) > 1.0, "height of {kind}");
+    }
+    // Taken by the player, lost, and taken again.
+    for owner in [1u16, 0, 2, 1] {
+        let (index, kind, cell) = ours[3];
+        game.world.rts.records.get_mut(&index).unwrap().owner = owner;
+        game.step_once();
+        assert_eq!(drawn(&game, kind, cell), (1, 1), "in the hands of {owner}");
+    }
+}
+
 /// Round 23 (`monumentdata23`): the scene draws each map special **once**, at its own cell. The
 /// shipped `0x1E` records are unique per cell and off the water (the `sf-game` corpus test
 /// `monument_data`), so a monument seen twice — the owner's 2026-11-27 sighting — would be a
@@ -2769,6 +3292,103 @@ fn ctrl_click_selects_every_available_worker_of_the_race() {
             "worker {slot} is selected"
         );
     }
+}
+
+/// UI-01-322 (0x009F1B60): Shift on a hero portrait toggles that hero, Ctrl takes the whole hero
+/// group, Ctrl+Shift toggles it, and the avatar's button groups the avatar with the heroes.
+#[test]
+fn a_portrait_click_groups_the_party() {
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    // The avatar at slot 1 and two summoned heroes at slots 2 and 3 (places 0 and 1).
+    world.insert(
+        1,
+        Figure {
+            owner: 1,
+            cell: Cell::new(32, 32),
+            ..Figure::default()
+        },
+    );
+    for (slot, x) in [(2u16, 30u16), (3, 31)] {
+        let mut hero = Figure {
+            owner: 1,
+            cell: Cell::new(x, 30),
+            ..Figure::default()
+        };
+        hero.job.task = sf_game::heroes::KIND_HERO;
+        world.insert(slot, hero);
+    }
+    world.heroes.summoned.insert((1, 0), 2);
+    world.heroes.summoned.insert((1, 1), 3);
+    // A figure of another owner, for the engine's refusal guard (0x00A28D80).
+    world.insert(
+        4,
+        Figure {
+            owner: 0,
+            cell: Cell::new(20, 20),
+            ..Figure::default()
+        },
+    );
+    let live = build_live_scene(&world, Some(1)).unwrap();
+    let mut game = Game::new(world, live, 1, false);
+
+    // Plain: the avatar alone.
+    game.avatar_button_click(false, false);
+    assert_eq!(game.selection(), [1]);
+    // Shift on hero place 0 adds it; a second Shift takes it out again.
+    game.hero_slot_click(0, true, false);
+    assert_eq!(game.selection(), [1, 2], "Shift adds the hero");
+    game.hero_slot_click(0, true, false);
+    assert_eq!(game.selection(), [1], "Shift again removes it");
+    // Ctrl takes the whole hero group, replacing the selection.
+    game.hero_slot_click(0, false, true);
+    assert_eq!(game.selection(), [2, 3], "Ctrl takes every hero");
+    // Ctrl+Shift toggles the group: any of it selected takes all out.
+    game.hero_slot_click(0, true, true);
+    assert!(game.selection().is_empty(), "Ctrl+Shift removes the group");
+    // Ctrl on the avatar takes the avatar and the heroes.
+    game.avatar_button_click(false, true);
+    assert_eq!(game.selection(), [1, 2, 3], "the avatar groups the party");
+    // Ctrl+Shift on the avatar takes the whole party out.
+    game.avatar_button_click(true, true);
+    assert!(game.selection().is_empty());
+    // Another owner's figure selected: the Shift click is refused (0x00A28D80); Ctrl still takes
+    // its group.
+    game.select_many(vec![4]);
+    game.hero_slot_click(0, true, false);
+    assert_eq!(
+        game.selection(),
+        [4],
+        "Shift is refused on another owner's selection"
+    );
+    game.hero_slot_click(0, false, true);
+    assert_eq!(
+        game.selection(),
+        [2, 3],
+        "Ctrl replaces it with the hero group"
+    );
+
+    // portraitsel132: a left click never centres (no left arm of 0x009F1B60 calls 0x009A0670);
+    // the right click centres on the button's figure and keeps the selection.
+    game.camera.target = [0.0, 0.0];
+    game.hero_slot_click(1, false, false);
+    game.hero_slot_click(1, false, false);
+    assert_eq!(game.selection(), [3]);
+    assert_eq!(game.camera.target, [0.0, 0.0], "a second left click stays");
+    assert!(game.quick_select_right_click(sf_ui::HudAction::HeroSlot(0)));
+    let cell = sf_render::std_camera::CELL_SIZE;
+    assert_eq!(
+        game.camera.target,
+        [30.0 * cell, 30.0 * cell],
+        "hero 2's cell"
+    );
+    assert_eq!(
+        game.selection(),
+        [3],
+        "the right click leaves the selection"
+    );
+    // An empty place: nothing moves.
+    assert!(game.quick_select_right_click(sf_ui::HudAction::HeroSlot(4)));
+    assert_eq!(game.camera.target, [30.0 * cell, 30.0 * cell]);
 }
 
 /// INPUT-01-24: a right-button drag holds the pointer where the press was (the engine clips it to
@@ -3277,6 +3897,77 @@ fn a_type_grab_off_a_worker_leaves_the_artisans_out() {
     assert_eq!(game.selection().to_vec(), vec![5]);
 }
 
+/// INPUT-01-12 (0x0096A842, 0x00967331): the Ctrl click's group. On the avatar the avatar and the
+/// living heroes, on a hero the heroes, else the own figures of the same unit row within 30 cells
+/// of the view's centre, wherever the clicked one stands; Alt leaves the waiting ones out.
+#[test]
+fn a_ctrl_click_takes_the_party_or_the_type_around_the_view() {
+    use sf_game::figure::{figure_flags, KIND_AVATAR, KIND_UNIT};
+    let mut world = World::new(MapGrid::flat(128), JobTable::from_millis(&[]));
+    let mut put = |slot: u16, owner: u16, unit: u16, kind: u8, x: u16| {
+        let mut f = Figure {
+            owner,
+            unit_id: unit,
+            cell: Cell::new(x, 60),
+            ..Figure::default()
+        };
+        f.job.task = kind;
+        f.job.id = sf_game::JobId(if slot == 8 { 14 } else { 1 });
+        world.insert(slot, f);
+    };
+    put(1, 1, 0, KIND_AVATAR, 60);
+    put(2, 1, 0, sf_game::heroes::KIND_HERO, 61);
+    put(3, 1, 0, sf_game::heroes::KIND_HERO, 62);
+    put(4, 1, 0, sf_game::heroes::KIND_HERO, 63);
+    // The clicked unit, one 30 cells from the view, one 31 cells away, another row, an enemy.
+    put(5, 1, 540, KIND_UNIT, 64);
+    put(6, 1, 540, KIND_UNIT, 90);
+    put(7, 1, 540, KIND_UNIT, 91);
+    put(8, 1, 540, KIND_UNIT, 40);
+    put(9, 1, 541, KIND_UNIT, 65);
+    put(10, 2, 540, KIND_UNIT, 66);
+    for (place, figure) in [(0u8, 2u16), (1, 3), (4, 4)] {
+        world.heroes.summoned.insert((1, place), figure);
+    }
+    world.figure_mut(3).unwrap().flags |= figure_flags::DEAD;
+    let live = build_live_scene(&world, Some(1)).unwrap();
+    let mut game = Game::new(world, live, 1, false);
+    let cell = sf_render::std_camera::CELL_SIZE;
+    game.camera.target = [60.5 * cell, 60.5 * cell];
+    let sorted = |game: &Game| {
+        let mut s = game.selection().to_vec();
+        s.sort_unstable();
+        s
+    };
+    game.select_with_group(&[1], false);
+    assert_eq!(
+        sorted(&game),
+        vec![1, 2, 4],
+        "the avatar and its living heroes"
+    );
+    game.select_with_group(&[2], false);
+    assert_eq!(sorted(&game), vec![2, 4], "the heroes without the avatar");
+    game.select_with_group(&[5], true);
+    assert_eq!(
+        sorted(&game),
+        vec![2, 4, 5, 6, 8],
+        "Ctrl+Shift adds the type"
+    );
+    game.select_with_group(&[7], false);
+    assert_eq!(
+        sorted(&game),
+        vec![5, 6, 7, 8],
+        "the clicked figure is always taken, the search stays around the view"
+    );
+    game.held.set(LiveKey::Alt, true);
+    game.select_with_group(&[5], false);
+    assert_eq!(
+        sorted(&game),
+        vec![5, 8],
+        "with Alt the waiting ones stay out"
+    );
+}
+
 /// The owner's findings of 2026-11-24 (REGRESS hudreg19): "idle artisans are counted as idle
 /// workers" in the race button's available label, and "artisan portraits still show the worker
 /// portraits". The label counts what the button would select (RTS-01-10's idle worker: the plain
@@ -3458,6 +4149,30 @@ fn a_right_click_on_a_free_stone_does_not_claim_it() {
     let mut game = drill();
     // The drill's hero is the player's avatar (the claim's range test addresses him).
     game.world_for_script().figure_mut(1).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+    // The human worker rune on the player's board: a filled rune place offers the Claim
+    // (0x00A4FBB0); an empty one opens the rune board (ui218).
+    {
+        let w = game.world_for_script();
+        let mut catalog = sf_game::heroes::HeroCatalog::default();
+        catalog.items.insert(
+            796,
+            sf_game::heroes::RuneItem {
+                id: 796,
+                kind: sf_game::heroes::item_type::BOARD,
+                race: 1,
+                creo: 0,
+                name: "Human Worker Rune".into(),
+            },
+        );
+        w.heroes.catalog = Some(std::sync::Arc::new(catalog));
+        w.heroes.boards.insert(
+            1,
+            sf_game::heroes::RuneBoard {
+                workers: [796, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+    }
     // A stone out of the avatar's reach (the drill's hero stands at (32, 32)).
     let stone = Monument::placed(&SpecialObject {
         id: 7,
@@ -3512,14 +4227,87 @@ fn a_right_click_on_a_free_stone_does_not_claim_it() {
     );
 }
 
-/// A stone **another player holds** is claimed from the monument window, not only attacked: the
-/// window's place button sends the claim `0xFC9` whatever the slot's owner (0x00A4EDD0's
-/// nibble-2 path -> 0x0069F7B0), and the claim's validator never tests the owner (0x006B8D60;
-/// its same-race refusal runs only for a free slot, `0x00755060(...) == 0`). The window also
-/// shows the slot's power pair, the value an attack takes off (0x00A4F7D0 reads
-/// 0x00755030/0x00755040). RTS-01-50.
+/// CAMPAIGN-01-13/-14: a bindstone's window has the Bind and the Travel button and no claim,
+/// whoever holds the stone; Bind wants the living avatar within 10 cells, Travel the player's own
+/// stone too. Bind on another clan's stone sets the active point and leaves the owner.
 #[test]
-fn a_stone_another_player_holds_offers_the_claim_and_the_click_takes_it() {
+fn a_bindstone_offers_bind_and_travel_and_no_claim() {
+    use sf_game::rts::objects::SpecialObject;
+    use sf_game::rts::Monument;
+    use sf_ui::rtspanel::RtsAction;
+
+    let mut game = drill();
+    game.world_for_script().figure_mut(1).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+    game.world_for_script().platform = 63;
+    let player = game.world_for_script().figure(1).unwrap().owner;
+    for (id, cell, owner) in [
+        (7, Cell::new(34, 32), 2),
+        (8, Cell::new(50, 50), 0),
+        (9, Cell::new(32, 34), player),
+    ] {
+        let mut stone = Monument::placed(&SpecialObject {
+            id,
+            kind: 0x301,
+            cell,
+            angle: 0,
+            capacity: 0,
+        });
+        stone.owner = owner;
+        game.world_for_script().rts.monuments.insert(id, stone);
+    }
+    // Stone 7 is another clan's held bindstone: like a claimed stone it carries the running
+    // 0x15 slot effect, the one gate 0x006BAFB0 tests (RTS-01-04, CAMPAIGN-01-15), so Bind
+    // leaves its owner and power pair alone.
+    {
+        let at = sf_game::effects::EffectAt::Cell(Cell::new(34, 32));
+        game.world_for_script().add_visual_effect(
+            sf_game::effects::kind::MONUMENT_CLAIMED,
+            0,
+            at,
+            at,
+            0,
+        );
+    }
+    let enabled = |game: &mut Game, object: u16| {
+        game.select_monument(Some(object));
+        game.rts_view()
+            .buttons
+            .iter()
+            .map(|b| (b.action, b.enabled))
+            .collect::<Vec<_>>()
+    };
+    let row = |bind, travel| {
+        vec![
+            (RtsAction::BindStone, bind),
+            (RtsAction::BindPoints, travel),
+        ]
+    };
+    assert_eq!(enabled(&mut game, 7), row(true, false));
+    assert_eq!(enabled(&mut game, 8), row(false, false));
+    assert_eq!(enabled(&mut game, 9), row(true, true));
+    // The Bind on the other clan's stone.
+    game.select_monument(Some(7));
+    game.rts_action(RtsAction::BindStone);
+    let world = game.world_for_script();
+    assert_eq!(
+        world.active_bind_point_for(player),
+        Some(sf_game::BindPoint::at(63, Cell::new(34, 32)))
+    );
+    assert_eq!(world.rts.monuments[&7].owner, 2);
+    // A dead avatar binds nowhere.
+    let flags = sf_game::figure::figure_flags::DEAD;
+    game.world_for_script().figure_mut(1).unwrap().flags |= flags;
+    assert_eq!(enabled(&mut game, 9), row(false, false));
+}
+
+/// A stone **another player holds** is shown with its holder and power pair but is **not
+/// claimed**: the validator's first test is the slot's owner (0x006B8D60, answer 0 with no error
+/// byte), and the window's claim state stays 0 (0x00A4FBB0 sets 5 only on a pass), so its place
+/// button is not enabled (0x00A4EDD0 sends the claim from the enabled state). Once blows empty
+/// the slot, the reset makes it nobody's and the claim takes it. FACTION-02-R4 (corrected
+/// 2026-12-22; the former test here expected the take, RTS-01-50's misreading).
+#[test]
+fn a_held_stone_is_shown_but_not_claimed_until_it_is_freed() {
     use sf_game::rts::objects::SpecialObject;
     use sf_game::rts::Monument;
     use sf_ui::rtspanel::RtsAction;
@@ -3527,6 +4315,30 @@ fn a_stone_another_player_holds_offers_the_claim_and_the_click_takes_it() {
     let mut game = drill();
     // The drill's hero is the player's avatar (the claim's range test addresses him).
     game.world_for_script().figure_mut(1).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+    // The human worker rune on the player's board: a filled rune place claims the stone
+    // (0x00A4FBB0); an empty one opens the rune board (ui218).
+    {
+        let w = game.world_for_script();
+        let mut catalog = sf_game::heroes::HeroCatalog::default();
+        catalog.items.insert(
+            796,
+            sf_game::heroes::RuneItem {
+                id: 796,
+                kind: sf_game::heroes::item_type::BOARD,
+                race: 1,
+                creo: 0,
+                name: "Human Worker Rune".into(),
+            },
+        );
+        w.heroes.catalog = Some(std::sync::Arc::new(catalog));
+        w.heroes.boards.insert(
+            1,
+            sf_game::heroes::RuneBoard {
+                workers: [796, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+    }
     let mut stone = Monument::placed(&SpecialObject {
         id: 7,
         kind: 0x303,
@@ -3554,21 +4366,43 @@ fn a_stone_another_player_holds_offers_the_claim_and_the_click_takes_it() {
         .buttons
         .iter()
         .find(|b| b.action == RtsAction::Claim)
-        .expect("the claim button of a stone another player holds");
+        .expect("the place button of a stone another player holds");
     assert!(
-        claim.enabled,
-        "the hero stands two cells away and no enemy is near"
+        !claim.enabled,
+        "a held stone offers no claim, two cells away or not"
     );
     game.rts_action(RtsAction::Claim);
     assert_eq!(
         game.world_for_script().rts.monuments[&7].owner,
-        1,
-        "the claim took the stone from its holder"
+        2,
+        "the claim of a held stone is refused"
     );
+    assert!(
+        game.rts_view()
+            .lines
+            .iter()
+            .any(|l| l == "Another player holds the monument"),
+        "the refusal is named in the window"
+    );
+    // The blows' reset (0x006BB6E0) leaves it nobody's with its current power at 0: now the
+    // claim is offered and takes it.
+    {
+        let m = game.world_for_script().rts.monuments.get_mut(&7).unwrap();
+        m.owner = 0;
+        m.power = 0;
+    }
+    let view = game.rts_view();
+    let claim = view
+        .buttons
+        .iter()
+        .find(|b| b.action == RtsAction::Claim)
+        .expect("the claim button of a free stone");
+    assert!(claim.enabled, "a free stone in reach is claimable");
+    game.rts_action(RtsAction::Claim);
     assert_eq!(
-        game.world_for_script().rts.monuments[&7].power,
-        900,
-        "a claim of an intact slot keeps its current power and moves only the maximum"
+        game.world_for_script().rts.monuments[&7].owner,
+        1,
+        "the freed stone is claimed"
     );
 }
 
@@ -3672,6 +4506,7 @@ fn the_loot_anchor_copies_the_pose_the_scene_drew() {
         slide: [0.12, -0.07],
         ground: true,
         lift: 0.02,
+        ..sf_render::RestPose::default()
     };
     let ragdoll = DrawnPose {
         to: (sf_render::ClipKind::Die, 0, 1.0),
@@ -3728,6 +4563,64 @@ fn walks(game: &Game, slot: u16) -> bool {
     [f.job.walk_to, f.next_job.walk_to]
         .iter()
         .any(|&(x, y)| (x, y) != (0, 0) && (x, y) != (f.cell.x, f.cell.y))
+}
+
+/// INPUT-01-18b: in the close-up view both walk clicks (ground `0x00A3F780`, minimap's right
+/// button `0x00A2F0F0`) take the avatar out of the order list (`0x00A27C70` removes the packed
+/// avatar reference): the rest of the selection walks, the avatar stands; the avatar alone
+/// orders nobody. The standard camera keeps the avatar in the group.
+#[test]
+fn the_close_up_walk_click_leaves_the_avatar_out_of_the_group() {
+    let make = || {
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+        let soldier = world.spawn_figure(0, Cell::new(11, 10), 1).unwrap();
+        let live = build_live_scene(&world, Some(hero)).unwrap();
+        (Game::new(world, live, hero, false), hero, soldier)
+    };
+    // Ground click, avatar and a soldier selected: the soldier walks, the avatar stays.
+    let (mut game, hero, soldier) = make();
+    game.camera.third_person = true;
+    game.select_many(vec![hero, soldier]);
+    game.world_click(Cell::new(30, 30), None);
+    game.step_once();
+    assert!(walks(&game, soldier), "the soldier of the group walks");
+    assert!(
+        !walks(&game, hero),
+        "the avatar is taken out of the walk order"
+    );
+    // The minimap's right button (the same walk sender) leaves it out too.
+    let (mut game, hero, soldier) = make();
+    game.camera.third_person = true;
+    game.select_many(vec![hero, soldier]);
+    game.order_selection_walk(Cell::new(30, 30));
+    game.step_once();
+    assert!(walks(&game, soldier), "the soldier walks from the minimap");
+    assert!(
+        !walks(&game, hero),
+        "the avatar stays out of the minimap walk"
+    );
+    // The avatar alone: the list is empty and nothing is ordered.
+    let (mut game, hero, soldier) = make();
+    game.camera.third_person = true;
+    game.select_many(vec![hero]);
+    game.world_click(Cell::new(30, 30), None);
+    game.order_selection_walk(Cell::new(20, 20));
+    game.step_once();
+    assert!(
+        !walks(&game, hero),
+        "nothing is ordered for the avatar alone"
+    );
+    assert!(!walks(&game, soldier), "an unselected figure gets no order");
+    // The standard camera walks the avatar as before.
+    let (mut game, hero, _) = make();
+    game.select_many(vec![hero]);
+    game.world_click(Cell::new(30, 30), None);
+    game.step_once();
+    assert!(
+        walks(&game, hero),
+        "the standard view still walks the avatar"
+    );
 }
 
 /// O2-2 / LOOT-01-17: the click on a corpse loots it with ANY live figure of the player inside
@@ -3807,7 +4700,7 @@ fn a_corpse_out_of_reach_makes_the_nearest_selected_figure_walk_and_open_it() {
     );
     let at = game.world().figure(soldier).unwrap().cell;
     assert!(
-        looting::octile(at, Cell::new(46, 40)) <= looting::CHEST_REACH,
+        looting::octile(at, Cell::new(46, 40)) < looting::CHEST_REACH,
         "it stands at the corpse: {at:?}"
     );
 
@@ -3881,6 +4774,387 @@ fn a_click_on_a_monster_no_selected_figure_may_attack_walks_the_selection() {
     assert!(game.world().figure(soldier).unwrap().manual.is_none());
 }
 
+/// The UI samples asked for since the last call.
+fn heard(game: &mut Game) -> Vec<sf_sound::UiCue> {
+    std::mem::take(&mut game.sound_fx.asked)
+}
+
+/// SOUND-01-55: an order click is answered once, however many figures it orders; with nobody
+/// selected and for a waypoint put behind an order (Shift) nothing plays.
+#[test]
+fn an_order_click_is_answered_once_whatever_the_selection() {
+    use sf_sound::UiCue;
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let army: Vec<u16> = (0..20u16)
+        .map(|i| {
+            let at = Cell::new(12 + i % 5, 12 + i / 5);
+            world.spawn_figure(0, at, 1).unwrap()
+        })
+        .collect();
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    let _ = heard(&mut game);
+    // The avatar alone.
+    game.select_many(vec![hero]);
+    game.world_click(Cell::new(30, 30), None);
+    assert_eq!(heard(&mut game), [UiCue::GotoSuccess]);
+    // Twenty soldiers: still one.
+    game.select_many(army.clone());
+    game.world_click(Cell::new(32, 30), None);
+    assert_eq!(heard(&mut game), [UiCue::GotoSuccess]);
+    // The minimap.
+    game.order_selection_walk(Cell::new(20, 30));
+    assert_eq!(heard(&mut game), [UiCue::GotoSuccess]);
+    // Following one's own avatar; the avatar cannot follow itself. Follow is Shift + right click
+    // on one of the player's own figures (INPUT-01-06, 0x00A38C30, command 0xFB9); a plain right
+    // click on it is the walk to its cell (0x00A3F780).
+    game.held.set(sf_render::LiveKey::Shift, true);
+    game.world_click(Cell::new(10, 10), Some(hero));
+    game.held.set(sf_render::LiveKey::Shift, false);
+    assert_eq!(heard(&mut game), [UiCue::FollowSuccess]);
+    game.held.set(sf_render::LiveKey::Shift, true);
+    game.world_click(Cell::new(25, 25), None);
+    game.held.set(sf_render::LiveKey::Shift, false);
+    assert!(heard(&mut game).is_empty(), "a waypoint is silent");
+    game.select_many(Vec::new());
+    game.world_click(Cell::new(30, 34), None);
+    game.order_selection_walk(Cell::new(20, 34));
+    assert!(heard(&mut game).is_empty(), "nobody is ordered");
+}
+
+/// SOUND-01-59: the ambience share follows the terrain drawn in the frame: the map-load shares
+/// hold until the first ambience tick, then the 2x2 blocks in view set them. A flat map of one
+/// tile type naming grass gives grass every triangle in the frame, so the snow block that held
+/// half the map-load share falls to 0; the tick still runs and the share is the frame's.
+#[test]
+fn the_ambience_share_follows_the_terrain_in_the_frame() {
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(32, 32), 1).unwrap();
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    let numbers = [0u8, 0, 2];
+    let slots = sf_sound::ambience::TerrainSlots::new(&numbers, |t| {
+        let mut entry = [0u8; 14];
+        if t == 1 {
+            entry[0] = 2;
+        }
+        entry
+    });
+    let row = |stem: &str, category: &str| sf_sound::ambience::EnvSound {
+        stem: stem.to_string(),
+        volume: 1.0,
+        probability: 0.3,
+        codec: 0,
+        category: category.to_string(),
+    };
+    let sounds = vec![
+        row("atmo_grass_one_bird_01", "grass"),
+        row("atmo_snow_one_crow_01", "snow"),
+    ];
+    game.set_map_ambience(
+        Some("grass".to_string()),
+        1,
+        vec![("grass".to_string(), 50), ("snow".to_string(), 50)],
+        vec![
+            (2u16, "grass".to_string(), 50u32),
+            (19, "snow".to_string(), 50),
+        ],
+        sounds,
+        slots,
+    );
+    assert!(
+        (game.map_ambience_share() - 50.0).abs() < 1e-4,
+        "map load: half grass"
+    );
+    game.sound_tick();
+    let counts = game.ambience_view_counts().unwrap();
+    assert_eq!(
+        counts,
+        vec![(2, counts[0].1)],
+        "only the grass landscape is in view"
+    );
+    assert!(counts[0].1 > 0, "the flat map's terrain is in view");
+    assert!(
+        (game.map_ambience_share() - 100.0).abs() < 1e-4,
+        "the frame: grass all of it"
+    );
+    // Without the terrain table the map-load shares stay.
+    let mut plain_world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let other = plain_world.spawn_figure(0, Cell::new(32, 32), 1).unwrap();
+    let plain_live = build_live_scene(&plain_world, Some(other)).unwrap();
+    let mut plain = Game::new(plain_world, plain_live, other, false);
+    plain.set_map_ambience(
+        Some("grass".to_string()),
+        1,
+        vec![("grass".to_string(), 50), ("snow".to_string(), 50)],
+        vec![
+            (2u16, "grass".to_string(), 50u32),
+            (19, "snow".to_string(), 50),
+        ],
+        vec![
+            row("atmo_grass_one_bird_01", "grass"),
+            row("atmo_snow_one_crow_01", "snow"),
+        ],
+        sf_sound::ambience::TerrainSlots::default(),
+    );
+    plain.sound_tick();
+    assert!(plain.ambience_view_counts().is_none());
+    assert!(
+        (plain.map_ambience_share() - 50.0).abs() < 1e-4,
+        "the map-load share stays"
+    );
+}
+
+/// SOUND-01-55: the attack's own sample, once for the group, and the corpse's two answers.
+#[test]
+fn an_attack_and_a_corpse_click_play_their_own_answers() {
+    use sf_game::battle::RaceBattle;
+    use sf_game::figure::figure_flags::{DEAD, HAS_LOOT};
+    use sf_sound::UiCue;
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let row = |faction| RaceBattle {
+        faction,
+        ..RaceBattle::default()
+    };
+    world.set_battle_rules(sf_game::BattleRules::from_rows(
+        &[(0, row(1)), (110, row(3))],
+        &[((1, 3), -100)],
+    ));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let soldier = world.spawn_figure(0, Cell::new(20, 20), 1).unwrap();
+    // Far enough from the near corpse that looting is allowed: no live enemy within 12 steps
+    // of it (0x006F98FC, LOOT-01-7); 18 steps away.
+    let beast = world.spawn_figure(0, Cell::new(40, 20), 0).unwrap();
+    let near = world.spawn_figure(0, Cell::new(22, 20), 0).unwrap();
+    let far = world.spawn_figure(0, Cell::new(50, 50), 0).unwrap();
+    for (slot, race) in [(hero, 0), (soldier, 0), (beast, 110)] {
+        let f = world.figure_mut(slot).unwrap();
+        f.race = race;
+        f.melee.min_range = 1;
+        f.melee.max_range = 1;
+    }
+    for slot in [near, far] {
+        world.figure_mut(slot).unwrap().flags |= DEAD | HAS_LOOT;
+    }
+    world.loot.window_mode = true;
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    game.select_many(vec![hero, soldier]);
+    let _ = heard(&mut game);
+    game.world_click(Cell::new(40, 20), Some(beast));
+    assert_eq!(heard(&mut game), [UiCue::AttackSuccess]);
+    game.world_click(Cell::new(22, 20), Some(near));
+    assert_eq!(heard(&mut game), [UiCue::LootSuccess]);
+    // Out of reach with nobody selected to walk there: refused.
+    game.select_many(Vec::new());
+    game.world_click(Cell::new(50, 50), Some(far));
+    assert_eq!(heard(&mut game), [UiCue::LootFailed]);
+}
+
+/// SOUND-01-55, INPUT-01-41: another side's building or stone is attacked, with the attack's
+/// sample, when one selected figure may; workers alone walk there with the walk's click. The
+/// answer follows the order's own validator.
+#[test]
+fn a_building_or_stone_nobody_may_attack_is_walked_to_and_sounds_so() {
+    use sf_game::rts::construction::building_flags;
+    use sf_sound::UiCue;
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let worker = world.spawn_figure(0, Cell::new(20, 20), 1).unwrap();
+    let soldier = world.spawn_figure(0, Cell::new(20, 22), 1).unwrap();
+    let f = world.figure_mut(soldier).unwrap();
+    f.melee.min_range = 1;
+    f.melee.max_range = 1;
+    let site = Cell::new(30, 20);
+    world.rts.records.insert(
+        2,
+        sf_game::rts::BuildingRecord {
+            cell: site,
+            owner: 2,
+            flags: building_flags::COMPLETE | building_flags::STANDING,
+            health: 100,
+            life_current_max: 100,
+            life_max: 100,
+            ..Default::default()
+        },
+    );
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    let _ = heard(&mut game);
+    game.select_many(vec![worker]);
+    game.world_click(site, None);
+    assert_eq!(heard(&mut game), [UiCue::GotoSuccess], "the worker walks");
+    game.step_once();
+    assert!(walks(&game, worker));
+    game.select_many(vec![worker, soldier]);
+    game.world_click(site, None);
+    assert_eq!(heard(&mut game), [UiCue::AttackBuildingSuccess]);
+    game.step_once();
+    let order = game.world().figure(soldier).unwrap();
+    assert!(
+        [&order.job, &order.next_job]
+            .iter()
+            .any(|j| (j.target.kind, j.target.index) == (2, 2)),
+        "the soldier has the order the sound told of"
+    );
+    // The held stone: the click is the stone's only with a fighter in the selection.
+    game.world_for_script().rts.records.clear();
+    game.world_for_script()
+        .rts
+        .monuments
+        .insert(9, held_stone(Cell::new(30, 24), 2));
+    game.select_many(vec![worker]);
+    assert!(!game.rts_right_click(Cell::new(30, 24), None));
+    assert!(heard(&mut game).is_empty(), "left to the walk");
+    game.select_many(vec![worker, soldier]);
+    assert!(game.rts_right_click(Cell::new(30, 24), None));
+    assert_eq!(heard(&mut game), [UiCue::AttackBuildingSuccess]);
+}
+
+/// A race stone of full power that `owner` holds.
+fn held_stone(cell: Cell, owner: u16) -> sf_game::rts::monument::Monument {
+    sf_game::rts::monument::Monument {
+        object: 9,
+        kind: 0x303,
+        cell,
+        angle: 0,
+        owner,
+        capacity: 0,
+        timer: 0,
+        exit: None,
+        progress: 0,
+        duration: 0,
+        power: 100,
+        power_max: 100,
+        queue: std::collections::VecDeque::new(),
+    }
+}
+
+/// SOUND-01-53: the music hears the end of the cutscene screen; a camera program that runs
+/// without one (a dialog's camera) ends without a word.
+#[test]
+fn a_camera_program_without_the_cutscene_screen_tells_the_music_nothing() {
+    let mut game = drill();
+    let program = "Camera:ScriptReset()\nCamera:ScriptAddSpline(0,10,1,\"script\\\\x.lua\")\nCamera:ScriptStart()";
+    let spline = |_: &str| {
+        let point =
+            |t: u8| format!("Camera:MotionSpline_AddSplinePoint( {t} , 0 , 10 , 1 , [[]] )\n");
+        Some(format!(
+            "Camera:MotionSpline_Reset()\n{}{}{}{}Camera:MotionSpline_SetMovementLength( 10.0 )\n",
+            point(0),
+            point(10),
+            point(20),
+            point(30)
+        ))
+    };
+    game.director.program(0, program, &spline);
+    assert!(game.in_cutscene(), "the program holds the camera");
+    game.sound_tick();
+    game.director.stop();
+    game.sound_tick();
+    assert!(!game.in_cutscene());
+    assert!(game.sound_fx.music.events.is_empty());
+}
+
+/// SOUND-01-24, SOUND-01-56: a memory move and a destroyed item sound with the sim's answer, and
+/// a refused one is not told as done: the move has the error's sample, the destroy none.
+#[test]
+fn a_spell_move_and_a_destroyed_item_sound_with_the_answer() {
+    use sf_game::Command;
+    use sf_sound::UiCue;
+    let mut game = drill();
+    let mut bag = sf_game::loot::Inventory::default();
+    bag.entries.push(sf_game::loot::InventoryEntry {
+        item: 1,
+        count: 1,
+        ..Default::default()
+    });
+    game.world_for_script().loot.set_inventory(1, bag);
+    let _ = heard(&mut game);
+    let mut told = |command: Command| {
+        game.queue(command);
+        game.step_once();
+        heard(&mut game)
+    };
+    let to = |to| Command::MoveMemory {
+        owner: 1,
+        hero: 1,
+        from: 0,
+        to,
+    };
+    assert_eq!(told(to(1)), [UiCue::SpellMem]);
+    assert_eq!(told(to(200)), [UiCue::Error], "no such place");
+    let destroy = || Command::DestroyItem { owner: 1, index: 0 };
+    assert_eq!(told(destroy()), [UiCue::ItemDestroy]);
+    assert!(told(destroy()).is_empty(), "it is gone already");
+}
+
+/// SOUND-01-55: a placed building is answered at its click - accepted or refused - and a plan
+/// the queue starts later is silent.
+#[test]
+fn a_placed_building_is_answered_at_the_click_only() {
+    use super::rtsplay::{PlaceIntent, PlaceWhat};
+    use sf_sound::UiCue;
+    let mut game = drill();
+    let _ = heard(&mut game);
+    let mut answer = |what: PlaceWhat, site: Result<u16, sf_game::rts::PlaceError>| {
+        game.rts.place_intents.push_back(PlaceIntent {
+            what,
+            crew: 1,
+            speaker: None,
+        });
+        game.absorb_placed(&sf_game::Placement {
+            player: 1,
+            kind: 4,
+            cell: Cell::new(42, 40),
+            angle: 0,
+            site,
+        });
+        heard(&mut game)
+    };
+    let click = || PlaceWhat::Click { keep_chosen: false };
+    assert_eq!(answer(click(), Ok(0)), [UiCue::BuildHouseSuccess]);
+    assert_eq!(
+        answer(click(), Err(sf_game::rts::PlaceError::Blocked)),
+        [UiCue::BuildHouseFailed]
+    );
+    assert!(answer(PlaceWhat::Queued, Ok(1)).is_empty());
+}
+
+/// SOUND-01-56: a blow at the player's own figure warns, the one that kills it too; one at a
+/// stranger does not. (How often it may ring is the ping list's own rule, tested there.)
+#[test]
+fn a_blow_at_the_players_own_figure_plays_the_attack_jingle() {
+    use sf_game::handlers::GameEvent;
+    use sf_sound::UiCue;
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let soldier = world.spawn_figure(0, Cell::new(20, 20), 1).unwrap();
+    let stranger = world.spawn_figure(0, Cell::new(30, 20), 0).unwrap();
+    let fallen = world.spawn_figure(0, Cell::new(31, 20), 1).unwrap();
+    world.figure_mut(fallen).unwrap().flags |= sf_game::figure::figure_flags::DEAD;
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    let _ = heard(&mut game);
+    game.attack_warning(&[GameEvent::FigureHurt {
+        attacker: 0,
+        figure: stranger,
+        damage: 1,
+        lasting: false,
+    }]);
+    assert!(heard(&mut game).is_empty());
+    for victim in [soldier, fallen] {
+        game.attack_warning(&[GameEvent::FigureHurt {
+            attacker: 0,
+            figure: victim,
+            damage: 1,
+            lasting: false,
+        }]);
+        assert_eq!(heard(&mut game), [UiCue::JingleAttack]);
+    }
+}
+
 /// O5-26: a right click on the ground orders the WHOLE selection (the avatar, a hero, units),
 /// and a click on a blocked block (a building, water, a cliff) gives each a standable cell near it.
 #[test]
@@ -3925,6 +5199,54 @@ fn a_ground_click_orders_the_whole_mixed_selection_to_cells_near_a_blocked_targe
         goals.insert(to);
     }
     assert_eq!(goals.len(), 3, "each figure has its own cell");
+}
+
+/// EFFECT-02-16: the move tool's ground click records its `Cursor` dust puff at the clicked
+/// cell (0x00A3F780 -> 0x007A58F0), and the puff expires after its 1.0 s window (10 ticks).
+/// An empty selection sends no order and puffs nothing.
+#[test]
+fn a_ground_click_puffs_cursor_dust_that_expires() {
+    let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+    let hero = world.spawn_figure(0, Cell::new(10, 10), 1).unwrap();
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    let mut game = Game::new(world, live, hero, false);
+    // Nothing selected: no order, no puff.
+    game.world_click(Cell::new(20, 20), None);
+    assert!(game.rts.click_dusts.is_empty(), "no selection, no puff");
+    game.select_many(vec![hero]);
+    let tick = game.sim_tick();
+    game.world_click(Cell::new(20, 20), None);
+    assert_eq!(
+        game.rts.click_dusts,
+        vec![(Cell::new(20, 20), tick)],
+        "the puff stands at the clicked cell from the click tick"
+    );
+    // Still playing inside the window, gone once it passes (10 ticks = 1.0 s).
+    for _ in 0..5 {
+        game.step_once();
+    }
+    assert_eq!(game.rts.click_dusts.len(), 1, "the puff still plays");
+    for _ in 0..10 {
+        game.step_once();
+    }
+    assert!(
+        game.rts.click_dusts.is_empty(),
+        "the puff expires after its window"
+    );
+    // clickdust131: the minimap's walk (0x00A2F0F0) never puffs, and with Shift held the move
+    // tool neither walks nor puffs (0x00A3F780), so our queued waypoint has no puff either.
+    game.order_selection_walk(Cell::new(30, 30));
+    assert!(
+        game.rts.click_dusts.is_empty(),
+        "the minimap walk puffs nothing"
+    );
+    game.held.set(sf_render::LiveKey::Shift, true);
+    game.world_click(Cell::new(25, 25), None);
+    game.held.set(sf_render::LiveKey::Shift, false);
+    assert!(
+        game.rts.click_dusts.is_empty(),
+        "a Shift click puffs nothing"
+    );
 }
 
 /// O2-5: a wave of figures arriving in one tick is built over several ticks - each tick builds
@@ -4150,6 +5472,20 @@ fn killing_the_selection_with_k_empties_its_groups() {
             pressed: false,
         },
     );
+    // Until ui218 the key killed at once and left the avatar selected; the original asks first
+    // (0x009EF000 kind 7) and its OK clears the selection (0x009F03A0 -> 0x00A27990).
+    assert_eq!(game.rts.asked, Some(rtsplay::Asked::KillFigures));
+    for _ in 0..40 {
+        game.step_once();
+    }
+    assert!(
+        [2u16, 4, 5, 6].iter().all(|s| game
+            .world()
+            .figure(*s)
+            .is_some_and(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD))),
+        "nobody dies before the OK"
+    );
+    game.answer_confirm(true);
     for _ in 0..40 {
         game.step_once();
     }
@@ -4162,8 +5498,96 @@ fn killing_the_selection_with_k_empties_its_groups() {
         })
         .collect();
     assert_eq!(dead, vec![2, 4, 5, 6], "K destroyed the others");
-    assert_eq!(game.selection(), [1], "only the avatar is left selected");
+    assert!(
+        game.world()
+            .figure(1)
+            .is_some_and(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD)),
+        "the avatar is spared"
+    );
+    assert!(game.selection().is_empty(), "the OK clears the selection");
     assert_eq!(game.group_count(), 0, "one figure has no portrait panel");
+}
+
+/// UI-01-370: the avatar alone and a figure of somebody else ask nothing (0x009EF000).
+#[test]
+fn k_asks_only_for_own_figures_besides_the_avatar() {
+    let mut game = drill_group();
+    for selection in [vec![1], vec![3], vec![]] {
+        game.select_many(selection.clone());
+        press(&mut game, LiveKey::K);
+        assert_eq!(game.rts.asked, None, "{selection:?}");
+    }
+    game.select_many(vec![1, 2]);
+    press(&mut game, LiveKey::K);
+    assert_eq!(game.rts.asked, Some(rtsplay::Asked::KillFigures));
+}
+
+/// UI-01-370: the box has the keys and the clicks while it is up. A click beside its buttons and
+/// a key do nothing, Escape and Cancel only take it down, OK carries it out for the figures that
+/// are selected then. Reads the HUD's art; skips without the corpus.
+#[test]
+fn the_confirm_box_holds_the_input_until_it_is_answered() {
+    let Some((ui, _)) = crate::ingame::tests::verified_ui() else {
+        eprintln!("skip: no install/corpus");
+        return;
+    };
+    let mut game = drill_group();
+    game.attach_ui(ui);
+    // The canvas is 1024 x 768: at that size a canvas position is a window position.
+    let view = (sf_ui::CANVAS_WIDTH, sf_ui::CANVAS_HEIGHT);
+    let point = |ok: bool| {
+        let a = sf_ui::rtspanel::confirm_area(ok);
+        ((a.0 + 5) as f32, (a.1 + 5) as f32)
+    };
+    let press_at = |game: &mut Game, (x, y): (f32, f32)| {
+        game.event(LiveEvent::Cursor { x, y }, view);
+        for pressed in [true, false] {
+            let button = LiveButton::Left;
+            game.event(LiveEvent::Button { button, pressed }, view);
+        }
+    };
+    let key = |game: &mut Game, key: LiveKey| {
+        for pressed in [true, false] {
+            game.event(LiveEvent::Key { key, pressed }, view);
+        }
+    };
+    let up = |game: &Game| game.ui().is_some_and(|ui| ui.confirm_text().is_some());
+    let asked = Some(rtsplay::Asked::KillFigures);
+
+    game.select_many(vec![1, 2]);
+    key(&mut game, LiveKey::K);
+    assert!(up(&game) && game.rts.asked == asked);
+    assert!(
+        game.escape_is_mine(),
+        "the confirm box takes Escape through the shell, not the menu"
+    );
+    // The world under the box takes no order and no selection.
+    press_at(&mut game, (20.0, 300.0));
+    key(&mut game, LiveKey::K);
+    assert!(up(&game) && game.rts.asked == asked);
+    assert_eq!(game.selection(), [1, 2]);
+    // Escape is Cancel, and does not open the menu.
+    key(&mut game, LiveKey::Escape);
+    assert!(!up(&game) && game.rts.asked.is_none() && !game.menu_open());
+    key(&mut game, LiveKey::K);
+    press_at(&mut game, point(false));
+    assert!(!up(&game) && game.rts.asked.is_none());
+    assert_eq!(game.selection(), [1, 2], "Cancel keeps the selection");
+    // The figures are the ones selected when OK is clicked, not when the key was pressed.
+    key(&mut game, LiveKey::K);
+    game.select_many(vec![1]);
+    assert!(up(&game), "a changed selection leaves the box up");
+    press_at(&mut game, point(true));
+    for _ in 0..40 {
+        game.step_once();
+    }
+    assert!(!up(&game));
+    assert!(
+        game.world()
+            .figure(2)
+            .is_some_and(|f| !f.has_flag(sf_game::figure::figure_flags::DEAD)),
+        "figure 2 was no longer selected"
+    );
 }
 
 /// select12 (b): a dragged rectangle takes no summon; a click on it still selects it.
@@ -4374,4 +5798,214 @@ fn a_campaign_kits_equipment_is_worn_over_the_school_kits() {
     assert_eq!(by_slot(5), vec![900], "the school kit's legs stay");
     // A kit with no equipment changes nothing else.
     assert_eq!(worn.spellbook, school.spellbook);
+}
+
+/// A small battle: the hero and two soldiers of race 100 against three monsters of race 110 (at
+/// war with each other), so the ticks draw random numbers (CORE-01-15).
+fn speed_battle() -> (Game, Vec<u16>) {
+    use sf_game::battle::RaceBattle;
+    let jobs = JobTable::from_millis(&[
+        (sf_game::JobId::WARRIOR_NOTHING, 500),
+        (sf_game::JobId::GOTO, 790),
+    ]);
+    let mut world = World::new(MapGrid::flat(64), jobs);
+    let row = |faction| RaceBattle {
+        faction,
+        ..RaceBattle::default()
+    };
+    world.set_battle_rules(sf_game::BattleRules::from_rows(
+        &[(100, row(1)), (110, row(2))],
+        &[((1, 2), -100), ((2, 1), -100)],
+    ));
+    let mut slots = Vec::new();
+    for (at, race, owner) in [
+        ((10, 10), 100, 1),
+        ((12, 14), 100, 1),
+        ((14, 10), 100, 1),
+        ((24, 10), 110, 0),
+        ((24, 14), 110, 0),
+        ((26, 12), 110, 0),
+    ] {
+        let slot = world.spawn_figure(0, Cell::new(at.0, at.1), owner).unwrap();
+        let f = world.figure_mut(slot).unwrap();
+        f.race = race;
+        f.stats.get_mut(sf_game::AttributeId::WalkSpeed).base = 100;
+        f.stats.get_mut(sf_game::AttributeId::Life).base = 60;
+        f.stats.get_mut(sf_game::AttributeId::Stamina).base = 60;
+        f.melee.min_range = 1;
+        f.melee.max_range = 1;
+        slots.push(slot);
+    }
+    let hero = slots[0];
+    let live = build_live_scene(&world, Some(hero)).unwrap();
+    (Game::new(world, live, hero, false), slots)
+}
+
+/// Press and release `key` once.
+fn press(game: &mut Game, key: LiveKey) {
+    for pressed in [true, false] {
+        send(game, LiveEvent::Key { key, pressed });
+    }
+}
+
+/// Play the battle at `speed` with frames of 30 ms (never more than one tick a frame, up to 3x),
+/// giving the same orders at the same ticks, and return the state hash at tick 120 and the
+/// frames it took.
+fn play_battle(speed_keys: &[LiveKey]) -> (u64, u32, f32) {
+    let (mut game, slots) = speed_battle();
+    for key in speed_keys {
+        press(&mut game, *key);
+    }
+    let before = super::set_frame_time(Some(Duration::from_millis(30)));
+    let (mut frames, mut ordered) = (0, 0);
+    while game.sim_tick() < 120 {
+        let tick = game.sim_tick();
+        if ordered == 0 && tick == 5 {
+            game.select_many(slots[..3].to_vec());
+            game.world_click(Cell::new(22, 12), None);
+            ordered = 1;
+        }
+        if ordered == 1 && tick == 60 {
+            game.world_click(Cell::new(10, 20), None);
+            ordered = 2;
+        }
+        game.frame(VIEWPORT);
+        frames += 1;
+    }
+    super::set_frame_time(before);
+    assert_eq!(game.sim_tick(), 120, "a frame never ran two ticks");
+    (game.world().state_hash(), frames, game.chosen_speed())
+}
+
+#[test]
+fn the_game_speed_changes_the_frames_a_tick_takes_and_nothing_in_the_sim() {
+    let (slow, slow_frames, a) = play_battle(&[LiveKey::NumpadMinus, LiveKey::NumpadMinus]);
+    let (normal, normal_frames, b) = play_battle(&[]);
+    let (fast, fast_frames, c) = play_battle(&[
+        LiveKey::NumpadPlus,
+        LiveKey::NumpadPlus,
+        LiveKey::NumpadPlus,
+    ]);
+    assert_eq!([a, b, c], [0.5, 1.0, 3.0]);
+    assert_eq!(slow, normal, "0.5x plays the same game");
+    assert_eq!(fast, normal, "3x plays the same game");
+    // 30 ms a frame: 3.33 frames a tick at 1x, twice that at 0.5x, a third at 3x.
+    assert!((795..=802).contains(&slow_frames), "{slow_frames}");
+    assert!((398..=401).contains(&normal_frames), "{normal_frames}");
+    assert!((133..=135).contains(&fast_frames), "{fast_frames}");
+}
+
+/// UI-01-361 (tips213): in a session the info text box is the window's own; the world's state
+/// (what `IsInfoTextActive` reads and the lockstep hash covers) follows ticks and the scripts'
+/// output alone. One peer's speech ends, the other presses Enter: the worlds stay equal.
+#[test]
+fn in_a_session_the_info_box_is_the_windows_and_the_worlds_info_state_is_the_same_on_both_peers() {
+    let (mut a, _) = speed_battle();
+    let (mut b, _) = speed_battle();
+    a.keep_session(true);
+    b.keep_session(true);
+    assert_eq!(
+        a.world_ref().sync_hash(),
+        b.world_ref().sync_hash(),
+        "same start"
+    );
+    for g in [&mut a, &mut b] {
+        g.queue_info_text("TutInfo001".into(), "erster Tipp".into(), 1, true);
+        g.queue_info_text("TutInfo002".into(), "zweiter Tipp".into(), 1, true);
+        g.queue_info_text("TutInfo003".into(), "letzter Tipp".into(), 1, false);
+    }
+    a.step_once();
+    b.step_once();
+    // The world keeps the script's own words (no UI here, so the box's text is the same).
+    assert_eq!(a.world_ref().info_text.shown.tag, "TutInfo001");
+    assert_eq!(b.world_ref().info_text.shown.text, "erster Tipp");
+    let tick = a.sim_tick();
+    assert_eq!(tick, b.sim_tick());
+    assert!(a.world_ref().info_text.timed && b.world_ref().info_text.timed);
+    // Peer a hears its speech end; peer b presses Enter. Both change this window's box only.
+    a.info_voice(sf_ui::VoiceStatus::Done);
+    assert!(b.dismiss_info_text(), "the Enter closes the window's text");
+    for _ in 0..5 {
+        a.step_once();
+        b.step_once();
+    }
+    assert_eq!(
+        a.world_ref().info_text,
+        b.world_ref().info_text,
+        "the worlds' info text stays one"
+    );
+    assert_eq!(
+        a.world_ref().sync_report(),
+        b.world_ref().sync_report(),
+        "nothing in the hash differs"
+    );
+    // The boxes differ: b has gone on to the second text, a waits out its 2.5 s pause.
+    assert_eq!(b.info_box.shown.tag, "TutInfo002");
+    assert_eq!(a.info_box.shown.tag, "");
+    // Ticks alone end the world's text at 6 s on both alike (0x00A51E70); the 2.5 s gap
+    // (0x009DE860) then brings the next, and the boxes do not decide any of it.
+    let mut steps = 0;
+    while a.world_ref().info_text.shown.tag == "TutInfo001" && steps < 400 {
+        a.step_once();
+        b.step_once();
+        steps += 1;
+    }
+    assert_eq!(a.sim_tick(), tick + 60, "six seconds after it came up");
+    assert_eq!(a.world_ref().info_text.shown.tag, "");
+    assert_eq!(a.world_ref().info_text, b.world_ref().info_text);
+    while a.world_ref().info_text.shown.tag != "TutInfo002" && steps < 700 {
+        a.step_once();
+        b.step_once();
+        steps += 1;
+    }
+    assert_eq!(a.sim_tick(), tick + 60 + 25, "2.5 seconds later");
+    assert_eq!(b.world_ref().info_text.shown.tag, "TutInfo002");
+    assert_eq!(a.world_ref().sync_hash(), b.world_ref().sync_hash());
+    assert_eq!(a.world_ref().sync_report(), b.world_ref().sync_report());
+    // In a single game the world's state is the box: Enter ends the text there at once.
+    let (mut solo, _) = speed_battle();
+    solo.queue_info_text("TutInfo001".into(), "erster Tipp".into(), 1, true);
+    solo.step_once();
+    assert!(solo.dismiss_info_text());
+    assert_eq!(
+        solo.world_ref().info_text.shown.tag,
+        "",
+        "the single game's text is gone"
+    );
+}
+
+#[test]
+fn the_speed_keys_are_refused_in_a_network_game_and_a_new_game_starts_at_one() {
+    let (mut game, _) = speed_battle();
+    assert_eq!(game.chosen_speed(), 1.0);
+    press(&mut game, LiveKey::NumpadPlus);
+    assert_eq!(game.chosen_speed(), 1.5);
+    press(&mut game, LiveKey::NumpadStar);
+    assert_eq!(game.chosen_speed(), 1.0);
+    game.keep_session(true);
+    for key in [LiveKey::NumpadPlus, LiveKey::NumpadMinus] {
+        press(&mut game, key);
+        assert_eq!(game.chosen_speed(), 1.0, "{key:?}");
+    }
+    assert_eq!(speed_battle().0.chosen_speed(), 1.0);
+}
+
+#[test]
+fn a_paused_game_at_triple_speed_stands_and_runs_on_at_triple_speed() {
+    let (mut game, _) = speed_battle();
+    for _ in 0..3 {
+        press(&mut game, LiveKey::NumpadPlus);
+    }
+    let before = super::set_frame_time(Some(Duration::from_millis(100)));
+    game.frame(VIEWPORT);
+    assert_eq!((game.sim_tick(), game.running_speed()), (3, 3.0));
+    press(&mut game, LiveKey::P);
+    for _ in 0..5 {
+        game.frame(VIEWPORT);
+    }
+    assert_eq!((game.sim_tick(), game.running_speed()), (3, 1.0));
+    press(&mut game, LiveKey::P);
+    game.frame(VIEWPORT);
+    super::set_frame_time(before);
+    assert_eq!((game.sim_tick(), game.running_speed()), (6, 3.0));
 }

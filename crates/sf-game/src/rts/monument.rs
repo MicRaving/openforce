@@ -39,6 +39,10 @@ pub const RELEASE_RINGS: u16 = 15;
 /// The length of a produced worker's or army unit's appearing effect (0x006BEC60 passes `0x14` to
 /// 0x006DC880): 20 ticks, the `MaterializeInMonument` fade (EFFECT-02-08).
 pub const WORKER_APPEAR_TICKS: u32 = 20;
+/// The longest an avatar waits in its bindstone (0x006BEC60: 0x4B0, single player): two minutes.
+pub const REBIRTH_TICKS_MAX: u16 = 1200;
+/// The rings of the search for a released avatar's place (0x006FF377: 0..=0x14).
+pub const AVATAR_RINGS: u16 = 20;
 /// A production is refused while the monument already queues this many (0x006B9380: the queue
 /// length must be below 7). T-001 queued 7 workers in one go.
 pub const MAX_QUEUE: usize = 7;
@@ -67,9 +71,19 @@ pub const POWER_REGEN: u32 = POWER_UNIT;
 pub const POWER_REGEN_PERIOD: u64 = 60;
 /// The slot timer's period (0x006BE750 reloads it with 60).
 pub const SLOT_TIMER: u16 = 60;
-/// The power a map-placed slot starts with: the map setup writes 1000 into every special's
-/// slot (0x006BAFB0 -> 0x00755740 with 0x3E8), which fills both words of a fresh pair.
-pub const SLOT_POWER_START: u16 = 1000;
+/// The power a map-placed slot starts with: the slot record's constructor 0x00754B40 writes 1
+/// into both words, the fresh pair that takes a claim's power whole (0x00755740). [retail saves:
+/// every monument nobody ever held stands at 1 / 1]
+pub const SLOT_POWER_START: u16 = 1;
+/// The power the bind restore 0x006BAFB0 writes into a bindstone slot whose effect field
+/// (+0x10, 0x00754E80) is empty: 0x00755740 with 0x3E8 (1000). A stone whose slot carries an
+/// effect (a fresh claim's 0x15 record, or the 0x1A record 0x006BAFB0 itself leaves) is not
+/// rewritten, so a freshly claimed stone keeps its claim power (`0x006B9D30`: half the small
+/// headquarters life times the level factor, see [`World::claim_power`]). [retail saves: 184
+/// of 184 owned bindstones hold 1000 / 1000]
+pub const BINDSTONE_POWER: u16 = 1000;
+/// The share of its power a slot may not have lost to go on producing (0x00754C70: 0x14).
+pub const SLOT_REST_PERCENT: u32 = 20;
 /// What a slot's power regains on a slot-timer step: 2 % of its maximum, at least 1
 /// (0x006BE750: the current-power getter, `* 2 / 100` with a floor of 1, the clamped adder).
 pub const SLOT_POWER_REGEN_PERCENT: u16 = 2;
@@ -77,7 +91,7 @@ pub const SLOT_POWER_REGEN_PERCENT: u16 = 2;
 /// `level * 5`) [trace T-001: 5 on the level-1 worker].
 pub const WORKER_ARMOR_PER_LEVEL: u16 = 5;
 /// The production time of a world without tables: the human worker creature's 3000 ms.
-const DEFAULT_SPAWN_TICKS: u16 = 30;
+pub(crate) const DEFAULT_SPAWN_TICKS: u16 = 30;
 
 /// The workers a race may have at once, by its best complete headquarters (0x00727880: large
 /// 50, medium 40, small 30, none 20). The engine counts every figure of the race the player
@@ -115,6 +129,9 @@ pub enum ProductionItem {
     /// A rune hero (the player's hero slot 0..=4; HERO-01, command `0xFB1`). Its queue entry
     /// looks like a worker's (unit 0); the figure's kind 9 tells them apart.
     Hero(u8),
+    /// The player's avatar on its way back into the world, with the ticks it still has to wait
+    /// (the queue entry's last word; kind 10, CAMPAIGN-01-16c). Only a death queues it.
+    Avatar(u16),
 }
 
 /// One queued production: the figure is created when it is queued and waits inside (flag
@@ -157,12 +174,16 @@ pub struct Monument {
     pub queue: VecDeque<Production>,
 }
 
-/// Why a claim was refused (0x006B8D60's result byte: 1 too far, 2 enemies, 3 the
-/// multiplayer race-held rule, which ours does not reach — a campaign world has one player).
+/// Why a claim was refused (0x006B8D60's result byte: 1 too far, 2 enemies). Its byte 3, a
+/// team mate holding a monument of the race in multiplayer, is left out on purpose: allies may
+/// hold the same race (owner 2026-12-22, FACTION-02-R1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimError {
     NoSuchMonument,
     NoAvatar,
+    /// The slot already has an owner (0x006B8D60's first test answers 0 with no error byte):
+    /// a held monument is never claimed - it is emptied by blows first (RTS-01-04, -48).
+    Held,
     /// 1: the avatar is farther than `rts.claim_range`.
     TooFar,
     /// 2: an enemy is near the monument.
@@ -208,8 +229,12 @@ pub enum QueueError {
 /// `ticks * 100 / percent` with `percent = current * 100 / 10000`, at least 5 (0x006BEC60,
 /// 0x006A27F0; only kind-2 figures and the hero monument are scaled).
 pub fn worker_production_ticks(spawn_ticks: u16, power: u32) -> u16 {
-    let percent = (power * 100 / POWER_MAX).clamp(MIN_POWER_PERCENT, 255);
-    (u32::from(spawn_ticks) * 100 / percent).min(u32::from(u16::MAX)) as u16
+    (u32::from(spawn_ticks) * 100 / power_percent(power)).min(u32::from(u16::MAX)) as u16
+}
+
+/// The rune power in percent, at least [`MIN_POWER_PERCENT`] (0x006A27F0).
+pub fn power_percent(power: u32) -> u32 {
+    (power * 100 / POWER_MAX).clamp(MIN_POWER_PERCENT, 255)
 }
 
 /// Which production workers make a good for a unit of `race` (0x00702310): wood, stone,
@@ -351,21 +376,42 @@ fn is_alive(f: &Figure) -> bool {
     !f.is_free() && !f.has_flag(figure_flags::DEAD)
 }
 
-/// Whether the figure's current or next job targets the object `object` (target kind 3).
-fn on_object(f: &Figure, object: u16) -> bool {
-    [&f.job, &f.next_job]
-        .iter()
-        .any(|job| job.target.kind == 3 && job.target.index == object)
+/// The jobs whose x-data group holds the slot index `0x2E` (0x00BCA1D0 group 0x21, SAVE-01-71):
+/// the walk to a monument under attack (8) and the blow on it (40). Only the claim under job 8
+/// writes the occupant word (0x006DEB30) and the job teardown clears it (0x00755490); a worker
+/// job that happens to name the same object (a woodcutter's search 23 or walk home 27, a
+/// stonecutter's 32/36) holds no slot (measured on the retail saves).
+fn is_slot_job(job: JobId) -> bool {
+    matches!(job.0, 8 | 40)
 }
 
-/// Whether the figure holds slot `cell` of the special `object`: a job on it walks to the cell,
-/// or the figure stands on the cell with such a job.
+/// The jobs whose dispatcher appends the figure to the object's figure queue (0x00754BE0): the
+/// three worker walk-home dispatchers (27 wood, 36 stone, 45 ore) and the slot claim (8, kept
+/// through the blow 40).
+fn is_queue_job(job: JobId) -> bool {
+    matches!(job.0, 8 | 27 | 36 | 40 | 45)
+}
+
+/// Whether `job` is one of the claim jobs targeting the object `object` (target kind 3).
+fn claim_target(job: &JobRecord, object: u16) -> bool {
+    is_slot_job(job.id) && job.target.kind == 3 && job.target.index == object
+}
+
+/// Whether the figure's current job holds a slot of the object `object` (target kind 3). The
+/// claim runs once, at job 8's dispatch; the word stays while the figure walks and blows (40).
+fn on_object(f: &Figure, object: u16) -> bool {
+    claim_target(&f.job, object)
+}
+
+/// Whether the figure holds slot `cell` of the special `object`: a claim job on it walks to the
+/// cell, or the figure stands on the cell with such a job. A pending job 8 in `next_job` (the
+/// order issued, not yet dispatched) reserves its cell in the sim's slot pick; the save writer
+/// uses [`on_object`] (current job) only, so a record whose next job is 8 does not gain a word the
+/// engine has not claimed yet.
 fn holds_slot(f: &Figure, object: u16, cell: Cell) -> bool {
     is_alive(f)
         && [&f.job, &f.next_job].iter().any(|job| {
-            job.target.kind == 3
-                && job.target.index == object
-                && (job.walk_to == (cell.x, cell.y) || f.cell == cell)
+            claim_target(job, object) && (job.walk_to == (cell.x, cell.y) || f.cell == cell)
         })
 }
 
@@ -373,6 +419,21 @@ fn holds_slot(f: &Figure, object: u16, cell: Cell) -> bool {
 /// 1, plus the slot - the byte the hero monument's button binds (0x00A4EDD0).
 pub fn hero_place(slot: u8) -> u8 {
     0x61u8.saturating_add(slot)
+}
+
+/// Whether a slot of `power` out of `max` works (0x00754C70): it lacks less than
+/// [`SLOT_REST_PERCENT`] of its power.
+pub fn power_suffices(power: u16, max: u16) -> bool {
+    let lacks = u32::from(max.saturating_sub(power)) * 100;
+    lacks.checked_div(u32::from(max)).unwrap_or(0) < SLOT_REST_PERCENT
+}
+
+impl Monument {
+    /// Whether the slot works on its queue (0x00754C70, asked by 0x006BEC60 before it starts or
+    /// advances a production): [`power_suffices`].
+    pub fn works(&self) -> bool {
+        power_suffices(self.power, self.power_max)
+    }
 }
 
 /// The slot power setter (0x00755740): a slot whose current power is above the new one, or
@@ -416,8 +477,8 @@ impl World {
     }
 
     /// The claim validator's enemy test (0x006B8D60): a figure blocks the claim when it is
-    /// alive (owner set, flags `0x0A` clear), hostile to the claimer (0x006FE7B9), within
-    /// [`ENEMY_AREA`] of the monument (the area query 0x007195D0 with 12), and the monument's
+    /// alive (owner set, flags `0x0A` clear), hostile to the claimer (0x006FE7B9, by clan then
+    /// race), within [`ENEMY_AREA`] of the monument (the area query 0x007195D0 with 12), and the monument's
     /// slot cell nearest to it in its own walk sector (0x006BBC60: the slots in the figure's
     /// sector that are non-zero and **free** - the slot's occupant word is 0 or this figure -
     /// the nearest by estimate, the first on a tie) is in that sector (the table +0x1118c) and
@@ -434,7 +495,7 @@ impl World {
             if f.is_free()
                 || f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY)
                 || engine_distance(f.cell, m.cell) > ENEMY_AREA
-                || !rules.hostile(me, f, |m| self.master_race(m))
+                || !rules.hostile(me, f, |m| self.master_race(m), |o| self.clan_of(o))
             {
                 return None;
             }
@@ -481,14 +542,19 @@ impl World {
     }
 
     /// The figures the special's record queues (the record's `m` u16 words, SAVE-01-61): the
-    /// engine appends a figure when a dispatcher sends it to the special (0x006EFE10,
-    /// 0x006F0C40, 0x006F1EF0 and the slot claim 0x006DEB30 all call 0x00754BE0) and the job
-    /// teardown removes it (0x00754D20). Ours derives the set from the current job records, in
-    /// figure order; the order the engine queued them in is not kept (nothing in the engine
-    /// reads the list but its writer and the teardown).
+    /// engine appends a figure when a dispatcher sends it to the special (0x006EFE10, 0x006F0C40,
+    /// 0x006F1EF0 and the slot claim 0x006DEB30 all call 0x00754BE0, i.e. the walk-home jobs
+    /// [`is_queue_job`] names) and the job teardown removes it (0x00754D20). Ours derives the set
+    /// from the current job records, in figure order; the order the engine queued them in is not
+    /// kept (nothing in the engine reads the list but its writer and the teardown).
     pub fn slot_queue(&self, object: u16) -> Vec<u16> {
         self.figures()
-            .filter(|(_, f)| is_alive(f) && f.job.target.kind == 3 && f.job.target.index == object)
+            .filter(|(_, f)| {
+                is_alive(f)
+                    && is_queue_job(f.job.id)
+                    && f.job.target.kind == 3
+                    && f.job.target.index == object
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -555,24 +621,30 @@ impl World {
             .collect()
     }
 
-    /// `0xFC9`: the player claims a monument or bindstone (0x006B8D60, 0x006B9D30). The
-    /// validator tests only the player's avatar (within `rts.claim_range`) and the enemies near it
-    /// ([`World::monument_guard`]) — **never the slot's owner**: a monument or bindstone
-    /// another clan holds can be taken outright, the transfer 0x006A1700 rewrites the slot's
-    /// owner. Produced figures will walk to the exit cell 6 cells out on the side the monument
-    /// faces away from, and `IsMonumentInUse` holds for it. The bindstone claim adds the stone's
-    /// bind point to the taker's list (CAMPAIGN-01-15); the loser's list keeps its entries (the
-    /// list is historical, the engine's own DbLocal warning says lost bind points are not a bug).
-    /// The claim fires the open-ended record `kGdEffectMonumentClaimed` (RTS-01-109). Ours: a
-    /// taken monument's production continues and its waiting figures change owner to the taker
-    /// (the engine's queue treatment on a take was not read).
+    /// `0xFC9`: the player claims a free monument or bindstone (0x006B8D60, 0x006B9D30). The
+    /// validator's first test is the slot's owner: a held slot is refused ([`ClaimError::Held`],
+    /// no error byte), and for a free one it tests the player's avatar (within
+    /// `rts.claim_range`) and the enemies near it ([`World::monument_guard`]). A held stone is
+    /// emptied by blows and reset to nobody's first (RTS-01-48). Produced figures walk to the
+    /// exit cell 6 cells out on the side the monument faces away from, and `IsMonumentInUse`
+    /// holds for it. The claim fires the open-ended record `kGdEffectMonumentClaimed` (RTS-01-109)
+    /// and adds the object to the player's monument list (0x006A1700). **It does not touch the
+    /// player's bind point list or active point** (0x006B9D30 calls neither DB vt+0x138 nor
+    /// vt+0x19C): a bindstone becomes the respawn point through the Bind button, command `0x1F95`
+    /// ([`World::bind_stone`], CAMPAIGN-01-13/15).
     pub fn claim_monument(&mut self, player: u16, object: u16) -> Result<(), ClaimError> {
         let m = self
             .rts
             .monuments
             .get(&object)
             .ok_or(ClaimError::NoSuchMonument)?;
-        let taken_from = m.owner;
+        // The validator's first test (0x006B8D60, the owner read 0x00755060): a slot with an
+        // owner is refused at once, with no error byte. Its power is emptied by blows and the
+        // reset 0x006BB6E0 leaves it nobody's (RTS-01-48); only then is it claimable. (The Bind
+        // button is not this command: 0x1F95 -> 0x00627BF0 has its own handler and no validator.)
+        if m.owner != 0 {
+            return Err(ClaimError::Held);
+        }
         let cell = m.cell;
         let kind = m.kind;
         let avatar = self.avatar_of(player).ok_or(ClaimError::NoAvatar)?;
@@ -599,34 +671,18 @@ impl World {
             e.0 = e.0.saturating_sub(EXTRA_MONUMENT_POWER);
             e.1 = e.1.saturating_sub(EXTRA_MONUMENT_POWER);
         }
-        // The claimed list is kept in the slot table's (object-id) order, not in the order the
-        // player claimed them (SAVE-01-T28): the engine keeps no such list - a "which monuments do
-        // I hold" query walks the slot table in object-id order (the users of 0x006B9D30 read the
-        // slots) - and the loader rebuilds the list from chunk 0x33, which is written in that
-        // order. Inserting at the slot's place makes the world hash and the loaded world agree.
-        let at = {
-            let slot_of = |at_cell: Cell| {
-                self.rts
-                    .monuments
-                    .iter()
-                    .find(|(_, m)| m.cell == at_cell)
-                    .map(|(id, _)| *id)
-            };
-            self.claimed_monuments
-                .iter()
-                .position(|m| slot_of(m.cell).is_some_and(|id| id > object))
-                .unwrap_or(self.claimed_monuments.len())
-        };
-        self.claimed_monuments
-            .insert(at, crate::world::ClaimedMonument { cell, player });
+        self.add_claimed_monument(player, object, cell);
         // The slot's power (0x006B9D30's argument to 0x00755740): the race's medium headquarters
-        // life, the human small one halved for a bindstone (0x006C6960 / 0x006C6900 pick the
-        // type, 0x006684A0 its life), times the avatar's level factor 0x0066F0B0 over 100.
+        // life (0x006C6900 picks the type, 0x006684A0 its life), times the avatar's level factor
+        // 0x0066F0B0 over 100; a bindstone's is half the small headquarters' life, race -1 read
+        // as 1 (claim_power).
         let power = self.claim_power(kind, me.level);
         if let Some(m) = self.rts.monuments.get_mut(&object) {
             write_slot_power(m, power);
         }
-        self.hand_over_monument(player, object, taken_from != 0);
+        // A free slot has no waiting figures to hand over (the owner test refused a held one),
+        // so the claim passes `queue_too` false; a grant hands them over.
+        self.hand_over_monument(player, object, false);
         // The claim's record (0x006B9D30 -> 0x006DC880 with 0x15): source and target the special
         // itself, no length, and the slot keeps the returned id (+0x10, 0x00755720) until a
         // reset stops it (0x006BB6E0 -> 0x006BDBC0 -> 0x006DCAA0). The drawing side keys the row
@@ -644,16 +700,50 @@ impl World {
         Ok(())
     }
 
-    /// Stop every running claim record of the special in `cell` (the slot's id at +0x10, read by
-    /// 0x00754E80 and stopped through 0x006DCAA0; RTS-01-109).
+    /// Add `object` to `player`'s monument list (0x006A1700, called by the claim 0x006B9D30 and
+    /// by the bind hand-over 0x006BAFB0): no duplicate for the same player and cell; the list is
+    /// kept in the order of the slot table (object id, then player), not in the order the player
+    /// got them (SAVE-01-T28), so a loaded world holds the same list. (The engine's own vector at
+    /// player record `+0x151` appends; a hand-over takes nothing out, a reset removes the object
+    /// through 0x006A1E50.)
+    pub fn add_claimed_monument(&mut self, player: u16, object: u16, cell: Cell) {
+        if self
+            .claimed_monuments
+            .iter()
+            .any(|m| m.player == player && m.cell == cell)
+        {
+            return;
+        }
+        let at = {
+            let slot_of = |at_cell: Cell| {
+                self.rts
+                    .monuments
+                    .iter()
+                    .find(|(_, m)| m.cell == at_cell)
+                    .map(|(id, _)| *id)
+            };
+            self.claimed_monuments
+                .iter()
+                .position(|m| slot_of(m.cell).is_some_and(|id| (id, m.player) > (object, player)))
+                .unwrap_or(self.claimed_monuments.len())
+        };
+        self.claimed_monuments
+            .insert(at, crate::world::ClaimedMonument { cell, player });
+    }
+
+    /// Stop the running slot effect of the special in `cell`: the claim record 0x15
+    /// (`MONUMENT_CLAIMED`, 0x006B9D30) or the bind record 0x1A (`PLAYER_BIND`, 0x006BAFB0)
+    /// kept in the slot's +0x10 and stopped through 0x006DCAA0 (RTS-01-109).
     fn stop_claim_effect(&mut self, cell: Cell) {
         let tick = self.tick;
         let keys: Vec<u32> = self
             .visual_effects
             .iter()
             .filter(|(_, r)| {
-                r.kind == effect_kind::MONUMENT_CLAIMED
-                    && r.target == EffectAt::Cell(cell)
+                matches!(
+                    r.kind,
+                    effect_kind::MONUMENT_CLAIMED | effect_kind::PLAYER_BIND
+                ) && r.target == EffectAt::Cell(cell)
                     && r.stopped.is_none()
             })
             .map(|(key, _)| key)
@@ -663,33 +753,47 @@ impl World {
         }
     }
 
+    /// Whether the special slot in `cell` carries a running slot effect (+0x10 non-zero,
+    /// 0x00754E80): the claim record 0x15 or the bind record 0x1A. This is the one test
+    /// 0x006BAFB0 makes before spawning its own record, setting the owner and writing 1000.
+    fn slot_effect_running(&self, cell: Cell) -> bool {
+        self.visual_effects.iter().any(|(_, r)| {
+            matches!(
+                r.kind,
+                effect_kind::MONUMENT_CLAIMED | effect_kind::PLAYER_BIND
+            ) && r.target == EffectAt::Cell(cell)
+                && r.stopped.is_none()
+        })
+    }
+
     /// The slot power a claim of `kind` by a level-`level` avatar writes (0x006B9D30): the
-    /// race's medium headquarters life, the **small** one halved for a bindstone (a bindstone
-    /// maps to no race and reads as human), scaled by the level table's `HealthFactor` over 100.
-    /// Without the tables the map placement's 1000 stands.
+    /// race's medium headquarters life, or for a bindstone (`0x301`) the small headquarters'
+    /// life halved, scaled by the level table's `HealthFactor` over 100. 0x0071D810 maps a
+    /// bindstone to `-1`, read as race 1 (human: small HQ 2); the halving happens before the
+    /// multiply (`life >> 1 * factor / 100`). Without the tables (fixtures) the same number
+    /// stands in ([`BINDSTONE_POWER`]).
     fn claim_power(&self, kind: u16, level: u8) -> u16 {
         let Some(catalog) = self.rts.catalog.as_ref() else {
-            return SLOT_POWER_START;
+            return BINDSTONE_POWER;
         };
+        let bindstone = kind == 0x301;
         let race = catalog.race_of_monument(kind).unwrap_or(1);
         let Some((small, medium, _)) = catalog
             .headquarters(race)
             .or_else(|| HEADQUARTERS.get(usize::from(race).wrapping_sub(1)).copied())
         else {
-            return SLOT_POWER_START;
+            return BINDSTONE_POWER;
         };
-        let hq = if kind == 0x301 { small } else { medium };
-        let mut life = u32::from(
+        let building = if bindstone { small } else { medium };
+        let life = u32::from(
             catalog
                 .buildings
-                .get(&hq)
-                .map_or(SLOT_POWER_START, |b| b.life),
+                .get(&building)
+                .map_or(BINDSTONE_POWER, |b| b.life),
         );
-        if kind == 0x301 {
-            life /= 2;
-        }
         let factor = u32::from(catalog.health_factor.get(&level).copied().unwrap_or(100));
-        (life * factor / 100).min(u32::from(u16::MAX)) as u16
+        let scaled = if bindstone { life >> 1 } else { life } * factor;
+        (scaled / 100).min(u32::from(u16::MAX)) as u16
     }
 
     /// Give `player` a monument or bindstone outright, without the claim's validator (the
@@ -697,25 +801,35 @@ impl World {
     /// ours). The same handover as [`World::claim_monument`]: the exit cell, the queue's
     /// waiting figures, and the bindstone's bind point on the new owner's list.
     pub fn grant_monument(&mut self, player: u16, object: u16) -> Result<(), ClaimError> {
-        if !self.rts.monuments.contains_key(&object) {
+        let Some(kind) = self.rts.monuments.get(&object).map(|m| m.kind) else {
             return Err(ClaimError::NoSuchMonument);
+        };
+        let level = self
+            .avatar_of(player)
+            .and_then(|a| self.figure(a))
+            .map_or(1, |f| f.level);
+        let power = self.claim_power(kind, level);
+        if let Some(m) = self.rts.monuments.get_mut(&object) {
+            // A slot nobody held yet is as powerful as a claimed one; any other keeps its pair.
+            if m.power == SLOT_POWER_START && m.power_max == SLOT_POWER_START {
+                write_slot_power(m, power);
+            }
         }
         self.hand_over_monument(player, object, true);
         Ok(())
     }
 
-    /// The owner change shared by the claim and the grant: the slot's owner and exit cell, the
-    /// queue's waiting figures (when `queue_too` and the owner changes; the claim leaves an
-    /// unowned slot's queue alone), the `Claimed` event, and a bindstone's bind point on the new
-    /// owner's list (`DB 0x815`, CAMPAIGN-01-15: the later save holds the stone's cell and the
-    /// avatar respawns there). The engine call is `CDbLocal` vtable `+0x78` (0x0064F0E0), which
-    /// appends `{platform, x, y}` and refuses a duplicate; its only caller is the claim
-    /// (0x006B9D30). The taker's list gains it; the loser's keeps its entries.
+    /// The owner change shared by the claim and the grant (ours; the engine's scripts set no
+    /// owner directly): the slot's owner and exit cell, the queue's waiting figures (when
+    /// `queue_too` and the owner changes; the claim leaves an unowned slot's queue alone) and the
+    /// `Claimed` event. It does **not** touch the player's bind points: 0x006B9D30 calls neither
+    /// DB vt+0x138 nor vt+0x19C, so claiming a bindstone does not make it a bind point; the bind
+    /// hand-over (0x006BAFB0) adds a stone to the player's monument list and never the reverse.
     fn hand_over_monument(&mut self, player: u16, object: u16, queue_too: bool) {
         let Some(m) = self.rts.monuments.get(&object) else {
             return;
         };
-        let (cell, angle, taken_from, bindstone) = (m.cell, m.angle, m.owner, m.is_bindstone());
+        let (cell, angle, taken_from) = (m.cell, m.angle, m.owner);
         let exit = self.exit_of(cell, angle);
         let mut waiting = Vec::new();
         if let Some(m) = self.rts.monuments.get_mut(&object) {
@@ -723,7 +837,13 @@ impl World {
             m.exit = exit;
             self.rts.rally_follow.remove(&object);
             if queue_too && taken_from != player {
-                waiting = m.queue.iter().map(|p| p.figure).collect();
+                // An avatar stays its player's.
+                waiting = m
+                    .queue
+                    .iter()
+                    .filter(|p| !matches!(p.item, ProductionItem::Avatar(_)))
+                    .map(|p| p.figure)
+                    .collect();
             }
         }
         // The economy handover: the waiting figures of a taken monument serve the taker now.
@@ -733,20 +853,92 @@ impl World {
             }
         }
         self.rts.events.push(RtsEvent::Claimed { player, object });
-        if bindstone {
-            self.add_bind_point_for(player, crate::campaign::BindPoint::at(self.platform, cell));
+    }
+
+    /// The `0xFF0` restore pass (`0x006BAFB0`, sent by 0x00627BF0 when command 0x1F95 binds a
+    /// stone): for every bind point of `player` on this map that names a `0x301` bindstone,
+    /// add the stone to the player's claimed list (0x006A1700, no owner or hostile test) and,
+    /// **only when the slot's effect field (+0x10, 0x00754E80) is empty**, spawn the held
+    /// `kGdEffectPlayerBind` record (0x1A, length 0, 0x006DC880), hand the stone to `player`
+    /// (0x00755790) and set its slot power through 0x00755740 to [`BINDSTONE_POWER`] (1000);
+    /// else the owner and power pair stay as they are (a freshly claimed stone keeps its
+    /// 0x006B9D30 claim power, and a stone another clan holds stays theirs). The 20-tick
+    /// figure-to-stone bind burst (`RtsEvent::BindstoneBound`) is raised for every listed
+    /// stone. The body has no owner test (0x00755060), power test or hostile guard before the
+    /// handover. Returns the bindstones touched.
+    pub fn restore_bindstones(&mut self, player: u16) -> Vec<u16> {
+        self.restore_bindstones_with(player, false)
+    }
+
+    /// Sim command `0xFF0` (0x00756260 -> 0x006BAFB0), the bind hand-over: the Bind button sends it
+    /// with flag 0 (0x00627BF0), every placement of the avatar on a map with flag 1 (0x00630340,
+    /// `silent`). `silent` suppresses the 20-tick `kGdEffectPlayerBind` burst event; the claimed
+    /// list entry, the effect gate and the owner/power writes are the same.
+    pub(crate) fn run_bind_handover(&mut self, player: u16, silent: bool) {
+        self.restore_bindstones_with(player, silent);
+    }
+
+    fn restore_bindstones_with(&mut self, player: u16, silent: bool) -> Vec<u16> {
+        let cells: Vec<Cell> = self
+            .bind_points_of(player)
+            .iter()
+            .filter(|p| self.is_this_map(p.platform))
+            .map(|p| p.cell())
+            .collect();
+        let mut touched = Vec::new();
+        for cell in cells {
+            let Some(object) = self
+                .rts
+                .monuments
+                .iter()
+                .find(|(_, m)| m.cell == cell && m.is_bindstone())
+                .map(|(id, _)| *id)
+            else {
+                continue;
+            };
+            // 0x006A1700 runs unconditionally for every listed stone.
+            self.add_claimed_monument(player, object, cell);
+            // The one gate: the slot's +0x10 effect id (0x00754E80). A slot with a running
+            // effect keeps its owner and power pair; without one the 0x1A record, owner and
+            // power 1000 are written.
+            if !self.slot_effect_running(cell) {
+                self.add_visual_effect(
+                    effect_kind::PLAYER_BIND,
+                    0,
+                    EffectAt::Cell(cell),
+                    EffectAt::Cell(cell),
+                    0,
+                );
+                if let Some(m) = self.rts.monuments.get_mut(&object) {
+                    m.owner = player;
+                    write_slot_power(m, BINDSTONE_POWER);
+                }
+            }
+            if !silent {
+                self.rts
+                    .events
+                    .push(RtsEvent::BindstoneBound { player, object });
+            }
+            touched.push(object);
         }
+        touched
     }
 
     /// The cell 6 steps out on the side a monument faces away from, when it lies in the
     /// monument's sector (0x006B9D30).
     fn exit_of(&self, cell: Cell, angle: u16) -> Option<Cell> {
+        Self::front_of(cell, angle).filter(|e| self.grid.sector(*e) == self.grid.sector(cell))
+    }
+
+    /// The cell 6 steps out of a monument's front, whatever its sector (0x00699E20): where a
+    /// finished worker walks (0x006BEC60).
+    fn front_of(cell: Cell, angle: u16) -> Option<Cell> {
         let away = Direction::new(facing(angle).index().wrapping_sub(4) & 7);
         let mut exit = Some(cell);
         for _ in 0..EXIT_DISTANCE {
             exit = exit.and_then(|c| c.step(away));
         }
-        exit.filter(|e| self.grid.sector(*e) == self.grid.sector(cell))
+        exit
     }
 
     /// Give a monuments loaded as claimed its exit cell again.
@@ -889,7 +1081,7 @@ impl World {
     /// table (a world without a board). The board is asked for the race's **rune** race, which a
     /// race row names when it has one (RACE-NEW 33; a copied faction's own numbering, 7 and up)
     /// and which is otherwise the engine's ([`World::worker_item`]).
-    fn rune_creature(&self, player: u16, race: u8) -> u16 {
+    pub(crate) fn rune_creature(&self, player: u16, race: u8) -> u16 {
         let on_board = self.worker_item(player, race).and_then(|item| {
             self.heroes
                 .catalog
@@ -907,7 +1099,7 @@ impl World {
     }
 
     /// The race of a creature (2005), else `fallback`.
-    fn race_of_creature(&self, creo: u16, fallback: u8) -> u8 {
+    pub(crate) fn race_of_creature(&self, creo: u16, fallback: u8) -> u8 {
         self.rts
             .catalog
             .as_ref()
@@ -1219,7 +1411,9 @@ impl World {
                 self.rts.stocks.get_mut(player).spend(side, &pay);
                 (figure, creo)
             }
-            ProductionItem::Hero(_) => return Err(QueueError::UnknownUnit),
+            ProductionItem::Hero(_) | ProductionItem::Avatar(_) => {
+                return Err(QueueError::UnknownUnit)
+            }
         };
         // The order carries the race monument's board place; the figure keeps it (0x006B6FB0)
         // and so does the queue entry (0x0071C440's fourth argument) - RTS-01-44.
@@ -1278,13 +1472,14 @@ impl World {
         if let Some(units) = &self.units {
             units.derive_life_mana(&mut f, false);
         }
-        let body = self.engine_race(race);
+        let engine = self.engine_race(race);
+        let body = self.worker_body(race);
         dress_worker(&mut f, body, false);
         // A kind-2 figure is made with the race's hand tool (0x006F6082 calls 0x006FD767).
         crate::rts::workers::give_tools(
             self.units.as_deref(),
             &mut f,
-            body,
+            engine,
             crate::rts::workers::HAND_TOOL,
             0,
         );
@@ -1347,6 +1542,14 @@ impl World {
                 f
             }
         };
+        // FIG-JOB-47: the armour base of the unit row at the finished figure's level (the
+        // body's creature level), by the engine race the monument's figure carries.
+        if let Some(units) = &self.units {
+            let race = self.engine_race(race);
+            if let Some(base) = units.placed_armor_base(unit, f.level, race) {
+                f.stats.armor.base = base;
+            }
+        }
         f.job.task = 11;
         self.wait_inside(&mut f);
         f
@@ -1368,7 +1571,7 @@ impl World {
     }
 
     /// A figure from a creature row's attribute bases (chunk 2005), waiting inside.
-    fn creature_figure(&self, creo: u16, player: u16, race: u8) -> Figure {
+    pub(crate) fn creature_figure(&self, creo: u16, player: u16, race: u8) -> Figure {
         let (level, _) = self
             .rts
             .catalog
@@ -1379,6 +1582,9 @@ impl World {
             race,
             level: level.max(1),
             owner: player,
+            // The body's creature row (chunk 2005), the creation's +0x208 (0x006B68D0): a
+            // monument production's body keeps the rune creature it was made from.
+            creature: creo,
             ..Figure::default()
         };
         let bases = self
@@ -1430,6 +1636,18 @@ impl World {
         self.rts.workers.remove(&slot);
     }
 
+    /// Take a waiting figure out of a monument's queue without releasing it.
+    pub(crate) fn leave_monument(&mut self, figure: u16, object: u16) {
+        if let Some(m) = self.rts.monuments.get_mut(&object) {
+            let first = m.queue.front().is_some_and(|p| p.figure == figure);
+            m.queue.retain(|p| p.figure != figure);
+            if first {
+                m.progress = 0;
+                m.duration = 0;
+            }
+        }
+    }
+
     /// Wait inside the monument (a figure queued at a monument, HERO-01 too).
     pub(crate) fn wait_inside_monument(&self, f: &mut Figure) {
         self.wait_inside(f);
@@ -1469,8 +1687,8 @@ impl World {
             if m.timer == 0 {
                 m.timer = slot_timer;
                 // The slot's lifetime step (0x006BE750): 2 % of the maximum, at least 1, capped
-                // at the maximum. A map-placed slot (1000) and a claimed one heal back after a
-                // stronger avatar's claim raised its maximum.
+                // at the maximum: a struck slot heals back, and one a stronger avatar claims
+                // again grows to its new maximum.
                 let add = (u32::from(m.power_max) * u32::from(SLOT_POWER_REGEN_PERCENT) / 100)
                     .max(1)
                     .min(u32::from(u16::MAX)) as u16;
@@ -1485,10 +1703,25 @@ impl World {
             let Some(m) = self.rts.monuments.get(&id) else {
                 continue;
             };
-            if m.owner == 0 {
+            // A stone nobody holds still brings its avatar back (0x006BEC60 asks for no owner).
+            let avatar = matches!(
+                m.queue.front().map(|p| p.item),
+                Some(ProductionItem::Avatar(_))
+            );
+            if m.owner == 0 && !avatar {
                 continue;
             }
             self.follow_rally_flag(id);
+            // A monument short of a fifth or more of its power does no work at all: nothing starts
+            // and what runs stands still until it has healed (0x006BEC60 asks 0x00754C70).
+            if self
+                .rts
+                .monuments
+                .get(&id)
+                .is_some_and(|m| !power_suffices(m.power, m.power_max))
+            {
+                continue;
+            }
             if self.rts.monuments.get(&id).is_some_and(|m| m.progress == 0) {
                 self.start_production(id);
             }
@@ -1501,7 +1734,21 @@ impl World {
             m.progress -= 1;
             if m.progress == 0 {
                 if let Some(p) = m.queue.pop_front() {
-                    let (cell, exit, owner, kind) = (m.cell, m.exit, m.owner, m.kind);
+                    let (cell, exit, angle, owner, kind) =
+                        (m.cell, m.exit, m.angle, m.owner, m.kind);
+                    if matches!(p.item, ProductionItem::Avatar(_)) {
+                        self.avatar_released(p.figure, cell, exit);
+                        self.stat_unit_created(owner);
+                        continue;
+                    }
+                    // A worker walks to the monument's front; only army units and heroes go to
+                    // the rally cell (0x006BEC60).
+                    let exit = match p.item {
+                        ProductionItem::Worker => Self::front_of(cell, angle),
+                        ProductionItem::Hero(_)
+                        | ProductionItem::Unit(_)
+                        | ProductionItem::Avatar(_) => exit,
+                    };
                     let fallback = self.race_of_kind(kind);
                     self.end_unit_work(owner, p, fallback);
                     self.release(p.figure, cell, exit);
@@ -1569,6 +1816,7 @@ impl World {
                     self.hero_summoning_started(owner, at, ticks);
                     Some(ticks)
                 }
+                ProductionItem::Avatar(ticks) => Some(ticks.min(REBIRTH_TICKS_MAX)),
                 ProductionItem::Unit(unit) => {
                     let def = self
                         .rts
@@ -1625,7 +1873,7 @@ impl World {
         self.set_work_flags(owner, race, &cost, false);
     }
 
-    fn release(&mut self, slot: u16, at: Cell, exit: Option<Cell>) {
+    pub(crate) fn release(&mut self, slot: u16, at: Cell, exit: Option<Cell>) {
         let Some(f) = self.figure_mut(slot) else {
             return;
         };
@@ -1751,6 +1999,13 @@ impl World {
         if m.owner != player {
             return false;
         }
+        // A rebirth is no order the player could take back.
+        if matches!(
+            m.queue.back().map(|p| p.item),
+            Some(ProductionItem::Avatar(_))
+        ) {
+            return false;
+        }
         let Some(p) = m.queue.pop_back() else {
             return false;
         };
@@ -1830,6 +2085,10 @@ impl World {
             .cloned()
             .unwrap_or_default();
         self.stop_claim_effect(cell);
+        // The former holder's monument list loses it (0x006A1E50); another player's entry for the
+        // same bindstone, which a bind wrote, stays.
+        self.claimed_monuments
+            .retain(|m| m.player != player || m.cell != cell);
         if player != 0 {
             self.rts.events.push(RtsEvent::SlotReset { player, object });
         }
@@ -1856,6 +2115,12 @@ impl World {
             .map(|m| (m.kind, m.queue.iter().copied().collect::<Vec<_>>()))
             .unwrap_or_default();
         while self.cancel_production(player, object) {}
+        for p in &queued.1 {
+            if matches!(p.item, ProductionItem::Avatar(_)) {
+                self.leave_monument(p.figure, object);
+                self.avatar_thrown_out(p.figure);
+            }
+        }
         self.clear_slot_work_flags(player, queued.0, &queued.1);
         if let Some(m) = self.rts.monuments.get_mut(&object) {
             m.owner = 0;
@@ -2117,7 +2382,12 @@ impl World {
 const PLACE_KILL_DAMAGE: u16 = 0x7FFF;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 mod tests {
     use super::*;
 
@@ -2137,11 +2407,21 @@ mod tests {
         assert_eq!(facing(345).index(), 6);
     }
 
+    /// Free a monument of the take fixture (owner 0): the claim refuses a held slot since
+    /// FACTION-02-R4 (0x006B8D60's owner test), so the tests of the claim's other rules start
+    /// from a free stone.
+    fn free(w: &mut World, object: u16) {
+        if let Some(m) = w.rts.monuments.get_mut(&object) {
+            m.owner = 0;
+        }
+    }
+
     #[test]
     fn a_claim_writes_the_headquarters_power_and_the_slot_heals_it_back() {
         // The tables the claim's power reads: the human medium headquarters (kind 1) 1500 life,
-        // the human small one (kind 2) 1000, and level 5 at a 150 % health factor.
+        // and level 5 at a 150 % health factor.
         let mut w = take_world();
+        free(&mut w, 7);
         let mut cat = crate::rts::RtsCatalog::default();
         cat.buildings.insert(
             1,
@@ -2166,22 +2446,40 @@ mod tests {
         let avatar = w.avatar_of(1).unwrap();
         w.figure_mut(avatar).unwrap().level = 5;
         assert_eq!(w.claim_monument(1, 7), Ok(()));
-        // 1500 * 150 / 100 = 2250. The map placement's 1000 sits below it, so only the maximum
-        // moved and the current heals (0x00755740).
+        // 1500 * 150 / 100 = 2250. The map's slot is the constructor's fresh 1 / 1 (0x00754B40),
+        // so both words take it (0x00755740) and the monument works at once (0x00754C70).
         let m = w.rts.monuments.get(&7).unwrap();
-        assert_eq!((m.power, m.power_max), (SLOT_POWER_START, 2250));
+        assert_eq!((m.power, m.power_max), (2250, 2250));
+        assert!(power_suffices(m.power, m.power_max));
         // One slot-timer step (60 ticks) heals 2 % of the maximum: 45.
+        w.rts.monuments.get_mut(&7).unwrap().power = 1000;
         for _ in 0..60 {
             w.monument_pass();
         }
         let m = w.rts.monuments.get(&7).unwrap();
-        assert_eq!(m.power, SLOT_POWER_START + 45);
-        // A bindstone takes the human small headquarters halved: 1000 / 2 * 150 / 100 = 750;
-        // the current 1000 is above it, so both words move.
+        assert_eq!(m.power, 1045);
+        // Freed and claimed again by a stronger avatar, only the maximum moves: the slot stands
+        // still until it has healed to more than 80 %.
+        {
+            let m = w.rts.monuments.get_mut(&7).unwrap();
+            write_slot_power(m, 3000);
+            assert_eq!((m.power, m.power_max), (1045, 3000));
+            assert!(!power_suffices(m.power, m.power_max));
+            assert!(!power_suffices(2400, 3000));
+            assert!(power_suffices(2401, 3000));
+        }
+        // A bindstone's claim power is half the small headquarters life (kind 2: 1000 -> 500)
+        // times the same level factor (150 / 100) = 750 (0x006B9D30's bindstone arm, race -1
+        // read as 1). The claim's 0x15 record fills the slot's effect field, so the 0xFF0 bind
+        // restore 0x006BAFB0 does not rewrite owner or power: the Bind button leaves 750.
         w.figure_mut(avatar).unwrap().cell = Cell::new(18, 18);
+        free(&mut w, 8);
         assert_eq!(w.claim_monument(1, 8), Ok(()));
         let m = w.rts.monuments.get(&8).unwrap();
         assert_eq!((m.power, m.power_max), (750, 750));
+        w.bind_command(1, Cell::new(20, 20));
+        let m = w.rts.monuments.get(&8).unwrap();
+        assert_eq!((m.owner, m.power, m.power_max), (1, 750, 750));
     }
 
     /// RTS-01-136: a release's queue clean-up clears the work flag of the buildings the queued
@@ -2374,6 +2672,62 @@ mod tests {
         w.rts.monuments.insert(8, human);
         assert!(w.queue_production(1, 8, ProductionItem::Worker).is_ok());
         assert_eq!(w.rts.banks.get(&1), Some(&3));
+    }
+
+    /// RTS-01-05/-42: a finished worker always walks to the monument's front
+    /// (0x006BEC60 -> 0x00699E20), not to the exit/rally cell (only army units and heroes use
+    /// the exit cell; RTS-01-45 moves the exit, not the worker).
+    #[test]
+    fn a_finished_worker_walks_to_the_monument_front_not_the_rally_cell() {
+        let mut w = World::new(
+            crate::map::MapGrid::flat(32),
+            crate::job::JobTable::from_millis(&[]),
+        );
+        let at = Cell::new(10, 10);
+        let mut monument = Monument::placed(&crate::rts::objects::SpecialObject {
+            id: 7,
+            kind: 0x303,
+            cell: at,
+            angle: 0,
+            capacity: 0,
+        });
+        monument.owner = 1;
+        let rally = Cell::new(25, 25);
+        monument.exit = Some(rally);
+        w.rts.monuments.insert(7, monument);
+        w.rts.power.insert(1, (POWER_MAX, POWER_MAX));
+        assert!(w.queue_production(1, 7, ProductionItem::Worker).is_ok());
+        let slot = w
+            .rts
+            .monuments
+            .get(&7)
+            .and_then(|m| m.queue.front())
+            .map(|p| p.figure)
+            .unwrap();
+        let front = World::front_of(at, 0).expect("the front cell");
+        assert_ne!(front, rally);
+        let mut released = false;
+        for _ in 0..2000 {
+            w.tick += 1;
+            w.monument_pass();
+            let queued = w
+                .rts
+                .monuments
+                .get(&7)
+                .is_some_and(|m| m.queue.iter().any(|p| p.figure == slot));
+            if !queued {
+                released = true;
+                break;
+            }
+        }
+        assert!(released, "the worker comes out of the monument");
+        let f = w.figure(slot).expect("the released worker");
+        assert_eq!(f.job.id, JobId::GOTO);
+        assert_eq!(
+            f.job.walk_to,
+            (front.x, front.y),
+            "a finished worker walks to the monument's front, not the rally/exit cell"
+        );
     }
 
     /// EFFECT-02-08: a produced worker materialises at the monument - the production pass fires
@@ -2740,6 +3094,8 @@ mod tests {
     #[test]
     fn a_claim_spawns_the_open_ended_claim_record_and_the_reset_stops_it() {
         let mut w = take_world();
+        free(&mut w, 7);
+        free(&mut w, 8);
         assert_eq!(w.claim_monument(1, 7), Ok(()));
         let cell = w.rts.monuments.get(&7).unwrap().cell;
         let record = |w: &World| {
@@ -2822,6 +3178,38 @@ mod tests {
     /// RTS-01-110: the validator's enemy test skips every slot another figure holds (the
     /// occupant word 0x00755700): with the claimant's own figures on all of them the enemy has
     /// no slot to be measured from (the engine's (0,0) answer) and does not block the claim.
+    /// SAVE-01-61 / RTS-01-110: only the claim jobs (8 walk, 40 blow) hold a slot and sit in the
+    /// object's figure queue; a worker walk-home or search job that names the same object does
+    /// not (whisper / wildland_pass retail saves: key 0, word 0, not queued).
+    #[test]
+    fn a_worker_home_job_holds_no_slot() {
+        let mut w = take_world();
+        let cell = {
+            let m = w.rts.monuments.get(&7).unwrap();
+            w.monument_slots(m).first().copied().unwrap()
+        };
+        let i = w.spawn_figure(0, Cell::new(12, 10), 1).unwrap();
+        let f = w.figure_mut(i).unwrap();
+        f.job.id = crate::job::JobId(23);
+        f.job.target = crate::job::JobTarget {
+            kind: 3,
+            index: 7,
+            x: cell.x,
+            y: cell.y,
+        };
+        f.job.walk_to = (cell.x, cell.y);
+        assert_eq!(w.slot_occupant(7, cell, 0), 0);
+        assert!(w.slot_queue(7).is_empty(), "a search job is not queued");
+        let f = w.figure_mut(i).unwrap();
+        f.job.id = crate::job::JobId(27);
+        assert_eq!(w.slot_occupant(7, cell, 0), 0, "a walk home holds no slot");
+        assert_eq!(w.slot_queue(7), vec![i], "but its dispatcher queues it");
+        let f = w.figure_mut(i).unwrap();
+        f.job.id = JobId::WALK_TO_ATTACK_MONUMENT;
+        assert_eq!(w.slot_occupant(7, cell, 0), i);
+        assert_eq!(w.slot_queue(7), vec![i]);
+    }
+
     #[test]
     fn an_enemy_does_not_block_a_claim_through_a_slot_the_claimers_figures_hold() {
         let mut w = guarded_world(Some(20));
@@ -2836,6 +3224,7 @@ mod tests {
                 .spawn_figure(0, Cell::new(2 + n as u16, 2), 1)
                 .expect("a figure of the claimant");
             if let Some(f) = w.figure_mut(i) {
+                f.job.id = JobId::WALK_TO_ATTACK_MONUMENT;
                 f.job.target = crate::job::JobTarget {
                     kind: 3,
                     index: 7,
@@ -3050,7 +3439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_monument_of_another_clan_is_taken_with_its_production() {
+    fn a_granted_monument_brings_its_production() {
         let mut w = take_world();
         // The holder queued a worker: the waiting figure is theirs.
         assert!(w.queue_production(2, 7, ProductionItem::Worker).is_ok());
@@ -3064,8 +3453,10 @@ mod tests {
             .unwrap()
             .figure;
         assert_eq!(w.figure(waiting).unwrap().owner, 2);
-        // The claim over the enemy-held slot is legal (the validator has no owner test).
-        assert_eq!(w.claim_monument(1, 7), Ok(()));
+        // The claim over the enemy-held slot is refused (0x006B8D60's owner test); the
+        // fixture grant is what hands a monument over, with its production.
+        assert_eq!(w.claim_monument(1, 7), Err(ClaimError::Held));
+        assert!(w.grant_monument(1, 7).is_ok());
         assert_eq!(w.rts.monuments.get(&7).unwrap().owner, 1);
         assert_eq!(
             w.figure(waiting).unwrap().owner,
@@ -3183,28 +3574,254 @@ mod tests {
         );
     }
 
+    /// The Bind (0x00627BF0 -> 0x006BAFB0): a claim adds no bind point; a bind appends it once,
+    /// keeps the list's order and sets the active point apart from it; a free stone is taken with
+    /// the power 1000, another clan's keeps its owner, its power and its owner's list entries.
+    /// (Retired here: the test that a claim, a grant and a re-claim move the entry to the end.)
     #[test]
-    fn a_bindstone_taken_lands_on_the_takers_list_and_the_loser_keeps_theirs() {
+    fn a_bind_sets_the_active_point_and_takes_only_a_free_bindstone() {
+        use crate::campaign::BindPoint;
         let mut w = take_world();
-        // The avatar walks to the stone (the claim wants it within 10).
+        w.platform = 7;
+        free(&mut w, 8);
+        w.figure_mut(1).unwrap().cell = Cell::new(18, 20);
+        let (stone, other) = (
+            BindPoint::at(7, Cell::new(20, 20)),
+            BindPoint::at(7, Cell::new(5, 5)),
+        );
+        assert_eq!(w.claim_monument(1, 8), Ok(()));
+        assert!(w.bind_points_of(1).is_empty());
+        // Release resets the stone: its claim record stops, the owner is 0 and the Bind's restore
+        // (slot effect empty) will hand it over at power 1000 after the player binds to it.
+        assert!(w.release_monument(1, 8));
+        w.claimed_monuments.clear();
+        w.rts.take_events();
+        w.bind_stone(1, stone.cell());
+        assert_eq!(w.rts.monuments[&8].owner, 1);
+        assert_eq!(w.rts.monuments[&8].power, BINDSTONE_POWER);
+        assert_eq!(
+            w.rts.take_events(),
+            [RtsEvent::BindstoneBound {
+                player: 1,
+                object: 8
+            }]
+        );
+        w.activate_bind_point_for(1, other);
+        assert_eq!(w.active_bind_point_for(1), Some(other));
+        w.bind_stone(1, stone.cell());
+        assert_eq!(w.bind_points_of(1), [stone, other]);
+        assert_eq!(w.active_bind_point_for(1), Some(stone));
+        // Player 2 binds to player 1's stone: only the list, the active point and the monument
+        // list of player 2 change.
+        w.rts.monuments.get_mut(&8).unwrap().power = 400;
+        w.bind_stone(2, stone.cell());
+        assert_eq!(w.rts.monuments[&8].owner, 1);
+        assert_eq!(w.rts.monuments[&8].power, 400);
+        assert_eq!(w.active_bind_point_for(2), Some(stone));
+        assert_eq!(w.bind_points_of(1), [stone, other]);
+        let holders: Vec<u16> = w.claimed_monuments.iter().map(|m| m.player).collect();
+        assert_eq!(holders, [1, 2]);
+        // The holder's reset takes the holder's entry out and leaves the other player's.
+        assert!(w.release_monument(1, 8));
+        let holders: Vec<u16> = w.claimed_monuments.iter().map(|m| m.player).collect();
+        assert_eq!(holders, [2]);
+        // A map without a number carries the engine's fallback, and a start is silent.
+        w.platform = 0;
+        w.rts.take_events();
+        w.bind_at_start(2, stone.cell());
+        assert_eq!(
+            w.active_bind_point_for(2),
+            Some(BindPoint::at(6666, stone.cell()))
+        );
+        assert_eq!(w.respawn_target_for(2), Some(stone.cell()));
+        assert_eq!(w.rts.monuments[&8].owner, 2);
+        assert!(w.rts.take_events().is_empty());
+    }
+
+    /// Point 4 (spells219): a freshly claimed bindstone has 0x006B9D30's power (half the small
+    /// headquarters' life times the level factor) and its slot carries the claim's 0x15 record;
+    /// 0x006BAFB0 tests only the slot's effect field (+0x10, 0x00754E80), with no owner, power
+    /// or hostile guard: a stone whose effect is present keeps its owner and power pair, a
+    /// stone whose effect is empty (reset) is re-owned at 1000 and gets the 0x1A bind record,
+    /// even with a hostile figure beside it.
+    #[test]
+    fn the_bind_restore_gates_on_the_slot_effect_and_has_no_owner_or_hostile_guard() {
+        use crate::campaign::BindPoint;
+        let mut w = take_world();
+        free(&mut w, 8);
         if let Some(f) = w.figure_mut(1) {
             f.cell = Cell::new(18, 20);
         }
         assert_eq!(w.claim_monument(1, 8), Ok(()));
-        assert_eq!(w.rts.monuments.get(&8).unwrap().owner, 1);
+        let mut second = Monument::placed(&crate::rts::objects::SpecialObject {
+            id: 9,
+            kind: 0x301,
+            cell: Cell::new(22, 20),
+            angle: 0,
+            capacity: 0,
+        });
+        second.owner = 0;
+        w.rts.monuments.insert(9, second);
+        assert_eq!(w.claim_monument(1, 9), Ok(()));
+        // Both stones carry the claim's 0x15 record. A claim writes no bind point (CAMPAIGN-01-13);
+        // the two points are on the player's list as a Bind would put them there.
+        w.activate_bind_point_for(1, BindPoint::at(0, Cell::new(20, 20)));
+        w.activate_bind_point_for(1, BindPoint::at(0, Cell::new(22, 20)));
+        // Stone 8 changes hands by a script grant (the effect record stays), stone 9 is reset
+        // (the reset stops the record, owner 0).
+        if let Some(m) = w.rts.monuments.get_mut(&8) {
+            m.owner = 2;
+            m.power = 5;
+            m.power_max = 7;
+        }
+        assert!(w.reset_monument(9));
+        if let Some(m) = w.rts.monuments.get_mut(&9) {
+            m.power = 1;
+            m.power_max = 1;
+        }
+        // A hostile figure beside the reset stone: 0x006BAFB0 asks no hostile guard.
+        let enemy = w.spawn_figure(0, Cell::new(23, 20), 1).unwrap();
+        w.figure_mut(enemy).unwrap().owner = 2;
+        w.claimed_monuments.clear();
+        w.rts.events.clear();
+        let touched = w.restore_bindstones(1);
+        assert_eq!(touched, vec![8, 9], "each listed bindstone is touched");
+        let m8 = w.rts.monuments.get(&8).unwrap();
+        assert_eq!(
+            (m8.owner, m8.power, m8.power_max),
+            (2, 5, 7),
+            "the effect field is non-empty: owner and power stay"
+        );
+        let m9 = w.rts.monuments.get(&9).unwrap();
+        assert_eq!(
+            (m9.owner, m9.power, m9.power_max),
+            (1, BINDSTONE_POWER, BINDSTONE_POWER),
+            "the effect field is empty: the stone is re-owned at 1000"
+        );
         assert_eq!(
             w.bind_points_of(1),
-            [crate::campaign::BindPoint::at(0, Cell::new(20, 20))]
+            [
+                BindPoint::at(0, Cell::new(20, 20)),
+                BindPoint::at(0, Cell::new(22, 20))
+            ]
         );
-        // The stone goes back to the other clan: the taker's list keeps the entry (the list is
-        // historical, CAMPAIGN-01-13), and the new holder's list gains its own.
-        assert!(w.grant_monument(2, 8).is_ok());
-        assert_eq!(w.rts.monuments.get(&8).unwrap().owner, 2);
-        assert_eq!(w.bind_points_of(1).len(), 1);
-        assert_eq!(w.bind_points_of(2).len(), 1);
-        // A second take does not duplicate the entry.
+        assert!(w
+            .claimed_monuments
+            .iter()
+            .any(|c| c.player == 1 && c.cell == Cell::new(20, 20)));
+        assert!(w
+            .claimed_monuments
+            .iter()
+            .any(|c| c.player == 1 && c.cell == Cell::new(22, 20)));
+        assert!(w.rts.events.iter().any(|e| matches!(
+            e,
+            RtsEvent::BindstoneBound {
+                player: 1,
+                object: 9
+            }
+        )));
+        assert!(w.rts.events.iter().any(|e| matches!(
+            e,
+            RtsEvent::BindstoneBound {
+                player: 1,
+                object: 8
+            }
+        )));
+        let running = |w: &World, kind: u16, cell: Cell| {
+            w.visual_effects.iter().any(|(_, r)| {
+                r.kind == kind && r.target == EffectAt::Cell(cell) && r.stopped.is_none()
+            })
+        };
+        let cell8 = w.rts.monuments.get(&8).unwrap().cell;
+        let cell9 = w.rts.monuments.get(&9).unwrap().cell;
+        assert!(running(&w, effect_kind::MONUMENT_CLAIMED, cell8));
+        assert!(!running(&w, effect_kind::PLAYER_BIND, cell8));
+        assert!(!running(&w, effect_kind::MONUMENT_CLAIMED, cell9));
+        assert!(running(&w, effect_kind::PLAYER_BIND, cell9));
+        // A second restore sees the 0x1A record filling the slot and leaves the pair alone.
+        w.rts.monuments.get_mut(&9).unwrap().power = 400;
+        w.restore_bindstones(1);
+        assert_eq!(w.rts.monuments.get(&9).unwrap().power, 400);
+    }
+
+    /// Point 4 (spells219): losing and reclaiming a bindstone keeps acquisition order in the
+    /// player's bind-point list; the reclaimed stone's earlier point becomes active again
+    /// (the add refuses the duplicate, 0x00650710 activates it).
+    #[test]
+    fn a_reclaimed_bindstone_reactivates_its_point_and_the_bind_restores_the_stones() {
+        use crate::campaign::BindPoint;
+        let mut w = take_world();
+        free(&mut w, 8);
+        if let Some(f) = w.figure_mut(1) {
+            f.cell = Cell::new(18, 20);
+        }
         assert_eq!(w.claim_monument(1, 8), Ok(()));
-        assert_eq!(w.bind_points_of(1).len(), 1);
+        assert!(
+            w.bind_points_of(1).is_empty(),
+            "a claim adds no bind point (CAMPAIGN-01-13)"
+        );
+        w.bind_stone(1, Cell::new(20, 20));
+        let p8 = BindPoint::at(w.map_number(), Cell::new(20, 20));
+        assert_eq!(w.active_bind_point(), Some(p8));
+        // A second bindstone of player 1 becomes active.
+        let mut second = Monument::placed(&crate::rts::objects::SpecialObject {
+            id: 9,
+            kind: 0x301,
+            cell: Cell::new(22, 20),
+            angle: 0,
+            capacity: 0,
+        });
+        second.owner = 0;
+        w.rts.monuments.insert(9, second);
+        assert_eq!(w.claim_monument(1, 9), Ok(()));
+        assert_eq!(w.bind_points_of(1), [p8], "a claim adds no bind point");
+        w.bind_stone(1, Cell::new(22, 20));
+        let p9 = BindPoint::at(w.map_number(), Cell::new(22, 20));
+        assert_eq!(w.active_bind_point(), Some(p9));
+        assert_eq!(w.bind_points_of(1), [p8, p9]);
+        // Stone 8 goes to player 2, then player 1 takes it back and binds it again: the duplicate
+        // point is refused, but the active point returns to the reclaimed stone.
+        assert!(w.grant_monument(2, 8).is_ok());
+        free(&mut w, 8);
+        assert_eq!(w.claim_monument(1, 8), Ok(()));
+        assert_eq!(w.bind_points_of(1), [p8, p9], "acquisition order stays");
+        assert_eq!(
+            w.active_bind_point(),
+            Some(p9),
+            "a claim does not move the active point"
+        );
+        assert!(w.bind_command(1, Cell::new(20, 20)));
+        assert_eq!(w.bind_points_of(1), [p8, p9], "acquisition order stays");
+        assert_eq!(
+            w.active_bind_point(),
+            Some(p8),
+            "the re-bind reactivates the earlier point"
+        );
+        // The bind restore pass re-owns and powers a listed stone whose slot effect is empty
+        // (the reset stopped it): here stone 9, cleared and drained to 1/1.
+        assert!(w.reset_monument(9));
+        if let Some(m) = w.rts.monuments.get_mut(&9) {
+            m.power = 1;
+            m.power_max = 1;
+        }
+        w.claimed_monuments.clear();
+        w.rts.events.clear();
+        let touched = w.restore_bindstones(1);
+        assert_eq!(touched, vec![8, 9], "each listed bindstone is restored");
+        assert_eq!(w.rts.monuments.get(&9).unwrap().owner, 1);
+        let m9 = w.rts.monuments.get(&9).unwrap();
+        assert_eq!((m9.power, m9.power_max), (BINDSTONE_POWER, BINDSTONE_POWER));
+        assert!(w
+            .claimed_monuments
+            .iter()
+            .any(|c| c.player == 1 && c.cell == Cell::new(22, 20)));
+        assert!(w.rts.events.iter().any(|e| matches!(
+            e,
+            RtsEvent::BindstoneBound {
+                player: 1,
+                object: 9
+            }
+        )));
     }
 
     /// Player 1's avatar beside a monument of no clan at (20, 20) on a 48-cell map, an enemy
@@ -3267,40 +3884,188 @@ mod tests {
     #[test]
     fn the_claim_still_wants_the_avatar_within_range() {
         let mut w = take_world();
+        free(&mut w, 7);
         if let Some(f) = w.figure_mut(1) {
             f.cell = Cell::new(30, 30);
         }
         assert_eq!(w.claim_monument(1, 7), Err(ClaimError::TooFar));
-        assert_eq!(w.rts.monuments.get(&7).unwrap().owner, 2, "unchanged");
+        assert_eq!(w.rts.monuments.get(&7).unwrap().owner, 0, "unchanged");
     }
 
-    /// RTS-01-115: an RTS seat's hero comes back at the bindstone it claimed. The claim
-    /// appends the stone to the player's bind-point list (0x0064F0E0, the only call 0x006B9D30
-    /// makes into the DB), and the death pass places the avatar at that list's active point
-    /// (0x00628630 -> 0x0064FC40 -> the placement 0x00630340).
+    /// RTS-01-115: an RTS seat's hero comes back at the bindstone it bound to: the death pass
+    /// places the avatar at the player's active point (0x00628630 -> 0x0064FC40 -> the placement
+    /// 0x00630340). (Until 2026-12-26 the claim wrote the point here; 0x006B9D30 writes none.)
     #[test]
-    fn a_seat_respawns_beside_the_bindstone_it_claimed() {
+    fn a_seat_respawns_beside_the_bindstone_it_bound_to() {
         let mut w = take_world();
+        free(&mut w, 8);
         if let Some(f) = w.figure_mut(1) {
             f.cell = Cell::new(18, 20);
         }
-        assert_eq!(w.claim_monument(1, 8), Ok(()));
-        assert!(w
-            .bind_points_of(1)
-            .contains(&crate::campaign::BindPoint::at(0, Cell::new(20, 20))));
+        w.bind_stone(1, Cell::new(20, 20));
         // The avatar dies: the death opens the player's respawn entry, the screen's close request
-        // makes it due, and the next pass places it on the free cell at the stone.
+        // makes it due, and the next pass puts it into the stone (CAMPAIGN-01-16c), which lets it
+        // out on a free cell beside it.
         w.deal_damage(0, 1, 0x7FFF);
         assert!(w.figure(1).is_some_and(|f| f.has_flag(figure_flags::DEAD)));
         w.respawn_pass();
         assert!(w.request_respawn(1));
         w.respawn_pass();
+        assert_eq!(w.avatar_waits_in(1), Some((8, Cell::new(20, 20))));
+        for _ in 0..600 {
+            w.monument_pass();
+        }
         let f = w.figure(1).unwrap();
-        assert!(!f.has_flag(figure_flags::DEAD), "the avatar stands again");
+        assert!(!f.has_flag(figure_flags::DEAD | figure_flags::RESERVED_ONLY));
         assert!(
             crate::path::heuristic(f.cell, Cell::new(20, 20)) <= 2,
             "beside the stone, not at the map's start: {:?}",
             f.cell
         );
+    }
+
+    /// A world whose avatar (figure 1, player 1) holds the bindstone 8 at (20, 20) and fell there
+    /// at tick 0; `power` is the rune power it has left.
+    fn fallen_at_the_stone(power: u32) -> World {
+        let mut w = take_world();
+        free(&mut w, 8);
+        if let Some(f) = w.figure_mut(1) {
+            f.cell = Cell::new(18, 20);
+        }
+        w.bind_stone(1, Cell::new(20, 20));
+        w.rts.power.insert(1, (power, POWER_MAX));
+        w.deal_damage(0, 1, 0x7FFF);
+        w.respawn_pass();
+        assert!(w.request_respawn(1));
+        w
+    }
+
+    /// The monument passes until the stone lets the avatar out.
+    fn passes_until_out(w: &mut World) -> u32 {
+        for n in 1..=5_000 {
+            w.monument_pass();
+            if w.avatar_waits_in(1).is_none() {
+                return n;
+            }
+        }
+        panic!("the avatar never came out");
+    }
+
+    /// 0x006BA730: 60000 over the rune power percent, less the ticks since the death; 50 units
+    /// of rune power are taken after the percent is read. The avatar cannot be ordered meanwhile.
+    #[test]
+    fn a_rebirth_waits_in_the_bindstone_from_the_death_on() {
+        let mut w = fallen_at_the_stone(POWER_MAX);
+        w.tick = 250;
+        w.respawn_pass();
+        assert!(w.take_respawned().is_empty(), "nothing stands yet");
+        assert_eq!(w.rts.power_of(1).0, POWER_MAX - 50 * POWER_UNIT);
+        let f = w.figure(1).unwrap();
+        assert!(f.has_flag(figure_flags::RESERVED_ONLY));
+        assert!(!f.has_flag(figure_flags::DEAD));
+        assert_eq!(f.cell, Cell::default());
+        assert!(!crate::commands::orderable(&w, 1));
+        assert!(!w.request_respawn(1), "the entry is gone");
+        assert_eq!(passes_until_out(&mut w), 600 - 250);
+        assert_eq!(w.take_respawned().len(), 1);
+        assert_eq!(w.figure(1).unwrap().job.id, JobId::GOTO, "it walks out");
+        assert!(w
+            .visual_effects
+            .iter()
+            .any(|(_, e)| e.kind == crate::campaign::TELEPORT_EFFECT));
+    }
+
+    /// 0x006BA730 searches its place before it touches the figure, the queue or the rune power: a
+    /// stone whose surroundings are full takes nobody in, and the entry waits for a free cell.
+    #[test]
+    fn a_full_bindstone_takes_the_avatar_once_a_cell_is_free() {
+        let mut w = fallen_at_the_stone(POWER_MAX);
+        let open = w.grid.clone();
+        let size = w.grid.size();
+        for y in 0..size {
+            for x in 0..size {
+                w.grid
+                    .or_flags(Cell::new(x, y), crate::map::cell_flags::BLOCKED);
+            }
+        }
+        for tick in 1..=30 {
+            w.tick = tick;
+            w.respawn_pass();
+        }
+        assert_eq!(w.avatar_waits_in(1), None);
+        assert!(w.figure(1).unwrap().has_flag(figure_flags::DEAD));
+        assert_eq!(w.rts.power_of(1).0, POWER_MAX, "no rune power is taken");
+        assert_eq!(w.pending_respawns().len(), 1);
+        w.grid = open;
+        w.tick = 100;
+        w.respawn_pass();
+        assert_eq!(w.avatar_waits_in(1), Some((8, Cell::new(20, 20))));
+        assert!(w.pending_respawns().is_empty());
+        // The wait still counts from the death.
+        assert_eq!(passes_until_out(&mut w), 600 - 100);
+    }
+
+    /// 0x006BEC60 cuts a single-player rebirth to 0x4B0 ticks, however low the rune power is.
+    #[test]
+    fn a_rebirth_takes_two_minutes_at_most() {
+        let mut w = fallen_at_the_stone(20 * POWER_UNIT);
+        w.respawn_pass();
+        assert_eq!(passes_until_out(&mut w), 1200);
+        // A late notice: the time is over and the stone works for one tick.
+        let mut w = fallen_at_the_stone(POWER_MAX);
+        w.tick = 5_000;
+        w.respawn_pass();
+        assert_eq!(passes_until_out(&mut w), 1);
+    }
+
+    /// 0x006BDBC0 -> event 0x2D -> 0x00759640: a reset stone drops the avatar's entry and the
+    /// notice goes out again at once, so the wait starts over in the same stone; the placement's
+    /// silent hand-over then re-owns the reset slot at power 1000 (RTS-01-04).
+    #[test]
+    fn a_lost_bindstone_starts_the_rebirth_again() {
+        let mut w = fallen_at_the_stone(POWER_MAX);
+        w.respawn_pass();
+        for _ in 0..100 {
+            w.monument_pass();
+        }
+        assert!(!w.cancel_production(1, 8), "no order to take back");
+        assert!(w.release_monument(1, 8));
+        assert_eq!(w.avatar_waits_in(1), None);
+        w.rts.power.insert(1, (POWER_MAX, POWER_MAX));
+        w.respawn_pass();
+        assert_eq!(w.avatar_waits_in(1), Some((8, Cell::new(20, 20))));
+        // The placement's silent hand-over (0xFF0 flag 1) runs the restore against the reset slot:
+        // its effect field is empty, so the stone is re-owned at power 1000 (RTS-01-04).
+        assert_eq!(w.rts.monuments.get(&8).unwrap().owner, 1);
+        assert_eq!(
+            w.rts.monuments.get(&8).unwrap().power,
+            BINDSTONE_POWER,
+            "the reset stone is re-owned at the bind restore's power"
+        );
+        if let Some(m) = w.rts.monuments.get_mut(&8) {
+            m.power = m.power_max;
+        }
+        assert_eq!(passes_until_out(&mut w), 600);
+    }
+
+    /// 0x00754C70: a slot that lost a fifth of its power neither starts nor advances its queue.
+    #[test]
+    fn a_damaged_monument_rests_until_it_has_healed() {
+        let mut w = take_world();
+        assert!(w.queue_production(2, 7, ProductionItem::Worker).is_ok());
+        let set = |w: &mut World, power: u16| {
+            let m = w.rts.monuments.get_mut(&7).unwrap();
+            (m.power, m.power_max, m.timer) = (power, 1000, 60);
+        };
+        set(&mut w, 800);
+        w.monument_pass();
+        assert_eq!(w.rts.monuments[&7].progress, 0, "20 % lost: it rests");
+        set(&mut w, 801);
+        w.monument_pass();
+        let left = w.rts.monuments[&7].progress;
+        assert!(left > 0, "19 % lost: it works");
+        set(&mut w, 500);
+        w.monument_pass();
+        assert_eq!(w.rts.monuments[&7].progress, left, "and waits again");
     }
 }

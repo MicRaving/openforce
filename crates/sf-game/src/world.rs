@@ -303,20 +303,33 @@ pub struct ClaimedMonument {
 
 /// The info texts a script put on the player's screen (`SetInfoText`) and what the scripts read
 /// of them (`IsInfoTextActive`): the tutorial's whole chain waits on it (n3358.lua), so a save
-/// carries it (SAVE-01-T13). The shell shows and times the texts; the world only keeps the state.
+/// carries it (SAVE-01-T13). The shell shows and times the texts (UI-01-361); the world only
+/// keeps the state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InfoText {
-    /// The tick the text on screen goes off (`u64::MAX`: it has no `ClearAfterSpeech` and stays
-    /// until a script replaces or clears it); 0 when none is up.
-    pub until: u64,
-    /// The text on screen with its tag, for the box a load puts back (empty when none).
-    pub shown: String,
-    /// The tag of the shown text.
-    pub shown_tag: String,
-    /// (tag, text) waiting for the one on screen to have its time.
-    pub queue: Vec<(String, String)>,
-    /// The tick the shown text has had its time.
+    /// The text on screen, for the box a load puts back (empty when none).
+    pub shown: InfoLine,
+    /// Whether the last text shown ends by itself. The scripts' `IsInfoTextActive` is true while
+    /// it does not, so also before the first text (0x00A51A90).
+    pub timed: bool,
+    /// The tick the shown text has had its time; 0 while no time runs.
     pub shown_until: u64,
+    /// The first tick the next waiting text may show.
+    pub next_from: u64,
+    /// The texts waiting for the one on screen to have its time.
+    pub queue: Vec<InfoLine>,
+}
+
+/// One text of [`InfoText`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InfoLine {
+    /// Names the text and its speech; without one the line clears the box.
+    pub tag: String,
+    pub text: String,
+    /// The script's colour number (`kMnu_cs*`).
+    pub colour: u8,
+    /// `ClearAfterSpeech`: the text goes when its time is over; else it stays until the next one.
+    pub timed: bool,
 }
 
 /// The world.
@@ -383,6 +396,10 @@ pub struct World {
     pub heroes: crate::heroes::HeroState,
     /// The formations of groups (FORMATION-01).
     pub formations: crate::formation::Formations,
+    /// The formations walking an attack-move (ours, FORMATION-01-11), by formation id.
+    pub formation_assaults: std::collections::BTreeMap<u16, crate::formation::assault::Assault>,
+    /// "Formations fight on the way" (ours, FORMATION-01-11): [`World::set_formation_fight`].
+    pub(crate) formation_fight: bool,
     /// The map's portal objects, chunk `0x23` (CAMPAIGN-01-01).
     pub portals: Vec<PortalObject>,
     /// The map-object table (SCRIPT-02-06): the `0x1D` world objects, the `0x23` portals and the
@@ -400,6 +417,21 @@ pub struct World {
     /// Read back from a loaded save's avatar record; 0 when unknown (a new game takes the
     /// creation screen's choice).
     pub avatar_head: u16,
+    /// The avatar-type word of the player database's hero block (`DB 0x7D0` `+0xD2`, the last
+    /// word of the 212-byte block; SAVE-01-63, SAVE-01-81): a campaign start sets 3/4/7 for
+    /// slots 0/1/2 (`0x005A1A80`, called by `0x00584FA0`), the add-on's import sets 7
+    /// (`0x0058A140`), the predefined-hero path 1 or 5 (`0x005832D0` with the session's
+    /// free-game flag `+0x230` set, `0x00583450` with it clear), the LAN versus lobby 2
+    /// (`0x005969C0`); a single free game leaves the starter block's 3. Read by the ability
+    /// level check (`0x006249A0`: type 5 is exempt from the speed mask; [`World::hero_sheet_valid`]),
+    /// by the `0x817` player index page (`crates/sf-gamesave/src/dbpages.rs`) and **as the
+    /// group key of the kill reward** (`0x00625CA0` through the group queries `0x00644EF0` /
+    /// `0x00644F80`: the group tree maps the type words of the joined hero records to their
+    /// member player numbers; group 1 divides the experience base among its members, every
+    /// other word pays each member in full - FIG-STAT-T6 rule 2). A lobby game sets 1 (co-op)
+    /// or 2 (versus map) on every peer (`apps/openforce/src/shell/loading.rs`). Loaded from
+    /// the hero block (`lootsave::read_db`), written into fresh saves (`fresh::db_hero_block`).
+    pub avatar_type: i16,
     /// The game's difficulty byte (0x00717860/0x00717070/0x00717BA0, RACE-01-18): 0 = campaign
     /// (the engine's LAN setup refuses any other value outside a free game), 1 = the player's base
     /// hit chance rises to 90, 2 = an owner-0 attacker's strength term rises 30 % and spell resist
@@ -435,13 +467,20 @@ pub struct World {
     /// meanwhile. A follower is not in the map (its idle goes back to its master). Neither saved
     /// nor hashed: a transient of the fight.
     pub hunt_origin: std::collections::BTreeMap<u16, Cell>,
-    /// The player's bind points (`DB` chunk `0x815` v4, CAMPAIGN-01-13): the last entry is the
-    /// active one. The other clans' lists are [`World::foreign_bind_points`].
+    /// The save player's bind points (`DB` chunk `0x815` v4, CAMPAIGN-01-13) in acquisition
+    /// order; the active bind point is separate ([`World::active_bind_point`]). The other clans'
+    /// lists are [`World::foreign_bind_points`].
     pub bind_points: Vec<BindPoint>,
     /// The bind points of the players other than the save's ([`crate::avatar::HERO_OWNER`]):
     /// the engine keeps a list on every player record (CAMPAIGN-01-13), the save's chunk is the
-    /// save player's. Not saved (draft).
+    /// save player's; these ride in our extras image.
     pub foreign_bind_points: BTreeMap<u16, Vec<BindPoint>>,
+    /// Each player's active bind point (the player record's `+0x71` point, saved as the hero
+    /// block's `+0x5D` triplet for the save player, CAMPAIGN-01-13): set by the Bind button, by a
+    /// bind travel to another platform and at the game start, never by claiming a stone. A point
+    /// already in the player's list becomes active without changing the list's order. Missing ->
+    /// the list's last entry (retail saves).
+    pub active_bind_points: BTreeMap<u16, BindPoint>,
     /// The map's first start point (chunk `0x37`, CAMPAIGN-01-04): where a player with no bind
     /// point on this map comes back after death (CAMPAIGN-01-16).
     pub map_start: Option<Cell>,
@@ -455,6 +494,9 @@ pub struct World {
     pub default_arrival: Option<Cell>,
     /// The pending player-respawn entries (the engine's scheduled event id 7, CAMPAIGN-01-16).
     pub(crate) respawns: Vec<PendingRespawn>,
+    /// The tick each dead player's avatar fell (the stamp of the engine's event 7): the wait at
+    /// the bindstone counts from it (CAMPAIGN-01-16c). Empty while every avatar stands.
+    pub(crate) avatar_fell: BTreeMap<u16, u64>,
     /// The respawn notices raised since the app last read them (the engine's `0x1F94`).
     pub(crate) respawn_notices: Vec<u16>,
     /// The placements made since the app last read them: `(player, cell)`.
@@ -505,6 +547,21 @@ pub struct World {
     /// The bindstone shots in flight (0x006DC880's records of kind `0x21`), landed by
     /// [`crate::monument_bullet`] at `start + FLIGHT < tick`. Empty unless the option word is on.
     pub(crate) monument_shots: Vec<crate::monument_bullet::Shot>,
+    /// The delayed-event queue (0x006E0120's vector at session +0x2A8, FIG-JOB-01): six-byte
+    /// records serviced at the head of the figure pass. The attack cycle arms one at 60 % of
+    /// the cycle (0x006E2740); the save carries it in chunk `0x27`.
+    pub(crate) delayed: Vec<DelayedEvent>,
+}
+
+/// One delayed-event record (FIG-JOB-01): the countdown ticks to the blow, the figure it
+/// strokes, the record kind byte and the cell byte the engine packs beside it. Only kind 0
+/// counts down and fires; the engine's compact pass drops the rest unserved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DelayedEvent {
+    pub ticks: u16,
+    pub figure: u16,
+    pub kind: u8,
+    pub cell: u8,
 }
 
 impl World {
@@ -512,6 +569,16 @@ impl World {
     /// record, `+0xAB`; OpenForce's own world keeps them here).
     pub fn regen_food(&self) -> &BTreeMap<u16, [u32; 2]> {
         &self.regen_food
+    }
+
+    /// The delayed-event queue (see the `delayed` field): the records in queue order.
+    pub fn delayed_events(&self) -> &[DelayedEvent] {
+        &self.delayed
+    }
+
+    /// Replace the delayed-event queue with a loaded save's records (chunk `0x27`).
+    pub fn set_delayed_events(&mut self, records: Vec<DelayedEvent>) {
+        self.delayed = records;
     }
 
     /// Put a save's healing-food fractions back.
@@ -547,11 +614,14 @@ impl World {
             ai: crate::ai::StrategyAi::default(),
             heroes: crate::heroes::HeroState::default(),
             formations: crate::formation::Formations::default(),
+            formation_assaults: Default::default(),
+            formation_fight: false,
             portals: Vec::new(),
             map_objects: MapObjectTable::default(),
             footprints: None,
             platform: 0,
             avatar_head: 0,
+            avatar_type: 3,
             difficulty: crate::combat::CAMPAIGN_DIFFICULTY,
             player_clans: std::collections::BTreeMap::new(),
             auto_attack: crate::battle::AutoAttack::default(),
@@ -561,10 +631,12 @@ impl World {
             hunt_origin: std::collections::BTreeMap::new(),
             bind_points: Vec::new(),
             foreign_bind_points: BTreeMap::new(),
+            active_bind_points: BTreeMap::new(),
             map_start: None,
             player_name: String::new(),
             default_arrival: None,
             respawns: Vec::new(),
+            avatar_fell: BTreeMap::new(),
             respawn_notices: Vec::new(),
             respawned: Vec::new(),
             respawn_map_changes: Vec::new(),
@@ -578,11 +650,24 @@ impl World {
             regen_food: BTreeMap::new(),
             monument_bullets_on: false,
             monument_shots: Vec::new(),
+            delayed: Vec::new(),
         }
     }
 
+    /// Put a new figure into slot `index`. A unit figure gets the spells of its unit at the level
+    /// and race it comes in with (the creation finaliser 0x00700C45, `give_unit_spells`); nothing
+    /// of the slot's former figure's spell book is left.
     pub fn insert(&mut self, index: u16, figure: Figure) {
+        // The raise mark rides the figure (`Figure::raised`, record byte 505 bit 2) and the spell
+        // table's set; a new figure in a reused slot starts unmarked, clearing a stale entry the
+        // way the engine's figure reset does (0x006AE4B0).
+        if figure.raised {
+            self.handlers.spell_table.raised.insert(index);
+        } else {
+            self.handlers.spell_table.raised.remove(&index);
+        }
         self.figures.insert(index, figure);
+        self.give_unit_spells(index);
     }
 
     /// Hand the world its rules, the mods they came from and the mod-set hash (round 47; the hash
@@ -631,6 +716,13 @@ impl World {
 
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.difficulty = difficulty;
+    }
+
+    /// A script sets the weather (`Atmosphere:WeatherActivate`, 0x00879330, WORLD-01-03): the
+    /// scheduler's kind changes, and with it what every player of the game sees.
+    pub fn activate_weather(&mut self, kind: u32, transition: i32, rearm: bool) {
+        let (tick, roll) = (self.tick as u32, self.weather_roll);
+        self.weather.activate(kind, transition, rearm, tick, roll);
     }
 
     /// Set the map's weather roulette (chunk `0x2C` weights, RENDER-03-19): the scheduler consumes
@@ -907,6 +999,13 @@ impl World {
             feed(u64::from(f.job.id.0));
             feed(u64::from(f.flags));
         }
+        feed(self.delayed.len() as u64);
+        for e in &self.delayed {
+            feed(u64::from(e.ticks));
+            feed(u64::from(e.figure));
+            feed(u64::from(e.kind));
+            feed(u64::from(e.cell));
+        }
         hash
     }
 
@@ -1043,6 +1142,9 @@ impl World {
                 self.plan_queue.clear();
                 self.plans_this_tick = 0;
             }
+            // The delayed-event queue is serviced at the head of the figure pass
+            // (0x006E0120, FIG-JOB-01), before any figure's turn.
+            self.service_delayed();
             let indices: Vec<u16> = self.figures.keys().copied().collect();
             for index in indices {
                 self.step_figure(index, planner);
@@ -1078,7 +1180,9 @@ impl World {
         self.weather_roll = self.rng.draw(100) as u8;
         // The weather scheduler (RENDER-03-19, 0x006ACCF0): at or after the next roll step the
         // roll byte just drawn is consumed against the map's roulette and the next step is set.
-        self.weather.step(self.tick as u32, self.weather_roll);
+        if let Some(residue) = self.weather.step(self.tick as u32, self.weather_roll) {
+            self.weather_roll = residue;
+        }
         // A fallen building's teardown runs at its due tick (RTS-01-32).
         self.building_pass();
         // A building's entry claims whose figure left are cleared (0x006DA9C0; ours once a tick).
@@ -1145,6 +1249,9 @@ impl World {
                 }
             }
         }
+        // The midnight list's return pass (WORLD-01-5): the trigger's first extra block, before
+        // the bindstone's bullets.
+        self.midnight_pass();
         // The bindstone's bullets (WORLD-01-6): the trigger's second extra block, at the end of
         // the regeneration phase.
         self.monument_bullet_pass();
@@ -1253,7 +1360,10 @@ impl World {
             f.flags &= !figure_flags::REDO;
             // A member of a formation is steered to its slot first; while that walk is given the
             // battle check waits (0x006F14B0 calls 0x00711CB9 before it).
-            let steered = f.formation != 0 && self.formation_member_turn(index);
+            // On a march that fights (ours, FORMATION-01-11) a busy member is not steered.
+            let steered = f.formation != 0
+                && !(self.formation_fight && self.formation_assault_turn(index))
+                && self.formation_member_turn(index);
             let Some(f) = self.figures.get_mut(&index) else {
                 return;
             };
@@ -1313,12 +1423,7 @@ impl World {
             JobId::GOTO | STEP_ASIDE => self.walk(index, planner),
             JobId::WALK_TO_BASE_POINT => self.walk(index, planner),
             JobId::WALK_TO_MASTER => self.walk(index, planner),
-            JobId::MANUAL_WALK_TO_TARGET => {
-                if self.manual_walk_pre(index) {
-                    self.walk(index, planner);
-                    self.manual_walk_post(index);
-                }
-            }
+            JobId::MANUAL_WALK_TO_TARGET => self.manual_walk_turn(index, planner),
             JobId::WALK_TO_ATTACK_BUILDING => {
                 if self.attack_building_pre(index) {
                     self.walk(index, planner);
@@ -1329,11 +1434,7 @@ impl World {
                     self.walk(index, planner);
                 }
             }
-            JobId::HUNT_TARGET => {
-                if self.hunt_pre(index) {
-                    self.walk(index, planner);
-                }
-            }
+            JobId::HUNT_TARGET => self.hunt_turn(index, planner),
             crate::campaign::WALK_TO_PORTAL => self.walk_to_portal(index, planner),
             JobId::WALK_TO_NPC => {
                 if self.walk_to_npc_pre(index) {
@@ -1376,6 +1477,10 @@ impl World {
             .is_some_and(|f| f.master != 0 && !f.hold)
         {
             self.follow_master(index);
+            return;
+        }
+        // A continuous goto a fight called off is taken up again (0x006EEEB0 -> 0x006ECD60).
+        if self.resume_previous_goto(index) {
             return;
         }
         let dwell = self.jobs.dwell(JobId::WARRIOR_NOTHING);
@@ -1424,6 +1529,16 @@ impl World {
             return;
         };
         let (from, master) = (f.cell, f.master);
+        // An avatar that waits inside its bindstone stands nowhere (CAMPAIGN-01-16c); its
+        // companions look again when it is out (ours: the avatar keeps its figure through a
+        // death, so the follow is not ended as it is for a freed master).
+        if self
+            .figures
+            .get(&master)
+            .is_some_and(|m| m.has_flag(figure_flags::RESERVED_ONLY))
+        {
+            return;
+        }
         let pet = f.job.task == crate::figure::KIND_PET;
         let target = self
             .figures
@@ -1479,8 +1594,13 @@ impl World {
                     }
                     // The goto is over: nothing to resume.
                     if f.job.id == JobId::GOTO {
-                        f.continuing_goto = None;
+                        f.previous_job = crate::job::JobRecord::default();
                     }
+                }
+                // Back from the fight at its base point the figure walks on at once, without the
+                // idle between (0x006EEC90).
+                if job == Some(JobId::WALK_TO_BASE_POINT) && self.resume_previous_goto(index) {
+                    return;
                 }
                 if job == Some(STEP_ASIDE) {
                     self.end_step_aside(index);
@@ -1497,6 +1617,9 @@ impl World {
     /// with no queued order the figure falls idle (FIG-JOB-56: the `3` is no job id - the entry
     /// runs the base dispatch 0x006DF980, which gives a fighter job 42). It must not stay in the
     /// walk job, where every later tick would fail again and it would freeze.
+    /// The dispatcher's per-job arms run first (FIG-JOB-58): a worker leaves its building
+    /// ([`World::end_worker_job`]), a building's or monument's attacker ends in a goto to its own
+    /// cell ([`World::end_building_attack`]).
     ///
     /// A chase ends here like any other walk: **nothing is scored and no fight starts on the
     /// failure tick**. Job 42 carries `CHECK_BATTLE`, so the ordinary battle check re-picks when its
@@ -1508,7 +1631,17 @@ impl World {
             f.path_direction = Direction::default();
         }
         self.clear_route(index);
-        self.set_idle(index, IdleExit::Finished);
+        if self
+            .figures
+            .get(&index)
+            .is_some_and(|f| crate::rts::is_civilian(f.job.task))
+        {
+            self.idle_worker(index);
+        } else if self.end_building_attack(index) {
+            return;
+        } else {
+            self.set_idle(index, IdleExit::Finished);
+        }
         // A queued order may have started instead; only a figure that stays idle keeps the
         // failure flag (PATH-01-T6 with no queued order left).
         if let Some(f) = self
@@ -1537,25 +1670,34 @@ impl World {
             return WalkPlan::NoWay;
         };
         let stored = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
-        // An approach (modes 2 and 3) aims at the target figure where it stands now; the cell
-        // stored in the order is where it stood when the order was given (PATH-01-T4).
-        let live_target = (matches!(f.job.pathing_mode, 2 | 3) && f.job.target.kind == 1)
-            .then(|| self.figures.get(&f.job.target.index))
-            .flatten()
-            .filter(|t| !t.is_free())
-            .map(|t| t.cell);
-        let goal = live_target.unwrap_or(stored);
         let from = f.cell;
+        let mode = f.job.pathing_mode;
         let radius = near_radius(f);
+        let approach_mode = matches!(mode, 2 | 3);
+        // 0x00722180's target decision (0x006D2484) for modes 2 and 3: the target action's
+        // position, with a sector-0 target cell nudged to a standing place in the walker's
+        // sector (rings 1..5 for an object, 1..15 for a map position; PATH-01-T4).
+        let resolved = if approach_mode {
+            self.walk_target_cell(index, false)
+        } else {
+            stored
+        };
+        let near = heuristic(from, resolved) <= radius;
+        // 0x00722180 calls 0x006D2484 again inside the direct radius for mode 3 with param 1:
+        // an object target keeps its raw cell there (map positions still nudge inside it).
+        let goal = if mode == 3 && near {
+            self.walk_target_cell(index, true)
+        } else {
+            resolved
+        };
         if from == goal {
             return WalkPlan::Arrived;
         }
         // Walking to a point needs the target in the walker's own sector (PATH-01-07); an
         // approach (modes 2 and 3) only needs goal cells in it.
-        let approach = matches!(f.job.pathing_mode, 2 | 3)
-            && f.range_max > 0
-            && f.job.flags & job_flags::SUPERIOR_PATHING == 0;
-        if !approach && self.grid.sector(goal) != self.grid.sector(from) {
+        let approach =
+            approach_mode && f.range_max > 0 && f.job.flags & job_flags::SUPERIOR_PATHING == 0;
+        if !approach && self.grid.sector(resolved) != self.grid.sector(from) {
             return WalkPlan::NoWay;
         }
         // A figure whose walk an order has just started takes the tick's plan allowance while
@@ -1568,11 +1710,11 @@ impl World {
         }
         // Within the direct-search radius the coarse route is dropped; beyond it the route
         // names the waypoint to search for (PATH-01-12, -T3).
-        let target = if heuristic(from, goal) <= radius {
+        let target = if near {
             self.leave_route(index);
             Some(goal)
         } else {
-            self.steer(index, from, goal)
+            self.steer(index, from, resolved)
         };
         let Some(target) = target else {
             return WalkPlan::NoWay;
@@ -2084,14 +2226,70 @@ impl World {
         self.nudge_in_sector(self.grid.sector(own), centre, radius)
     }
 
+    /// The target cell of a mode-2/3 walk (0x006D2484): target kind 1 the figure's current cell
+    /// (the live target of PATH-01-T4), kind 3 the map object's cell, kinds 4/5 the target words
+    /// (the cast's aimed cell). A cell in sector 0 is replaced by the first standing place of the
+    /// engine's offset-table nudge (0x0074EAE0, lenient) in the walker's sector: rings 1..=5 for
+    /// an object only when `param1` is false (mode 3's near-radius call passes true and keeps
+    /// the raw object cell), rings 1..=15 for a map position always (the kind 4/5 arm does not
+    /// test the parameter). No standing place keeps the raw cell. The cell is the walk's target
+    /// only: the order's target words, and so the spell's landing cell, are not changed.
+    fn walk_target_cell(&self, index: u16, param1: bool) -> Cell {
+        let Some(f) = self.figures.get(&index) else {
+            return Cell::default();
+        };
+        let stored = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
+        let (raw, rings, nudge) = match f.job.target.kind {
+            1 => {
+                let live = self
+                    .figures
+                    .get(&f.job.target.index)
+                    .filter(|t| !t.is_free())
+                    .map(|t| t.cell);
+                (live.unwrap_or(stored), 0u16, false)
+            }
+            3 => {
+                let at = self
+                    .map_objects
+                    .object(f.job.target.index)
+                    .map_or(stored, |o| o.cell);
+                (at, 5u16, !param1)
+            }
+            4 | 5 => (Cell::new(f.job.target.x, f.job.target.y), 15u16, true),
+            _ => (stored, 0u16, false),
+        };
+        if !nudge || self.grid.sector(raw) != 0 {
+            return raw;
+        }
+        let sector = self.grid.sector(f.cell);
+        self.nudge_rings(sector, raw, rings, true).unwrap_or(raw)
+    }
+
     /// [`World::nudge`] for a walker that is no figure: a formation's leader cell names the
     /// sector (0x0074EAE0 is called with figure 0 for a formation).
     pub(crate) fn nudge_in_sector(&self, sector: u16, centre: Cell, radius: u16) -> Cell {
+        self.nudge_rings(sector, centre, radius, false)
+            .unwrap_or(Cell::new(0, 0))
+    }
+
+    /// The offset-table standing-place search (0x0074EAE0) in `sector`: spiral indices from 0
+    /// (or from 1 when `skip_centre` is set, the rings 1..lo call) up to `4 r (r + 1)`, the
+    /// first cell in the map with path bits, no work mark, in the sector and not held by a
+    /// figure that stays put (lenient: a mobile figure's cell is allowed).
+    fn nudge_rings(
+        &self,
+        sector: u16,
+        centre: Cell,
+        radius: u16,
+        skip_centre: bool,
+    ) -> Option<Cell> {
         let occupants = self.occupants(0);
         let size = i32::from(self.grid.size());
         let r = usize::from(radius);
         let last = 4usize.saturating_mul(r).saturating_mul(r + 1);
-        for &(dx, dy) in crate::spells::spiral().iter().take(last.saturating_add(1)) {
+        let start = usize::from(skip_centre);
+        let count = last.saturating_add(1).saturating_sub(start);
+        for &(dx, dy) in crate::spells::spiral().iter().skip(start).take(count) {
             let (x, y) = (
                 i32::from(centre.x) + i32::from(dx),
                 i32::from(centre.y) + i32::from(dy),
@@ -2109,9 +2307,9 @@ impl World {
             if occupants.get(&cell) == Some(&Occupant::Stationary) {
                 continue;
             }
-            return cell;
+            return Some(cell);
         }
-        Cell::new(0, 0)
+        None
     }
 
     pub(crate) fn take_step(&mut self, index: u16, direction: Direction, code: PathCode) {
@@ -2231,6 +2429,14 @@ impl World {
         if let Some(f) = self.figures.get_mut(&index) {
             f.job.id = JobId::WARRIOR_NOTHING;
             enter_job_flags(f, JobId::WARRIOR_NOTHING);
+            // The empty-order reset (0x006AE940, FIG-JOB-07): arriving empties the order
+            // record — the target, the action pair and the walk goal go with the job that
+            // ended, so no stale order word survives into the idle.
+            f.job.target = crate::job::JobTarget::default();
+            f.job.action_type = 0;
+            f.job.action_sub = 0;
+            f.job.walk_to = (f.cell.x, f.cell.y);
+            f.job.walking_mode = 0;
             f.countdown = dwell;
             f.anim_length = dwell;
             f.path_code = PathCode::default();
@@ -2238,20 +2444,114 @@ impl World {
     }
 }
 
-/// Whether a pending order may replace the current job now. An idle figure always switches; any
-/// other job finishes the step or cycle in progress first: it switches only when its countdown is
-/// below 2 (FIG-JOB-04; T-001: walking 38/125, fighting 40).
+/// Whether a pending order may replace the figure's current job now — the gate at the head of
+/// the switch `0x006E2A50` (FIG-JOB-04), read against its two predicates:
+///
+/// - countdown below 2: jobs 0x44 (68) and 0x45 (69) are refused outright; the rest switch
+///   unless the trigger test `0x006E0770` (jobs 7, 0x2B, 0x67, 0x8A, or 39 with a figure target)
+///   or job 0x0E asks `0x006E3A40`, whose refusal list (7, 0x8A, 0x4A, 0x44, 0x45, 0x51, 0x0E)
+///   nets out to refusing {7, 14, 68, 69, 138} below 2 — 14 included, whatever summary said:
+///   the `0x0E` clause asks `0x006E3A40(0x0E)`, which answers 0. Every other job switches at
+///   once, whatever its countdown.
+/// - countdown 2 or more: `0x006E39E0` decides — refuse when `0x006E3DE0` names the job (the
+///   fifty ids in [`interrupt_refused`]) or it is one of 7, 0x8A, 0x28, 0x47, 0x4A, 0x44, 0x45,
+///   0x51, 0x0E. (T-001: walking 38/125 and fighting 40 switch only below 2 — 38 and 125 are
+///   `0x006E3DE0` jobs, 40 is in the nine.)
+///
+/// The idle jobs 1 and 42 are in neither refusal set, so they switch at any countdown, as
+/// before. The stop validator `0x006F91AD` (INPUT-01-09) is the other half of the stop order:
+/// the job half of it is [`stop_job_allowed`] (`0x006E3A40`); its owner half belongs to the
+/// command's issuing player, which the world does not see.
 fn may_switch(f: &Figure) -> bool {
-    match f.job.id {
-        JobId::NOTHING | JobId::WARRIOR_NOTHING => true,
-        _ => f.countdown < 2,
+    if f.countdown < 2 {
+        !matches!(f.job.id.0, 7 | 0x0E | 0x44 | 0x45 | 0x8A)
+    } else {
+        !interrupt_refused(f.job.id.0)
     }
+}
+
+/// `0x006E39E0`: from countdown 2, the jobs that may not be interrupted — the `0x006E3DE0`
+/// list (fifty ids: walks, work and door jobs among them) and the nine 7, 0x0E, 0x28, 0x44,
+/// 0x45, 0x47, 0x4A, 0x51, 0x8A.
+fn interrupt_refused(id: u16) -> bool {
+    matches!(
+        id,
+        7 | 0x0E | 0x28 | 0x44 | 0x45 | 0x47 | 0x4A | 0x51 | 0x8A
+    ) || walk_or_work(id)
+}
+
+/// Whether a hit may throw a figure out of job `id` (0x006F4A57): the job may stop (0x006E3A40)
+/// and is not on 0x006E3DE0's list.
+pub(crate) fn stagger_allowed(id: JobId) -> bool {
+    stop_job_allowed(id) && !walk_or_work(id.0)
+}
+
+/// `0x006E3DE0`: the fifty walk, work and door jobs.
+fn walk_or_work(id: u16) -> bool {
+    matches!(
+        id,
+        2 | 6
+            | 8
+            | 9
+            | 0x0D
+            | 0x0F
+            | 0x10
+            | 0x11
+            | 0x16
+            | 0x18
+            | 0x1B
+            | 0x1D
+            | 0x21
+            | 0x24
+            | 0x26
+            | 0x27
+            | 0x2D
+            | 0x31
+            | 0x35
+            | 0x37
+            | 0x3A
+            | 0x3D
+            | 0x42
+            | 0x48
+            | 0x49
+            | 0x4D
+            | 0x4F
+            | 0x50
+            | 0x54
+            | 0x56
+            | 0x58
+            | 0x59
+            | 0x5B
+            | 0x5D
+            | 0x60
+            | 0x66
+            | 0x6B
+            | 0x6E
+            | 0x7D
+            | 0x7F
+            | 0x81
+            | 0x84
+            | 0x85
+            | 0x8B
+            | 0x8D
+            | 0x90
+            | 0x91
+            | 0x92
+            | 99
+            | 100
+    )
+}
+
+/// The job half of the stop validator `0x006F91AD` — `0x006E3A40` verbatim: a stop order is
+/// refused (the figure keeps its job) for jobs 7, 0x0E, 0x44, 0x45, 0x4A, 0x51 and 0x8A.
+pub(crate) fn stop_job_allowed(id: JobId) -> bool {
+    !matches!(id.0, 7 | 0x0E | 0x44 | 0x45 | 0x4A | 0x51 | 0x8A)
 }
 
 /// FIG-JOB-05: the flag changes on entering a job (the subset for idle, walking and fighting).
 pub(crate) fn enter_job_flags(f: &mut Figure, id: JobId) {
     f.flags &= !figure_flags::NO_WAY_TO_TARGET;
-    f.job.flags &= !0x38C0;
+    f.job.flags &= !(job_flags::WAR | job_flags::CHECK_BATTLE | job_flags::BLOW_MARKS);
     let mode_checks_battle = matches!(f.job.walking_mode, 0 | 2);
     match id {
         JobId::NOTHING | JobId::WARRIOR_NOTHING | JobId::HIT_TARGET => {
@@ -2282,6 +2582,124 @@ pub(crate) fn enter_job_flags(f: &mut Figure, id: JobId) {
 mod tests {
     use super::*;
     use crate::{GridPlanner, JobTable, MapGrid};
+
+    /// FIG-JOB-04 (0x006E2A50 gate, 0x006E39E0/0x006E3A40): below countdown 2 only
+    /// {7, 14, 68, 69, 138} refuse; from 2 up the `0x006E39E0` lists refuse (38 and 125 by
+    /// `0x006E3DE0`, 40 among the nine). The stop validator's job half (`0x006E3A40`) refuses
+    /// {7, 14, 68, 69, 74, 81, 138} at any countdown.
+    #[test]
+    fn the_switch_gate_refuses_the_named_jobs() {
+        let figure = |id: u16, countdown: u16| {
+            let mut f = Figure::default();
+            f.job.id = JobId(id);
+            f.countdown = countdown;
+            f
+        };
+        // Below 2: the five refused, the rest — 74 and 81 included — switch at once.
+        for id in [7u16, 14, 68, 69, 138] {
+            assert!(!may_switch(&figure(id, 0)), "job {id} below 2 refuses");
+            assert!(!may_switch(&figure(id, 1)), "job {id} at 1 refuses");
+        }
+        assert!(may_switch(&figure(74, 0)));
+        assert!(may_switch(&figure(81, 1)));
+        assert!(may_switch(&figure(38, 1)));
+        assert!(may_switch(&figure(40, 0)));
+        // From 2 up: 38/125 (the 0x006E3DE0 list), 40/74/81 (the nine) refuse; 39, 103 and
+        // the idles switch.
+        assert!(!may_switch(&figure(38, 5)));
+        assert!(!may_switch(&figure(125, 2)));
+        assert!(!may_switch(&figure(40, 3)));
+        assert!(!may_switch(&figure(74, 5)));
+        assert!(!may_switch(&figure(81, 5)));
+        assert!(!may_switch(&figure(39, 5)), "39 is a 0x006E3DE0 job");
+        assert!(may_switch(&figure(103, 3)));
+        assert!(may_switch(&figure(JobId::NOTHING.0, 9)));
+        assert!(may_switch(&figure(JobId::WARRIOR_NOTHING.0, 9)));
+        // The stop validator's job list (0x006E3A40).
+        for id in [7u16, 14, 68, 69, 74, 81, 138] {
+            assert!(!stop_job_allowed(JobId(id)), "stop refused in job {id}");
+        }
+        assert!(stop_job_allowed(JobId(38)));
+        assert!(stop_job_allowed(JobId::WARRIOR_NOTHING));
+    }
+
+    /// INPUT-01-09 (0x006F91AD): a stop order to a figure in a refused job (68 here) does not
+    /// take; in an ordinary walk job (38) it writes the pending idle.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_stop_order_is_refused_in_a_refused_job() {
+        use crate::orders::{Order, OrderMode};
+
+        let mut w = World::new(MapGrid::flat(48), JobTable::from_millis(&[]));
+        let mut door = Figure {
+            owner: 1,
+            cell: Cell::new(20, 20),
+            ..Figure::default()
+        };
+        door.job.id = JobId(68);
+        door.countdown = 5;
+        w.insert(9, door);
+        assert!(
+            !w.issue(9, Order::Stop, OrderMode::Now),
+            "no stop while entering a building"
+        );
+        assert_eq!(
+            w.figure(9).map(|f| f.next_job.id),
+            Some(JobId::default()),
+            "nothing was pended"
+        );
+
+        let mut walker = Figure {
+            owner: 1,
+            cell: Cell::new(21, 20),
+            ..Figure::default()
+        };
+        walker.job.id = JobId(38);
+        walker.countdown = 5;
+        w.insert(10, walker);
+        assert!(w.issue(10, Order::Stop, OrderMode::Now));
+        assert_eq!(
+            w.figure(10).map(|f| f.next_job.id),
+            Some(JobId::WARRIOR_NOTHING)
+        );
+    }
+
+    /// FIG-JOB-07 (0x006AE940): entering the warrior idle on arrival empties the order
+    /// record — target, action pair, walk goal and walking mode do not survive the job.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn entering_idle_empties_the_order_record() {
+        let mut w = World::new(MapGrid::flat(48), JobTable::from_millis(&[]));
+        let mut soldier = Figure {
+            owner: 1,
+            cell: Cell::new(10, 10),
+            race: 1,
+            ..Figure::default()
+        };
+        soldier.job.task = 11;
+        soldier.job.id = JobId::GOTO;
+        soldier.job.target = crate::job::JobTarget {
+            kind: 1,
+            index: 9,
+            x: 5,
+            y: 6,
+        };
+        soldier.job.action_type = 10_000;
+        soldier.job.action_sub = 77;
+        soldier.job.walk_to = (3, 4);
+        soldier.job.walking_mode = 1;
+        w.insert(9, soldier);
+
+        w.enter_idle(9);
+
+        let f = w.figure(9).expect("the soldier");
+        assert_eq!(f.job.id, JobId::WARRIOR_NOTHING);
+        assert_eq!(f.job.target, crate::job::JobTarget::default());
+        assert_eq!(f.job.action_type, 0);
+        assert_eq!(f.job.action_sub, 0);
+        assert_eq!(f.job.walk_to, (10, 10));
+        assert_eq!(f.job.walking_mode, 0);
+    }
 
     /// The dense table answers exactly what the tree of [`World::occupants`] does: later figures
     /// overwrite earlier ones on a shared cell, the excluded, dead and free ones are left out,

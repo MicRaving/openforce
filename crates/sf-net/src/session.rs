@@ -23,6 +23,8 @@ use crate::link::{Link, PeerId};
 use crate::log::{RecvLog, SendLog};
 use crate::proto::{self, DecodeError, Message};
 
+mod part;
+
 /// The input delay: a command planned at tick T is applied at tick T + 2 (assessment C.3).
 pub const INPUT_DELAY: u64 = 2;
 /// The tick window: a peer runs at most this far ahead of the slowest peer's applied tick.
@@ -80,6 +82,10 @@ pub struct Session {
     heard_epoch: BTreeSet<u16>,
     /// The last round trip a `Pong` measured, per peer, in milliseconds.
     rtt: BTreeMap<u16, u64>,
+    /// The streams of players that leave on purpose, by player (`part.rs`, MP-01-34).
+    closing: BTreeMap<u16, part::Closing>,
+    /// The players the tick just started is the first one without, until the caller takes them.
+    departed: Vec<PeerId>,
     /// Datagrams of another epoch that were ignored.
     stale: u64,
     /// Datagrams out, waiting for the caller's next pump (the session writes into the link
@@ -131,6 +137,8 @@ impl Session {
             last_heard: BTreeMap::new(),
             heard_epoch: BTreeSet::new(),
             rtt: BTreeMap::new(),
+            closing: BTreeMap::new(),
+            departed: Vec::new(),
             stale: 0,
             sent: 0,
             received: 0,
@@ -185,11 +193,9 @@ impl Session {
         }
         let mut out = Vec::new();
         for player in &self.players {
-            let behind = self
-                .recv
-                .get(&player.0)
-                .is_some_and(|log| !log.passed(tick));
+            let behind = !self.stream_ready(player.0, tick);
             let slow = *player != self.me
+                && !self.closing.contains_key(&player.0)
                 && self
                     .applied
                     .get(&player.0)
@@ -246,14 +252,14 @@ impl Session {
         if tick <= self.start_tick + INPUT_DELAY {
             return true;
         }
-        let complete = self.recv.values().all(|log| log.passed(tick));
-        if !complete {
+        if !self.complete(tick) {
             return false;
         }
         let floor = self
             .applied
             .values()
             .copied()
+            .chain(std::iter::once(self.applied_tick()))
             .min()
             .unwrap_or(self.start_tick);
         tick <= floor + WINDOW
@@ -262,7 +268,8 @@ impl Session {
     /// Whether the session has every player's stream through `tick` (the harness's
     /// "ready" probe, without the window's peer bound).
     pub fn complete(&self, tick: u64) -> bool {
-        tick <= self.start_tick + INPUT_DELAY || self.recv.values().all(|log| log.passed(tick))
+        tick <= self.start_tick + INPUT_DELAY
+            || self.recv.keys().all(|p| self.stream_ready(*p, tick))
     }
 
     /// Record this player's commands for `tick` (the caller's plan, read from the world
@@ -277,12 +284,12 @@ impl Session {
         }
     }
 
-    /// The players other than this session's own.
+    /// The players this session talks to: all but its own and those that are leaving.
     fn others(&self) -> Vec<PeerId> {
         self.players
             .iter()
             .copied()
-            .filter(|p| *p != self.me)
+            .filter(|p| *p != self.me && !self.closing.contains_key(&p.0))
             .collect()
     }
 
@@ -292,6 +299,7 @@ impl Session {
         if tick != self.next || !self.can_run(tick) {
             return None;
         }
+        self.part_at(tick);
         let commands = self.take_for(tick);
         self.next = tick + 1;
         Some(commands)
@@ -363,6 +371,7 @@ impl Session {
         for (from, message) in inbox {
             self.handle(from, message, link, step);
         }
+        self.drive_closing(link, step);
     }
 
     fn handle(&mut self, from: PeerId, message: Message, link: &mut dyn Link, step: u64) {
@@ -376,15 +385,30 @@ impl Session {
             Message::Cmd { epoch, .. }
             | Message::Ack { epoch, .. }
             | Message::Hash { epoch, .. }
-            | Message::Desync { epoch, .. } => Some(*epoch),
+            | Message::Desync { epoch, .. }
+            | Message::PartAsk { epoch, .. }
+            | Message::PartHave { epoch, .. }
+            | Message::Part { epoch, .. } => Some(*epoch),
             _ => None,
         };
+        // What still arrives from a player that left is not played (MP-01-34).
+        if self.is_sealed(from, &message) {
+            return;
+        }
         if game_epoch.is_some_and(|e| e != self.epoch) {
             self.stale += 1;
             return;
         }
         if game_epoch.is_some() {
             self.heard_epoch.insert(from.0);
+        }
+        // The exchange over a leaving player's stream (MP-01-34).
+        if matches!(
+            &message,
+            Message::PartAsk { .. } | Message::PartHave { .. } | Message::Part { .. }
+        ) {
+            self.on_part(from, &message, link);
+            return;
         }
         match message {
             Message::Cmd {
@@ -394,6 +418,10 @@ impl Session {
                 seq,
                 commands,
             } => {
+                if self.closing.contains_key(&u16::from(player)) {
+                    self.take_handed_on(u16::from(player), seq, tick, commands);
+                    return;
+                }
                 let new = self
                     .recv
                     .entry(u16::from(player))
@@ -470,6 +498,7 @@ impl Session {
             | Message::SaveOffer { .. }
             | Message::SaveChunk { .. }
             | Message::SaveAck { .. }
+            | Message::Leave
             | Message::Resume { .. } => {
                 // Bounded: a flood of non-game datagrams never grows the buffer without end.
                 if self.extras.len() < MAX_EXTRAS {
@@ -482,7 +511,16 @@ impl Session {
             | Message::Relay { .. }
             | Message::Ready { .. }
             | Message::Team { .. }
-            | Message::Hero { .. } => {}
+            | Message::Race { .. }
+            | Message::StartPoint { .. }
+            | Message::Hero { .. }
+            | Message::ModList { .. }
+            | Message::ModListChunk { .. }
+            | Message::ModListRequest
+            // Handled before the match (MP-01-34).
+            | Message::PartAsk { .. }
+            | Message::PartHave { .. }
+            | Message::Part { .. } => {}
         }
     }
 

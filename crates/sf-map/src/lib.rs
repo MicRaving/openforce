@@ -84,6 +84,7 @@ pub mod base64;
 mod cell;
 mod census;
 mod document;
+pub mod ground;
 mod ids;
 mod json;
 mod payload;

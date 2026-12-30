@@ -73,6 +73,73 @@ const ASKED: OutputFormat = OutputFormat {
     channels: 2,
 };
 
+/// The deepest folder a media walk descends into.
+const MEDIA_WALK_MAX_DEPTH: usize = 12;
+/// The most folders one media walk visits (a mount loop would otherwise repeat them).
+const MEDIA_WALK_MAX_DIRS: usize = 4096;
+/// The most files one media walk lists.
+const MEDIA_WALK_MAX_FILES: usize = 100_000;
+
+/// The files under `start`, for the media lists: a link or junction is never followed, a folder
+/// is read once (by its real path) and the walk is bounded in depth, folders and files, so a
+/// link loop cannot make it repeat a tree.
+fn media_files(start: PathBuf) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![(start, 0usize)];
+    let mut seen = std::collections::HashSet::new();
+    let mut dirs = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MEDIA_WALK_MAX_DEPTH
+            || dirs >= MEDIA_WALK_MAX_DIRS
+            || out.len() >= MEDIA_WALK_MAX_FILES
+        {
+            continue;
+        }
+        let key = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        dirs += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if is_link_entry(&entry) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push((entry.path(), depth + 1));
+            } else if kind.is_file() {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}
+
+/// Whether an entry is a link or a junction: the media walk never descends through one.
+fn is_link_entry(entry: &std::fs::DirEntry) -> bool {
+    entry.file_type().is_ok_and(|t| t.is_symlink()) || is_windows_reparse_point(entry)
+}
+
+/// A junction or other reparse point that Windows does not report as a symlink.
+#[cfg(windows)]
+fn is_windows_reparse_point(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    entry
+        .metadata()
+        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
 /// Where a speech file is read from: the mod, the loose folders, then the install's mounted base
 /// data (`base.ofpak`, the loose `pak/` folder, `patches/`) with the converted audio
 /// (`audio.ofpak` or a loose `audio/`) and the enabled mods' audio over it - the mount order the
@@ -223,25 +290,17 @@ impl Source {
         }
         let mut out: Vec<String> = self.vfs.keys().into_iter().filter_map(listed).collect();
         for root in self.mod_dir.iter().chain(self.loose.iter()) {
-            let mut stack = vec![root.join("sound").join("speech")];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
+            for path in media_files(root.join("sound").join("speech")) {
+                let Ok(relative) = path.strip_prefix(root) else {
                     continue;
                 };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                    } else if let Ok(relative) = path.strip_prefix(root) {
-                        let name = relative
-                            .components()
-                            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        if let Some(name) = listed(&name) {
-                            out.push(name);
-                        }
-                    }
+                let name = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if let Some(name) = listed(&name) {
+                    out.push(name);
                 }
             }
         }
@@ -271,25 +330,17 @@ impl Source {
             .filter(|name| wanted(name))
             .collect();
         for root in self.mod_dir.iter().chain(self.loose.iter()) {
-            let mut stack = vec![root.join("sound")];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
+            for path in media_files(root.join("sound")) {
+                let Ok(relative) = path.strip_prefix(root) else {
                     continue;
                 };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                    } else if let Ok(relative) = path.strip_prefix(root) {
-                        let name = relative
-                            .components()
-                            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        if wanted(&name) {
-                            names.insert(name);
-                        }
-                    }
+                let name = relative
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if wanted(&name) {
+                    names.insert(name);
                 }
             }
         }
@@ -804,8 +855,9 @@ impl Speech {
         let started = std::time::Instant::now();
         let source = Source::open(&key.0, key.1.as_deref());
         eprintln!(
-            "editor: cinematic speech: {} mount(s) opened in {:.2} s",
+            "editor: cinematic speech: {} mount{} opened in {:.2} s",
             source.mounts(),
+            crate::ui::widgets::plural_suffix(source.mounts()),
             started.elapsed().as_secs_f64()
         );
         self.source = Some((key, source));
@@ -906,6 +958,61 @@ mod tests {
         std::fs::create_dir_all(&speech).unwrap();
         std::fs::write(speech.join(format!("{stem}.mp3")), bytes).unwrap();
         dir
+    }
+
+    /// Make `link` a junction to `target` (Windows; no privilege needed) or a symbolic link
+    /// (elsewhere). `false` when the platform refuses, and the test says it skipped.
+    fn make_dir_link(link: &Path, target: &Path) -> bool {
+        let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
+        #[cfg(windows)]
+        {
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(&target)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }
+        #[cfg(not(windows))]
+        {
+            std::os::unix::fs::symlink(&target, link).is_ok()
+        }
+    }
+
+    /// Remove a directory link itself, never what it points at.
+    fn remove_dir_link(link: &Path) {
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(link);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(link);
+    }
+
+    /// A link in the mod that leads back into the sound tree is neither followed nor repeated:
+    /// both media lists show each file once and return.
+    #[test]
+    fn a_media_walk_does_not_repeat_a_link_loop() {
+        let base = std::env::temp_dir().join(format!("editor-media-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mod_dir = base.join("mod");
+        let speech = mod_dir.join("sound").join("speech");
+        std::fs::create_dir_all(&speech).unwrap();
+        std::fs::write(speech.join("a001.mp3"), b"x").unwrap();
+        let link = speech.join("loop");
+        if !make_dir_link(&link, &mod_dir.join("sound")) {
+            eprintln!("skipped: the platform refused a directory link");
+            return;
+        }
+        // The walk fields alone: no install is mounted and no corpus is read.
+        let source = Source {
+            mod_dir: Some(mod_dir.clone()),
+            loose: Vec::new(),
+            vfs: Vfs::new(),
+            mounts: 0,
+        };
+        assert_eq!(source.speech_files(), ["sound/speech/a001.mp3"]);
+        assert_eq!(source.sound_files(), ["sound/speech/a001.mp3"]);
+        remove_dir_link(&link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

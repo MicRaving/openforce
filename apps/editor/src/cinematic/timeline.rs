@@ -110,8 +110,9 @@ pub fn move_actions(
     }
     let mut bytes = remove_actions(src, scene, slots)?;
     for (time, text) in &moving {
-        let text = String::from_utf8_lossy(text).into_owned();
-        bytes = add_action_raw(&bytes, scene, *time, text.as_bytes())?;
+        // The bytes go back as they were read: the scripts are CP1252, so a byte like 0xF6
+        // ("ö") is not UTF-8 and a lossy round trip would turn it into U+FFFD.
+        bytes = add_action_raw(&bytes, scene, *time, text)?;
     }
     let mut taken: Vec<Slot> = Vec::new();
     let mut result = Vec::new();
@@ -835,6 +836,31 @@ mod tests {
         let (same, _) =
             move_actions(SCRIPT.as_bytes(), 0, &[Slot { step: 2, item: 0 }], 0).unwrap();
         assert_eq!(same, SCRIPT.as_bytes());
+    }
+
+    #[test]
+    fn moving_an_action_keeps_its_cp1252_bytes() {
+        // The scripts are CP1252: "Töne" holds 0xF6, which is not a UTF-8 byte. A drag used to
+        // round the action through `String::from_utf8_lossy` and write back U+FFFD.
+        let mut script = SCRIPT.as_bytes().to_vec();
+        let at = script
+            .windows(6)
+            .position(|w| w == b"SoundX")
+            .expect("the sound name");
+        script.splice(at..at + 6, [b'T', 0xF6, b'n', b'e']);
+        let (out, slots) =
+            move_actions(&script, 0, &[Slot { step: 2, item: 0 }], 10).expect("moved");
+        assert!(
+            !out.windows(3).any(|w| w == [0xEF, 0xBF, 0xBD]),
+            "the byte was replaced (U+FFFD)"
+        );
+        assert!(
+            out.windows(4).any(|w| w == [b'T', 0xF6, b'n', b'e']),
+            "the CP1252 text survives"
+        );
+        let found = cutscenes(&out);
+        let moved = &found[0].steps[slots[0].step].items[slots[0].item];
+        assert_eq!(moved.name, "PlaySound");
     }
 
     #[test]

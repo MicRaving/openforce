@@ -33,6 +33,9 @@
 pub mod archive;
 pub mod format;
 pub mod patch;
+// The ZIP-readable side of a pack (local headers before the payloads, a central directory
+// appended): every writer writes it, every OFPACK reader ignores it (`docs/FORMATS.md` §7A).
+pub mod polyglot;
 pub mod stream;
 pub mod writer;
 // A small ZIP reader (central directory, ZIP64, stored and deflated members): the setup's mod
@@ -47,5 +50,6 @@ pub use format::{
     MAX_NAME_BYTES, PACK_EXTENSION, PACK_MAGIC, PACK_VERSION,
 };
 pub use patch::{compose_archive, patch_archive, ComposeEntry, PatchFile, PatchPlan, PatchReport};
+pub use polyglot::{file_has_zip_directory, has_zip_directory, ZipWriter};
 pub use stream::{pack_files, verify_files, StreamInput, StreamReport};
 pub use writer::{EntryInput, PackWriter, PackedEntry, MIN_COMPRESS_BYTES, ZSTD_LEVEL};

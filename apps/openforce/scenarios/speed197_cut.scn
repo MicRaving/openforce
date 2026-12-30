@@ -1,0 +1,29 @@
+# speed197_cut: a cutscene at 3x (CORE-01-15). The Tyrnar flight on the Shiel (its own flag, as
+# campaign_shiel starts it) plays at 1x with 3x chosen, and the game runs at 3x again afterwards.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 900
+set map map/campaign/004_the_shiel.map
+
+wait_until phase == InGame within 300s
+# The map's own arrival scene (Einar) plays first.
+wait_until cutscene == true within 90s
+wait_until cutscene == false within 300s
+wait 2s
+setup select_hero
+repeat 3 key numpadplus
+wait 1s
+expect game_speed.running == 3
+setup flag Q96MonumentCutscene on
+wait_until cutscene == true within 90s
+wait 2s
+expect game_speed.chosen == 3
+expect game_speed.running == 1
+capture cutscene_at_3x
+wait_until cutscene == false within 240s
+wait 1s
+expect game_speed.chosen == 3
+expect game_speed.running == 3
+capture after_cutscene_3x

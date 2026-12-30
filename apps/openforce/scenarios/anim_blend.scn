@@ -1,5 +1,11 @@
 # anim_blend: a figure that changes job crossfades between its clips (the engine's blending
 # table, object_blending_init.lua) and turns smoothly: idle -> walk (run) -> idle.
+#
+# The idle class (job 42, 0x006E3940 -> draw job 1, 0x007DAB80) picks the hash's Special1..6
+# (0x007DB5F0; FIG-JOB-T4 rule 6) and re-picks when the applied movie runs out (0x007DC050), so
+# the standing clip is a library Special or the plain Idle fallback depending on the step. The
+# scene proves the crossfade: no blend standing, a blend idle -> Run, and a blend back to the
+# idle class's clip on arrival.
 set covers render
 set window 1280 720
 set autostart on
@@ -13,7 +19,9 @@ speed 1
 setup hero_at 190 297
 key space
 wait 2s
-expect hero.clip == Idle
+expect hero.job == 42
+expect hero.clip != Run
+expect hero.clip_loops == true
 expect hero.blending == false
 print hero
 
@@ -25,8 +33,9 @@ expect hero.clip == Run
 wait_until hero.blending == false within 5s
 capture walking
 
-# Arriving, the walk gives way to the idle clip (0.35 s).
-wait_until hero.clip == Idle within 30s
+# Arriving, the walk gives way to the idle class's clip (0.35 s).
+wait_until hero.clip != Run within 30s
+expect hero.job == 42
 expect hero.blending == true
 capture blend_walk_to_idle
 wait_until hero.blending == false within 5s
