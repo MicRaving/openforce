@@ -55,7 +55,9 @@ jobs:
         # exists only on the developer's machine; here pkg-config finds libopus-dev instead.
         run: sed -i '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
 
-      - uses: dtolnay/rust-toolchain@stable
+      # The version the release was tested with; a newer stable brings new lints. Raise it on purpose,
+      # here and in release.yml together.
+      - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: rustfmt, clippy
 
