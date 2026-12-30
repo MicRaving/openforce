@@ -301,12 +301,17 @@ fn an_unlisted_folder_mod_loads_and_shadows_the_base_once() {
 /// process-wide, so this test sets it and restores what it found.
 #[test]
 fn the_mount_root_is_the_install_or_the_environment() {
-    let install = Path::new("D:/game/install");
+    // Absolute on the system the test runs on: a drive letter is a relative name elsewhere.
+    let (install, other) = if cfg!(windows) {
+        (Path::new("D:/game/install"), "D:/mods-test")
+    } else {
+        (Path::new("/game/install"), "/mods-test")
+    };
     let saved = std::env::var_os("OPENFORCE_MODS_ROOT");
     std::env::remove_var("OPENFORCE_MODS_ROOT");
     assert_eq!(mods_root(install), install.to_path_buf());
-    std::env::set_var("OPENFORCE_MODS_ROOT", "D:/mods-test");
-    assert_eq!(mods_root(install), PathBuf::from("D:/mods-test"));
+    std::env::set_var("OPENFORCE_MODS_ROOT", other);
+    assert_eq!(mods_root(install), PathBuf::from(other));
     // MODREPO-01-76: a relative root is made absolute once, here, so no later join doubles.
     std::env::set_var("OPENFORCE_MODS_ROOT", "relative/mods-root");
     let relative_root = mods_root(install);

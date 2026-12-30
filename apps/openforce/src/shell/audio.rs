@@ -916,20 +916,20 @@ mod tests {
     #[test]
     fn the_music_key_keeps_the_maps_own_folder() {
         assert_eq!(
-            map_music_key(Path::new("D:\\sf\\map\\Campaign3\\P204_Empyria.map")),
+            map_music_key(Path::new("D:/sf/map/Campaign3/P204_Empyria.map")),
             "map\\Campaign3\\P204_Empyria.map"
         );
         assert_eq!(
-            map_music_key(Path::new("D:\\sf\\map\\lanfreegame\\Coop_02_dark.map")),
+            map_music_key(Path::new("D:/sf/map/lanfreegame/Coop_02_dark.map")),
             "map\\lanfreegame\\Coop_02_dark.map"
         );
         assert_eq!(
-            map_music_key(Path::new("D:\\sf\\map\\lan\\Ashvale.map")),
+            map_music_key(Path::new("D:/sf/map/lan/Ashvale.map")),
             "map\\lan\\Ashvale.map"
         );
         // A path with no map folder keeps the helper's campaign fallback.
         assert_eq!(
-            map_music_key(Path::new("D:\\sf\\elsewhere\\custom.map")),
+            map_music_key(Path::new("D:/sf/elsewhere/custom.map")),
             "map\\Campaign\\custom.map"
         );
     }

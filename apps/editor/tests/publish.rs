@@ -212,13 +212,14 @@ fn request(root: &Path, package: &Path, key: &Path, public_url: &str) -> Publish
 #[test]
 fn editor_links_no_network_crate() {
     let root = workspace();
+    // Not `--offline`: the graph names the crates of every system, and a fresh machine has fetched
+    // only its own.
     let out = Process::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args([
             "metadata",
             "--format-version",
             "1",
             "--locked",
-            "--offline",
             "--manifest-path",
         ])
         .arg(root.join("Cargo.toml"))
