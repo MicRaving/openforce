@@ -673,7 +673,7 @@ pub fn packs_panel(ui: &mut egui::Ui, panel: &mut PackPanel, media: &mut crate::
                         texture.id(),
                         egui::Rect::from_center_size(centre, size),
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
+                        crate::ui::style::EMBER_FORGE.white,
                     );
                 }
                 Some(EntryArt::Wave(waveform)) => {

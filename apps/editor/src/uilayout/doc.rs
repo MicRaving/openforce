@@ -698,7 +698,7 @@ impl DocEditor {
                 response.rect,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 // Dimmed: the elements' own fills and text must read over it.
-                egui::Color32::from_rgb(150, 150, 150),
+                EMBER_FORGE.layout_backdrop,
             );
         }
         // The design-unit grid, every 100 units.
@@ -743,42 +743,21 @@ impl DocEditor {
             // A fill per kind, so an author reads a screen at a glance: leather panels, gold
             // buttons, a green bar, a black minimap, a teal portrait, a red command grid.
             let (fill, ink) = match kind {
-                Some(Kind::Panel | Kind::List) => (
-                    egui::Color32::from_rgba_unmultiplied(58, 46, 28, 220),
-                    EMBER_FORGE.text,
-                ),
-                Some(Kind::Button | Kind::Custom) => (
-                    egui::Color32::from_rgba_unmultiplied(122, 94, 36, 235),
-                    EMBER_FORGE.white,
-                ),
-                Some(Kind::Label) => (egui::Color32::TRANSPARENT, EMBER_FORGE.text),
-                Some(Kind::Image) => (
-                    egui::Color32::from_rgba_unmultiplied(40, 48, 40, 200),
-                    EMBER_FORGE.text,
-                ),
-                Some(Kind::Portrait) => (
-                    egui::Color32::from_rgba_unmultiplied(30, 64, 72, 220),
-                    EMBER_FORGE.text,
-                ),
-                Some(Kind::Minimap | Kind::Dial) => (
-                    egui::Color32::from_rgba_unmultiplied(12, 14, 12, 230),
-                    EMBER_FORGE.text,
-                ),
-                Some(Kind::Bar) => (
-                    egui::Color32::from_rgba_unmultiplied(34, 74, 40, 220),
-                    EMBER_FORGE.text,
-                ),
-                Some(Kind::ActionGrid) => (
-                    egui::Color32::from_rgba_unmultiplied(74, 34, 34, 220),
-                    EMBER_FORGE.text,
-                ),
+                Some(Kind::Panel | Kind::List) => (EMBER_FORGE.layout_panel, EMBER_FORGE.text),
+                Some(Kind::Button | Kind::Custom) => (EMBER_FORGE.layout_button, EMBER_FORGE.white),
+                Some(Kind::Label) => (EMBER_FORGE.transparent, EMBER_FORGE.text),
+                Some(Kind::Image) => (EMBER_FORGE.layout_image, EMBER_FORGE.text),
+                Some(Kind::Portrait) => (EMBER_FORGE.layout_portrait, EMBER_FORGE.text),
+                Some(Kind::Minimap | Kind::Dial) => (EMBER_FORGE.layout_map, EMBER_FORGE.text),
+                Some(Kind::Bar) => (EMBER_FORGE.layout_bar, EMBER_FORGE.text),
+                Some(Kind::ActionGrid) => (EMBER_FORGE.layout_grid, EMBER_FORGE.text),
                 None => (EMBER_FORGE.bg2, EMBER_FORGE.text),
             };
             let fill = element
                 .and_then(|e| e.colour)
                 .map(|[r, g, b, a]| egui::Color32::from_rgba_unmultiplied(r, g, b, a))
                 .unwrap_or(fill);
-            if fill != egui::Color32::TRANSPARENT {
+            if fill != EMBER_FORGE.transparent {
                 painter.rect_filled(r, 1.5, fill);
             }
             if kind == Some(Kind::Bar) {
@@ -787,7 +766,7 @@ impl DocEditor {
                     r.min,
                     egui::vec2(r.width() * value as f32 / 100.0, r.height()),
                 );
-                painter.rect_filled(filled, 1.0, egui::Color32::from_rgb(103, 199, 108));
+                painter.rect_filled(filled, 1.0, EMBER_FORGE.layout_bar_value);
             }
             painter.rect_stroke(
                 r,

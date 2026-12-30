@@ -63,6 +63,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Fetch the crates of every system
+        # The layer gate and a test read the whole crate graph offline; a build fetches only the
+        # crates of its own system.
+        run: cargo fetch --locked
+
       - name: gates (fmt, clippy, tests, layers, cleanroom, assets, kb; kb skips in the public snapshot)
         run: cargo xtask ci
 

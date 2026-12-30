@@ -190,7 +190,8 @@ impl Game {
                 player,
                 to: point.cell(),
             });
-        } else {
+        } else if !self.in_session() {
+            // A session's peers share one map: a journey is a single player's alone (MP-01-17).
             // A journey to another map makes its point the active one (0x0062C140 calls DB
             // vt+0x19C before the map change); the teleport on the same map does not.
             let player = self.figure(self.hero).map_or(HERO_OWNER, |f| f.owner);

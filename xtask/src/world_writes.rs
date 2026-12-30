@@ -62,6 +62,26 @@ const ALLOWED: &[(&str, &str)] = &[
     ("xp_smoke.rs", "smoke-run helper (test code)"),
 ];
 
+/// One call in one file the lint passes, `(file, method, reason)`: the file's other writes stay
+/// refused.
+const ALLOWED_CALLS: &[(&str, &str, &str)] = &[
+    (
+        "play.rs",
+        "remove_player",
+        "a departure of the session's own list, applied at the same tick on every peer (MP-01-34)",
+    ),
+    (
+        "play.rs",
+        "bind_at_start",
+        "`openforce play` places its avatar before the first tick (session setup)",
+    ),
+    (
+        "play/travel.rs",
+        "set_active_bind_point_for",
+        "a journey to another map; a session has one map and is refused before it",
+    ),
+];
+
 /// The field writes the lint names itself (a receiver scan cannot see them).
 const DENIED_FIELD_WRITES: &[(&str, &str)] = &[(
     ".window_mode",
@@ -207,6 +227,12 @@ fn allowed(rel: &str) -> Option<&'static str> {
         .map(|(_, why)| *why)
 }
 
+fn allowed_call(rel: &str, method: &str) -> bool {
+    ALLOWED_CALLS
+        .iter()
+        .any(|(file, name, _)| *file == rel && *name == method)
+}
+
 /// Scan the app crate; the findings are `file:line: <the call> (must be a command, MP-01-17)`.
 pub fn scan_path(root: &Path) -> Vec<String> {
     let app = root.join("apps").join("openforce").join("src");
@@ -255,7 +281,7 @@ pub fn scan_path(root: &Path) -> Vec<String> {
             for name in &methods {
                 // Output-buffer drains are not sim state (MP-01-05): the app drains them once a
                 // frame; the rule is about state a click writes, not about these buffers.
-                if name.starts_with("take_") {
+                if name.starts_with("take_") || allowed_call(&rel, name) {
                     continue;
                 }
                 let needle = format!(".{name}(");
