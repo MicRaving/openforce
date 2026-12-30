@@ -181,9 +181,22 @@ jobs:
           "OpenForce Setup.app/Contents/MacOS/openforce-setup" --help
 
       - name: Disk image
+        # `hdiutil` failed here with "No space left on device" (0.3.0): the bundles are done, so a
+        # nearly full disk gives up the build folder, and the image is sized from what goes in
+        # instead of by hdiutil's own estimate.
         run: |
-          hdiutil create -volname "OpenForce" -srcfolder dist/macos \
+          rm -rf dist/macos-work
+          df -h .
+          if [ "$(df -m . | awk 'NR==2 {print $4}')" -lt 6000 ]; then
+            rm -rf target
+            df -h .
+          fi
+          content="$(du -sm dist/macos | cut -f1)"
+          size="$((content + content / 4 + 100))"
+          echo "content ${content} MB, image ${size} MB"
+          hdiutil create -volname "OpenForce" -srcfolder dist/macos -size "${size}m" \
             -ov -format UDZO "openforce-${GITHUB_REF_NAME}-macos-universal.dmg"
+          ls -l openforce-*.dmg
 
       - uses: actions/upload-artifact@v6
         with:

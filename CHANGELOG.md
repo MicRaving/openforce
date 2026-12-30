@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 - 2026-12-30
+## 0.3.0 - 2026-12-31
 
 Buildings rise part by part and break into debris, the world sounds more varied, the original's cut
 birds fly again, prints and marks stay on the ground, figures differ a little, and you can change
