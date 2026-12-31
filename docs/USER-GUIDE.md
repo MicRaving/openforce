@@ -65,17 +65,26 @@ too dark, an older tool made the sources. Fix it with `openforce-setup --run --r
 Run `openforce` (Windows: `openforce.exe`). It finds the installation in this order:
 1. the `--install` flag;
 2. `SPELLFORCE_INSTALL`;
-3. the folder the exe is in;
+3. the `sf1` folder beside the exe, then the folder the exe is in;
 4. the settings file;
 5. the installer's registry entry;
 6. the Steam libraries.
 
 If the exe sits in the SpellForce folder itself, it plays straight from there.
 
+**The folders.** The OpenForce folder holds the programs and the licence texts. Everything else that
+belongs to SpellForce 1 is in **`sf1`** below it: the packs, your settings, saves, mods, languages and
+logs. An install made with 0.3.0 or earlier keeps all of that beside the programs and plays on as it
+is; the setup of 0.3.1 moves it into `sf1` the first time you open it, provided the game and the
+editor are closed. Nothing is copied or converted again. If a file is in use, everything stays where
+it was and the next start of the setup tries again. An older `openforce.exe` (0.3.0 or earlier) does
+not know the `sf1` folder and will not find a moved install.
+
 ## 4. Settings
 
-All settings are on the options screen (*Menu → Options*). They are saved in **`openforce.cfg`**
-beside `openforce.exe`. An older `Documents\OpenForce\openforce.cfg` is read once and then left
+All settings are on the options screen (*Menu → Options*). They are saved in
+**`sf1\openforce.cfg`** beside `openforce.exe` (beside the exe itself in an install made before
+0.3.1 that was not moved yet, see below). An older `Documents\OpenForce\openforce.cfg` is read once and then left
 alone. `OPENFORCE_CONFIG` names another file. Every key is listed in
 [`CONFIG-REFERENCE.md`](CONFIG-REFERENCE.md).
 
@@ -357,8 +366,8 @@ keys that have no row any more (`Graphic.ShadowType`, `EnvironmentMapping`,
 ## 5. Saves
 
 Saves and your campaign characters live in **`Documents\OpenForce`** by default. A **portable
-install** keeps them beside the game instead: create a folder named `saves` next to
-`openforce.exe`. The setting `Game.SaveDir` names any other folder.
+install** keeps them beside the game instead: create a folder named `saves` in the `sf1` folder
+next to `openforce.exe`. The setting `Game.SaveDir` names any other folder.
 
 A save records which mods it was played with. Loading it under another mod set shows a warning;
 the load still goes ahead.
@@ -376,9 +385,9 @@ still load and resume running spells, effects, fallen buildings, selection and g
 A mod is a folder, or a packed `.ofpak` file, that overrides game data, scripts, textures, models,
 sounds or tuning keys. To enable mods:
 
-1. Put the mod folders or `.ofpak` files somewhere, usually a `mods` folder inside the SpellForce
-   installation.
-2. Write **`mods.json`** into the SpellForce folder (or into the folder `OPENFORCE_MODS_ROOT`
+1. Put the mod folders or `.ofpak` files somewhere, usually into `sf1\mods` of the OpenForce folder
+   (`mods` inside the SpellForce installation when you play straight from there).
+2. Write **`mods.json`** beside that `mods` folder (or into the folder `OPENFORCE_MODS_ROOT`
    names), listing them in load order. Later entries override earlier ones:
 
    ```json

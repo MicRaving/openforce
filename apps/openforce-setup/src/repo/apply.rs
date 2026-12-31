@@ -168,7 +168,7 @@ pub fn relaunch(root: &Path, join: Option<&str>) -> Result<String, String> {
         command.arg("--join-lan").arg(address);
     }
     command
-        .current_dir(root)
+        .current_dir(sf_install::programs_dir(root))
         .spawn()
         .map(|child| {
             format!(

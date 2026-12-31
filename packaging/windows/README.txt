@@ -70,8 +70,10 @@ installation's archives; the setup adds the converted textures, HD models and cu
 Saves and settings
 ------------------
 
-The settings live in openforce.cfg beside openforce.exe. Saves go to Documents\OpenForce, or -
-for a portable install - into a folder named `saves` beside openforce.exe when it exists.
+The OpenForce folder holds the programs; everything of SpellForce 1 is in its `sf1` folder. The
+settings live in sf1\openforce.cfg. Saves go to Documents\OpenForce, or - for a portable install -
+into sf1\saves when that folder exists. An install made with 0.3.0 or earlier is moved into `sf1`
+when you open the setup.
 The full guide: https://github.com/MicRaving/openforce/blob/main/docs/USER-GUIDE.md
 
 Requirements

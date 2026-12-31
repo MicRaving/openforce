@@ -31,7 +31,7 @@ impl FirstRun {
         if typed.is_empty() {
             return Err("Type the folder SpellForce is installed in.".to_string());
         }
-        let folder = PathBuf::from(typed);
+        let folder = sf_install::install_in(Path::new(typed));
         if !folder.is_dir() {
             return Err("That folder does not exist.".to_string());
         }

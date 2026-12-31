@@ -64,6 +64,10 @@ fn main() {
     // A GUI-subsystem exe has no console of its own: use the terminal it was started from, or
     // open one for `--console`, before anything prints.
     gamelog::attach_console(&argv_all);
+    // A move into the game folder that was cut off is finished before anything looks for a file.
+    if let Some(Err(e)) = sf_install::exe_dir().map(|dir| sf_install::finish_move(&dir)) {
+        eprintln!("spellforce: the move into the game folder is not finished: {e}");
+    }
     // The game log (FEATURE-001) and its crash handling (FEATURE-002) for a normal run, or for
     // any run told where to log; the harness runs keep their own ledger (`ledger.rs`).
     let env_log_dir = std::env::var_os(sf_install::LOG_DIR_ENV).map(std::path::PathBuf::from);

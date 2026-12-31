@@ -298,17 +298,19 @@ impl Setup {
             .location
             .clone()
             .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
+            // A game that starts the setup names its game folder; the window shows the folder above.
+            .map(|p| sf_install::programs_dir(&launcher::home(&p)))
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        let root = launcher::home(Path::new(location.trim()));
         let plan = &options.plan;
         // The command line's plan wins; without plan flags the last window's choices return.
         let sel = if options.plan_flags {
             Selection::from_plan(plan)
         } else {
-            Selection::load(Path::new(location.trim())).unwrap_or_default()
+            Selection::load(&root).unwrap_or_default()
         };
-        let root = PathBuf::from(location.trim());
-        // The marker waits in the install folder unless `--updates` names another one (the older
+        // The marker waits in the game folder unless `--updates` names another one (the older
         // `<install>\gamedata` layout, the per-user cache).
         let updates = options.updates.clone().unwrap_or_else(|| root.clone());
         let launcher = Launcher::new(&root, &updates, options.apply_now);
@@ -412,20 +414,23 @@ impl Setup {
         // The original's speech language (SETUP-01-16): read once here, again when the folder changes.
         setup.speech.refresh(&setup.original);
         // A program a previous update moved aside goes now.
-        crate::update::clean_old(&setup.gamedata());
+        crate::update::clean_old(&setup.home());
         // The launcher after a program update: the extra recordings it carries, without a run.
         if !options.dry_run {
-            match crate::audio_extra::refresh(&setup.gamedata()) {
+            match crate::audio_extra::refresh(&setup.home()) {
                 Ok(Some(line)) => setup.note(line),
                 Ok(None) => {}
                 Err(e) => setup.note(format!("the extra recordings were not written: {e}")),
             }
         }
+        if let Some(line) = &options.moved {
+            setup.note(line.clone());
+        }
         match &setup.registry {
             Some(path) => setup.note(format!("the registry names {}", path.display())),
             None => setup.note("the registry names no SpellForce Platinum install".to_string()),
         }
-        let manifest = crate::manifest::Manifest::load(&setup.gamedata());
+        let manifest = crate::manifest::Manifest::load(&setup.home());
         if !manifest.setup_version.is_empty() {
             setup.note(format!(
                 "this location was last installed by setup {} from {}",
@@ -441,8 +446,9 @@ impl Setup {
         setup
     }
 
-    fn gamedata(&self) -> PathBuf {
-        PathBuf::from(self.location.trim())
+    /// The game folder of the location the window shows ([`crate::launcher::home`]).
+    fn home(&self) -> PathBuf {
+        launcher::home(Path::new(self.location.trim()))
     }
 
     /// Append a log line (bounded).
@@ -477,7 +483,7 @@ impl Setup {
             recreate_hd_sources: self.recreate_hd_sources,
             face_limit: self.face_limit,
             pack: self.pack,
-            location: PathBuf::from(self.location.trim()),
+            location: self.home(),
             ..Plan::default()
         };
         self.sel.apply_to(&mut plan, &self.facts());
@@ -514,7 +520,7 @@ impl Setup {
         let Some(kind) = crate::packs::Kind::of_asset(asset) else {
             return Err(format!("{} has no OpenForce pack", asset.label()));
         };
-        let location = PathBuf::from(self.location.trim());
+        let location = self.home();
         let manifest = crate::manifest::Manifest::load(&location);
         crate::packs::kept_from(&location, kind, archive, &manifest)
     }
@@ -660,7 +666,7 @@ impl Setup {
     /// The pack the install holds from a Workshop item that is gone, in words. The file is checked
     /// once, not on every frame.
     fn kept_from_steam(&mut self, kind: crate::packs::Kind, id: &str) -> Option<String> {
-        let location = PathBuf::from(self.location.trim());
+        let location = self.home();
         let placed = std::fs::metadata(location.join(kind.file())).ok()?;
         let key = format!("{id}|{}|{:?}", location.display(), placed.modified().ok());
         self.steam_kept
@@ -678,7 +684,7 @@ impl Setup {
         if !self.sel.on_pack(Asset::Models) {
             return;
         }
-        let location = PathBuf::from(self.location.trim());
+        let location = self.home();
         let installed = |kind: crate::packs::Kind| {
             !self.location.trim().is_empty() && location.join(kind.file()).is_file()
         };
@@ -761,7 +767,7 @@ impl Setup {
         let Some(tag) = self.speech.confirm.take() else {
             return;
         };
-        match crate::speech::remove(Path::new(self.location.trim()), tag) {
+        match crate::speech::remove(&self.home(), tag) {
             Ok(removed) => {
                 let mut line = format!(
                     "removed the {} speech ({} file(s), {})",
@@ -845,7 +851,7 @@ impl Setup {
         plan.strict_upscale = self.strict_upscale;
         Settings {
             original: PathBuf::from(self.original.trim()),
-            location: PathBuf::from(self.location.trim()),
+            location: self.home(),
             plan,
             record_settings: self.record_settings,
             dry_run: self.dry_run,
@@ -861,7 +867,7 @@ impl Setup {
         let plan = self.plan();
         if plan != self.run_plan || self.stages.is_empty() {
             self.run_plan = plan.clone();
-            self.timings = Timings::load(Path::new(self.location.trim()));
+            self.timings = Timings::load(&self.home());
             self.stages = plan
                 .stages()
                 .into_iter()
@@ -1093,8 +1099,9 @@ impl Setup {
         });
         // The poll records the install's Steam app id first: the scan looks in that app's Workshop
         // folder, and one started before it would look in app 1's.
-        self.extras.poll(&self.location, app_id);
-        self.extras.ensure_scan(&self.location);
+        let home = self.home().display().to_string();
+        self.extras.poll(&home, app_id);
+        self.extras.ensure_scan(&home);
         if let Some(request) = self.extras.take_request() {
             self.apply_request(request);
         }
@@ -1129,8 +1136,7 @@ impl Setup {
         self.refresh_stages();
         // The launcher: Play's game, the pending marker, the automatic apply, the workers.
         let running = self.running();
-        self.launcher
-            .poll(&PathBuf::from(self.location.trim()), running);
+        self.launcher.poll(&self.home(), running);
         for line in std::mem::take(&mut self.launcher.fetch_notes) {
             self.note(line);
         }
@@ -1197,14 +1203,19 @@ impl Setup {
     fn sync_choices(&mut self) {
         if self.choices_for != self.location {
             self.choices_for = self.location.clone();
-            if let Some(sel) = Selection::load(Path::new(self.location.trim())) {
+            if let Some(sel) = Selection::load(&self.home()) {
                 self.sel = sel;
             }
             self.saved_choices = self.sel.to_json();
         }
         let now = self.sel.to_json();
         if now != self.saved_choices && !self.running() {
-            if let Err(e) = self.sel.save(Path::new(self.location.trim())) {
+            let home = self.home();
+            // The game folder of a location that exists is made with its first record.
+            if sf_install::programs_dir(&home).is_dir() {
+                let _ = std::fs::create_dir_all(&home);
+            }
+            if let Err(e) = self.sel.save(&home) {
                 self.note(format!("could not save the choices: {e}"));
             }
             self.saved_choices = now;
@@ -1213,7 +1224,7 @@ impl Setup {
 
     /// The setup was updated: start the new one and close this one.
     fn relaunch(&mut self) {
-        let dir = PathBuf::from(self.location.trim());
+        let dir = sf_install::programs_dir(&self.home());
         let program = crate::copy::programs()
             .iter()
             .find(|p| p.contains("setup"))
@@ -1471,7 +1482,8 @@ impl Setup {
             Step::Repo(text) => {
                 // A scripted step may come before the first frame drew the pages: read the
                 // install's files first, as the draw would.
-                self.extras.repo.ensure_loaded(&self.location);
+                let home = self.home().display().to_string();
+                self.extras.repo.ensure_loaded(&home);
                 self.extras.repo.script(text);
             }
             Step::Capture(name) => self.capture = Some(name.clone()),
@@ -1499,7 +1511,7 @@ impl Setup {
     /// setting and the changed setup stages with their sizes, the last failure, and the offer
     /// to restart as administrator. Nothing is drawn when there is nothing to say.
     fn launcher_notices(&mut self, ui: &mut egui::Ui) {
-        let root = PathBuf::from(self.location.trim());
+        let root = self.home();
         let anything = self.launcher.pending.is_some()
             || !self.launcher.fetch_line.is_empty()
             || !self.launcher.fetch_error.is_empty()
@@ -1692,7 +1704,7 @@ impl Setup {
                     let args = vec![
                         "--apply-now".to_string(),
                         "--location".to_string(),
-                        root.display().to_string(),
+                        self.location.trim().to_string(),
                     ];
                     match crate::platform::restart_elevated(&exe, &args) {
                         Ok(()) => {
@@ -1844,11 +1856,14 @@ impl Setup {
             let to_mods = self.extras.take_scroll_to(Page::Mods);
             let mods = egui::CollapsingHeader::new("Mods")
                 .default_open(to_mods || self.mods_open)
-                .show(ui, |ui| self.extras.mods_ui(ui, &self.location));
+                .show(ui, |ui| {
+                    let home = self.home().display().to_string();
+                    self.extras.mods_ui(ui, &home)
+                });
             // A browser page's Start game / Join now: the launcher starts the game (the same
             // button the header has), now with the join argument when the handover asks for it.
             if let Some(action) = self.extras.repo.take_launch() {
-                let root = PathBuf::from(self.location.trim());
+                let root = self.home();
                 match action {
                     crate::repo::Action::StartGame => self.launcher.play(&root),
                     crate::repo::Action::JoinNow => {
@@ -1912,7 +1927,7 @@ impl Setup {
             });
         });
         if clicked {
-            self.extras.update_click(Path::new(self.location.trim()));
+            self.extras.update_click(&self.home());
         }
         ui.label(
             egui::RichText::new("Your SpellForce install is only read, never changed.")
@@ -1991,7 +2006,7 @@ impl Setup {
         let mut ask: Option<&'static str> = None;
         let mut confirm = false;
         let mut cancel = false;
-        let listed = crate::speech::imported(&PathBuf::from(self.location.trim()));
+        let listed = crate::speech::imported(&self.home());
         Self::full_box(ui, |ui| {
             ui.label(egui::RichText::new("Speech languages").strong());
             ui.label(
@@ -2161,8 +2176,7 @@ impl Setup {
 
     /// Whether the Game content rows are drawn: a fresh install, or the player asked to change it.
     fn content_visible(&self) -> bool {
-        !self.hide_content
-            && (self.show_content || !launcher::healthy(&PathBuf::from(self.location.trim())))
+        !self.hide_content && (self.show_content || !launcher::healthy(&self.home()))
     }
 
     /// The short line shown in place of the rows when the install is current (owner 2026-12-05).
@@ -2636,7 +2650,7 @@ impl Setup {
         self.install_block(ui);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let root = PathBuf::from(self.location.trim());
+            let root = self.home();
             let healthy = launcher::healthy(&root);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let idle = !self.running() && !self.extras.queue_busy() && !self.launcher.busy();
@@ -2701,7 +2715,7 @@ impl Setup {
     /// Install / Apply changes / Stop: the button, then - while a run goes or after it - the one
     /// progress area (the overall bar, the stage bars and the converting mod's bar).
     fn install_block(&mut self, ui: &mut egui::Ui) {
-        let healthy = launcher::healthy(Path::new(self.location.trim()));
+        let healthy = launcher::healthy(&self.home());
         let (fill, ink) = (
             ui.visuals().selection.bg_fill,
             ui.visuals().selection.stroke.color,
@@ -2841,6 +2855,7 @@ fn acting_location(options: &Options) -> PathBuf {
         .location
         .clone()
         .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
+        .map(|dir| launcher::home(&dir))
         .unwrap_or_default()
 }
 
@@ -2972,7 +2987,8 @@ pub fn write_pack_stamp(pack: &Path, options: &Options) -> Result<PathBuf, Strin
     let install = options
         .location
         .clone()
-        .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()));
+        .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
+        .map(|dir| launcher::home(&dir));
     crate::packs::write_stamp_beside(pack, install.as_deref().filter(|dir| dir.is_dir()))
 }
 
@@ -2996,7 +3012,7 @@ pub fn repair_hd(options: &Options) -> R<()> {
                 .context("hd repair needs the original game (--original) for its shipped textures"),
         );
     }
-    let root = PathBuf::from(setup.location.trim());
+    let root = setup.home();
     if root.as_os_str().is_empty() {
         return Err(
             sf_core::error::Error::new(sf_core::error::ErrorKind::Schema)
@@ -3663,6 +3679,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let own = root.join("languages").join("ger");
         std::fs::create_dir_all(own.join("sound").join("speech")).unwrap();
+        // An install of the older layout: its files stand in the location itself.
+        std::fs::write(root.join(sf_install::SETUP_RECORD), "{}").unwrap();
         std::fs::write(own.join("sound").join("speech").join("a.opus"), b"x").unwrap();
         std::fs::write(
             own.join("speech.json"),
@@ -3773,16 +3791,18 @@ mod tests {
         setup.choose(Asset::Faces, Source::Copy);
         setup.sel.upscale = None;
         setup.poll();
-        let text = std::fs::read_to_string(dir.join(crate::manifest::MANIFEST_NAME)).unwrap();
+        let home = dir.join(sf_install::GAME_FOLDER);
+        let text = std::fs::read_to_string(home.join(crate::manifest::MANIFEST_NAME)).unwrap();
         assert!(text.contains("\"faces\": \"copy\""), "{text}");
+        assert_eq!(setup.location, dir.display().to_string());
         let again = Setup::new(&options);
         assert_eq!(again.sel.faces, Source::Copy);
         assert_eq!(again.sel.upscale, None);
         // The manifest's own records survive a save of the choices.
-        let mut manifest = crate::manifest::Manifest::load(&dir);
+        let mut manifest = crate::manifest::Manifest::load(&home);
         manifest.setup_version = "x".to_string();
-        manifest.save(&dir).unwrap();
-        assert_eq!(Selection::load(&dir).unwrap().faces, Source::Copy);
+        manifest.save(&home).unwrap();
+        assert_eq!(Selection::load(&home).unwrap().faces, Source::Copy);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

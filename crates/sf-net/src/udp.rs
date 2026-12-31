@@ -443,6 +443,9 @@ pub(crate) fn plain_addr(from: SocketAddr) -> SocketAddr {
     }
 }
 
+/// The most connection resets one [`Link::recv`] reads past before it lets the frame go on.
+const MAX_RESETS_PER_RECV: usize = 4096;
+
 /// The most stranger datagrams kept between two lobby pumps (discovery probes, punch
 /// probes); more are dropped (UDP is lossy anyway, and the senders repeat).
 pub const MAX_VISITORS: usize = 64;
@@ -495,6 +498,7 @@ impl Link for UdpLink {
             }
         }
         let mut buf = vec![0u8; MAX_PAYLOAD + 3];
+        let mut resets = 0usize;
         loop {
             let mut any = false;
             for index in 0..self.sockets.len() {
@@ -522,9 +526,12 @@ impl Link for UdpLink {
                     }
                     // Windows reports an earlier send's ICMP "port unreachable" on the next
                     // read (WSAECONNRESET); the socket is fine - a peer that left must not stop
-                    // this pump from reading the others.
+                    // this pump from reading the others. Each one is taken off the queue, so it
+                    // counts as something read, up to a bound per call.
                     Err(ref e) if e.kind() == std::io::ErrorKind::ConnectionReset => {
                         self.refused += 1;
+                        resets += 1;
+                        any |= resets < MAX_RESETS_PER_RECV;
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(_) => {

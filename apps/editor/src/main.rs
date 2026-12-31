@@ -116,8 +116,13 @@ mod editorlog;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // A move into the game folder that was cut off is finished before anything looks for a file.
+    let moved = sf_install::exe_dir().map(|dir| sf_install::finish_move(&dir));
     // The log and its tee first: every line after this one (the start-up errors too) reaches it.
     editorlog::start();
+    if let Some(Err(e)) = moved {
+        eprintln!("editor: the move into the game folder is not finished: {e}");
+    }
     // gpumem-r60: out of memory / device lost end the run with a clear line and exit 87 / 88.
     sf_render::gpu::exit_on_device_errors();
     let code = match shell::run() {

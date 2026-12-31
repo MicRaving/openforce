@@ -87,3 +87,24 @@ wait 1s
 expect trade.open == false
 expect hero.exists == true
 capture closed
+
+# From afar the click walks the hero up to the merchant and opens the window (ours, owner
+# 2026-12-30); he stops beside him and the merchant keeps his cell (ITEM-01-8).
+keep stall figure.$m.cell
+setup hero_beside figure $m at 14
+wait 1s
+pan_to figure $m
+wait 1s
+expect figure.$m.distance >= 8
+expect trade.open == false
+rclick figure $m
+move px 100 400
+wait_until trade.open == true within 60s
+wait 4s
+expect trade.open == true
+expect figure.$m.cell == %stall
+expect figure.$m.distance >= 2
+expect figure.$m.distance < 4
+print hero.cell
+print figure.$m
+capture far_walk_open

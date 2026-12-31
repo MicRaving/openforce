@@ -130,10 +130,11 @@ impl PendingUpdates {
     pub fn start(install: Option<&Path>) -> PendingUpdates {
         let mut updates = PendingUpdates::idle();
         let exe = sf_install::exe_dir();
-        // The OpenForce folder (where the programmes are) is the exe's own folder; the original
-        // SpellForce installation the game reads from is a different thing and never the update's
-        // target.
-        updates.install = exe.clone().or_else(|| install.map(Path::to_path_buf));
+        // The game folder of the OpenForce folder the exe stands in (`sf1`, SETUP-01-25; the setup
+        // finds the programmes from it); the original SpellForce installation the game reads from
+        // is a different thing and never the update's target.
+        let home = exe.as_deref().map(sf_install::state_dir);
+        updates.install = home.clone().or_else(|| install.map(Path::to_path_buf));
         let gamedata = std::env::var_os(sf_install::GAMEDATA_ENV)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -143,7 +144,6 @@ impl PendingUpdates {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or(gamedata)
-            .or_else(|| exe.clone())
             .or_else(|| updates.install.clone());
         updates.root = root.clone();
         updates.setup = setup_program(root.as_deref(), exe.as_deref(), updates.install.as_deref());

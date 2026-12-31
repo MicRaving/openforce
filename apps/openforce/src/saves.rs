@@ -40,13 +40,14 @@ pub fn default_save_dir() -> Option<PathBuf> {
     )
 }
 
-/// The portable save folder of this copy: `saves` beside the running exe, when it exists
+/// The portable save folder of this copy: `saves` in the game folder (`sf1` beside the running
+/// exe, `sf_install::state_dir`), when it exists
 /// (`sf_install::portable_saves`), or the folder the copy's own settings file records
 /// (`Game.SaveDir`, written by the setup programme at install time) - made at first use, so a
 /// copy installed by the setup is portable before its first save. `None` means the usual
 /// per-user folder.
 pub fn portable_save_dir() -> Option<PathBuf> {
-    let exe = sf_install::exe_dir()?;
+    let exe = sf_install::state_dir(&sf_install::exe_dir()?);
     if let Some(dir) = sf_install::portable_saves(Some(&exe)) {
         return Some(dir);
     }

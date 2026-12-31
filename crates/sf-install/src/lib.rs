@@ -16,8 +16,10 @@
 //!
 //! 1. `--install DIR` - the player said so.
 //! 2. `SPELLFORCE_INSTALL` - the development override (the corpus lanes' fixtures, `AGENTS.md`).
-//! 3. **the exe's own folder**, then its parent, and each of those with a `gamefiles_shard`
-//!    child: the drop-in case, where the exe was copied next to `SpellForce.exe`.
+//! 3. **the game folder `sf1` beside the exe** ([`game_home`]), then the exe's own folder and its
+//!    parent, and each of those with a `gamefiles_shard` child: the older layout and the drop-in
+//!    case, where the exe was copied next to `SpellForce.exe`. A named folder that is an OpenForce
+//!    folder stands for its `sf1` ([`install_in`]).
 //! 4. the config file's `Game.Install` value (the file the options dialog writes).
 //! 5. the installers' registry keys (Windows): `JoWood\SpellForce Platinum`,
 //!    `JoWooD\Spellforce - Diamond Edition` - the keys the shipped `39540_install.vdf` writes.
@@ -46,7 +48,7 @@
 //!
 //! 1. `OPENFORCE_GAMEDATA` (a modder's or a lane's own folder),
 //! 2. the config file's `Game.Gamedata` value,
-//! 3. `<exe dir>` itself when it holds the converted folders ([`holds_converted`]: the setup
+//! 3. `<exe dir>/sf1` (the game folder, [`game_home`]), `<exe dir>` itself when it holds the converted folders ([`holds_converted`]: the setup
 //!    writes them at the install root), then `<exe dir>/gamedata` (installs made before),
 //! 4. `<install>` itself (converted folders), then `<install>/gamedata` - the same, next to the
 //!    game the player picked,
@@ -63,7 +65,7 @@
 //! # The settings file and the portable copy
 //!
 //! The game's own settings (`openforce.cfg`, the options dialog's `Section.Key = value` file) live
-//! **beside the exe** ([`config_file_beside`]): a copy of the game that carries its folder carries
+//! **in the game folder beside the exe** ([`state_dir`]): a copy of the game that carries its folder carries
 //! its settings too. `OPENFORCE_CONFIG` still names another file and wins. A player upgrading from
 //! the older layout keeps the file in `Documents\OpenForce`; [`settings_file`] reports that file as
 //! an adoption source once, so the game can copy it beside the exe ([`adopt_settings`]) and the
@@ -92,6 +94,12 @@
 //! [`shares`] is the same rule read from the setup's side: the copy stage may leave `<name>` out
 //! exactly when [`game_dir`] would answer the original. A source that is gone or unreadable
 //! keeps the copy (the fallback). The game asks for the answer through [`game_files`].
+
+mod home;
+pub use home::{
+    finish_move, game_home, install_in, move_into_game_folder, needs_move, programs_dir,
+    GAME_FOLDER, MOVE_FILE,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -334,6 +342,16 @@ pub struct Found {
     pub source: Source,
 }
 
+impl Found {
+    /// The install the found folder stands for ([`install_in`]).
+    fn resolved(self) -> Found {
+        Found {
+            root: install_in(&self.root),
+            ..self
+        }
+    }
+}
+
 /// What [`locate`] may look at. `Default` looks everywhere a shipped game does.
 #[derive(Clone, Debug, Default)]
 pub struct Search {
@@ -398,14 +416,15 @@ pub fn is_package_dir(dir: &Path) -> bool {
             .is_some_and(|ext| ext == "app")
 }
 
-/// The folder the files a copy writes for itself (settings, logs) belong in: the exe's own folder,
-/// or the per-user data folder for a package ([`is_package_dir`]). One answer for the game, the
-/// setup and the editor, which are separate bundles on macOS.
+/// The folder the files a copy writes for itself (settings, saves, logs, updates) belong in: the
+/// game folder of the exe's own folder ([`game_home`]), or the per-user data folder for a package
+/// ([`is_package_dir`]). One answer for the game, the setup and the editor, which are separate
+/// bundles on macOS.
 pub fn state_dir(exe_dir: &Path) -> PathBuf {
     if is_package_dir(exe_dir) {
         per_user_data_dir()
     } else {
-        exe_dir.to_path_buf()
+        game_home(exe_dir)
     }
 }
 
@@ -768,7 +787,11 @@ pub fn common_installs() -> Vec<PathBuf> {
 /// libraries are read only when no folder before them (the flag, the environment, the exe's own
 /// folder, the settings file) is an install, so a self-contained copy never looks at the original.
 pub fn locate(search: &Search) -> Option<Found> {
-    let first = |list: Vec<Found>| list.into_iter().find(|found| is_install(&found.root));
+    let first = |list: Vec<Found>| {
+        list.into_iter()
+            .map(Found::resolved)
+            .find(|found| is_install(&found.root))
+    };
     first(candidates_in(search, true)).or_else(|| first(candidates(search)))
 }
 
@@ -776,6 +799,7 @@ pub fn locate(search: &Search) -> Option<Found> {
 pub fn installs(search: &Search) -> Vec<Found> {
     candidates(search)
         .into_iter()
+        .map(Found::resolved)
         .filter(|found| is_install(&found.root))
         .collect()
 }
@@ -783,7 +807,8 @@ pub fn installs(search: &Search) -> Vec<Found> {
 /// The folders that can hold the install when the exe stands in it: the exe's folder, its
 /// `gamefiles_shard` child, the parent folder, and the parent's `gamefiles_shard` child.
 fn beside_exe(dir: &Path) -> Vec<PathBuf> {
-    let mut out = vec![dir.to_path_buf()];
+    // The game folder of an OpenForce folder comes first ([`GAME_FOLDER`]).
+    let mut out = vec![dir.join(GAME_FOLDER), dir.to_path_buf()];
     out.push(dir.join("gamefiles_shard"));
     if let Some(parent) = dir.parent() {
         out.push(parent.to_path_buf());
@@ -895,10 +920,15 @@ fn gamedata_candidates_with(
         out.push(PathBuf::from(env));
     }
     if let Some(value) = config.and_then(|p| config_value(p, CONFIG_GAMEDATA_KEY)) {
-        out.push(PathBuf::from(value));
+        out.push(home::converted_in(Path::new(&value)));
     }
-    // The setup writes the converted folders straight into the install root; the old layout's
-    // `gamedata` subfolder is still accepted after it.
+    // The setup writes the converted folders straight into the game folder (the exe's `sf1`, or
+    // the exe's own folder in the older layout); the oldest layout's `gamedata` subfolder is still
+    // accepted after it.
+    let game = exe.map(|dir| dir.join(GAME_FOLDER));
+    if let Some(dir) = game.filter(|dir| holds_converted(dir)) {
+        out.push(dir);
+    }
     for root in [exe, install].into_iter().flatten() {
         if holds_converted(root) {
             out.push(root.to_path_buf());
@@ -940,7 +970,7 @@ pub fn gamedata_root(config: Option<&Path>) -> PathBuf {
         return PathBuf::from(env);
     }
     if let Some(value) = config.and_then(|p| config_value(p, CONFIG_GAMEDATA_KEY)) {
-        return PathBuf::from(value);
+        return home::converted_in(Path::new(&value));
     }
     per_user_gamedata()
 }
@@ -977,7 +1007,7 @@ pub const LOGS_DIR: &str = "logs";
 
 /// Where the game's log and crash files go ([`logs_dir_in`] with this machine's environment).
 ///
-/// **The openforce folder** - the folder `openforce.exe` sits in, `<exe dir>\logs` - is the
+/// **The openforce folder** - `sf1\logs` beside `openforce.exe` ([`game_home`]) - is the
 /// default, as the original writes its `Log.txt` into its own data folder (`ROBUST-01-01`, owner
 /// row 2026-11-25: "game logs should be saved to the openforce folder, not local appdata").
 /// `OPENFORCE_LOG_DIR` names one outright and is never probed. The per-user
@@ -990,7 +1020,8 @@ pub fn logs_dir(exe_dir: Option<&Path>) -> PathBuf {
         .map(PathBuf::from);
     let user = per_user_data_dir();
     // A package's own folder is never written into, even where it happens to be writable.
-    let exe_dir = exe_dir.filter(|dir| !is_package_dir(dir));
+    let home = exe_dir.filter(|dir| !is_package_dir(dir)).map(game_home);
+    let exe_dir = home.as_deref();
     let preferred = logs_dir_in(exe_dir, env.as_deref(), &user);
     let writable = env.is_none() && preferred != user.join(LOGS_DIR) && writable_dir(&preferred);
     logs_dir_with(exe_dir, env.as_deref(), &user, writable)

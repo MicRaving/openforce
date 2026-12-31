@@ -393,7 +393,7 @@ mouse's click slop. A player tunes them by hand; a mod ships a set with its cont
 |---|---|---|
 | the registry | `crates/sf-config/src/keys.rs` | us: name, kind, default, one-line meaning, scope |
 | the user file | `%LOCALAPPDATA%\OpenForce\tuning.conf` (`--tuning FILE`, `OPENFORCE_TUNING`) | the player |
-| the user file (second place) | `tuning.conf` beside the settings file (`openforce.cfg` sits beside the exe; the older `Documents\OpenForce` copy is read once) | the player |
+| the user file (second place) | `tuning.conf` beside the settings file (`openforce.cfg` sits in `sf1` beside the exe; the older `Documents\OpenForce` copy is read once) | the player |
 | a mod's override | `<mod folder>\tuning.conf` (the folder list is `mods.json` at the mount root, or `OPENFORCE_MODS_ROOT`) | the mod author |
 | the reference | `docs/CONFIG-REFERENCE.md` (generated, checked in) | nobody; a test keeps it current |
 

@@ -557,3 +557,25 @@ fn two_sessions_exchange_commands_over_a_lossy_socket() {
     assert!(a.can_run(21) || a_applied >= 20, "a kept in step");
     assert!(b.can_run(21) || b_applied >= 20, "b kept in step");
 }
+
+/// A player whose game is gone must not hold up the others: on Windows every datagram sent to the
+/// closed port comes back as one connection reset on a later read, and those resets queue in front
+/// of the living peer's datagrams. One `recv` reads past them.
+#[test]
+fn a_dead_peers_resets_do_not_hold_up_a_living_peer() {
+    let mut host = UdpLink::bind(loopback(0)).expect("the host binds");
+    let mut alive = UdpLink::bind(loopback(0)).expect("the living peer binds");
+    let gone = UdpLink::bind(loopback(0)).expect("the leaving peer binds");
+    let (host_id, alive_id, gone_id) = (PeerId(1), PeerId(2), PeerId(3));
+    host.set_peer(alive_id, alive.local_addr());
+    host.set_peer(gone_id, gone.local_addr());
+    alive.set_peer(host_id, host.local_addr());
+    drop(gone);
+    for _ in 0..200 {
+        host.send(gone_id, b"to nobody");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    alive.send(host_id, b"still here");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(host.recv(), Some((alive_id, b"still here".to_vec())));
+}

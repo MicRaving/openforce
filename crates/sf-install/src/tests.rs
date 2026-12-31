@@ -274,15 +274,17 @@ fn the_settings_file_is_read_the_way_the_options_dialog_writes_it() {
 }
 
 #[test]
-fn the_exe_folder_is_tried_first_then_its_parent_and_each_shard_child() {
+fn the_game_folder_then_the_exe_folder_then_its_parent_and_each_shard_child() {
     let temp = TempDir::new("beside");
     let dir = temp.0.join("SpellForce Platinum");
     std::fs::create_dir_all(&dir).unwrap();
     let list = beside_exe(&dir);
-    assert_eq!(list.first(), Some(&dir));
-    assert_eq!(list.get(1), Some(&dir.join("gamefiles_shard")));
-    assert_eq!(list.get(2), Some(&temp.0));
-    assert_eq!(list.get(3), Some(&temp.path().join("gamefiles_shard")));
+    // The game folder inside it wins over files left beside the programs (SETUP-01-25).
+    assert_eq!(list.first(), Some(&dir.join(GAME_FOLDER)));
+    assert_eq!(list.get(1), Some(&dir));
+    assert_eq!(list.get(2), Some(&dir.join("gamefiles_shard")));
+    assert_eq!(list.get(3), Some(&temp.0));
+    assert_eq!(list.get(4), Some(&temp.path().join("gamefiles_shard")));
 }
 
 #[test]
@@ -765,7 +767,7 @@ fn a_packaged_copy_keeps_its_state_per_user() {
         "/x.app/MacOS",
     ] {
         assert!(!is_package_dir(Path::new(dir)), "{dir}");
-        assert_eq!(state_dir(Path::new(dir)), PathBuf::from(dir));
+        assert_eq!(state_dir(Path::new(dir)), game_home(Path::new(dir)));
         assert_eq!(
             default_location(Some(Path::new(dir))),
             Some(PathBuf::from(dir))

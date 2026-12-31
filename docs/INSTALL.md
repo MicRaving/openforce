@@ -61,7 +61,12 @@ Progress goes to the console that started it (stderr), the exit code is 0 only w
 A file the original ships broken (the two speech placeholders `sound\speech\s0.mp3` and `s1.mp3`,
 which nothing in the game opens) is logged as `warning:` and is not a failure.
 
-What the install folder holds: the original's **game files** (`map/`, `mod/`, `modding/`),
+The install location itself holds only the programs and the licence texts; everything below is in its
+**`sf1`** folder. (An install made with 0.3.0 or earlier has it all beside the programs. The setup
+moves it into `sf1` when it opens and the game and the editor are closed: a few renames, nothing is
+copied. If a file is in use, everything stays where it was until the next start of the setup.)
+
+What the `sf1` folder holds: the original's **game files** (`map/`, `mod/`, `modding/`),
 the converted cutscenes in `videos.ofpak`, and one archive for everything the game read from the
 original's `pak\` folder (`base.ofpak` - the original's archives are never copied), beside the
 converted folders sealed as `textures.ofpak`, `textures_hd.ofpak`, `models_hd.ofpak`,
@@ -78,9 +83,9 @@ not copied either: OpenForce reads none of them.
 Scratch files live in `.work` while the setup runs and are removed when it finishes; a step that
 stopped keeps its scratch so the next run resumes, and the log says so. A delivery's fix reaches
 an install through `patches\` (`.ofpak` files beside the setup programme); the setup verifies each
-and installs it under `<install location>\patches\`.
+and installs it under `<install location>\sf1\patches\`.
 
-The setup records the install in `<install location>\openforce.cfg`, the file the game reads. Your
+The setup records the install in `<install location>\sf1\openforce.cfg`, the file the game reads. Your
 `Documents\OpenForce\openforce.cfg`, if you have one, is copied there once (your options carry
 over) and never changed.
 Add `--no-videos` to leave the cutscenes for later, `--no-upscale` for a much shorter run

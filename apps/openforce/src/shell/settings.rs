@@ -200,9 +200,10 @@ impl Shell {
             && std::env::var_os(sf_install::CONFIG_ENV).is_none_or(|v| v.is_empty())
             && crate::saves::portable_save_dir().is_some()
         {
-            if let (Some(exe), Some(sf_install::SettingsFile::Local(path))) =
-                (sf_install::exe_dir(), found.as_ref())
-            {
+            if let (Some(exe), Some(sf_install::SettingsFile::Local(path))) = (
+                sf_install::exe_dir().map(|dir| sf_install::state_dir(&dir)),
+                found.as_ref(),
+            ) {
                 if !path.is_file() {
                     match sf_install::ensure_portable_config(&exe) {
                         Ok(Some(path)) => self.note(format!(

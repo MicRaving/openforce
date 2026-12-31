@@ -782,7 +782,7 @@ fn play(
     } else {
         handover
     };
-    if let Err(e) = prepare_install(&install, fixture, handover_kind) {
+    if let Err(e) = prepare_install(&install.join("sf1"), fixture, handover_kind) {
         return (vec![e], run_dir);
     }
     let fixture_dir = match bad_fixture {

@@ -38,7 +38,7 @@ pub fn search(config: Option<PathBuf>) -> sf_install::Search {
 /// The installation this run plays from: `flag` (`--install DIR`) first, then [`search`].
 pub fn install(flag: Option<&str>, config: Option<PathBuf>) -> Option<sf_install::Found> {
     if let Some(flag) = flag {
-        let root = PathBuf::from(flag);
+        let root = sf_install::install_in(Path::new(flag));
         return Some(sf_install::Found {
             root,
             source: sf_install::Source::Flag,

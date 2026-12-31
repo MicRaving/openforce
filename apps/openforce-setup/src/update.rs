@@ -599,6 +599,7 @@ fn verified_apply(
     pending: &sf_install::PendingUpdate,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Replaced, String> {
+    let install_root = &sf_install::programs_dir(install_root);
     if !install_root.is_dir() {
         return Err(format!("{} is not a folder", install_root.display()));
     }
@@ -662,6 +663,7 @@ pub fn is_install_program(path: &Path, root: &Path) -> bool {
 
 /// The programs of this install that run now, this process and its own pid excluded.
 pub fn running_from(root: &Path) -> Vec<Running> {
+    let root = &sf_install::programs_dir(root);
     processes()
         .into_iter()
         .filter(|p| p.pid != std::process::id() && is_install_program(&p.path, root))
@@ -970,6 +972,7 @@ fn clean_staged(staged: &[(String, Vec<u8>)], install: &Path) {
 
 /// Delete the `.old` programs a previous update left (call at start-up).
 pub fn clean_old(install: &Path) {
+    let install = &sf_install::programs_dir(install);
     for stem in crate::copy::PROGRAM_STEMS {
         let name = sf_install::program_file(stem);
         let _ = std::fs::remove_file(old_path(&install.join(name)));
@@ -1568,6 +1571,37 @@ pub(crate) mod tests {
         assert!(!updates_dir
             .join("openforce-v0.1.3-windows-x86_64.zip")
             .exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The game folder `sf1` holds the marker, the zip and the check's record; the programs are
+    /// replaced in the folder above it (SETUP-01-25).
+    #[test]
+    fn an_update_of_the_game_folder_replaces_the_programs_above_it() {
+        let root = scratch("home");
+        let home = root.join(sf_install::GAME_FOLDER);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(sf_install::SETUP_RECORD), b"{}").unwrap();
+        std::fs::write(root.join(program("openforce")), b"old game").unwrap();
+        let zip = stored_zip(&[(program("openforce").as_str(), b"new game")]);
+        let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
+        check_pending(&net, LATEST_URL, &home, &home, "0.1.2", 1_000).unwrap();
+        assert!(home.join("updates").join("pending.json").is_file());
+        assert_eq!(
+            crate::launcher::game_path(&home, None),
+            root.join(crate::launcher::GAME)
+        );
+        let done = apply_pending(&net, &home, &|_, _| {}).unwrap();
+        assert!(matches!(done, Apply::Applied(_)));
+        assert_eq!(
+            std::fs::read(root.join(program("openforce"))).unwrap(),
+            b"new game"
+        );
+        assert!(!home.join(program("openforce")).exists());
+        assert!(!root.join("updates").exists());
+        assert_eq!(sf_install::read_pending(&home), None);
+        clean_old(&home);
+        assert!(!root.join(format!("{}.old", program("openforce"))).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -75,7 +75,10 @@ fn fixture_index() -> IndexDoc {
 
 #[test]
 fn the_games_handover_list_round_trips_through_the_setups_plan() {
-    let install = scratch("install");
+    // The OpenForce folder is what the setup is given; its mods live in the game folder below it
+    // (SETUP-01-25).
+    let root = scratch("install");
+    let install = root.join(sf_install::GAME_FOLDER);
     let layout = sf_modrepo::store::RepoLayout::new(&install);
     std::fs::create_dir_all(layout.index_dir("demo")).unwrap();
     std::fs::write(
@@ -185,7 +188,7 @@ fn the_games_handover_list_round_trips_through_the_setups_plan() {
         .args(["--plan-only", "--mods-handover"])
         .arg(&path)
         .arg("--location")
-        .arg(&install)
+        .arg(&root)
         .output()
         .expect("the setup runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -224,5 +227,5 @@ fn the_games_handover_list_round_trips_through_the_setups_plan() {
     );
     assert!(stdout.contains("restore-point none"), "{stdout}");
     assert!(stdout.contains("join 192.168.1.20:4711"), "{stdout}");
-    let _ = std::fs::remove_dir_all(&install);
+    let _ = std::fs::remove_dir_all(&root);
 }

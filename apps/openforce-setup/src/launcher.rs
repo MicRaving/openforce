@@ -119,7 +119,7 @@ impl Launcher {
             updates: updates.to_path_buf(),
             pending: sf_install::read_pending(updates),
             automatic: update::automatic(install),
-            writable: sf_install::writable_dir(install),
+            writable: sf_install::writable_dir(&sf_install::programs_dir(install)),
             applying: None,
             progress: (0, 0),
             stage_download: None,
@@ -234,7 +234,10 @@ impl Launcher {
             self.error = format!("{} is missing", game.display());
             return;
         }
-        match std::process::Command::new(&game).current_dir(root).spawn() {
+        match std::process::Command::new(&game)
+            .current_dir(sf_install::programs_dir(root))
+            .spawn()
+        {
             Ok(child) => {
                 self.playing = Some(child);
                 self.status = "OpenForce is running".to_string();
@@ -262,7 +265,7 @@ impl Launcher {
         match std::process::Command::new(&game)
             .arg("--join-lan")
             .arg(address.trim())
-            .current_dir(root)
+            .current_dir(sf_install::programs_dir(root))
             .spawn()
         {
             Ok(child) => {
@@ -373,7 +376,7 @@ impl Launcher {
             || self.busy()
             || self.playing.is_some()
             || self.fetch_tried.as_deref() == Some(root)
-            || !root.is_dir()
+            || !sf_install::programs_dir(root).is_dir()
         {
             return;
         }
@@ -600,11 +603,22 @@ pub const GAME: &str = if cfg!(windows) {
     "openforce"
 };
 
+/// The game folder of the install location `location` ([`sf_install::game_home`]): what every part
+/// of the setup works on, while the window shows the location itself. A package's location is its
+/// game folder.
+pub fn home(location: &Path) -> PathBuf {
+    if sf_install::exe_dir().is_some_and(|dir| sf_install::is_package_dir(&dir)) {
+        location.to_path_buf()
+    } else {
+        sf_install::game_home(location)
+    }
+}
+
 /// The game that plays the install in `root`, for a setup with its exe in `here`: the install's
 /// own copy, or the one the package carries beside the setup ([`sf_install::is_package_dir`]).
 pub fn game_path(root: &Path, here: Option<&Path>) -> PathBuf {
     here.filter(|dir| sf_install::is_package_dir(dir))
-        .unwrap_or(root)
+        .map_or_else(|| sf_install::programs_dir(root), Path::to_path_buf)
         .join(GAME)
 }
 

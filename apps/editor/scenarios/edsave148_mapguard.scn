@@ -1,0 +1,50 @@
+# apps/editor/scenarios/edsave148_mapguard.scn - EDITOR-MAP-LOSS: opening a map while the open one
+# has unsaved edits asks the save-first question about the MAP's own edits, in the window.
+#
+# The Quest template seeds a sample map; a brush stroke makes it dirty; opening a map then
+# asks first (the modal over the dimmed editor), Cancel keeps the map and its edits, and
+# Discard re-opens the map without the edits. The unit test
+# shell::tests::opening_another_map_asks_about_the_open_maps_own_edits proves the roads; this
+# scenario shows the question itself.
+#
+# Run: cargo xtask editor-scenarios --only edsave148_mapguard --profile capture --no-golden
+# Reference: golden/edsave148_mapguard/ (PENDING until somebody has looked at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edsave Mapguard,@work/project,quest
+wait 5s
+saveproject
+map:@work/project/maps/edsave-mapguard_sample.map
+wait 8s
+tab:Maps
+brush:raise,2,0.5
+paint:32,34
+stroke
+wait 1s
+expect project.dirty == yes
+
+# Opening a map while the open one has unsaved edits asks first (EDITOR-MAP-LOSS): the question
+# names the map's own edits, not the other pages'.
+map:@work/project/maps/edsave-mapguard_sample.map
+wait 2s
+capture map_guard_question
+expect project.open == yes
+probe status
+
+# Cancel keeps the open map and its edits.
+guard:cancel
+wait 1s
+capture map_guard_cancelled
+expect project.open == yes
+expect project.dirty == yes
+
+# Discard opens the map without saving: the edits are gone with the re-read.
+map:@work/project/maps/edsave-mapguard_sample.map
+wait 2s
+guard:discard
+wait 8s
+capture map_guard_discarded
+expect project.dirty == no
+probe status

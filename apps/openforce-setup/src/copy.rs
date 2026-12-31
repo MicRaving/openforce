@@ -334,9 +334,11 @@ fn sealed_in_pack(
         .unwrap_or(false)
 }
 
-/// OpenForce's programs beside `here` (the setup's folder), to copy into `location`. A package
+/// OpenForce's programs beside `here` (the setup's folder), to copy to where the install in
+/// `location` keeps its programs ([`sf_install::programs_dir`]). A package
 /// ([`sf_install::is_package_dir`]) carries its programs and updates them itself: none is copied.
 pub fn plan_programs(here: &Path, location: &Path) -> Vec<Item> {
+    let location = &sf_install::programs_dir(location);
     if sf_install::is_package_dir(here) || same_place(here, location) {
         return Vec::new();
     }
@@ -514,6 +516,7 @@ fn make_executable(path: &Path) {
 
 /// A refusal when the location would be the original itself (a copy onto the source).
 pub fn check_location(original: &Path, location: &Path) -> R<()> {
+    let location = &sf_install::programs_dir(location);
     if original.starts_with(location) && !same_place(original, location) {
         return Err(Error::new(ErrorKind::Schema).context(format!(
             "the install location {} contains the original game: choose another folder",

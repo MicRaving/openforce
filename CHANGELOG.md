@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.1 - 2026-12-31
+
+A tidier OpenForce folder, an editor that asks before it drops a map, and merchants that stay put.
+
+### Changed
+- **A tidy OpenForce folder**: it now holds only the programs and the licence texts. Everything of
+  SpellForce 1 - packs, settings, saves, mods, languages, logs - is in the `sf1` folder below it. The
+  setup moves an existing install when you open it with the game and the editor closed; nothing is
+  converted again, and if a file is in use everything stays where it was. An `openforce.exe` of 0.3.0 or
+  earlier does not find a moved install.
+
+### Fixed
+- **Network games**: on Windows, when a player's game was suddenly gone, the messages of the others
+  could arrive many seconds late. They are read at once now.
+- **Merchants**: a click on a merchant from afar no longer pushes him off his place; the hero stops in
+  front of him and the trade window opens.
+- **Editor**: opening or creating a map while the open map has unsaved changes asks first. Before, the
+  changes and the undo history were lost without a question. Discard drops the map's changes only; other
+  unsaved work of the project stays.
+
 ## 0.3.0 - 2026-12-31
 
 Buildings rise part by part and break into debris, the world sounds more varied, the original's cut

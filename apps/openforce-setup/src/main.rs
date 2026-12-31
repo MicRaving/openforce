@@ -73,6 +73,7 @@ fn apply_pending_and_exit(options: &cli::Options) -> ExitCode {
         .location
         .clone()
         .or_else(sf_install::exe_dir)
+        .map(|dir| launcher::home(&dir))
         .unwrap_or_default();
     if let Some(pid) = options.wait_pid {
         if let Err(e) = update::wait_until_quiet(
@@ -118,6 +119,50 @@ fn apply_pending_and_exit(options: &cli::Options) -> ExitCode {
     }
 }
 
+/// The OpenForce folder this run works on: `--location`, else the folder the setup is in.
+fn openforce_dir(options: &cli::Options) -> Option<std::path::PathBuf> {
+    let location = options
+        .location
+        .clone()
+        .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))?;
+    Some(sf_install::programs_dir(&launcher::home(&location)))
+}
+
+fn finish_move(options: &cli::Options) -> std::io::Result<()> {
+    for dir in [sf_install::exe_dir(), openforce_dir(options)]
+        .into_iter()
+        .flatten()
+    {
+        sf_install::finish_move(&dir)?;
+    }
+    Ok(())
+}
+
+/// An install of the older layout moves into its game folder when the setup opens
+/// (`SETUP-01-25`): a few renames, never while the game or the editor of that folder runs. It
+/// plays on as it is when the move is not possible, and the next start tries again.
+fn move_older_install(mut options: cli::Options) -> cli::Options {
+    let shown = options.capture.is_some() || options.capture_dir.is_some();
+    let Some(dir) = openforce_dir(&options).filter(|dir| sf_install::needs_move(dir)) else {
+        return options;
+    };
+    if options.dry_run || shown || !update::running_from(&dir).is_empty() {
+        return options;
+    }
+    options.moved = Some(match sf_install::move_into_game_folder(&dir) {
+        Ok(names) => format!(
+            "moved {} entries of SpellForce 1 into {}",
+            names.len(),
+            dir.join(sf_install::GAME_FOLDER).display()
+        ),
+        Err(e) => format!(
+            "SpellForce 1's files could not be moved into {} and stay where they are: {e}",
+            dir.join(sf_install::GAME_FOLDER).display()
+        ),
+    });
+    options
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let options = match cli::Options::parse(&argv) {
@@ -134,6 +179,12 @@ fn main() -> ExitCode {
     if options.help {
         println!("{}", cli::USAGE);
         return ExitCode::SUCCESS;
+    }
+    // A move into the game folder that was cut off is finished before anything looks for a file.
+    if !options.dry_run {
+        if let Err(e) = finish_move(&options) {
+            eprintln!("openforce-setup: the move into the game folder is not finished: {e}");
+        }
     }
     if options.check_update {
         // A read-only GET of the latest release: log what was parsed, download nothing.
@@ -167,6 +218,7 @@ fn main() -> ExitCode {
             .location
             .clone()
             .or_else(sf_install::exe_dir)
+            .map(|dir| launcher::home(&dir))
             .unwrap_or_default();
         let updates = options.updates.clone().unwrap_or_else(|| location.clone());
         // A program update replaces the programs only: the extra recordings the new setup carries
@@ -213,6 +265,7 @@ fn main() -> ExitCode {
             .location
             .clone()
             .or_else(sf_install::exe_dir)
+            .map(|dir| launcher::home(&dir))
             .unwrap_or_default();
         let Some(path) = &options.mods_handover else {
             eprintln!("openforce-setup: --plan-only needs --mods-handover PATH");
@@ -238,6 +291,7 @@ fn main() -> ExitCode {
             .location
             .clone()
             .or_else(sf_install::exe_dir)
+            .map(|dir| launcher::home(&dir))
             .unwrap_or_default();
         let join = repo::handover::return_address(&location);
         return match repo::apply::wait_then_apply(
@@ -313,6 +367,7 @@ fn main() -> ExitCode {
             .location
             .clone()
             .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
+            .map(|dir| launcher::home(&dir))
             .unwrap_or_default();
         for id in &options.remove_patch {
             for line in pack::remove_patch(&location, id) {
@@ -330,6 +385,11 @@ fn main() -> ExitCode {
             }
         };
     }
+    let options = if options.inspect.is_some() {
+        options
+    } else {
+        move_older_install(options)
+    };
     let result = if let Some(path) = &options.inspect {
         app::inspect_pack(path)
     } else if options.run {

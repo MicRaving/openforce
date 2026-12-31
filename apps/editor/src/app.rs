@@ -131,7 +131,7 @@ pub enum Action {
 }
 
 /// What a guarded action does once the unsaved work is settled (UX-07's save-first question).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Guarded {
     /// Show the New-project dialog.
     NewProject,
@@ -147,6 +147,11 @@ pub enum Guarded {
     OpenScript(PathBuf),
     /// Open this effect in the Effects editor, after the guard's answer (EDAUD-05).
     OpenEffect(String),
+    /// Open this map, after the guard's answer (EDITOR-MAP-LOSS): the open map's own edits are
+    /// asked about, not the other pages'.
+    OpenMap(PathBuf),
+    /// Write the New map dialog's map and open it, after the guard's answer (EDITOR-MAP-LOSS).
+    CreateMap(Box<crate::terrain::new_map::NewMapRequest>),
 }
 
 impl Guarded {
@@ -159,7 +164,16 @@ impl Guarded {
             Guarded::Quit => "closing the editor",
             Guarded::OpenScript(_) => "opening another script",
             Guarded::OpenEffect(_) => "opening another effect",
+            Guarded::OpenMap(_) => "opening another map",
+            Guarded::CreateMap(_) => "creating a new map",
         }
+    }
+
+    /// Whether the question concerns the open map's own edits only (EDITOR-MAP-LOSS): opening or
+    /// creating a map replaces the map and its records and no other page's work, so no other
+    /// page is asked about.
+    pub fn map_only(&self) -> bool {
+        matches!(self, Guarded::OpenMap(_) | Guarded::CreateMap(_))
     }
 }
 
@@ -175,7 +189,7 @@ pub enum GuardAnswer {
 }
 
 /// The save-first question while it is up: what the user was doing when it appeared.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Guard {
     pub then: Guarded,
 }
@@ -772,7 +786,8 @@ impl Editor {
         // not depend on the machine's settings file, so it reads only the environment override.
         let game_folder = settings
             .game_folder
-            .clone()
+            .as_deref()
+            .map(sf_install::install_in)
             .filter(|folder| crate::ui::first_run::is_game_folder(folder));
         #[cfg(not(test))]
         let install = crate::install::locate(game_folder.as_deref());
@@ -969,6 +984,34 @@ impl Editor {
         true
     }
 
+    /// Ask before the open map's own edits are lost (EDITOR-MAP-LOSS): `true` when the question is
+    /// now up, so the caller must not go on. Another page's edits are not asked about:
+    /// opening or creating a map does not clear them.
+    pub fn ask_map_guard(&mut self, then: Guarded) -> bool {
+        if self.map_dirty_items().is_empty() {
+            return false;
+        }
+        if std::env::var_os("OPENFORCE_EDITOR_LOG").is_some() {
+            eprintln!(
+                "editor: save-first: {} ({})",
+                then.words(),
+                self.map_dirty_items().join(", ")
+            );
+        }
+        self.guard = Some(Guard { then });
+        true
+    }
+
+    /// The work opening another map would lose (EDITOR-MAP-LOSS): the open map and its records.
+    /// Every other editor keeps its edits through a map change, so they are not listed.
+    pub fn map_dirty_items(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        if self.terrain.is_dirty() || self.place.has_unsaved_edits() {
+            out.push("map");
+        }
+        out
+    }
+
     /// Whether leaving would lose an edit: a changed project, map, table, script, quest, effect,
     /// layout, or a file an editor staged. A project that was merely never saved, with nothing
     /// changed, is not work.
@@ -1019,30 +1062,40 @@ impl Editor {
         let Some(guard) = self.guard().cloned() else {
             return;
         };
-        let dirty = self.dirty_items();
+        // A map question (EDITOR-MAP-LOSS) names the map's own edits only: the other pages keep
+        // theirs through a map change.
+        let dirty = if guard.then.map_only() {
+            self.map_dirty_items()
+        } else {
+            self.dirty_items()
+        };
         let mut answer = None;
         // A modal, not a plain window (EDAUD-51): its backdrop eats the clicks and the edits on
         // the rail and in the editors behind it, so the answer cannot be about an older state.
         let modal = egui::Modal::new(egui::Id::unique("save-first-question")).show(ctx, |ui| {
             ui.set_width(430.0);
-            ui.label(format!(
-                "The editor has unsaved work before {}:",
-                guard.then.words()
-            ));
+            ui.label(if guard.then.map_only() {
+                format!(
+                    "The open map has unsaved edits before {}:",
+                    guard.then.words()
+                )
+            } else {
+                format!("The editor has unsaved work before {}:", guard.then.words())
+            });
             ui.label(
                 egui::RichText::new(dirty.join(", "))
                     .strong()
                     .color(style::EMBER_FORGE.warn),
             );
             ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(
-                    "Save writes it all into the project's folder. Discard throws it away: \
-                     the staged files and the edits in memory.",
-                )
-                .small()
-                .weak(),
-            );
+            let hint = if guard.then.map_only() {
+                "Save writes the map into the project's folder. Discard throws the map's \
+                 edits away; the other pages keep theirs."
+            } else {
+                "Save writes it all into the project's folder. Discard throws it away: \
+                 the staged files and the edits in memory."
+            };
+            ui.label(egui::RichText::new(hint).small().weak());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
@@ -1433,7 +1486,7 @@ impl Editor {
         if typed.is_empty() {
             return;
         }
-        let folder = PathBuf::from(typed);
+        let folder = sf_install::install_in(Path::new(typed));
         if folder.is_dir() && crate::ui::first_run::is_game_folder(&folder) {
             self.set_game_folder(folder);
         }

@@ -1261,8 +1261,26 @@ impl App {
                 }
             }
             Action::OpenMap => self.editor.ask_open_map(),
-            Action::OpenMapPath(path) => self.open_map(&path),
-            Action::CreateMap(request) => self.create_map(*request),
+            // Opening or creating a map asks about the open map's own edits first (review
+            // F1): every road to a map change comes through these two arms.
+            Action::OpenMapPath(path) => {
+                if self
+                    .editor
+                    .ask_map_guard(crate::app::Guarded::OpenMap(path.clone()))
+                {
+                    return false;
+                }
+                self.open_map(&path);
+            }
+            Action::CreateMap(request) => {
+                if self
+                    .editor
+                    .ask_map_guard(crate::app::Guarded::CreateMap(request.clone()))
+                {
+                    return false;
+                }
+                self.create_map(*request);
+            }
             Action::Play => self.play_map(),
             Action::TryFaction(request) => self.try_faction(request),
             // "Open the Undead example" (GAMEDATA-UNDEAD item 3): the ask (the folder dialog)
@@ -1309,7 +1327,17 @@ impl App {
                 false
             }
             GuardAnswer::Discard => {
-                self.editor.discard_edits();
+                // A map question (EDITOR-MAP-LOSS) throws away only what the map change would have
+                // lost, and that is the replacement itself: the open or create that follows
+                // reads the other map and its records wholesale. The other pages keep their
+                // edits. A project-wide question discards everything, as before.
+                let map_only = self
+                    .editor
+                    .guard()
+                    .is_some_and(|guard| guard.then.map_only());
+                if !map_only {
+                    self.editor.discard_edits();
+                }
                 match self.editor.take_guard() {
                     Some(then) => self.continue_guarded(then),
                     None => false,
@@ -1368,6 +1396,16 @@ impl App {
             // The mirror for the Effects editor's second document (EDAUD-05).
             Guarded::OpenEffect(name) => {
                 self.editor.particles.open_effect_now(&name);
+                false
+            }
+            // The map question's answer (EDITOR-MAP-LOSS): the asked-for map opens now, the old
+            // one's edits going with the replacement (Discard) or written first (Save).
+            Guarded::OpenMap(path) => {
+                self.open_map(&path);
+                false
+            }
+            Guarded::CreateMap(request) => {
+                self.create_map(*request);
                 false
             }
         }
@@ -4981,6 +5019,198 @@ mod tests {
         app.handle_action(Action::Guard(crate::app::GuardAnswer::Cancel));
         assert!(app.editor.guard().is_none(), "the question is answered");
         assert!(app.editor.path.is_none(), "Cancel opened nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A tiny v3 map (the shape terrain::map's own tests write): a raw tile layer and four
+    /// raw height rows, enough for the editor to open and edit.
+    fn tiny_map_bytes() -> Vec<u8> {
+        let side: u16 = 4;
+        let mut tile_payload = Vec::new();
+        tile_payload.extend_from_slice(&side.to_le_bytes());
+        tile_payload.push(0);
+        for i in 0..(side as usize * side as usize) {
+            tile_payload.push((i % 3) as u8);
+        }
+        let mut chunks: Vec<(u32, u16, u16, Vec<u8>)> = vec![(0x2, 0, 6, tile_payload)];
+        for row in 0..side {
+            let mut p = Vec::new();
+            for x in 0..side {
+                p.extend_from_slice(&(100 + x).to_le_bytes());
+            }
+            chunks.push(((u32::from(row) << 16) | 6, 0, 1, p));
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xDD72_DD12u32.to_le_bytes());
+        out.extend_from_slice(&3u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for (id, flags, version, payload) in chunks {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&version.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&payload);
+        }
+        out
+    }
+
+    /// EDITOR-MAP-LOSS: opening another map while the open one has unsaved edits asks the
+    /// save-first question about the map's own edits, in the one place every road goes
+    /// through; another page's edit alone asks nothing, and Save, Discard and Cancel all
+    /// work.
+    #[test]
+    fn opening_another_map_asks_about_the_open_maps_own_edits() {
+        let mut app = App::new(Options::default());
+        // No install: the open reads no catalogue and no art, so the test is hermetic.
+        app.editor.terrain.install = None;
+        let dir = std::env::temp_dir().join(format!("editor-map-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the map folder");
+        let first = dir.join("first.map");
+        let second = dir.join("second.map");
+        std::fs::write(&first, tiny_map_bytes()).expect("write the first map");
+        std::fs::write(&second, tiny_map_bytes()).expect("write the second map");
+
+        // Another page's edit alone asks nothing: opening a map does not clear it.
+        app.editor.dirty = true;
+        app.handle_action(Action::OpenMapPath(first.clone()));
+        assert!(
+            app.editor.guard().is_none(),
+            "no map is open, so there is nothing to ask"
+        );
+        assert_eq!(app.editor.open_map_path().as_deref(), Some(first.as_path()));
+
+        // An unsaved height edit on the open map.
+        app.editor
+            .terrain
+            .map
+            .as_mut()
+            .expect("the map is open")
+            .set_height(1, 1, 999);
+        assert!(app.editor.terrain.is_dirty(), "the edit waits for Save");
+
+        // Opening another map asks first and replaces nothing before the answer.
+        let keep = app.handle_action(Action::OpenMapPath(second.clone()));
+        assert!(!keep, "the question keeps the editor up");
+        let guard = app.editor.guard().expect("the save-first question is up");
+        assert_eq!(guard.then, crate::app::Guarded::OpenMap(second.clone()));
+        assert_eq!(
+            app.editor.open_map_path().as_deref(),
+            Some(first.as_path()),
+            "the old map is still open before the answer"
+        );
+        assert!(app.editor.terrain.is_dirty(), "its edits are still there");
+
+        // Cancel keeps the old map and its edits.
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Cancel));
+        assert!(
+            app.editor.guard().is_none(),
+            "Cancel takes the question away"
+        );
+        assert_eq!(app.editor.open_map_path().as_deref(), Some(first.as_path()));
+        assert!(
+            app.editor.terrain.is_dirty(),
+            "Cancel leaves the work alone"
+        );
+
+        // Opening the map that is already open asks too.
+        app.handle_action(Action::OpenMapPath(first.clone()));
+        assert_eq!(
+            app.editor.guard().map(|guard| guard.then.clone()),
+            Some(crate::app::Guarded::OpenMap(first.clone())),
+            "the same map with edits asks as well"
+        );
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Cancel));
+
+        // A failed Save keeps the question up and the old map open with its edits: a project
+        // path that is a folder cannot be written.
+        app.handle_action(Action::OpenMapPath(second.clone()));
+        assert!(app.editor.guard().is_some(), "the question is up");
+        app.editor.path = Some(dir.clone());
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Save));
+        assert!(
+            app.editor.guard().is_some(),
+            "a failed Save leaves the question up"
+        );
+        assert_eq!(
+            app.editor.open_map_path().as_deref(),
+            Some(first.as_path()),
+            "a failed Save leaves the old map open"
+        );
+        assert!(app.editor.terrain.is_dirty(), "its edits stay");
+
+        // Discard opens the other map; the old map's edits go with the replacement, and the
+        // other page's edit survives the map question.
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Discard));
+        assert!(app.editor.guard().is_none(), "the question is answered");
+        assert_eq!(
+            app.editor.open_map_path().as_deref(),
+            Some(second.as_path()),
+            "Discard opened the other map"
+        );
+        assert!(
+            !app.editor.terrain.is_dirty(),
+            "the old map's edits went with the replacement"
+        );
+        assert!(
+            app.editor.dirty,
+            "the other page's edit survived the map question"
+        );
+
+        // Creating a new map asks the same question about the second map's edits.
+        app.editor
+            .terrain
+            .map
+            .as_mut()
+            .expect("the second map is open")
+            .set_height(1, 1, 777);
+        assert!(app.editor.terrain.is_dirty());
+        let request = crate::terrain::new_map::NewMapRequest {
+            path: dir.join("created.map"),
+            side: 4,
+            tile: 0,
+            height: 100,
+            climate: 0,
+        };
+        app.handle_action(Action::CreateMap(Box::new(request)));
+        assert_eq!(
+            app.editor.guard().map(|guard| guard.then.clone()),
+            Some(crate::app::Guarded::CreateMap(Box::new(
+                crate::terrain::new_map::NewMapRequest {
+                    path: dir.join("created.map"),
+                    side: 4,
+                    tile: 0,
+                    height: 100,
+                    climate: 0,
+                }
+            ))),
+            "creating a map asks about the map's edits"
+        );
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Cancel));
+        assert_eq!(
+            app.editor.open_map_path().as_deref(),
+            Some(second.as_path())
+        );
+        assert!(app.editor.terrain.is_dirty());
+
+        // Save writes the map (and the project) and then opens the asked-for map.
+        app.editor.path = Some(dir.join("demo.sfedit"));
+        app.handle_action(Action::OpenMapPath(first.clone()));
+        assert!(app.editor.guard().is_some(), "Save is asked first");
+        app.handle_action(Action::Guard(crate::app::GuardAnswer::Save));
+        assert!(app.editor.guard().is_none(), "the answered question closes");
+        assert_eq!(
+            app.editor.open_map_path().as_deref(),
+            Some(first.as_path()),
+            "Save wrote the old map and opened the asked-for one"
+        );
+        assert!(
+            !app.editor.terrain.is_dirty(),
+            "the opened map is clean after the Save"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -67,6 +67,7 @@ pub fn programs_missing(dir: &Path, here: Option<&Path>) -> Vec<&'static str> {
     if here.is_some_and(sf_install::is_package_dir) {
         return Vec::new();
     }
+    let dir = &sf_install::programs_dir(dir);
     WANTED
         .iter()
         .filter(|(_, spellings)| {
@@ -189,12 +190,13 @@ pub fn fetch_missing(
             release.tag
         ));
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let programs = sf_install::programs_dir(dir);
+    std::fs::create_dir_all(&programs).map_err(|e| format!("{}: {e}", programs.display()))?;
     let work = sf_install::updates_dir(dir);
     let zip = update::fetch(http, &release, &work, progress)?;
     let placed = update::install_missing(
         &zip,
-        dir,
+        &programs,
         &OnlyMissing {
             stems: &want.programs,
         },

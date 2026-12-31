@@ -29,18 +29,18 @@ it takes no key from the sections below - and the original's `config.lua` is nev
 
 | file | who writes it |
 |---|---|
-| `<exe folder>\openforce.cfg` | the game's options dialog, the setup programme |
+| `<exe folder>\sf1\openforce.cfg` (`<exe folder>\openforce.cfg` in an install of 0.3.0 or earlier that was not moved) | the game's options dialog, the setup programme |
 | `--config FILE`, `OPENFORCE_CONFIG` | a named file; it wins over everything |
 | `%USERPROFILE%\Documents\OpenForce\openforce.cfg` | the older layout: read once, then unused |
 
-The file lives beside the exe so a copy of the game that carries its folder carries its
+The file lives in the OpenForce folder so a copy of the game that carries its folder carries its
 settings. These are the keys that are not options-dialog rows:
 
 - `Game.Install` - the player's SpellForce installation (also found in the registry and the
 Steam libraries).
 - `Game.Gamedata` - the curated game folder the setup programme converted into.
 - `Game.SaveDir` - where the savegames and the saved characters go. A **portable** copy -
-one with a `saves` folder beside the exe - records that folder here at install time (or
+one with a `saves` folder beside the settings file - records that folder here at install time (or
 at the first start) and keeps its saves in it; without the key the usual
 `Documents\OpenForce\SAVE` is used. A `--save-dir` flag still wins over the file.
 

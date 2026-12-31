@@ -4565,6 +4565,49 @@ fn walks(game: &Game, slot: u16) -> bool {
         .any(|&(x, y)| (x, y) != (0, 0) && (x, y) != (f.cell.x, f.cell.y))
 }
 
+/// ITEM-01-8 (ours, owner 2026-12-30): a click on a merchant out of reach walks the hero up to
+/// him, and the walk ends beside him - from every side, with company around him - without
+/// swapping places with him.
+#[test]
+fn the_walk_to_a_far_merchant_never_pushes_him_aside() {
+    use std::sync::Arc;
+    let stall = Cell::new(30, 30);
+    for from in [
+        Cell::new(10, 30),
+        Cell::new(50, 30),
+        Cell::new(30, 10),
+        Cell::new(48, 49),
+        Cell::new(12, 21),
+    ] {
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        let hero = world.spawn_figure(0, from, 1).unwrap();
+        let merchant = world.spawn_figure(928, stall, 0).unwrap();
+        world.figure_mut(merchant).unwrap().job.task = sf_game::figure::KIND_MERCHANT;
+        // A customer stands on the cell the hero would take from the left.
+        let customer = world.spawn_figure(0, Cell::new(28, 30), 0).unwrap();
+        let mut catalog = sf_game::TradeCatalog::default();
+        catalog.insert_merchant(928, 16);
+        world.trade.install(Arc::new(catalog));
+        let live = build_live_scene(&world, Some(hero)).unwrap();
+        let mut game = Game::new(world, live, hero, false);
+        game.click_merchant(merchant);
+        assert!(game.trade_order.is_some(), "{from:?}: a walk up to him");
+        let cell = |game: &Game, slot| game.world().figure(slot).unwrap().cell;
+        for _ in 0..1500 {
+            game.step_once();
+            assert_eq!(cell(&game, merchant), stall, "{from:?}: he was pushed");
+            assert_eq!(cell(&game, customer), Cell::new(28, 30), "{from:?}: pushed");
+        }
+        let at = cell(&game, hero);
+        assert_eq!(
+            at.x.abs_diff(stall.x).max(at.y.abs_diff(stall.y)),
+            2,
+            "{from:?}: the hero stands beside him, at {at:?}"
+        );
+        assert!(game.trade_order.is_none(), "{from:?}: he arrived");
+    }
+}
+
 /// INPUT-01-18b: in the close-up view both walk clicks (ground `0x00A3F780`, minimap's right
 /// button `0x00A2F0F0`) take the avatar out of the order list (`0x00A27C70` removes the packed
 /// avatar reference): the rest of the selection walks, the avatar stands; the avatar alone

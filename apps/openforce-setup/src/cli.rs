@@ -92,6 +92,8 @@ pub struct Options {
     pub original: Option<PathBuf>,
     /// The install location (otherwise the folder the setup is in).
     pub location: Option<PathBuf>,
+    /// What the move of an older install into its game folder did, for the log.
+    pub moved: Option<String>,
     /// The settings file to record into (otherwise `OPENFORCE_CONFIG`, else the player's own).
     pub config: Option<PathBuf>,
     /// What to do.

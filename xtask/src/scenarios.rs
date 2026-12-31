@@ -1997,6 +1997,15 @@ fn ensure_save_fixture(
     )
 }
 
+/// The `save` folders of the owner's portable install beside the checkout: in its game folder
+/// `sf1` (SETUP-01-25), then beside the exe (the older layout).
+fn owner_save_folders(rust_root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    rust_root.ancestors().skip(1).take(6).flat_map(|base| {
+        let install = base.join("OpenForce");
+        [install.join("sf1").join("save"), install.join("save")]
+    })
+}
+
 /// The local folders the fixtures copy from: the player's own save folder first, the install's
 /// `save\` second.
 fn retail_roots(install: &Path) -> Vec<PathBuf> {
@@ -2311,7 +2320,7 @@ fn ensure_save_fixture_from(
             }
             roots.push(rust_root.join("target").join("owner"));
             // The owner's portable install beside the checkout keeps its saves beside the exe.
-            roots.extend(rust_root.ancestors().skip(1).take(6).map(|base| base.join("OpenForce").join("save")));
+            roots.extend(owner_save_folders(rust_root));
             if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
             {
                 roots.push(
@@ -2348,13 +2357,7 @@ fn ensure_save_fixture_from(
             // The owner's install is a portable copy beside the checkout (its saves live beside
             // the exe, not under Documents): `OpenForce\save\` under whichever ancestor holds it
             // (the main checkout and a lane worktree are at different depths).
-            from.extend(
-                rust_root
-                    .ancestors()
-                    .skip(1)
-                    .take(6)
-                    .map(|base| base.join("OpenForce").join("save").join(file)),
-            );
+            from.extend(owner_save_folders(rust_root).map(|dir| dir.join(file)));
             if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
             {
                 from.push(
